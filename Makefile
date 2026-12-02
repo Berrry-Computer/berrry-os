@@ -42,7 +42,7 @@ KEYSTORE_PASS ?= android
 KEY_ALIAS     ?= androiddebugkey
 KEY_PASS      ?= $(KEYSTORE_PASS)
 VERSION_CODE  ?= 1
-VERSION_NAME  ?= dev-$(shell git rev-parse --short HEAD 2>/dev/null || echo 0)
+VERSION_NAME  ?= dev-$(shell git rev-parse --short=9 HEAD 2>/dev/null || echo 0)
 # The shipped code tree, assets/payload.tar in the APK: the commit's
 # vibe/android (committed files only; the pax header names the commit).
 # Normal mode installs from it on first launch and Rescue resets to it
@@ -59,7 +59,23 @@ QJS_VERSION := 2026-06-04
 QJS_ARTIFACTS := tools/kindle/artifacts
 QJS_DIR := $(QJS_ARTIFACTS)/quickjs-$(QJS_VERSION)
 
-.PHONY: all doctor ndk apk apk-release install push clean loader-manifest loader-apk loader-install loader-push-so loader-run loader-template
+# Which phone the device targets talk to: DEV=mp01 (MP01_SERIAL from the
+# environment or tools/devices.env, see tools/devices.sh), else
+# $ANDROID_SERIAL, else the only attached device. With two or more attached
+# and none chosen, every device target stops and lists them.
+DEV ?=
+# Each device recipe line starts with $(PICK): it sets $$S (the serial) and
+# $$A ("adb -s $$S"), or exits with the reason.
+PICK = S=$$(. ./tools/devices.sh && berrry_adb_serial '$(DEV)') || exit 1; A="adb -s $$S";
+VIBE_DATA = node scripts/vibe-data --adb --udid "$$S"
+APP_ACTIVITY := com.vibe.os/com.vibe.os.VibeNativeActivity
+STAGED_SO := /sdcard/berry-os/vibe/lib/libvibe_real.so
+# sync-device: the device repo (empty = the app's home, terminal.run's
+# default cwd: /sdcard/berry-os in Dev mode) and DRY=1 for checks only.
+DEVICE_REPO ?=
+DRY ?=
+
+.PHONY: all doctor ndk apk apk-release install push clean loader-manifest loader-apk loader-install loader-push-so loader-run loader-template sync-device
 
 all: apk
 
@@ -193,23 +209,66 @@ apk-release: apk
 
 # Step 3: Install on device
 install: apk
-	adb install -r $(OUT)/$(APK_NAME)
+	@$(PICK) set -x; $$A install -r $(OUT)/$(APK_NAME)
 	@echo "\n✓ Installed"
 
 # Push widget files to device (new tree structure)
+# Push to the PARENT dir, not /vibe/android — adb push copies LOCAL into an
+# existing REMOTE dir, so a /android suffix double-nests to android/android.
 push:
-	adb shell mkdir -p /sdcard/berry-os/vibe/state /sdcard/berry-os/vibe/data /sdcard/berry-os/vibe/fonts
-	# Push to the PARENT dir, not /vibe/android — adb push copies LOCAL into an
-	# existing REMOTE dir, so a /android suffix double-nests to android/android.
-	adb push vibe/android /sdcard/berry-os/vibe
-	@for f in vibe/fonts/*; do [ -f "$$f" ] && adb push "$$f" "/sdcard/berry-os/vibe/fonts/$$(basename $$f)" || true; done
-	@for f in vibe/*.css; do [ -f "$$f" ] && adb push "$$f" "/sdcard/berry-os/vibe/$$(basename $$f)" || true; done
+	@$(PICK) set -x; \
+	$$A shell mkdir -p /sdcard/berry-os/vibe/state /sdcard/berry-os/vibe/data /sdcard/berry-os/vibe/fonts && \
+	$$A push vibe/android /sdcard/berry-os/vibe
+	@$(PICK) for f in vibe/fonts/*; do [ -f "$$f" ] && $$A push "$$f" "/sdcard/berry-os/vibe/fonts/$$(basename $$f)" || true; done
+	@$(PICK) for f in vibe/*.css; do [ -f "$$f" ] && $$A push "$$f" "/sdcard/berry-os/vibe/$$(basename $$f)" || true; done
 	@echo "\n✓ Widgets pushed"
+	@echo "note: adb push leaves the device repo dirty (git status there shows the copies); 'make sync-device' is the git way"
 
 # Install + push + launch
 run: install push
-	adb shell am start -n com.vibe.os/com.vibe.os.VibeNativeActivity
+	@$(PICK) set -x; $$A shell am start -n $(APP_ACTIVITY)
 	@echo "\n✓ Launched"
+
+# Git-based widget sync: the device repo fast-forwards to origin/main (what
+# this Mac pushed), through terminal.run (Dev mode only). Refuses when this
+# checkout's HEAD is not on origin/main (it says what to push; it never
+# pushes) or the device repo has local modifications (e.g. from make push).
+# DRY=1 runs every check and stops before the pull.
+sync-device:
+	@$(PICK) \
+	if [ -n "$(DEVICE_REPO)" ]; then CWD="--cwd $(DEVICE_REPO)"; else CWD=""; fi; \
+	git fetch -q origin main || { echo "sync-device: git fetch origin main failed"; exit 1; }; \
+	if ! git merge-base --is-ancestor HEAD origin/main; then \
+		echo "sync-device: this checkout's HEAD ($$(git rev-parse --short=9 HEAD)) is not on origin/main. Push it first (not done for you):"; \
+		git log --oneline origin/main..HEAD | sed 's/^/  /'; \
+		exit 1; \
+	fi; \
+	$(VIBE_DATA) --quiet wait --timeout 20 || exit 1; \
+	DIRTY=$$($(VIBE_DATA) --wait 0 run $$CWD -- 'git status --porcelain --untracked-files=no'); rc=$$?; \
+	if [ $$rc -ne 0 ]; then \
+		echo "sync-device: git status on the device failed (exit $$rc)."; \
+		echo "  terminal.run is Dev-mode only: a Normal-mode device refuses it; update it from inside the app."; \
+		exit 1; \
+	fi; \
+	if [ -n "$$DIRTY" ]; then \
+		echo "sync-device: the device repo has local modifications (make push leaves these):"; \
+		echo "$$DIRTY" | sed 's/^/  /'; \
+		echo "  commit or discard them on the device (vibe-data --adb run -- git checkout -- PATH), then retry"; \
+		exit 1; \
+	fi; \
+	BR=$$($(VIBE_DATA) --wait 0 run $$CWD -- git rev-parse --abbrev-ref HEAD) || exit 1; \
+	if [ "$$BR" != main ]; then echo "sync-device: the device repo is on '$$BR', not main"; exit 1; fi; \
+	OLD=$$($(VIBE_DATA) --wait 0 run $$CWD -- git rev-parse --short=9 HEAD) || exit 1; \
+	if [ "$(DRY)" = 1 ]; then \
+		T=$$(git rev-parse --short=9 origin/main); \
+		if [ "$$OLD" = "$$T" ]; then echo "sync-device (dry run): device $$S already at origin/main ($$OLD), clean"; \
+		else echo "sync-device (dry run): device $$S at $$OLD, clean, on main; would run git pull --ff-only origin main (origin/main is $$T)"; fi; \
+		exit 0; \
+	fi; \
+	$(VIBE_DATA) --wait 0 run $$CWD --timeout 300 -- git pull --ff-only origin main || { echo "sync-device: git pull --ff-only failed on the device"; exit 1; }; \
+	NEW=$$($(VIBE_DATA) --wait 0 run $$CWD -- git rev-parse --short=9 HEAD) || exit 1; \
+	echo "sync-device: $$S $$OLD -> $$NEW"; \
+	if [ "$$NEW" != "$$(git rev-parse --short=9 HEAD)" ]; then echo "  (this checkout is at $$(git rev-parse --short=9 HEAD); origin/main is $$(git rev-parse --short=9 origin/main))"; fi
 
 # --- Loader APK (for on-device hot .so reload) ---
 # Builds a minimal APK with just libvibe_loader.so.
@@ -266,18 +325,49 @@ loader-apk: ndk dex loader-manifest
 	@echo "\n✓ Built $(OUT)/$(LOADER_APK)"
 
 loader-install: loader-apk
-	adb install -r $(OUT)/$(LOADER_APK)
+	@$(PICK) set -x; $$A install -r $(OUT)/$(LOADER_APK)
 	@echo "\n✓ Installed loader APK"
 
-# Push libvibe_real.so to sdcard staging area (loader copies to app data dir on start)
+# Build libvibe.so and make the device run it: stop the app, push it to the
+# staging path, touch it (adb push keeps the Mac's mtime and the loader copies
+# only a NEWER staged file), start the app, then wait for the loader's
+# "Copy succeeded" (logcat cleared first; up to 30 s) and for the control
+# socket to answer (vibe-data wait). Stopping before the push keeps the
+# running loader's staging watcher from racing the restart. Fails loudly when
+# the loader never copies: a plain (release) APK ignores the staged .so.
 loader-push-so: ndk
-	adb shell mkdir -p /sdcard/berry-os/vibe/lib
-	adb push $(OUT)/libs/arm64-v8a/libvibe.so /sdcard/berry-os/vibe/lib/libvibe_real.so
-	@echo "\n✓ Pushed libvibe_real.so to staging"
+	@$(PICK) \
+	echo "device $$S: stop, push $(STAGED_SO), start"; \
+	$$A shell mkdir -p $(dir $(STAGED_SO)) || exit 1; \
+	$$A shell am force-stop com.vibe.os; \
+	$$A logcat -c 2>/dev/null || true; \
+	$$A push $(OUT)/libs/arm64-v8a/libvibe.so $(STAGED_SO) || exit 1; \
+	$$A shell touch $(STAGED_SO) || exit 1; \
+	$$A shell am start -n $(APP_ACTIVITY) >/dev/null || exit 1; \
+	i=0; ok=; \
+	while [ $$i -lt 120 ]; do \
+		L=$$($$A logcat -d -s VibeLoader:I 2>/dev/null); \
+		case "$$L" in \
+		*"Copy succeeded"*) ok=1; break ;; \
+		*"Copy failed"*) echo "loader-push-so: the loader could not copy $(STAGED_SO) (see adb logcat -s VibeLoader)"; exit 1 ;; \
+		*"Normal mode: ignoring"*) echo "loader-push-so: the device is in Normal mode, which never loads a staged .so (docs/security-modes.md)"; exit 1 ;; \
+		esac; \
+		i=$$((i+1)); sleep 0.25; \
+	done; \
+	if [ -z "$$ok" ]; then \
+		echo "loader-push-so: no 'VibeLoader: Copy succeeded' in logcat after 30 s."; \
+		echo "  Is the LOADER APK installed? A release/plain APK ships libvibe.so and ignores the staged file:"; \
+		echo "    $$A shell 'ls \$$(dirname \$$(pm path com.vibe.os | cut -d: -f2))/lib/arm64/'   # want libvibe_loader.so"; \
+		echo "  Install it with: make loader-install (VERSION_CODE=<above the installed one> over a release build)"; \
+		exit 1; \
+	fi; \
+	echo "loader copied the new .so; waiting for the control socket"; \
+	$(VIBE_DATA) --quiet wait --timeout 30 || exit 1
+	@echo "\n✓ Running the new libvibe_real.so"
 
-# Full loader workflow: install loader APK, push .so, push widgets, launch
+# Full loader workflow: install loader APK, push .so (starts the app), push widgets
 loader-run: loader-install loader-push-so push
-	adb shell am start -n com.vibe.os/com.vibe.os.VibeNativeActivity
+	@$(PICK) set -x; $$A shell am start -n $(APP_ACTIVITY)
 	@echo "\n✓ Launched (loader mode)"
 
 # --- Template APK (for on-device APK builds) ---
