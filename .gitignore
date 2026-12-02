@@ -101,3 +101,18 @@ messageboard.txt
 log.txt
 # vibe-testbed resolves the data dir to the module tree: its route cache lands here
 vibe/android/eink/minimal_phone/data/routes/
+
+# Runtime output under the platform data dir (providers/ is source and stays tracked)
+vibe/android/eink/minimal_phone/data/wine/
+vibe/android/eink/minimal_phone/data/gpushots/
+vibe/android/eink/minimal_phone/data/q3shots/
+vibe/android/eink/minimal_phone/data/maptime.log
+
+# Credentials and agent sessions, wherever a HOME lands
+.env
+.env.*
+.ssh/
+.codex/auth.json
+.codex/sessions/
+vibe/.codex/auth.json
+vibe/.codex/sessions/
