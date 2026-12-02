@@ -34,9 +34,12 @@ loader .so       staged /sdcard .so is copied     ignored; the private copy load
 <private> = /data/data/com.vibe.os/files (app-private ext4)
 ```
 
-Kindle and iOS have no mode hook. `berrry_host_dev_mode()` answers 1 there, so
-they behave as Dev, which is how they always behaved. On iOS the tree already
-lives in the app sandbox, so threat 1 does not apply.
+Kindle has no mode hook: `berrry_host_dev_mode()` answers 1 there, so it
+behaves as Dev, as it always did. iOS answers 1 from its own hook
+(`irh_dev_mode` in `app/ios/RescueHost.m`) and has no Normal mode, by design:
+the code tree already lives in the app's private container, so threat 1 (a
+world-writable tree) does not apply, and the only other writer is the user
+through Files/Finder. See "iOS" below.
 
 ## Where the mode lives
 
@@ -141,9 +144,10 @@ not start. The bridge and the trigger files are not answered.
 
 | How | Works with |
 | --- | --- |
-| **Crash loop.** Every cold start adds a line to `<private>/boot-guard`. A start that runs 60 s after a successful load, with no new top-level JS error, clears the guard and records the last-good commit. With 3 starts in the last 120 s and none healthy, the next start opens Rescue. Relaunching the app 4 times in 2 minutes gets there with no keys at all. | every host that wires the guard (Android) |
-| **Load failure.** The stdlib, kernel or boot widget throws at load. Rescue opens with `retry`, so the next edit under the code tree reloads it. | Android |
+| **Crash loop.** Every cold start adds a line to `<private>/boot-guard`. A start that runs 60 s after a successful load, with no new top-level JS error, clears the guard and records the last-good commit. With 3 starts in the last 120 s and none healthy, the next start opens Rescue. Relaunching the app 4 times in 2 minutes gets there with no keys at all. | Android, iOS |
+| **Load failure.** The stdlib, kernel or boot widget throws at load. Rescue opens with `retry`, so the next edit under the code tree reloads it. | Android, iOS |
 | **Launch intent.** `am start -n com.vibe.os/.VibeNativeActivity --ez rescue true`, or the data URI `berrry://rescue` | Android |
+| **Link.** `berrry://rescue` opened from anywhere (Safari, `xcrun devicectl device process launch --payload-url`, a test) | iOS |
 | **From the OS.** `env.system.rescue()` (Settings) | hosts with `rescue_action` |
 | **Runner.** `berrry-js-runner --rescue rescue\|choose [--rescue-info JSON]` | Mac, Kindle (render and review) |
 
@@ -180,6 +184,68 @@ ignores taps.
    paths, the last JS error, the rescue info, the boot guard and
    `logcat -d -t 3000`.
 
+## iOS
+
+`app/ios/RescueHost.{h,m}` is the iOS policy (the counterpart of
+`host_android_boot.c`); `Runtime.m` calls it at fixed points on the JS thread
+and replaces the JS context itself (`restart_context`: save state, stop
+services, free the context, pick the root again, boot).
+
+- **Guard file:** `Library/Application Support/berrry/boot-guard` (private,
+  not visible in Files). Same thresholds: 3 starts in 120 s with none healthy;
+  healthy = 60 s after a good load with no new top-level JS error.
+- **What counts as a start:** only `start_impl`, once per process. A hot
+  reload, a context restart and a return from the background do not. XCTest
+  and UI-test launches (`BERRRY_TEST_RUN`, `XCTestConfigurationFilePath`, ...)
+  never count, so test runs cannot push the app into rescue.
+- **Background kills:** iOS kills suspended apps at will, and that is not a
+  crash. When the app goes to the background with the code tree loaded, not
+  yet healthy, and no JS error since the load, the pending start is cleared
+  (`berrry_boot_clear`). Last-good is not recorded then: that still takes 60 s
+  in the foreground. A run that hit a JS error, or had not loaded the code yet,
+  stays counted. The trade: a tree that crashes only after it has been
+  backgrounded cleanly is not caught by the loop; it is still caught by a
+  load failure and by the manual ways in.
+- **Load failure:** if the `Documents/berry-os` checkout throws at load, rescue
+  opens with `retry` (the next edit reloads it). Before this the app silently
+  fell back to the bundled widgets, which hid the error.
+- **Ways in:** crash loop, load failure, `berrry://rescue` (any case, trailing
+  `/` ok; other links are ignored while rescue is up), Settings > Rescue.
+- **Mode:** Dev only; the rescue mode row is hidden (`canSwitch` 0) and
+  `rescue_action("mode"|"choose")` answers "iOS has one mode".
+  `env.system.devMode` is true.
+
+Actions on iOS:
+
+1. **Start Berrry OS**: clears the guard, boots the code tree.
+2. **Roll back to last good**: lg2 has no reliable path-limited stash (libgit2
+   1.9's `git_stash_save_with_opts` with paths rejects directories and, with
+   files listed, also reverted files outside the pathspec), so iOS moves the
+   code subdir aside first and then checks the last good tree out:
+   ```
+   mkdir -p <Documents>/rescue-backup \
+     && mv <repo>/<code subdir> <Documents>/rescue-backup/<stamp>-<name> \
+     && git -C <repo> restore --source=<last good> --staged --worktree -- <code subdir>
+   ```
+   The terminal runs native `&&` lists through its list runner
+   (`TerminalSession.m`; ios_system alone ran only the first command), so a
+   failed `mv` stops before `restore` touches the tree. The line stays near
+   330 bytes; a terminal line holds 1024.
+   Tracked edits and untracked files are all in the moved copy; nothing outside
+   the code subdir is touched. `git restore` is a Berrry addition to lg2
+   (`tools/ios/patches/lg2-berrry.patch`). Greyed out with a reason when the
+   code tree is the bundle (no checkout) or there is no last-good commit from
+   that repo yet.
+3. **Reset code to shipped version**: copies the bundle's `widgets/` next to
+   the checkout's code dir, moves the old dir to `Documents/rescue-backup/`,
+   renames the copy into place. Only for the `Documents` checkout; greyed out
+   when the app already runs the bundle.
+4. **Open terminal**: the in-process `sh` on tab 15, in `Documents/berry-os`
+   (or `Documents`).
+5. **Save logs**: `Documents/logs/rescue-<stamp>.txt` (visible in Files): mode,
+   paths, last JS error, rescue info, the guard file, the `stall.log` tail and
+   this process's OSLog entries.
+
 ## Files
 
 ```
@@ -192,6 +258,8 @@ app/jni/host_android_boot.{h,c}  Android policy: startup, guard, actions, payloa
 app/jni/host_android.c           wiring (setup_paths, host_restart, gates)
 app/jni/loader.c                 Normal: no /sdcard .so staging
 engine/hosts/kindle.c            --rescue / --rescue-info for renders
+app/ios/RescueHost.{h,m}         iOS policy: guard, background rule, actions
+app/ios/Runtime.m                iOS wiring (berrry://rescue, restart_context)
 ```
 
 Tests: `bash scripts/test-android-host.sh` runs the usual boot, then one cold
@@ -200,11 +268,20 @@ root, crash loop, load failure, reset to shipped, and a healthy run recording
 last-good. The rendered screens are in its `out/` (`10-rescue.png`,
 `11-load-failed.png`, `12-after-reset.png`).
 
+iOS: `bash tools/ios/test-rescue-host.sh` runs `RescueHost.m` against the real
+`engine/boot.c` on the Mac (crash loop, window expiry, background rules,
+healthy + last good, load failure + retry, reset, Start, logs, test launches,
+guard off, the test hook). `RescueUITests` drives a real crash loop on the
+device through relaunches: `BERRRY_BOOT_GUARD_TEST=1|reset` makes launches
+under test count, against `guard-test/boot-guard` instead of the user's
+guard. `NativeTests/RescueTests` opens `berrry://rescue`,
+checks the rows, saves logs and taps Start;
+`Lg2CommandTests/testRescueRollbackCommand` runs the exact rollback command.
+
 ## Not done yet
 
-- **iOS** has no mode hook, no boot guard and no rescue fallback. The engine
-  pieces are host-neutral, so wiring them is a `dev_mode` and `rescue_action`
-  in `Runtime.m` plus a guard call at launch.
+- **iOS** has no Normal mode (see "iOS"); a crash that only happens after a
+  clean background is not counted by the guard.
 - **Kindle** is always Dev and has no guard. The runner flags exist for renders.
 - **Gates wired to these hooks:**
   - key, clipboard and terminal logging: `berrry_verbose_logs()` and the

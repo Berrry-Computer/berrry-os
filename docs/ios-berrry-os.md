@@ -1111,6 +1111,27 @@ the screen without launching or touching the app. Run the screenshot with its
 own `UV_CACHE_DIR`: the sudo run leaves root-owned files in the default uv
 cache.
 
+## Boot guard and rescue
+
+The same built-in rescue screen as Android (`engine/rescue/rescue.js`), wired
+by `app/ios/RescueHost.{h,m}`. Policy, background-kill rule, actions and why
+iOS has no Normal mode: docs/security-modes.md, "iOS".
+
+```sh
+bash tools/ios/test-rescue-host.sh          # guard + actions on the Mac (14 cases)
+xcrun devicectl device process launch --device <udid> --payload-url berrry://rescue com.berrry.os   # iOS 17+
+```
+
+On the iPad (iOS 16, not on `devicectl`), `NativeTests/RescueTests` opens
+`berrry://rescue` through the app delegate. Settings > Rescue opens it too.
+Swiping the app away from the app switcher does not count toward the crash
+loop (it was a clean background first). The crash-loop path is tested by
+`RescueUITests` through a hook: `BERRRY_BOOT_GUARD_TEST=1` (or `reset`, which
+empties it first) makes launches under test count against a separate guard
+file, `Library/Application Support/berrry/guard-test/boot-guard`, and
+`XCUIApplication.terminate()` stands in for the crash. `Start Berrry OS`
+clears it.
+
 ## Data and resources
 
 The canvas renders at the attached screen's pixel scale (2x on the iPad Air),
@@ -2045,8 +2066,15 @@ a subset, and output formats differ in places.
   ```
 
 - Not supported (prints "Command not found" or "Unsupported argument"):
-  - `show`, `check-ignore`, `grep`, `mv`, `restore`/`switch` and `cherry-pick`
-    are missing.
+  - `show`, `check-ignore`, `grep`, `mv`, `switch` and `cherry-pick` are
+    missing.
+  - `restore` is a Berrry addition (`tools/ios/patches/lg2-berrry.patch`,
+    `examples/reset.c` `lg2_restore`): `[--source=<rev>|-s <rev>] [--staged]
+    [--worktree] [--] <paths>`, worktree by default, source HEAD (or the index
+    for a worktree-only restore). The rescue rollback uses it.
+  - `stash push -- <paths>` is not supported: libgit2 1.9's path-limited stash
+    fails on a directory and, with files listed, also reverts files outside
+    the pathspec, so it was not patched in.
   - `log --format`/`--pretty` and `log --graph` are not accepted.
   - `status` without `--porcelain`/`--short` prints lg2's own `#`-prefixed
     long format.
@@ -2351,8 +2379,11 @@ a `host` that is a `Host` alias in `~/.ssh/config` (all tested).
 `js -e '...' < in.txt >> out.txt` and `js -e '...' 2>&1 || echo failed` now
 run. `BerrryParseCommandList` in `app/ios/CommandMixed.m` claims terminal text
 that names `fx` or `js` and uses `;`, `&&`, `||` or a redirection. Plain
-pipelines still go to the mixed pipeline parser, and text without fx/js still
-goes to ios_system, which handles its own lists and redirections.
+pipelines still go to the mixed pipeline parser. Text without fx/js that has
+`;`, `&&` or `||` runs through the same list runner as Codex's `sh -c`
+(`BerrryParseShellCommandList`; added 2026-12-01: ios_system ran only the
+first command of such a line, so `mkdir x && mv a x` silently stopped after
+`mkdir`); anything else, and a list that parser refuses, goes to ios_system.
 
 - Each item is a pipeline, run like a mixed pipeline (fx/js stages as their own
   jobs, native stages grouped). `&&`/`||` short-circuit on the last status; a
