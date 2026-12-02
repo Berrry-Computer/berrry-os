@@ -355,21 +355,47 @@ static void set_fn(JSContext *ctx, JSValueConst obj, const char *name, JSCFuncti
     JS_SetPropertyStr(ctx, obj, name, JS_NewCFunction(ctx, fn, name, len));
 }
 
-/* __bus.dispatch(event, data) -- data is inlined JSON (or null). */
+/* __bus.dispatch(event, data). data is JSON text (or NULL), parsed as data,
+ * never evaluated: claude-query.json comes from shared storage. Bad JSON is
+ * dropped. */
 static void emit_event(const char *event, const char *data_json) {
     if (!g_ctx || !g_loaded || !event) return;
-    const char *payload = data_json && *data_json ? data_json : "null";
-    size_t cap = strlen(event) + strlen(payload) + 128;
-    char *code = (char *)malloc(cap);
-    if (!code) return;
-    snprintf(code, cap,
-             "(function(){try{if(typeof __bus!=='undefined')__bus.dispatch(\"%s\",%s);}"
-             "catch(e){}})()", event, payload);
-    JSValue v = JS_Eval(g_ctx, code, strlen(code), "<emit>", JS_EVAL_TYPE_GLOBAL);
-    if (JS_IsException(v)) dump_exception(g_ctx);
-    JS_FreeValue(g_ctx, v);
-    free(code);
-    drain_jobs(g_ctx);
+    JSContext *ctx = g_ctx;
+    JSValue data = JS_NULL;
+    if (data_json && *data_json) {
+        data = JS_ParseJSON(ctx, data_json, strlen(data_json), "<emit>");
+        if (JS_IsException(data)) {
+            JSValue exc = JS_GetException(ctx);
+            JS_FreeValue(ctx, exc);
+            LOGI("emit %s: payload is not JSON, dropped", event);
+            return;
+        }
+    }
+    if (!strcmp(event, "claude_query") && JS_IsObject(data)) {
+        /* The file transport answers in claude-reply.json: a writer of the
+         * query file does not get to pick the reply path or a net connection. */
+        static const char *const strip[] = { "_reply", "_net" };
+        for (int i = 0; i < 2; i++) {
+            JSAtom a = JS_NewAtom(ctx, strip[i]);
+            JS_DeleteProperty(ctx, data, a, 0);
+            JS_FreeAtom(ctx, a);
+        }
+    }
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue bus = JS_GetPropertyStr(ctx, global, "__bus");
+    JSValue fn = JS_IsObject(bus) ? JS_GetPropertyStr(ctx, bus, "dispatch") : JS_UNDEFINED;
+    if (JS_IsFunction(ctx, fn)) {
+        JSValue args[2] = { JS_NewString(ctx, event), data };
+        JSValue v = JS_Call(ctx, fn, bus, 2, args);
+        if (JS_IsException(v)) dump_exception(ctx);
+        JS_FreeValue(ctx, v);
+        JS_FreeValue(ctx, args[0]);
+    }
+    JS_FreeValue(ctx, fn);
+    JS_FreeValue(ctx, bus);
+    JS_FreeValue(ctx, global);
+    JS_FreeValue(ctx, data);
+    drain_jobs(ctx);
 }
 
 /* ---- env.cache / env.cacheShared: KVCache --------------------------------
