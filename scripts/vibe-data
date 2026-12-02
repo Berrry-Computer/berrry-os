@@ -32,6 +32,20 @@ Usage:
   vibe-data subscribe terminal_bell app_pause # print pushed events until Ctrl-C
   vibe-data --raw '{"method":"testbed.render","params":{"spec":"app.clock@full()"}}'
 
+  vibe-data --adb run -- git status --short   # a shell command as the app (terminal.run)
+  vibe-data run --cwd vibe --timeout 120 -- make -n
+  vibe-data run 'ls | wc -l'                  # one word = a shell command line as is
+  echo hi | vibe-data run --stdin -- tr a-z A-Z
+
+run [--cwd DIR] [--timeout SEC] [--max-bytes N] [--stdin] [--json] [--] CMD...
+  Runs CMD with the app's shell ($PREFIX/bin/bash on Android, with the
+  terminal's PATH/HOME) in DIR (default: the mode's home; relative = under
+  it), no terminal tab. Prints its stdout and stderr and exits with its exit
+  code (124 timed out, 128+N killed by signal N, 125 vibe-data could not run
+  it: no socket, denied, bad params). --timeout: default 30, at most 600.
+  --json prints the result object. Dev mode only; unix socket (on-device,
+  --adb) or loopback TCP only.
+
 Transport: the control protocol (BCP, docs/control-protocol.md), one JSON
 line per request over a socket. An app too old to have it falls back to the
 claude-query.json trigger files (kept for one release).
@@ -254,7 +268,7 @@ function looksPositional(tok) {
 function parseArgs(argv) {
   const a = { provider: null, method: null, raw: null, timeout: null, watch: 0.0,
               json: false, quiet: false, help: false, ios: false, adb: false, udid: null,
-              pull: null, host: null, token: null, tokenFile: null, time: false, extra: [] };
+              pull: null, host: null, token: null, tokenFile: null, time: false, extra: [], run: null };
   const unknown = [];
   let i = 0;
   let pos = null; // index where positionals start
@@ -296,7 +310,13 @@ function parseArgs(argv) {
       a[key] = v;
     }
   }
-  if (pos !== null) {
+  if (pos !== null && argv[pos] === 'run' && !(pos > 0 && argv[pos - 1] === '--')) {
+    // vibe-data [global opts] run [--cwd D] [--timeout S] ... -- COMMAND...
+    a.provider = 'run';
+    a.run = parseRunArgs(argv.slice(pos + 1));
+    if (a.run.json) a.json = true;
+    if (a.run.quiet) a.quiet = true;
+  } else if (pos !== null) {
     // argparse drops the first '--'; every token after it is positional.
     let rest = argv.slice(pos);
     let literal = pos > 0 && argv[pos - 1] === '--';
@@ -312,6 +332,98 @@ function parseArgs(argv) {
   if (a.ios && a.adb) throw usageError('argument --ios: not allowed with argument --adb');
   if (a.timeout === null) a.timeout = a.host ? 30.0 : a.ios || a.adb ? 30.0 : 5.0;
   return a;
+}
+
+// ---- run: terminal.run ------------------------------------------------------
+
+// The words after `run`: options until `--` or the first word that is not
+// one, then the command. One word is a shell command line as is
+// (`run 'ls | wc -l'`); several are an argv, quoted for the shell
+// (`run -- git commit -m "two words"`).
+function parseRunArgs(list) {
+  const r = { cwd: null, timeout: null, maxBytes: null, stdin: false, json: false, quiet: false, words: [] };
+  let i = 0;
+  for (; i < list.length; i++) {
+    const tok = list[i];
+    if (tok === '--') { i++; break; }
+    if (!tok.startsWith('--')) break;
+    const eq = tok.indexOf('=');
+    const name = eq >= 0 ? tok.slice(0, eq) : tok;
+    const val = () => {
+      if (eq >= 0) return tok.slice(eq + 1);
+      if (i + 1 >= list.length) throw usageError(`run ${name}: expected a value`);
+      return list[++i];
+    };
+    if (name === '--cwd') r.cwd = val();
+    else if (name === '--timeout') {
+      const f = pyFloat(val());
+      if (f === null || !(f > 0)) throw usageError(`run --timeout: seconds > 0`);
+      r.timeout = f;
+    } else if (name === '--max-bytes') {
+      const n = Number(val());
+      if (!Number.isInteger(n) || n < 0) throw usageError(`run --max-bytes: an integer >= 0`);
+      r.maxBytes = n;
+    } else if (name === '--stdin') r.stdin = true;
+    else if (name === '--json') r.json = true;
+    else if (name === '--quiet') r.quiet = true;
+    else throw usageError(`run: unknown option ${name} (put the command after --)`);
+  }
+  r.words = list.slice(i);
+  if (!r.words.length) throw usageError('run: no command (vibe-data run [--cwd D] [--timeout S] -- CMD ...)');
+  return r;
+}
+
+function shQuote(w) {
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`;
+}
+
+// Prints the command's stdout/stderr and returns its exit status: the exit
+// code, 128+signal when it was killed, 124 on a timeout (like timeout(1)),
+// 125 when vibe-data itself failed (no socket, denied, bad params).
+async function runCommand(args) {
+  const r = args.run;
+  const params = { command: r.words.length === 1 ? r.words[0] : r.words.map(shQuote).join(' ') };
+  if (r.cwd !== null) params.cwd = r.cwd;
+  if (r.timeout !== null) params.timeout_ms = Math.round(r.timeout * 1000);
+  if (r.maxBytes !== null) params.max_bytes = r.maxBytes;
+  if (r.stdin) params.stdin = fs.readFileSync(0, 'utf8');
+  const waitSec = (params.timeout_ms || 30000) / 1000 + 10;
+  if (bcpConn === undefined) {
+    try { bcpConn = await openBcp(args); }
+    catch (e) {
+      if (e instanceof UsageExit) throw e;
+      errln(e.message);
+      return 125;
+    }
+  }
+  if (!bcpConn || bcpConn.http) {
+    errln('vibe-data run: needs the control protocol (no socket answered, or an app before BCP)');
+    return 125;
+  }
+  const t0 = process.hrtime.bigint();
+  let res;
+  try {
+    res = await bcpConn.call('terminal.run', params, waitSec);
+  } catch (e) {
+    if (args.json) console.log(JSON.stringify({ error: { code: e.code || 'failed', message: e.message } }));
+    else errln(`vibe-data run: ${e.code ? e.code + ': ' : ''}${e.message}`);
+    return 125;
+  }
+  if (args.time) errln(`round trip ${(Number(process.hrtime.bigint() - t0) / 1e6).toFixed(1)} ms (bcp)`);
+  const status = res.exit !== null && res.exit !== undefined ? res.exit
+    : res.timed_out ? 124 : res.signal ? 128 + res.signal : 125;
+  if (args.json) {
+    console.log(JSON.stringify(res));
+    return status;
+  }
+  if (res.stdout) process.stdout.write(res.stdout);
+  if (res.stderr) process.stderr.write(res.stderr);
+  if (!args.quiet) {
+    if (res.timed_out) errln(`vibe-data run: timed out after ${res.ms} ms${res.signal ? ` (signal ${res.signal})` : ''}`);
+    else if (res.signal) errln(`vibe-data run: killed by signal ${res.signal}`);
+    if (res.truncated) errln('vibe-data run: output truncated (--max-bytes)');
+  }
+  return status;
 }
 
 // ---- lock + files ---------------------------------------------------------
@@ -1026,13 +1138,13 @@ async function main() {
   if (args.watch > 0) {
     watching = true;
     for (;;) {
-      const rc = await oneShot(args);
+      const rc = await (args.run ? runCommand(args) : oneShot(args));
       if (rc !== 0) errln(`(exit ${rc})`);
       await sleep(args.watch);
     }
   }
   try {
-    return await oneShot(args);
+    return await (args.run ? runCommand(args) : oneShot(args));
   } catch (e) {
     if (e instanceof UsageExit) { errln(e.message); return e.code; }
     throw e;
