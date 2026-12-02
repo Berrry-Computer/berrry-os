@@ -81,7 +81,7 @@ module.exports = {
     if (env.input.key === 'ArrowDown') { s.listScroll++; dirty = true }
     else if (env.input.key === 'ArrowUp' && s.listScroll > 0) { s.listScroll--; dirty = true }
 
-    var field = fieldInput(env, s, 'query', { id: 'search', focused: fieldFocusOpt(env) })
+    var field = fieldInput(env, s, 'query', { id: 'search', focused: fieldFocusOpt(env), prose: true })
     if (field.changed) { s.listScroll = 0; dirty = true }
     if (field.repaint) dirty = true
     if (field.submitted) {
@@ -153,7 +153,7 @@ module.exports = {
 
     if (env.input.hit === 'show_keyboard') {
       s.keyboardOpen = true
-      env.showKeyboard && env.showKeyboard('text')
+      env.showKeyboard && env.showKeyboard('prose')
       env.timer(250)
       return true
     }
@@ -161,7 +161,7 @@ module.exports = {
     var touch = env.input.touch || {}
     if (touch.active && (touch.type === 'tap' || touch.type === 'hold')) {
       s.keyboardOpen = true
-      env.showKeyboard && env.showKeyboard('text')
+      env.showKeyboard && env.showKeyboard('prose')
     }
 
     // The editor child still reads env.input during its own render.
@@ -203,7 +203,7 @@ module.exports = {
     } else {
       ctx.clear('#FFFFFF')
       if (!uiTreeMode(env)) uiPaintTree(ctx, env, this._listTree(env))
-      else if (notesFieldFocused(env) && env.showKeyboard) env.showKeyboard('text')
+      else if (notesFieldFocused(env) && env.showKeyboard) env.showKeyboard('prose')
     }
   },
 
@@ -232,6 +232,7 @@ module.exports = {
         h: fieldH,
         focused: fieldFocusOpt(env),
         managed: true,
+        prose: true,
         placeholder: 'New note or search...'
       })
 
@@ -312,7 +313,7 @@ module.exports = {
     var note = this._findNote(s.notes, s.activeId)
     if (!note) { s.activeId = null; return }
 
-    if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('text')
+    if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('prose')
 
     ctx.clear('#FFFFFF')
     ctx.setColor('#000000')

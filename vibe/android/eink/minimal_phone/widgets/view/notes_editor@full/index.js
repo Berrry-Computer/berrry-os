@@ -253,7 +253,7 @@ module.exports = {
 
     // Tap: place cursor or double-tap to select word
     if (touch.active && touch.type === 'tap') {
-      env.showKeyboard && env.showKeyboard('text')
+      env.showKeyboard && env.showKeyboard('prose')
       var pos = _posFromXY(touch.x, touch.y)
       if (pos) {
         s.editing = true
@@ -281,7 +281,7 @@ module.exports = {
 
     // Long press: select word
     if (touch.active && touch.type === 'hold' && !(drag && drag.active)) {
-      env.showKeyboard && env.showKeyboard('text')
+      env.showKeyboard && env.showKeyboard('prose')
       var pos = _posFromXY(touch.x, touch.y)
       if (pos) {
         s.editing = true

@@ -101,7 +101,7 @@ module.exports = {
       if (toField.submitted) s.composeFocus = 'message';
 
       var msgField = fieldInput(env, s, 'msgBuf', {
-        id: 'msg_field', focusKey: 'composeFocus', focusValue: 'message'
+        id: 'msg_field', focusKey: 'composeFocus', focusValue: 'message', prose: true
       });
       if (msgField.changed) _sendErr = false;
 
@@ -181,6 +181,7 @@ module.exports = {
 
     inputField(ctx, env, s, 'msgBuf', {
       id: 'msg_field',
+      prose: true,
       managed: true,
       focusKey: 'composeFocus',
       focusValue: 'message',

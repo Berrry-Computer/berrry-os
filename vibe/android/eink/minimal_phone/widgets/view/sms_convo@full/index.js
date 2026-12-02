@@ -215,7 +215,7 @@ module.exports = {
 
       var input = env.input || {};
 
-      var field = fieldInput(env, s, 'msgBuf', { id: 'msg_input', focused: true });
+      var field = fieldInput(env, s, 'msgBuf', { id: 'msg_input', focused: true, prose: true });
       if (field.changed) _sendErr = false;
       if (field.submitted) {
         if (s.msgBuf.trim()) sendMsg(env, s, s.msgBuf.trim());
@@ -396,6 +396,7 @@ module.exports = {
 
     inputField(ctx, env, s, 'msgBuf', {
       id: 'msg_input',
+      prose: true,
       x: PAD,
       y: inputY,
       w: W - PAD * 2 - sendBtnW - GAP,

@@ -1092,9 +1092,15 @@ public class VibeNativeActivity extends NativeActivity {
 
         InputView(Context ctx) { super(ctx); }
 
+        /* "number", "prose" (natural language: dictation, suggestions,
+         * sentence caps) or "text" (anything else, the strict default the
+         * terminal and code-like fields need). */
         void setInputMode(String mode) {
-            inputMode = (mode != null && mode.equals("number")) ? "number" : "text";
+            if ("number".equals(mode) || "prose".equals(mode)) inputMode = mode;
+            else inputMode = "text";
         }
+
+        boolean isProse() { return "prose".equals(inputMode); }
 
         String getInputMode() { return inputMode; }
 
@@ -1178,20 +1184,34 @@ public class VibeNativeActivity extends NativeActivity {
 
         @Override
         public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+            int ime = EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | EditorInfo.IME_FLAG_NO_FULLSCREEN
+                | EditorInfo.IME_ACTION_DONE;
             if ("number".equals(inputMode)) {
                 outAttrs.inputType = InputType.TYPE_CLASS_NUMBER
                     | InputType.TYPE_NUMBER_FLAG_DECIMAL
                     | InputType.TYPE_NUMBER_FLAG_SIGNED;
+                ime |= EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
+            } else if ("prose".equals(inputMode)) {
+                /* Natural-language fields (agent prompt, notes, todo). No
+                 * VISIBLE_PASSWORD / NO_SUGGESTIONS: Gboard treats those as a
+                 * password field and disables voice typing, suggestions and
+                 * learning (issue #2). Autocorrect replacements reach the
+                 * widget through the line mirror below (backspaces + commit). */
+                outAttrs.inputType = InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                    | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT;
             } else {
+                /* Terminal and code-like fields: an IME must not rewrite
+                 * what is typed, so it gets a password-style field. */
                 outAttrs.inputType = InputType.TYPE_CLASS_TEXT
                     | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
                     | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                     | InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE;
+                ime |= EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
             }
-            outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
-                | EditorInfo.IME_FLAG_NO_FULLSCREEN
-                | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-                | EditorInfo.IME_ACTION_DONE;
+            outAttrs.imeOptions = ime;
             return new VibeInputConnection(this, true);
         }
     }
@@ -1226,6 +1246,16 @@ public class VibeNativeActivity extends NativeActivity {
         @Override
         public boolean commitText(CharSequence text, int newCursorPosition) {
             String s = text == null ? "" : text.toString();
+            /* A multi-line (prose) field gets a Return key that commits "\n"
+             * instead of an editor action. Deliver it as Enter, the key the
+             * widgets already handle (submit a prompt, new line in a note). */
+            if (inputView.isProse() && ("\n".equals(s) || "\r".equals(s))) {
+                composingText = "";
+                composingStart = -1;
+                resetLineMirror();
+                nativeOnImeKey(KeyEvent.KEYCODE_ENTER);
+                return true;
+            }
             if (isCompositionTerminatorCommit(s)) appendCommittedText(s);
             else replaceComposition(s);
             composingText = "";

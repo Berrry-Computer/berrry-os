@@ -243,7 +243,7 @@ module.exports = {
       // Prompt field keystrokes (input half; render draws it managed).
       var before = s.query;
       var res = fieldInput(env, s, 'query', {
-        id: 'search', focused: _autoFocus(env), multiline: true, submitOnEnter: true,
+        id: 'search', focused: _autoFocus(env), multiline: true, submitOnEnter: true, prose: true,
         placeholder: s.fxSessionId ? 'Continuation prompt + Enter' : 'Search apps, or prompt + Enter'
       });
       if (res.submitted) {
@@ -420,7 +420,7 @@ module.exports = {
       env.state.fxSessionId = sessionId;
       env.state.query = '';
       env.state.focus = 'search';
-      if (env.showKeyboard) env.showKeyboard('text');
+      if (env.showKeyboard) env.showKeyboard('prose');
       return;
     }
     env.state.fxSessionId = null;
@@ -601,7 +601,7 @@ function agentTree(self, env) {
   // A tapped-in field asserts the keyboard every frame (inputField does it
   // while drawing; a retained card does not draw every frame).
   var focused = autoFocus || fs.focus === 'search';
-  if (focused && env.showKeyboard) env.showKeyboard('text');
+  if (focused && env.showKeyboard) env.showKeyboard('prose');
 
   var kids = [];
   if (!compact) kids.push(ui.header(env, 'Agent'));
@@ -636,6 +636,7 @@ function agentTree(self, env) {
         h: fieldH,
         focused: autoFocus,
         multiline: true,
+        prose: true,
         maxLines: maxLines,
         managed: true,
         placeholder: placeholder
