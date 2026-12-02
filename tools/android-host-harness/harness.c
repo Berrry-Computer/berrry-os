@@ -25,6 +25,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <signal.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -503,6 +504,125 @@ static size_t bcp_read(int fd, char *out, size_t cap, int lines, int *eof) {
     return have;
 }
 
+/* terminal.run: send one request with these params (a JSON object body) and
+ * read its answer (up to ~4 s). */
+static void bcp_run(int fd, int id, const char *params, char *out, size_t cap) {
+    char *line = malloc(strlen(params) + 96);
+    sprintf(line, "{\"id\":%d,\"method\":\"terminal.run\",\"params\":%s}\n", id, params);
+    bcp_say(fd, line);
+    free(line);
+    int eof = 0;
+    bcp_read(fd, out, cap, 1, &eof);
+}
+
+/* The integer after "key": in a reply, or -1. */
+static long json_int(const char *s, const char *key) {
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\":", key);
+    const char *p = strstr(s, pat);
+    return p && (p[strlen(pat)] == '-' || (p[strlen(pat)] >= '0' && p[strlen(pat)] <= '9'))
+        ? atol(p + strlen(pat)) : -1;
+}
+
+/* terminal.run over the unix socket, Dev mode (engine/bcp.c, posix_run.h). */
+static void check_terminal_run(void) {
+    char buf[16384];
+    int eof = 0;
+    int fd = bcp_unix();
+    CHECK(fd >= 0, "terminal.run: connected");
+    if (fd < 0) return;
+    bcp_say(fd, "{\"id\":1,\"method\":\"hello\"}\n");
+    bcp_read(fd, buf, sizeof(buf), 1, &eof);
+    CHECK(strstr(buf, "\"terminal.run\""), "terminal.run: listed by hello in Dev mode");
+
+    bcp_run(fd, 2, "{\"command\":\"echo out; echo err >&2; exit 3\"}", buf, sizeof(buf));
+    CHECK(strstr(buf, "{\"id\":2,\"result\":{\"exit\":3,\"timed_out\":false,\"stdout\":\"out\\n\",\"stderr\":\"err\\n\","
+                      "\"truncated\":false,\"ms\":"),
+          "terminal.run: exit code, stdout/stderr split (%.120s)", buf);
+
+    char want[1024];
+#ifdef PTY_PREFIX
+    bcp_run(fd, 30, "{\"command\":\"echo $0 $PREFIX $TERM; command -v sleep\"}", buf, sizeof(buf));
+    snprintf(want, sizeof(want), "\"stdout\":\"bash %s dumb\\n%s/bin/sleep\\n\"", PTY_PREFIX, PTY_PREFIX);
+    CHECK(strstr(buf, want), "terminal.run: $PREFIX/bin/bash, the terminal's PATH/PREFIX, TERM=dumb (%.110s)", buf);
+#endif
+    bcp_run(fd, 3, "{\"command\":\"pwd; cd /; echo $HOME\"}", buf, sizeof(buf));
+    snprintf(want, sizeof(want), "\"stdout\":\"%s\\n%s\\n\"", vibe_home(), vibe_home());
+    CHECK(strstr(buf, want), "terminal.run: default cwd and HOME = the mode's home %s (%.100s)", vibe_home(), buf);
+    char p[1024];
+    snprintf(p, sizeof(p), "{\"command\":\"pwd\",\"cwd\":\"%s/data\"}", VIBE_ROOT);
+    bcp_run(fd, 4, p, buf, sizeof(buf));
+    snprintf(want, sizeof(want), "\"stdout\":\"%s/data\\n\"", VIBE_ROOT);
+    CHECK(strstr(buf, want), "terminal.run: cwd param (%.100s)", buf);
+    bcp_run(fd, 5, "{\"command\":\"pwd\",\"cwd\":\"/nonexistent-dir\"}", buf, sizeof(buf));
+    CHECK(strstr(buf, "\"id\":5,\"error\":{\"code\":\"failed\"") && strstr(buf, "not a directory"),
+          "terminal.run: a missing cwd fails (%.90s)", buf);
+
+    bcp_run(fd, 6, "{\"command\":\"tr a-z A-Z\",\"stdin\":\"hello\\nworld\"}", buf, sizeof(buf));
+    CHECK(strstr(buf, "\"exit\":0") && strstr(buf, "\"stdout\":\"HELLO\\nWORLD\""), "terminal.run: stdin (%.100s)", buf);
+
+    bcp_run(fd, 7, "{\"command\":\"printf '\\\\377ok\\\\001'\"}", buf, sizeof(buf));
+    CHECK(strstr(buf, "\"stdout\":\"\xEF\xBF\xBDok\\u0001\""), "terminal.run: invalid UTF-8 -> U+FFFD, control -> \\u0001 (%.90s)", buf);
+
+    bcp_run(fd, 8, "{\"command\":\"i=0; while [ $i -lt 300 ]; do echo 0123456789abcdefghi; i=$((i+1)); done\","
+                   "\"max_bytes\":1000}", buf, sizeof(buf));
+    const char *so = strstr(buf, "\"stdout\":\"");
+    const char *se = so ? strstr(so + 10, "\",\"stderr\"") : NULL;
+    /* 20 bytes a line, each "\n" two bytes in JSON: 1000 bytes = 50 lines */
+    CHECK(strstr(buf, "\"truncated\":true") && strstr(buf, "\"exit\":0") && so && se && se - (so + 10) == 1050,
+          "terminal.run: max_bytes 1000 of 6000 kept, truncated (%ld JSON bytes)", so && se ? (long)(se - (so + 10)) : -1L);
+
+    char pidfile[600];
+    snprintf(pidfile, sizeof(pidfile), "%s/run-bg.pid", VIBE_ROOT);
+    unlink(pidfile);
+    snprintf(p, sizeof(p), "{\"command\":\"sleep 30 & echo $! > %s; wait\",\"timeout_ms\":300}", pidfile);
+    long long t0 = now_ms();
+    bcp_run(fd, 9, p, buf, sizeof(buf));
+    long long took = now_ms() - t0;
+    run_for(200);
+    char *pid_s = slurp(pidfile);
+    int bg = pid_s ? atoi(pid_s) : 0;
+    free(pid_s);
+    CHECK(strstr(buf, "\"id\":9,\"result\":{\"exit\":null,\"signal\":15,\"timed_out\":true") && took < 2000 &&
+          bg > 0 && kill(bg, 0) != 0,
+          "terminal.run: timeout -> SIGTERM to the process group, background child gone too (%lld ms, %.80s)", took, buf);
+
+    t0 = now_ms();
+    bcp_run(fd, 10, "{\"command\":\"trap '' TERM; sleep 30\",\"timeout_ms\":200}", buf, sizeof(buf));
+    took = now_ms() - t0;
+    CHECK(strstr(buf, "\"signal\":9,\"timed_out\":true") && took >= 2100 && took < 4000,
+          "terminal.run: TERM ignored -> SIGKILL 2 s later (%lld ms)", took);
+
+    bcp_run(fd, 11, "{\"command\":\"\"}", buf, sizeof(buf));
+    CHECK(strstr(buf, "\"id\":11,\"error\":{\"code\":\"invalid_params\""), "terminal.run: empty command refused (%.80s)", buf);
+    bcp_run(fd, 12, "{\"command\":\"true\",\"timeout_ms\":\"soon\"}", buf, sizeof(buf));
+    CHECK(strstr(buf, "\"id\":12,\"error\":{\"code\":\"invalid_params\""), "terminal.run: bad timeout_ms refused");
+
+    /* 5 at once: 4 run, the fifth is busy at once; then all 4 answer */
+    bcp_say(fd, "{\"id\":\"c1\",\"method\":\"terminal.run\",\"params\":{\"command\":\"sleep 1; echo c1\"}}\n"
+                "{\"id\":\"c2\",\"method\":\"terminal.run\",\"params\":{\"command\":\"sleep 1; echo c2\"}}\n"
+                "{\"id\":\"c3\",\"method\":\"terminal.run\",\"params\":{\"command\":\"sleep 1; echo c3\"}}\n"
+                "{\"id\":\"c4\",\"method\":\"terminal.run\",\"params\":{\"command\":\"sleep 1; echo c4\"}}\n"
+                "{\"id\":\"c5\",\"method\":\"terminal.run\",\"params\":{\"command\":\"echo c5\"}}\n");
+    t0 = now_ms();
+    bcp_read(fd, buf, sizeof(buf), 5, &eof);
+    took = now_ms() - t0;
+    CHECK(strstr(buf, "{\"id\":\"c5\",\"error\":{\"code\":\"busy\"") && strstr(buf, "\"stdout\":\"c1\\n\"") &&
+          strstr(buf, "\"stdout\":\"c4\\n\"") && took < 2500,
+          "terminal.run: 4 run at once (%lld ms), the fifth is busy", took);
+
+    /* the switch */
+    setenv("BERRRY_BCP_RUN", "0", 1);
+    bcp_run(fd, 13, "{\"command\":\"echo no\"}", buf, sizeof(buf));
+    CHECK(strstr(buf, "\"id\":13,\"error\":{\"code\":\"denied\"") && !strstr(buf, "\"stdout\""),
+          "terminal.run: BERRRY_BCP_RUN=0 -> denied (%.90s)", buf);
+    bcp_say(fd, "{\"id\":14,\"method\":\"hello\"}\n");
+    bcp_read(fd, buf, sizeof(buf), 1, &eof);
+    CHECK(strstr(buf, "\"id\":14") && !strstr(buf, "terminal.run"), "terminal.run: switched off, not in hello");
+    unsetenv("BERRRY_BCP_RUN");
+    close(fd);
+}
+
 static void save_window(const char *name) {
     const char *dir = getenv("HARNESS_OUT");
     if (!dir) return;
@@ -557,6 +677,22 @@ static int boot_phase(const char *phase) {
               "normal mode: route session saved under %s (depth %d %s)", STATE_DIR, d, top);
         CHECK(count_entries(VIBE_ROOT "/state") == dev_state0,
               "normal mode: the /sdcard (dev) state dir untouched (%d entries)", dev_state0);
+        /* terminal.run is Dev-only: refused, and hello does not offer it */
+        int fd = bcp_unix();
+        char buf[4096];
+        int eof = 0;
+        if (fd >= 0) {
+            bcp_run(fd, 1, "{\"command\":\"echo no\"}", buf, sizeof(buf));
+            int denied = strstr(buf, "\"id\":1,\"error\":{\"code\":\"denied\"") && strstr(buf, "Dev mode") &&
+                         !strstr(buf, "\"stdout\"");
+            bcp_say(fd, "{\"id\":2,\"method\":\"hello\"}\n");
+            bcp_read(fd, buf, sizeof(buf), 1, &eof);
+            CHECK(denied && strstr(buf, "\"id\":2") && !strstr(buf, "terminal.run"),
+                  "normal mode: terminal.run denied, not in hello");
+            close(fd);
+        } else {
+            CHECK(0, "normal mode: no control socket");
+        }
     } else if (!strcmp(phase, "crashloop")) {
         CHECK(log_has("Boot guard: 3 starts"),
               "crash loop: 3 unhealthy starts within %ds, the next one is rescue (starts %d)", BERRRY_BOOT_WINDOW_S, bi.starts);
@@ -828,6 +964,7 @@ int main(void) {
             CHECK(strstr(buf, "\"id\":8,\"error\""), "bcp: testbed.render refuses a path outside VIBE_ROOT");
             close(fd);
         }
+        check_terminal_run();
 
         /* another app's uid: refused before anything is read */
         g_fake_uid = 10234;
@@ -910,6 +1047,11 @@ int main(void) {
             bcp_read(fd, buf, sizeof(buf), 2, &eof);
             CHECK(strstr(buf, "{\"id\":0,\"result\":{}}") && strstr(buf, "{\"id\":1,\"result\":"),
                   "bcp tcp: auth + pipelined request answered (%.80s)", buf);
+            /* loopback peer, loopback-only listener: terminal.run is allowed
+             * (a bind=lan listener refuses it: engine/bcp.c run_request) */
+            bcp_run(fd, 2, "{\"command\":\"echo tcp\"}", buf, sizeof(buf));
+            CHECK(strstr(buf, "\"id\":2,\"result\":{\"exit\":0") && strstr(buf, "\"stdout\":\"tcp\\n\""),
+                  "bcp tcp: terminal.run over authed loopback TCP (%.70s)", buf);
             close(fd);
         }
         fd = bcp_tcp(port);

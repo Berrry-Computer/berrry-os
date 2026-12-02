@@ -1129,11 +1129,12 @@ int berrry_bridge_dispatch(JSContext *ctx, JSValue query);
  * {event, data} after subscribe. listen_unix: "@name" is an abstract socket
  * (Linux), anything else a filesystem path; only peers whose uid is in uids
  * get in. adopt: take over an accepted TCP connection that must "auth" with
- * the bridge token first. drain: on the JS thread (berrry_bridge_net_drain
+ * the bridge token first (local: a loopback peer on a loopback-only
+ * listener, the only TCP peer terminal.run answers). drain: on the JS thread (berrry_bridge_net_drain
  * calls it). legacy_triggers: whether the old /sdcard trigger files are
  * still honoured (one switch; Normal/Dev modes will own it). */
 int berrry_bcp_listen_unix(const char *name, const unsigned *uids, int n_uids);
-int berrry_bcp_adopt(int fd);
+int berrry_bcp_adopt(int fd, int local);
 void berrry_bcp_stop(void);
 int berrry_bcp_running(void);
 int berrry_bcp_drain(JSContext *ctx, JSValueConst env_proto, const char *module_root);
@@ -1141,6 +1142,10 @@ int berrry_bcp_send(unsigned conn, const char *json, size_t len, int done);
 int berrry_bcp_uid_allowed(unsigned uid);
 void berrry_bcp_install_globals(JSContext *ctx);
 int berrry_legacy_triggers(void);
+/* terminal.run (bcp.c): the switch (BERRRY_BCP_RUN=0 turns it off), and
+ * whether it is offered at all (BerrryHost.run_command + switch + Dev mode). */
+int berrry_bcp_run_enabled(void);
+int berrry_bcp_run_available(void);
 void berrry_bridge_wake(void);
 int berrry_bridge_wake_fd(void);
 void berrry_bridge_wake_clear(void);

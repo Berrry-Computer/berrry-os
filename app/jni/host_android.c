@@ -255,6 +255,10 @@ static void apply_debug_props(void) {
      * on for one release; setprop debug.vibe.legacy_triggers 0 turns them off. */
     if (prop_get("debug.vibe.legacy_triggers", v, sizeof(v))) setenv("BERRRY_LEGACY_TRIGGERS", v, 1);
     else unsetenv("BERRRY_LEGACY_TRIGGERS");
+    /* terminal.run over the control socket (engine/bcp.c; Dev mode only):
+     * setprop debug.vibe.bcp_run 0 turns it off. */
+    if (prop_get("debug.vibe.bcp_run", v, sizeof(v))) setenv("BERRRY_BCP_RUN", v, 1);
+    else unsetenv("BERRRY_BCP_RUN");
 }
 
 /* ---- stdout/stderr -> logcat ---------------------------------------------
@@ -1724,6 +1728,7 @@ static const BerrryHost *android_host(void) {
         .pcm_thread_begin = pcm_native_thread_begin,
         .bridge_wake = bridge_wake_js,
         .bcp_method = android_bcp_method,
+        .run_command = pty_android_run,       /* terminal.run, Dev mode only (engine/bcp.c) */
         .dev_mode = hab_dev_mode,             /* host_android_boot.c */
         .rescue_action = hab_rescue_action,
     };

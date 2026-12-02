@@ -225,7 +225,10 @@ function bcp(env, r) {
   try {
     switch (m) {
       case 'hello':
-        return ok({ protocol: 1, server: 'berrry', methods: BUILTINS.concat(['auth']),
+        // hostMethods: what engine/bcp.c answers in C for this peer
+        // (terminal.run, when Dev mode and the transport allow it).
+        return ok({ protocol: 1, server: 'berrry',
+                    methods: BUILTINS.concat(['auth'], Array.isArray(r.hostMethods) ? r.hostMethods : []),
                     providers: Object.keys(providers), peer: r.peer || null,
                     legacyFiles: typeof __bcpLegacyFiles === 'function' ? __bcpLegacyFiles() : null });
       case 'subscribe':

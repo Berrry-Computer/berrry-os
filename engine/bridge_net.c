@@ -67,6 +67,7 @@ typedef struct BridgeConn {
     int state;              /* SLOT_*: the thread */
     pthread_t thread;
     int fd;
+    int local;              /* a 127.0.0.0/8 peer on a loopback-only listener */
     /* The query, guarded by g_lock. */
     int q;                  /* Q_* */
     unsigned id;
@@ -346,7 +347,7 @@ static int sniff_bcp(BridgeConn *c, long long deadline) {
         if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (n <= 0) return -1;
         if (b != '{') return 0;
-        if (berrry_bcp_adopt(c->fd) != 0) return -1;
+        if (berrry_bcp_adopt(c->fd, c->local) != 0) return -1;
         c->fd = -1;
         return 1;
     }
@@ -522,7 +523,10 @@ static void *listener_main(void *arg) {
             if (pr > 0 && (pf[0].revents & (POLLERR | POLLNVAL))) { close(g_listen_fd); g_listen_fd = -1; }
             continue;
         }
-        int cfd = accept(g_listen_fd, NULL, NULL);
+        struct sockaddr_in peer;
+        socklen_t peer_len = sizeof(peer);
+        memset(&peer, 0, sizeof(peer));
+        int cfd = accept(g_listen_fd, (struct sockaddr *)&peer, &peer_len);
         if (cfd < 0) {
             if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED) continue;
             if (errno == EMFILE || errno == ENFILE) { usleep(100000); continue; }
@@ -543,6 +547,8 @@ static void *listener_main(void *arg) {
         if (slot >= 0) {
             memset(&g_conn[slot], 0, sizeof(g_conn[slot]));
             g_conn[slot].fd = cfd;
+            g_conn[slot].local = peer.sin_family == AF_INET && (ntohl(peer.sin_addr.s_addr) >> 24) == 127 &&
+                                 strcmp(g_bind, "127.0.0.1") == 0;
             g_conn[slot].state = SLOT_RUNNING;
         }
         pthread_mutex_unlock(&g_lock);

@@ -42,6 +42,12 @@ rm -f "${PRIV:?}/mode" "${PRIV:?}/boot-guard"
 [ -f "$VROOT/data/settings.json" ] || echo '{"onboarded":true}' > "$VROOT/data/settings.json"
 ln -sfn "$ROOT/vibe/android" "$VROOT/android"
 [ -d "$ROOT/vibe/fonts" ] && ln -sfn "$ROOT/vibe/fonts" "$VROOT/fonts"
+# A stand-in bootstrap $PREFIX (pty_android.c PTY_PREFIX): terminal.run picks
+# $PREFIX/bin/bash and finds its tools on the PATH the terminal gets.
+mkdir -p "$WORK/usr/bin"
+for t in bash sleep tr cat head env; do
+  for d in /bin /usr/bin; do [ -x "$d/$t" ] && { ln -sfn "$d/$t" "$WORK/usr/bin/$t"; break; }; done
+done
 [ -f "$ROOT/vibe/boot" ] && cp "$ROOT/vibe/boot" "$VROOT/boot"
 
 E="$ROOT/engine"
@@ -71,7 +77,7 @@ fi
 cc -std=gnu11 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined \
    -fno-sanitize=function -Wno-everything -fwrapv -D_GNU_SOURCE \
    -DCONFIG_VERSION="\"$QJS_VERSION\"" -DVIBE_ROOT="\"$VROOT\"" -DVIBE_PRIVATE_DIR="\"$PRIV\"" \
-   -DAPP_PRIVATE_DIR="\"$WORK/private\"" -DBCP_SOCKET_NAME="\"bcp.sock\"" \
+   -DAPP_PRIVATE_DIR="\"$WORK/private\"" -DBCP_SOCKET_NAME="\"bcp.sock\"" -DPTY_PREFIX="\"$WORK/usr\"" \
    -DNDK_KEYCODES_H="\"$KEYCODES\"" \
    -I"$H/stubs" -I"$E" -I"$E/layers" -I"$QJS" -I"$ROOT/app/jni" \
    -I"$V/harfbuzz/src" \

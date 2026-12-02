@@ -15,6 +15,19 @@ void pty_android_termios(struct termios* tio);
  * /system/bin/sh). Never returns. */
 void pty_android_exec_shell(const char* shell) __attribute__((noreturn));
 
+/* The userland environment (PATH/PREFIX/HOME/LD_LIBRARY_PATH/TMPDIR/...)
+ * through set(ud, key, value, overwrite): setenv in the PTY child, an envp
+ * for terminal.run. */
+typedef void (*PtyEnvSet)(void* ud, const char* key, const char* val, int overwrite);
+void pty_android_userland_env(PtyEnvSet set, void* ud);
+
+/* BerrryHost.run_command (the control protocol's terminal.run, engine/bcp.c):
+ * `$PREFIX/bin/bash -c command` (else /system/bin/sh) with that environment,
+ * TERM=dumb and no pager, through pipes, no PTY. Blocks; worker thread only. */
+struct BerrryRunRequest;
+struct BerrryRunResult;
+int pty_android_run(const struct BerrryRunRequest* req, struct BerrryRunResult* res);
+
 /* forkpty + pty_android_exec_shell with a cols x rows window (cell_w/cell_h
  * px per cell for ws_xpixel/ws_ypixel). The master fd is non-blocking.
  * Returns the child pid (>0) and sets *master_out, or -1. */

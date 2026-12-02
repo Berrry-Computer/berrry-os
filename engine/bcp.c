@@ -25,6 +25,10 @@
  *          {"token":...}} with bridge_net's token; until then one line of at
  *          most 4 KB is read and nothing else is dispatched.
  *
+ * terminal.run (a shell command as the app) is answered here, not by the
+ * bridge service: Dev mode only, unix peers or loopback TCP only, and from a
+ * worker thread per command (see the terminal.run section below).
+ *
  * Threads: one I/O thread owns every socket (accept, read, write); it never
  * runs JS. Complete lines are queued for the host's JS thread, which drains
  * them from its tick (berrry_bcp_drain, called by berrry_bridge_net_drain so
@@ -58,6 +62,7 @@ typedef struct BcpConn {
     int kind;            /* BCP_UNIX / BCP_TCP */
     int authed;
     unsigned uid;        /* unix peers */
+    int tcp_local;       /* tcp: a loopback peer on a loopback-only listener */
     long long opened_ms;
     int eof;             /* the peer closed its side: answer what is in flight, then close */
     int dead;            /* writing failed: nobody is listening */
@@ -506,19 +511,23 @@ int berrry_bcp_listen_unix(const char *name, const unsigned *uids, int n_uids) {
     return 1;
 }
 
-int berrry_bcp_adopt(int fd) {
+int berrry_bcp_adopt(int fd, int local) {
     if (fd < 0) return -1;
     if (io_start() != 0) return -1;
     set_nonblock_cloexec(fd);
     pthread_mutex_lock(&g_lock);
     int slot = conn_add(fd, BCP_TCP, 0, 0xffffffffu);
+    if (slot >= 0) g_conn[slot].tcp_local = local;
     pthread_mutex_unlock(&g_lock);
     if (slot < 0) return -1;
     poke(g_io_pipe[1]);
     return 0;
 }
 
+static void run_stop_all(void);   /* terminal.run, below */
+
 void berrry_bcp_stop(void) {
+    run_stop_all();   /* first: a worker may still answer its connection */
     if (!g_io_running) return;
     g_io_stop = 1;
     poke(g_io_pipe[1]);
@@ -630,6 +639,336 @@ void berrry_bcp_install_globals(JSContext *ctx) {
     JS_FreeValue(ctx, global);
 }
 
+/* ---- terminal.run ------------------------------------------------------------
+ * Run one shell command as the app and answer with its exit status and
+ * output (docs/control-protocol.md, "terminal.run"). The JS thread checks the
+ * gates and the params, then hands the request to a worker thread that calls
+ * BerrryHost.run_command (fork/exec in the host: engine/hosts/posix_run.h)
+ * and answers the connection itself when the child is reaped, so a slow
+ * command never holds up the JS thread. The reply is built here in C (no JS
+ * off the JS thread). Gates, in order: the host has run_command; the switch
+ * (BERRRY_BCP_RUN=0, Android setprop debug.vibe.bcp_run 0); Dev mode; the
+ * transport (any unix-socket peer the kernel let in, or a token-authed TCP
+ * peer on 127.0.0.1 while the listener is loopback-only; never bind=lan). */
+#define BCP_RUN_MAX 4
+#define BCP_RUN_TIMEOUT_MS 30000
+#define BCP_RUN_TIMEOUT_MAX 600000
+#define BCP_RUN_BYTES (1024 * 1024)
+#define BCP_RUN_BYTES_MAX (16 * 1024 * 1024)
+
+enum { RUN_FREE, RUN_RUNNING, RUN_EXITED };
+
+typedef struct RunJob {
+    unsigned conn;
+    char *id_json;
+    char *command, *cwd, *stdin_data;
+    size_t stdin_len;
+    int timeout_ms;
+    size_t max_bytes;
+    int (*run)(const BerrryRunRequest *req, BerrryRunResult *res);
+} RunJob;
+
+typedef struct RunSlot {
+    int state;
+    pthread_t thread;
+    RunJob *job;
+} RunSlot;
+
+static pthread_mutex_t g_run_lock = PTHREAD_MUTEX_INITIALIZER;
+static RunSlot g_run[BCP_RUN_MAX];
+static volatile int g_run_cancel;
+
+int berrry_bcp_run_enabled(void) {
+    const char *v = getenv("BERRRY_BCP_RUN");
+    return !(v && (!strcmp(v, "0") || !strcmp(v, "off") || !strcmp(v, "false")));
+}
+
+/* terminal.run is offered at all (the hook, the switch, Dev mode); the
+ * transport check comes on top, per connection. */
+int berrry_bcp_run_available(void) {
+    const BerrryHost *h = berrry_engine_host();
+    return h && h->run_command && berrry_bcp_run_enabled() && berrry_host_dev_mode();
+}
+
+typedef struct RunBuf { char *p; size_t n, cap; int oom; } RunBuf;
+
+static void rb_put(RunBuf *b, const char *s, size_t n) {
+    if (b->oom) return;
+    if (b->n + n + 1 > b->cap) {
+        size_t cap = b->cap ? b->cap : 4096;
+        while (cap < b->n + n + 1) cap *= 2;
+        char *p = (char *)realloc(b->p, cap);
+        if (!p) { b->oom = 1; return; }
+        b->p = p;
+        b->cap = cap;
+    }
+    memcpy(b->p + b->n, s, n);
+    b->n += n;
+    b->p[b->n] = '\0';
+}
+
+static void rb_str(RunBuf *b, const char *s) { rb_put(b, s, strlen(s)); }
+
+/* Length of the well-formed UTF-8 sequence at s, or 0 (an invalid byte). */
+static size_t utf8_seq(const unsigned char *s, size_t n) {
+    unsigned c = s[0];
+    if (c < 0x80) return 1;
+    size_t need;
+    unsigned lo = 0x80, hi = 0xBF;
+    if (c >= 0xC2 && c <= 0xDF) need = 2;
+    else if (c == 0xE0) { need = 3; lo = 0xA0; }
+    else if ((c >= 0xE1 && c <= 0xEC) || c == 0xEE || c == 0xEF) need = 3;
+    else if (c == 0xED) { need = 3; hi = 0x9F; }   /* no surrogates */
+    else if (c == 0xF0) { need = 4; lo = 0x90; }
+    else if (c >= 0xF1 && c <= 0xF3) need = 4;
+    else if (c == 0xF4) { need = 4; hi = 0x8F; }
+    else return 0;
+    if (n < need || s[1] < lo || s[1] > hi) return 0;
+    for (size_t i = 2; i < need; i++) if ((s[i] & 0xC0) != 0x80) return 0;
+    return need;
+}
+
+/* A JSON string of bytes read as UTF-8; each invalid byte becomes U+FFFD. */
+static void rb_json_bytes(RunBuf *b, const char *data, size_t len) {
+    static const char hex[] = "0123456789abcdef";
+    const unsigned char *s = (const unsigned char *)data;
+    rb_put(b, "\"", 1);
+    size_t i = 0, run = 0;   /* run: bytes to copy as they are, flushed in one go */
+    while (i < len) {
+        unsigned c = s[i];
+        size_t k = (c >= 0x20 && c != '"' && c != '\\') ? utf8_seq(s + i, len - i) : 0;
+        if (k) { i += k; run += k; continue; }
+        if (run) { rb_put(b, (const char *)s + i - run, run); run = 0; }
+        if (c == '"') rb_put(b, "\\\"", 2);
+        else if (c == '\\') rb_put(b, "\\\\", 2);
+        else if (c == '\n') rb_put(b, "\\n", 2);
+        else if (c == '\r') rb_put(b, "\\r", 2);
+        else if (c == '\t') rb_put(b, "\\t", 2);
+        else if (c < 0x20) {
+            char u[6] = { '\\', 'u', '0', '0', hex[c >> 4], hex[c & 15] };
+            rb_put(b, u, 6);
+        } else rb_put(b, "\xEF\xBF\xBD", 3);   /* not UTF-8 */
+        i++;
+    }
+    if (run) rb_put(b, (const char *)s + i - run, run);
+    rb_put(b, "\"", 1);
+}
+
+static void run_job_free(RunJob *j) {
+    if (!j) return;
+    free(j->id_json); free(j->command); free(j->cwd); free(j->stdin_data);
+    free(j);
+}
+
+static void *run_main(void *arg) {
+    RunSlot *slot = (RunSlot *)arg;
+    RunJob *j = slot->job;
+    BerrryRunRequest req;
+    memset(&req, 0, sizeof(req));
+    req.command = j->command;
+    req.cwd = j->cwd;
+    req.stdin_data = j->stdin_data;
+    req.stdin_len = j->stdin_len;
+    req.timeout_ms = j->timeout_ms;
+    req.max_bytes = j->max_bytes;
+    req.cancel = &g_run_cancel;
+    BerrryRunResult res;
+    memset(&res, 0, sizeof(res));
+    long long t0 = monotonic_ms();
+    int rc = j->run(&req, &res);
+    long long ms = monotonic_ms() - t0;
+
+    RunBuf b = { 0 };
+    char num[64];
+    rb_str(&b, "{\"id\":");
+    rb_str(&b, j->id_json);
+    if (rc < 0) {
+        res.error[sizeof(res.error) - 1] = '\0';
+        const char *why = res.error[0] ? res.error : "run failed";
+        rb_str(&b, ",\"error\":{\"code\":\"failed\",\"message\":");
+        rb_json_bytes(&b, why, strlen(why));
+        rb_str(&b, "}}");
+    } else {
+        rb_str(&b, ",\"result\":{\"exit\":");
+        if (res.exited) snprintf(num, sizeof(num), "%d", res.exit_code);
+        else snprintf(num, sizeof(num), "null");
+        rb_str(&b, num);
+        if (res.signal > 0) {
+            snprintf(num, sizeof(num), ",\"signal\":%d", res.signal);
+            rb_str(&b, num);
+        }
+        rb_str(&b, res.timed_out ? ",\"timed_out\":true" : ",\"timed_out\":false");
+        rb_str(&b, ",\"stdout\":");
+        rb_json_bytes(&b, res.out ? res.out : "", res.out_len);
+        rb_str(&b, ",\"stderr\":");
+        rb_json_bytes(&b, res.err ? res.err : "", res.err_len);
+        rb_str(&b, res.truncated ? ",\"truncated\":true" : ",\"truncated\":false");
+        snprintf(num, sizeof(num), ",\"ms\":%lld}}", ms);
+        rb_str(&b, num);
+    }
+    free(res.out);
+    free(res.err);
+    if (b.oom || b.n > BCP_MAX_OUT / 2) {
+        char msg[256];
+        snprintf(msg, sizeof(msg), "{\"id\":%s,\"error\":{\"code\":\"too_large\",\"message\":"
+                 "\"the output does not fit one reply; lower max_bytes\"}}",
+                 strlen(j->id_json) < 100 ? j->id_json : "null");
+        berrry_bcp_send(j->conn, msg, strlen(msg), 1);
+    } else {
+        berrry_bcp_send(j->conn, b.p, b.n, 1);
+    }
+    free(b.p);
+    pthread_mutex_lock(&g_run_lock);
+    slot->state = RUN_EXITED;
+    pthread_mutex_unlock(&g_run_lock);
+    return NULL;
+}
+
+/* Join finished workers (g_run_lock held). */
+static void run_reap_locked(void) {
+    for (int i = 0; i < BCP_RUN_MAX; i++) {
+        if (g_run[i].state != RUN_EXITED) continue;
+        pthread_join(g_run[i].thread, NULL);
+        run_job_free(g_run[i].job);
+        g_run[i].job = NULL;
+        g_run[i].state = RUN_FREE;
+    }
+}
+
+/* berrry_bcp_stop: kill every running command's process group (the host's
+ * run_command sees cancel) and wait for its worker. */
+static void run_stop_all(void) {
+    g_run_cancel = 1;
+    for (int i = 0; i < BCP_RUN_MAX; i++) {
+        pthread_mutex_lock(&g_run_lock);
+        int st = g_run[i].state;
+        pthread_t th = g_run[i].thread;
+        pthread_mutex_unlock(&g_run_lock);
+        if (st == RUN_FREE) continue;
+        pthread_join(th, NULL);
+        pthread_mutex_lock(&g_run_lock);
+        run_job_free(g_run[i].job);
+        g_run[i].job = NULL;
+        g_run[i].state = RUN_FREE;
+        pthread_mutex_unlock(&g_run_lock);
+    }
+    g_run_cancel = 0;
+}
+
+static char *js_dup_str(JSContext *ctx, JSValueConst v, size_t *len_out) {
+    size_t len = 0;
+    const char *s = JS_ToCStringLen(ctx, &len, v);
+    if (!s) return NULL;
+    char *p = (char *)malloc(len + 1);
+    if (p) { memcpy(p, s, len); p[len] = '\0'; }
+    JS_FreeCString(ctx, s);
+    if (len_out) *len_out = len;
+    return p;
+}
+
+/* A number param: absent -> def; anything but a finite number >= min sets *bad. */
+static double num_param(JSContext *ctx, JSValueConst params, const char *name, double def, double min, int *bad) {
+    JSValue v = JS_GetPropertyStr(ctx, params, name);
+    double d = def;
+    if (!JS_IsUndefined(v) && !JS_IsNull(v)) {
+        if (!JS_IsNumber(v) || JS_ToFloat64(ctx, &d, v) != 0 || d != d || d < min || d > 1e15) *bad = 1;
+    }
+    JS_FreeValue(ctx, v);
+    return d;
+}
+
+static void run_request(JSContext *ctx, unsigned conn, JSValueConst id, JSValueConst params,
+                        int kind, int tcp_local) {
+    const BerrryHost *h = berrry_engine_host();
+    if (!h || !h->run_command) {
+        send_error(ctx, conn, id, "unknown_method", "terminal.run: not on this host");
+        return;
+    }
+    if (!berrry_bcp_run_enabled()) {
+        send_error(ctx, conn, id, "denied", "terminal.run is turned off (BERRRY_BCP_RUN=0 / debug.vibe.bcp_run 0)");
+        return;
+    }
+    if (!berrry_host_dev_mode()) {
+        send_error(ctx, conn, id, "denied", "terminal.run is Dev mode only");
+        return;
+    }
+    if (kind != BCP_UNIX && !tcp_local) {
+        send_error(ctx, conn, id, "denied", "terminal.run: unix socket or loopback TCP only, never the LAN");
+        return;
+    }
+    JSValue cv = JS_GetPropertyStr(ctx, params, "command");
+    JSValue dv = JS_GetPropertyStr(ctx, params, "cwd");
+    JSValue sv = JS_GetPropertyStr(ctx, params, "stdin");
+    int bad = 0;
+    double timeout = num_param(ctx, params, "timeout_ms", BCP_RUN_TIMEOUT_MS, 1, &bad);
+    double max_bytes = num_param(ctx, params, "max_bytes", BCP_RUN_BYTES, 0, &bad);
+    const char *why = NULL;
+    if (!JS_IsString(cv)) why = "command: a string";
+    else if (!JS_IsUndefined(dv) && !JS_IsNull(dv) && !JS_IsString(dv)) why = "cwd: a string";
+    else if (!JS_IsUndefined(sv) && !JS_IsNull(sv) && !JS_IsString(sv)) why = "stdin: a string";
+    else if (bad) why = "timeout_ms, max_bytes: numbers (timeout_ms >= 1, max_bytes >= 0)";
+    RunJob *j = NULL;
+    if (!why) {
+        j = (RunJob *)calloc(1, sizeof(RunJob));
+        if (j) {
+            size_t cl = 0;
+            j->command = js_dup_str(ctx, cv, &cl);
+            if (j->command && (!cl || strlen(j->command) != cl)) why = "command: a non-empty string without NUL";
+            if (JS_IsString(dv)) {
+                size_t dl = 0;
+                j->cwd = js_dup_str(ctx, dv, &dl);
+                if (j->cwd && strlen(j->cwd) != dl) why = "cwd: no NUL";
+            }
+            if (JS_IsString(sv)) j->stdin_data = js_dup_str(ctx, sv, &j->stdin_len);
+            JSValue is = JS_JSONStringify(ctx, id, JS_UNDEFINED, JS_UNDEFINED);
+            if (JS_IsString(is)) j->id_json = js_dup_str(ctx, is, NULL);
+            else if (JS_IsException(is)) JS_FreeValue(ctx, JS_GetException(ctx));
+            JS_FreeValue(ctx, is);
+            if (!j->id_json) j->id_json = strdup("null");
+            j->timeout_ms = timeout > BCP_RUN_TIMEOUT_MAX ? BCP_RUN_TIMEOUT_MAX : (int)timeout;
+            j->max_bytes = max_bytes > BCP_RUN_BYTES_MAX ? BCP_RUN_BYTES_MAX : (size_t)max_bytes;
+            j->conn = conn;
+            j->run = h->run_command;
+            if (!why && (!j->command || !j->id_json || (JS_IsString(dv) && !j->cwd) ||
+                         (JS_IsString(sv) && !j->stdin_data)))
+                why = "out of memory";
+        } else {
+            why = "out of memory";
+        }
+    }
+    JS_FreeValue(ctx, cv);
+    JS_FreeValue(ctx, dv);
+    JS_FreeValue(ctx, sv);
+    if (why) {
+        send_error(ctx, conn, id, "invalid_params", why);
+        run_job_free(j);
+        return;
+    }
+    pthread_mutex_lock(&g_run_lock);
+    run_reap_locked();
+    int slot = -1;
+    for (int i = 0; i < BCP_RUN_MAX; i++) if (g_run[i].state == RUN_FREE) { slot = i; break; }
+    if (slot >= 0) {
+        g_run[slot].job = j;
+        g_run[slot].state = RUN_RUNNING;
+        if (pthread_create(&g_run[slot].thread, NULL, run_main, &g_run[slot]) != 0) {
+            g_run[slot].job = NULL;
+            g_run[slot].state = RUN_FREE;
+            slot = -2;
+        }
+    }
+    pthread_mutex_unlock(&g_run_lock);
+    if (slot == -1) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "%d terminal.run commands already running", BCP_RUN_MAX);
+        send_error(ctx, conn, id, "busy", msg);
+        run_job_free(j);
+    } else if (slot == -2) {
+        send_error(ctx, conn, id, "failed", "cannot start a worker thread");
+        run_job_free(j);
+    }
+}
+
 static int bus_dispatch(JSContext *ctx, const char *event, JSValueConst data) {
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue bus = JS_GetPropertyStr(ctx, global, "__bus");
@@ -651,7 +990,8 @@ static int bus_dispatch(JSContext *ctx, const char *event, JSValueConst data) {
 }
 
 static void handle_line(JSContext *ctx, JSValueConst env_proto, const char *module_root,
-                        unsigned conn, int kind, int authed, unsigned uid, const char *line, size_t len) {
+                        unsigned conn, int kind, int authed, unsigned uid, int tcp_local,
+                        const char *line, size_t len) {
     JSValue req = JS_ParseJSON(ctx, line, len, "<bcp>");
     if (JS_IsException(req)) {
         JSValue exc = JS_GetException(ctx);
@@ -712,6 +1052,10 @@ static void handle_line(JSContext *ctx, JSValueConst env_proto, const char *modu
         conn_close_after(conn);
         goto out;
     }
+    if (!strcmp(method, "terminal.run")) {
+        run_request(ctx, conn, id, params, kind, tcp_local);
+        goto out;
+    }
     /* A method the host answers itself (Android: testbed.render). */
     const BerrryHost *h = berrry_engine_host();
     if (h && h->bcp_method) {
@@ -739,6 +1083,11 @@ static void handle_line(JSContext *ctx, JSValueConst env_proto, const char *modu
         JS_SetPropertyStr(ctx, peer, "transport", JS_NewString(ctx, kind == BCP_UNIX ? "unix" : "tcp"));
         if (kind == BCP_UNIX) JS_SetPropertyStr(ctx, peer, "uid", JS_NewUint32(ctx, uid));
         JS_SetPropertyStr(ctx, r, "peer", peer);
+        /* Methods answered in C for this peer, for hello. */
+        JSValue hm = JS_NewArray(ctx);
+        if (berrry_bcp_run_available() && (kind == BCP_UNIX || tcp_local))
+            JS_SetPropertyUint32(ctx, hm, 0, JS_NewString(ctx, "terminal.run"));
+        JS_SetPropertyStr(ctx, r, "hostMethods", hm);
         int n = bus_dispatch(ctx, "bcp_request", r);
         JS_FreeValue(ctx, r);
         if (n <= 0) send_error(ctx, conn, id, "unavailable", "nothing handles bcp_request");
@@ -759,14 +1108,14 @@ int berrry_bcp_drain(JSContext *ctx, JSValueConst env_proto, const char *module_
         pthread_mutex_lock(&g_lock);
         BcpItem *it = g_head;
         if (it) { g_head = it->next; if (!g_head) g_tail = NULL; }
-        int kind = 0, authed = 0;
+        int kind = 0, authed = 0, tcp_local = 0;
         unsigned uid = 0;
         BcpConn *c = it ? conn_by_id(it->conn) : NULL;
-        if (c) { kind = c->kind; authed = c->authed; uid = c->uid; }
+        if (c) { kind = c->kind; authed = c->authed; uid = c->uid; tcp_local = c->tcp_local; }
         pthread_mutex_unlock(&g_lock);
         if (!it) break;
         if (c) {
-            handle_line(ctx, env_proto, module_root, it->conn, kind, authed, uid, it->line, it->len);
+            handle_line(ctx, env_proto, module_root, it->conn, kind, authed, uid, tcp_local, it->line, it->len);
             drain_jobs(ctx);
             done++;
         }

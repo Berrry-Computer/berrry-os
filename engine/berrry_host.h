@@ -31,6 +31,31 @@
 struct Runner;
 struct BerrryTerminal;
 
+/* One terminal.run request (engine/bcp.c, docs/control-protocol.md): a shell
+ * command run as the app, no PTY. The strings belong to the engine and live
+ * until run_command returns. */
+typedef struct BerrryRunRequest {
+    const char *command;        /* passed to the host's shell as `-c command` */
+    const char *cwd;            /* NULL: the host's home; relative: under it */
+    const char *stdin_data;     /* NULL: stdin is empty (EOF at once) */
+    size_t stdin_len;
+    int timeout_ms;             /* then SIGTERM to the process group, SIGKILL 2 s later */
+    size_t max_bytes;           /* stdout + stderr kept; the rest is read and dropped */
+    const volatile int *cancel; /* nonzero: the engine is stopping, kill now */
+} BerrryRunRequest;
+
+/* What run_command fills. out/err are malloc'd (the engine frees them). */
+typedef struct BerrryRunResult {
+    int exited;                 /* 1: exit_code is valid */
+    int exit_code;
+    int signal;                 /* >0: killed by this signal */
+    int timed_out;
+    int truncated;              /* more than max_bytes arrived */
+    char *out, *err;
+    size_t out_len, err_len;
+    char error[256];            /* run_command returned <0: why (spawn failed, bad cwd) */
+} BerrryRunResult;
+
 /* One finger on the panel, in raster px: where it is and where it went down.
  * id stays the same from down to up. */
 typedef struct BerrryTouch { int id, x, y, x0, y0; } BerrryTouch;
@@ -203,6 +228,16 @@ typedef struct BerrryHost {
      * err says why. NULL: every method goes to the bridge service. */
     int (*bcp_method)(JSContext *ctx, const char *method, JSValueConst params,
                       JSValue *result, char *err, size_t err_len);
+    /* The control protocol's terminal.run (engine/bcp.c): run req->command
+     * with the host's shell and userland environment (Android: $PREFIX/bin/
+     * bash, PATH/PREFIX/HOME/LD_LIBRARY_PATH/TMPDIR as the terminal sets
+     * them), capture stdout/stderr through pipes, honour timeout_ms and
+     * cancel by killing the whole process group, and block until the child
+     * is reaped. Called on an engine worker thread (never the JS or main
+     * thread), several at once. Return 0 with res filled, <0 with res->error
+     * set. engine/hosts/posix_run.h is the fork/exec implementation hosts
+     * share. NULL: terminal.run does not exist on this host (iOS: no fork). */
+    int (*run_command)(const BerrryRunRequest *req, BerrryRunResult *res);
 
     /* ---- terminals ---------------------------------------------------- */
     /* The engine owns the VT state (struct BerrryTerminal) and reads output

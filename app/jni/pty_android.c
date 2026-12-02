@@ -14,6 +14,7 @@
 #include <sys/system_properties.h>
 #include "engine.h"
 #include "paths.h"
+#include "hosts/posix_run.h"
 
 #define TAG "VibeTerminal"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
@@ -58,30 +59,35 @@ void pty_android_termios(struct termios* tio) {
     cfsetospeed(tio, B38400);
 }
 
-void pty_android_exec_shell(const char* shell) {
-    /* Child process */
-    setenv("TERM", "xterm-256color", 1);
-    setenv("COLORTERM", "truecolor", 1);
-    setenv("LANG", "en_US.UTF-8", 1);
+/* The bootstrap userland ($PREFIX). Overridable for the Mac harness
+ * (scripts/test-android-host.sh links a few host tools into a scratch one). */
+#ifndef PTY_PREFIX
+#define PTY_PREFIX "/data/data/com.vibe.os/files/usr"
+#endif
+
+/* The userland environment every shell the app starts gets: the terminal's
+ * PTY child (setenv after fork) and terminal.run's child (an envp built
+ * before fork). One list, so they cannot drift. */
+void pty_android_userland_env(PtyEnvSet set, void* ud) {
+    set(ud, "LANG", "en_US.UTF-8", 1);
     /* The bootstrap git falls back to a Debian-style "pager", which does not
      * exist; it ships less. -FRX: short output prints and returns. */
-    setenv("PAGER", "less", 0);
-    setenv("LESS", "-FRX", 0);
+    set(ud, "PAGER", "less", 0);
+    set(ud, "LESS", "-FRX", 0);
 
     /* Set up prefix if it exists */
-    const char* prefix = "/data/data/com.vibe.os/files/usr";
+    const char* prefix = PTY_PREFIX;
     char path_buf[512];
     snprintf(path_buf, sizeof(path_buf), "%s/bin:/system/bin", prefix);
-    setenv("PATH", path_buf, 1);
-    setenv("PREFIX", prefix, 1);
+    set(ud, "PATH", path_buf, 1);
+    set(ud, "PREFIX", prefix, 1);
 
     /* Dev: /sdcard/berry-os. Normal: the private copy (paths.h); its
        .bashrc/.profile are code too, so they must not sit on /sdcard. */
     const char* home_buf = vibe_home();
-    const char* vroot = vibe_root();
-    setenv("HOME", home_buf, 1);
-    setenv("BERRRY_HOME", home_buf, 1);
-    setenv("BERRRY_MODE", vibe_paths_dev() ? "dev" : "normal", 1);
+    set(ud, "HOME", home_buf, 1);
+    set(ud, "BERRRY_HOME", home_buf, 1);
+    set(ud, "BERRRY_MODE", vibe_paths_dev() ? "dev" : "normal", 1);
 
     /* gh keeps its token in plain hosts.yml (no keyring here): put it on
        private ext4, not /sdcard. A login made before this stays where it is. */
@@ -89,18 +95,33 @@ void pty_android_exec_shell(const char* shell) {
         char gh_hosts[600];
         snprintf(gh_hosts, sizeof(gh_hosts), "%s/.config/gh/hosts.yml", home_buf);
         if (access(gh_hosts, F_OK) != 0)
-            setenv("GH_CONFIG_DIR", "/data/data/com.vibe.os/files/home/.config/gh", 0);
+            set(ud, "GH_CONFIG_DIR", "/data/data/com.vibe.os/files/home/.config/gh", 0);
     }
 
     char tmp_buf[256];
     snprintf(tmp_buf, sizeof(tmp_buf), "%s/tmp", prefix);
-    setenv("TMPDIR", tmp_buf, 1);
-    setenv("CLAUDE_CODE_TMPDIR", tmp_buf, 1);
+    set(ud, "TMPDIR", tmp_buf, 1);
+    set(ud, "CLAUDE_CODE_TMPDIR", tmp_buf, 1);
     mkdir(tmp_buf, 0755);
 
     char ld_buf[256];
     snprintf(ld_buf, sizeof(ld_buf), "%s/lib", prefix);
-    setenv("LD_LIBRARY_PATH", ld_buf, 1);
+    set(ud, "LD_LIBRARY_PATH", ld_buf, 1);
+}
+
+static void set_env_now(void* ud, const char* key, const char* val, int overwrite) {
+    (void)ud;
+    setenv(key, val, overwrite);
+}
+
+void pty_android_exec_shell(const char* shell) {
+    /* Child process */
+    setenv("TERM", "xterm-256color", 1);
+    setenv("COLORTERM", "truecolor", 1);
+    pty_android_userland_env(set_env_now, NULL);
+    const char* prefix = PTY_PREFIX;
+    const char* home_buf = vibe_home();
+    const char* vroot = vibe_root();
 
     /* Try to chdir to home */
     if (chdir(home_buf) != 0) {
@@ -297,4 +318,43 @@ pid_t pty_android_spawn(const char* shell, int cols, int rows, int cell_w, int c
     fcntl(master, F_SETFL, flags | O_NONBLOCK);
     if (master_out) *master_out = master;
     return pid;
+}
+
+/* ---- terminal.run (BerrryHost.run_command, engine/bcp.c) ------------------- */
+static void set_env_envp(void* ud, const char* key, const char* val, int overwrite) {
+    berrry_envp_set((BerrryEnvp*)ud, key, val, overwrite);
+}
+
+int pty_android_run(const BerrryRunRequest* req, BerrryRunResult* res) {
+    /* bash when the bootstrap is installed; the harness on a Mac has
+       neither it nor /system/bin/sh. */
+    const char* shell = PTY_PREFIX "/bin/bash";
+    if (access(shell, X_OK) != 0) shell = "/system/bin/sh";
+    if (access(shell, X_OK) != 0) shell = "/bin/sh";
+    BerrryEnvp env;
+    memset(&env, 0, sizeof(env));
+    berrry_envp_inherit(&env);
+    pty_android_userland_env(set_env_envp, &env);
+    /* No tty: nothing should page or color, and `bash -c` reads no
+       ~/.bashrc, so take over the two lines of it a git push needs. */
+    berrry_envp_set(&env, "TERM", "dumb", 1);
+    berrry_envp_unset(&env, "COLORTERM");
+    berrry_envp_set(&env, "PAGER", "cat", 1);
+    berrry_envp_set(&env, "GIT_PAGER", "cat", 1);
+    berrry_envp_set(&env, "OPENSSL_CONF", PTY_PREFIX "/etc/tls/openssl.cnf", 0);
+    if (access(PTY_PREFIX "/home/.ssh/id_ed25519", F_OK) == 0)
+        berrry_envp_set(&env, "GIT_SSH_COMMAND",
+                        "ssh -i " PTY_PREFIX "/home/.ssh/id_ed25519 -o IdentitiesOnly=yes "
+                        "-o UserKnownHostsFile=" PTY_PREFIX "/home/.ssh/known_hosts", 0);
+    /* Same first-run git identity the terminal gives HOME. */
+    {
+        char model[PROP_VALUE_MAX] = "";
+        char gitconfig[512];
+        __system_property_get("ro.product.model", model);
+        snprintf(gitconfig, sizeof(gitconfig), "%s/.gitconfig", vibe_home());
+        berrry_ensure_git_identity(gitconfig, model);
+    }
+    int rc = berrry_posix_run(req, res, shell, &env, vibe_home());
+    berrry_envp_free(&env);
+    return rc;
 }
