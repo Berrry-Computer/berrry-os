@@ -68,6 +68,9 @@ module.exports = {
       if (handleBack(env)) return true;
       var hit = env.input.hit;
       if (hit === 'open_jobs') { env.navigate('app.jobs@full()'); return true; }
+      // The built-in rescue screen (docs/security-modes.md): mode switch,
+      // roll back, reset, logs. The host replaces this context with it.
+      if (hit === 'open_rescue' && env.system && env.system.rescue) { env.system.rescue('settings'); return true; }
       if (hit === 'open_einktune') { env.navigate('app.einktune@full()'); return true; }
       if (hit === 'open_limits') { env.navigate('app.limits@full()'); return true; }
       if (hit === 'gh_login') {
@@ -217,6 +220,10 @@ function settingsTree(env) {
   // Android only: the release manifest + APK are Android builds.
   if (!env.capabilities) blocks.push(linkBlock(updateLabel(env), 'software_update'));
   blocks.push(linkBlock("What Berrry can't do", 'open_limits'));
+  // Hosts with modes + rescue (Android): which one runs, and the way to switch.
+  if (env.system && env.system.rescue) {
+    blocks.push(linkBlock('Mode: ' + (env.system.devMode === false ? 'Normal' : 'Dev') + ' · Rescue', 'open_rescue'));
+  }
   blocks.push(linkBlock('Show welcome again', 'show_welcome'));
 
   // Pack blocks into pages; reserve the pager only when it is needed.
