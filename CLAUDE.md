@@ -557,7 +557,10 @@ node scripts/vibe-data hello                           # methods, providers, who
 node scripts/vibe-data terminal dump                   # scripts/term-dump.sh wraps it
 node scripts/vibe-data subscribe terminal_bell         # pushed events, one JSON line each
 node scripts/vibe-data --raw '{"method":"testbed.render","params":{"spec":"app.clock@full()"}}'
+node scripts/vibe-data --adb run -- git status --short # a shell command as the app
 ```
+
+**`run` (`terminal.run`):** one shell command as the app with no terminal tab (`$PREFIX/bin/bash`, the terminal's env, cwd = the mode's home or `--cwd`, `--timeout SEC` default 30 max 600); prints stdout/stderr and exits with its code (124 timeout, 125 vibe-data failed), `--json` for the result object. Dev mode, Android + Kindle (not iOS), unix socket or loopback TCP only (never `bind=lan`), off with `setprop debug.vibe.bcp_run 0` / `BERRRY_BCP_RUN=0`: `docs/control-protocol.md`, "terminal.run".
 
 Pipeline: `<provider> <method>` becomes method `provider.method`. On the device the CLI connects to the abstract unix socket `@berrry.com.vibe.os` (Kindle `@berrry.kindle`); the kernel's peer uid decides who gets in (the app's own uid, 2000 = adb shell, root), no token. `engine/bcp.c` reads lines on its own thread and hands them to the JS thread, which `JSON.parse`s them (never eval) and dispatches: host methods (`testbed.render` in `host_android.c`), then `__bus` `bcp_request` -> the `claude_bridge` service (`services/claude_bridge/index.js`) -> a provider under `data/providers/<name>/index.js`. The answer goes back on the same connection; several requests can be in flight. Flags: `--timeout SEC`, `--watch SEC`, `--json`, `--quiet`, `--time`.
 

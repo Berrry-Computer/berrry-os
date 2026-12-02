@@ -29,6 +29,7 @@ claude-query,
 term_dump
 env._tb*         installed                        absent
 LAN bridge       as configured                    loopback only (BERRRY_BRIDGE_BIND=local)
+BCP terminal.run unix socket, loopback TCP        denied
 verbose logs     opt-in (debug.vibe.term_log 1)   opt-in (same switch)
 loader .so       staged /sdcard .so is copied     ignored; the private copy loads
 <private> = /data/data/com.vibe.os/files (app-private ext4)
@@ -290,3 +291,9 @@ checks the rows, saves logs and taps Start;
     installs, and logcat reaches anything with adb or a bug report.
   - the control protocol's legacy trigger files: `berrry_legacy_triggers()`
     in `engine/bcp.c` is `berrry_host_dev_mode()` unless turned off.
+  - the control protocol's `terminal.run` (a shell command as the app):
+    `berrry_bcp_run_available()` in `engine/bcp.c` = the host has
+    `run_command` (Android, Kindle; not iOS), `BERRRY_BCP_RUN` is not `0`
+    (Android `setprop debug.vibe.bcp_run 0`) and `berrry_host_dev_mode()`;
+    then only for a unix-socket peer or loopback TCP on a loopback-only
+    listener, never `bind=lan` (docs/control-protocol.md, "terminal.run").

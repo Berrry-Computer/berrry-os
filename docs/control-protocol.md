@@ -7,8 +7,10 @@ on shared storage (`claude-query.json`, `testbed.json`, `term_dump_req`,
 
 Code: `engine/bcp.c` (framing, sockets, auth, dispatch), `engine/bridge_net.c`
 (the TCP port), `services/claude_bridge/index.js` (the methods),
-`app/jni/host_android.c` (`android_bcp_method`: `testbed.render`), the client
-`scripts/vibe-data`. Tests: `scripts/test-android-host.sh`.
+`app/jni/host_android.c` (`android_bcp_method`: `testbed.render`),
+`engine/hosts/posix_run.h` (`terminal.run`'s fork/exec), the client
+`scripts/vibe-data`. Tests: `scripts/test-android-host.sh`,
+`tools/kindle/bcp-run-test.sh`.
 
 ## Wire format
 
@@ -49,6 +51,7 @@ Newline-delimited JSON over a stream socket, UTF-8, one object per line.
 | `terminal.dump` | `{tab?}` | `{tabs: [{tab, alive, lines}]}`, trailing blanks trimmed; every live tab without `tab` |
 | `terminal.handoff` | `{provider: claude\|codex\|fx\|shell, action: resume\|new, sessionId, prompt?, cwd?, command? (shell), open?}` | `{queued, provider, action, sessionId, ts}`. Hands the session to app.terminal (in memory, `lib/_agents.js`) and pushes the terminal unless `open: false` (it pushes even when the terminal is on top already: no nav-top query exists) |
 | `terminal.open` | | `{opened: true}` |
+| `terminal.run` | `{command, cwd?, timeout_ms?, stdin?, max_bytes?}` | `{exit: int \| null, signal?, timed_out, stdout, stderr, truncated, ms}`. Dev mode, Android and Kindle only; see "terminal.run" below |
 | `testbed.render` | `{spec, state?: path \| object, output?}` | `{path, width, height}`. Android only. Renders `spec` full screen through the live app into a PNG; paths must be under `VIBE_ROOT` |
 | `bridge.info` | | `{port, bind, token}` of the TCP side, or null when it is off. This is how a Mac learns the token over a channel that is already trusted |
 | `auth` | `{token}` | `{}` (TCP only; see below) |
@@ -63,6 +66,57 @@ connection closes after it.
 Subscriptions are JS state in the bridge service: a hot reload drops them
 (the connection stays; subscribe again). Events pushed to a connection that
 stopped reading pile up to 48 MB, then the connection is closed.
+
+## terminal.run
+
+One shell command as the app, no terminal tab, no PTY: `$PREFIX/bin/bash -c
+command` on Android (falls back to `/system/bin/sh`), with the terminal's
+environment (`PATH`, `PREFIX`, `HOME`, `TMPDIR`, git's ssh key) plus
+`TERM=dumb` and no pager; `/bin/sh -c` on the Kindle. `engine/bcp.c` owns the
+method (gates, params, threads, the reply); the host forks through
+`BerrryHost.run_command` (`engine/hosts/posix_run.h`). A host without the hook
+does not have the method: iOS (no fork; `unknown_method`).
+
+- `cwd`: default the mode's home (`vibe_home()`: `/sdcard/berry-os` in Dev);
+  a relative path is under it. Not a directory -> `failed`.
+- `timeout_ms`: default 30000, at most 600000. On expiry the whole process
+  group (the command runs in its own) gets SIGTERM, then SIGKILL 2 s later;
+  `timed_out: true`, `exit: null`, `signal` the one that ended it.
+- `stdin`: a string written to the command's stdin, then EOF (no stdin: EOF
+  at once).
+- `max_bytes`: default 1 MiB, at most 16 MiB, shared by stdout and stderr;
+  the rest is read and dropped, `truncated: true`.
+- Output is UTF-8; invalid bytes become U+FFFD. Background jobs that keep
+  the pipes open are cut off 200 ms after the shell exits.
+- At most 4 commands at once, each on its own worker thread (the JS and
+  main threads never wait); a fifth gets `busy`. Stopping the control socket
+  kills them.
+
+Gates, in order (refusals are `denied` unless noted):
+
+1. the host has the hook (else `unknown_method`);
+2. the switch: `BERRRY_BCP_RUN=0` turns it off (Android: `adb shell setprop
+   debug.vibe.bcp_run 0`, read at start; force-stop to apply);
+3. Dev mode (`berrry_host_dev_mode()`); Normal mode refuses it, because
+   Normal's point is that nothing outside the app writes its code tree;
+4. the peer: a unix-socket peer (already uid-checked: the app, adb shell,
+   root), or an authenticated TCP peer from 127.0.0.0/8 **while the TCP
+   listener is bound to 127.0.0.1**. A `bind=lan` listener refuses it to
+   every peer, loopback ones included, so a token that leaked on the Wi-Fi
+   (the traffic there is clear text) never turns into a shell.
+
+`hello` lists `terminal.run` only when all four would let this connection
+in. It runs as the app's uid: it can read and write everything the app can
+(its private files, ssh keys, `CODEX_HOME`), which is more than adb shell
+gets on a user build. That is the point (an agent on the Mac runs `git` in
+the app's tree), and why it is Dev-only and has its own switch: turn it off
+on a phone you hand to someone.
+
+```
+node scripts/vibe-data --adb run -- git status --short   # exit code = the command's
+node scripts/vibe-data run --cwd vibe --timeout 120 -- make -n
+node scripts/vibe-data --json run 'ls | wc -l'           # the result object
+```
 
 ## Transports and who may talk
 
@@ -133,7 +187,8 @@ node scripts/vibe-data --raw '{"method":"testbed.render","params":{"spec":"app.c
 
 `<provider> <method>` becomes method `provider.method`; answers are printed as
 before (`--json` still prints the old `{reqId, ok, data, error}` envelope).
-Exit 0 on a result, 1 on an error. With nothing listening (an app older than
+Exit 0 on a result, 1 on an error (`run` exits with the command's code: 124
+timed out, 128+N killed by signal N, 125 vibe-data failed). With nothing listening (an app older than
 BCP) it falls back to the trigger files and says so. Any other client is a
 few lines: connect, write a JSON line, read lines until your id comes back.
 
