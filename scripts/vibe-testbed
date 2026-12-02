@@ -13,6 +13,8 @@
 #   --out F.png    PNG to write (default <vibe>/testbed-output.png)
 #   --w/--h        surface size (default 600x800)
 #   --all-sizes    render 600x800, 1084x2412 and 1236x1648 to F-WxH.png
+#   --panel P      lcd | eink: the panel the widget sees (env.screen.eink,
+#                  paper palette); lcd + --color shows the LCD-phone look
 #   --params JSON  env.params        --state F  seed env.state (copied first)
 #   --fakes F      fixture-backed env.jni (calendar/contacts/sms; see CLAUDE.md)
 #   --hit ID       tap a hit zone after the first frame; repeat for a sequence
@@ -92,7 +94,7 @@ n=$#
 while [ "$n" -gt 0 ]; do
     a="$1"; shift; n=$((n - 1))
     case "$a" in
-        --out|--state|--w|--h|--hit)
+        --out|--state|--w|--h|--hit|--panel)
             [ "$n" -gt 0 ] || { echo "vibe-testbed: $a needs a value" >&2; exit 2; }
             v="$1"; shift; n=$((n - 1))
             case "$a" in
@@ -101,6 +103,11 @@ while [ "$n" -gt 0 ]; do
                 --w)     W="$v" ;;
                 --h)     H="$v" ;;
                 --hit)   HITS="${HITS:+$HITS,}$v" ;;
+                --panel) case "$v" in
+                             lcd)  export BERRRY_PANEL_EINK=0 BERRRY_LAYER_CADENCE=vsync ;;
+                             eink) export BERRRY_PANEL_EINK=1 ;;
+                             *) echo "vibe-testbed: --panel lcd|eink" >&2; exit 2 ;;
+                         esac ;;
             esac ;;
         --all-sizes) ALL=1 ;;
         --dpi|--scale) DPI_SET=1; set -- "$@" "$a" ;;

@@ -479,6 +479,10 @@ int raster_keeps_color(void) {
 }
 
 int runner_panel_eink(const Runner *r) {
+    /* BERRRY_PANEL_EINK=0|1 overrides the host's panel (vibe-testbed --panel
+     * lcd renders the LCD look on the Kindle-host runner). */
+    const char *pe = getenv("BERRRY_PANEL_EINK");
+    if (pe && *pe) return atoi(pe) != 0;
     int cad = berrry_engine_host()->layer_cadence;
     return cad == LAYER_CADENCE_INK ||
            (cad != LAYER_CADENCE_VSYNC && r->width == 600 && r->height == 800);

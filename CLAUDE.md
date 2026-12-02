@@ -538,7 +538,7 @@ vibe-testbed SPEC --all-sizes --out x.png          # all three -> x-600x800.png,
 # Read the PNGs yourself -> bash tools/lint-render-input.sh -> commit
 ```
 
-Flags: `SPEC [--out F.png] [--w W --h H] [--all-sizes] [--params JSON] [--state F] [--fakes F] [--hit ID]...` (repeated `--hit` = a tap sequence; other runner flags such as `--settle-ms`, `--swipe`, `--dump-zones` pass through). Default out `<vibe>/testbed-output.png`; state is sandboxed per render under `<vibe>/state-testbed/<spec>-WxH/` (never the real `state/`). stdout `render ok`/`hit_zones`/`png=`/`log=`; JS exceptions on stderr; exit 0 ok, 1 render failed or the widget threw (also inside onInput/children), 2 usage/unknown spec.
+Flags: `SPEC [--out F.png] [--w W --h H] [--all-sizes] [--panel lcd|eink] [--params JSON] [--state F] [--fakes F] [--hit ID]...` (`--panel lcd --color` = the LCD-phone look: `env.screen.eink` false, VSYNC, color raster; the runner is otherwise an e-ink Kindle host, `BERRRY_PANEL_EINK=0|1` underneath) (repeated `--hit` = a tap sequence; other runner flags such as `--settle-ms`, `--swipe`, `--dump-zones` pass through). Default out `<vibe>/testbed-output.png`; state is sandboxed per render under `<vibe>/state-testbed/<spec>-WxH/` (never the real `state/`). stdout `render ok`/`hit_zones`/`png=`/`log=`; JS exceptions on stderr; exit 0 ok, 1 render failed or the widget threw (also inside onInput/children), 2 usage/unknown spec.
 
 | Host | `vibe-testbed` | `node` / `curl` |
 | --- | --- | --- |

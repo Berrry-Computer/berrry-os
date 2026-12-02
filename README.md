@@ -44,7 +44,7 @@ that runs real Windows programs, because why not.
 <sub>Rendered at 600x800 from the actual in-tree widget JS via the offscreen
 host runner (`scripts/vibe-testbed SPEC --out x.png`) — same files the
 device runs. Apps that have a color version for LCD screens (iPad, Android
-phones) are shown in color (`BERRRY_LAYER_CADENCE=vsync --color`). The Wine shot uses the runner built with `BERRRY_WINE=1`; its
+phones) are shown in color (`vibe-testbed SPEC --panel lcd --color`). The Wine shot uses the runner built with `BERRRY_WINE=1`; its
 program icons are downloaded from the berrry-wine site at run time and
 belong to their programs' owners (see NOTICE.md); none are in this repo.</sub>
 
