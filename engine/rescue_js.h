@@ -111,9 +111,12 @@
     "    // then check the last good tree out into its place.\n" \
     "    var base = String(r.codeSubdir).split('/').pop();\n" \
     "    var dest = r.rollbackBackup + '/' + stamp(Date.now() / 1000) + '-' + base;\n" \
-    "    return 'cd ' + q(r.repo) + ' && mkdir -p ' + q(r.rollbackBackup) + ' && ' +\n" \
+    "    // Absolute paths and git -C, no `cd`: nothing depends on the list\n" \
+    "    // runner carrying a directory change between items.\n" \
+    "    return 'mkdir -p ' + q(r.rollbackBackup) + ' && ' +\n" \
     "           'echo \"Moving ' + r.codeSubdir + ' aside...\" && ' +\n" \
-    "           'mv ' + q(r.codeSubdir) + ' ' + q(dest) + ' && ' + restore +\n" \
+    "           'mv ' + q(r.repo + '/' + r.codeSubdir) + ' ' + q(dest) + ' && ' +\n" \
+    "           'git -C ' + q(r.repo) + ' ' + restore.slice(4) +\n" \
     "           'echo \"Your files are in ' + dest + '.\" && ' +\n" \
     "           'echo \"Tap Close, then Start Berrry OS.\"\\r';\n" \
     "  }\n" \

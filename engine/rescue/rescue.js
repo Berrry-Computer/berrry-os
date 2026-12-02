@@ -105,9 +105,12 @@ function rollbackCommand(r) {
     // then check the last good tree out into its place.
     var base = String(r.codeSubdir).split('/').pop();
     var dest = r.rollbackBackup + '/' + stamp(Date.now() / 1000) + '-' + base;
-    return 'cd ' + q(r.repo) + ' && mkdir -p ' + q(r.rollbackBackup) + ' && ' +
+    // Absolute paths and git -C, no `cd`: nothing depends on the list
+    // runner carrying a directory change between items.
+    return 'mkdir -p ' + q(r.rollbackBackup) + ' && ' +
            'echo "Moving ' + r.codeSubdir + ' aside..." && ' +
-           'mv ' + q(r.codeSubdir) + ' ' + q(dest) + ' && ' + restore +
+           'mv ' + q(r.repo + '/' + r.codeSubdir) + ' ' + q(dest) + ' && ' +
+           'git -C ' + q(r.repo) + ' ' + restore.slice(4) +
            'echo "Your files are in ' + dest + '." && ' +
            'echo "Tap Close, then Start Berrry OS."\r';
   }
