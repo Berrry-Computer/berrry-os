@@ -1989,6 +1989,23 @@ function takeEmbedResult(env, id) {
   return box.v;
 }
 
+// An embed result as one line of PTY input: control characters (C0 incl. \r
+// and \n, DEL, C1) are stripped so an answer -- which can come from params
+// printed by whatever is running in the terminal -- can never smuggle a second
+// command line or an escape sequence. The one trailing \r submits it.
+function termReplyLine(value) {
+  return String(value == null ? '' : value).replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
+}
+
+// The single path every terminal embedder (inline widgets, modal_host) uses
+// to hand a child's result to its PTY. result: what takeEmbedResult returned.
+function writeEmbedReply(env, result, tab) {
+  if (!result || tab == null || !env.termWrite) return false;
+  var value = result.value != null ? result.value : result;
+  env.termWrite(termReplyLine(value) + '\r', tab);
+  return true;
+}
+
 // Keyboard focus is RUNTIME-OWNED (step 6). Nothing in JS publishes it, routes
 // it or has to remember to clear it: a tap moves focus to whoever owns the zone
 // under it, keys go to the focused widget instead of the nav top, and focus

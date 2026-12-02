@@ -2124,11 +2124,7 @@ function termInline(env, screen, tab, W, headerY, termH, cellH, covered, nodes, 
         for (var k in p.params) params[k] = p.params[k];
         var embedId = 'terminal:inline:' + tab + ':' + p.row + ':' + p.spec;
         params._embedId = embedId;
-        var result = takeEmbedResult(env, embedId);
-        if (result && env.termWrite) {
-            var value = result && result.value != null ? result.value : result;
-            env.termWrite(String(value) + '\r', tab);
-        }
+        writeEmbedReply(env, takeEmbedResult(env, embedId), tab);
         var renderSpec = p.spec.indexOf('(') >= 0 ? p.spec : p.spec + '()';
         nodes.push(ui.widget(renderSpec, { x: geom.x, y: r.y, w: geom.w, h: r.h, params: params,
                                            retained: true, parent: TERM_BODY }));

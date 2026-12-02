@@ -76,8 +76,12 @@ vibe://app.citypick@full
 
 The child receives `env.params._embedId` and calls
 `emitEmbedResult(env, {type:'submit', value: answer})`. The terminal embedder
-then calls `takeEmbedResult(env, embedId)` after rendering the child and adapts
-the result into `env.termWrite(answer + '\r', tab)`. If Claude printed the
+then calls `takeEmbedResult(env, embedId)` after rendering the child and hands
+the result to `writeEmbedReply(env, result, tab)` (`lib/_stdlib.js`), the one
+path every terminal embedder (inline widgets, `modal_host`) uses: it strips
+control characters (anything below 0x20 including `\r`/`\n`, DEL, C1) from the
+answer and writes it with a single trailing `\r`, so a reply is always exactly
+one line of input. If Claude printed the
 marker, the answer arrives as its next user turn; a shell script reads it with
 `read -r REPLY` right after the `echo`.
 
