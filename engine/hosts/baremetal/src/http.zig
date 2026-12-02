@@ -488,6 +488,51 @@ fn complete(r: *Req) void {
     finish(r);
 }
 
+const Origin = struct { secure: bool, host: []const u8, port: u16 };
+
+/// scheme + host + port of an http(s) URL (the same split startUrl makes);
+/// null for anything else.
+fn parseOrigin(url: []const u8) ?Origin {
+    const sep = std.mem.indexOf(u8, url, "://") orelse return null;
+    const scheme = url[0..sep];
+    const secure = std.ascii.eqlIgnoreCase(scheme, "https");
+    if (!secure and !std.ascii.eqlIgnoreCase(scheme, "http")) return null;
+    const rest = url[sep + 3 ..];
+    const auth_end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
+    var auth = rest[0..auth_end];
+    if (std.mem.lastIndexOfScalar(u8, auth, '@')) |at| auth = auth[at + 1 ..];
+    var port: u16 = if (secure) 443 else 80;
+    var host = auth;
+    if (std.mem.lastIndexOfScalar(u8, auth, ':')) |colon| {
+        host = auth[0..colon];
+        port = std.fmt.parseInt(u16, auth[colon + 1 ..], 10) catch return null;
+    }
+    return .{ .secure = secure, .host = host, .port = port };
+}
+
+/// A redirect to another origin: drop the widget's Authorization, Cookie
+/// and Proxy-Authorization headers ("Name: value\r\n" lines in r.headers).
+fn dropCredentials(r: *Req) void {
+    var kept: std.ArrayList(u8) = .empty;
+    var it = std.mem.splitSequence(u8, r.headers.items, "\r\n");
+    while (it.next()) |line| {
+        if (line.len == 0) continue;
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse line.len;
+        const name = std.mem.trim(u8, line[0..colon], " \t");
+        if (std.ascii.eqlIgnoreCase(name, "authorization") or
+            std.ascii.eqlIgnoreCase(name, "cookie") or
+            std.ascii.eqlIgnoreCase(name, "proxy-authorization"))
+        {
+            serial.print("http: cross-origin redirect, dropping {s} header\n", .{name});
+            continue;
+        }
+        kept.appendSlice(gpa, line) catch {};
+        kept.appendSlice(gpa, "\r\n") catch {};
+    }
+    r.headers.deinit(gpa);
+    r.headers = kept;
+}
+
 fn redirect(r: *Req, loc: []const u8) bool {
     var next: std.ArrayList(u8) = .empty;
     if (std.mem.indexOf(u8, loc, "://") != null) {
@@ -498,6 +543,25 @@ fn redirect(r: *Req, loc: []const u8) bool {
         _ = scheme_end;
         next.appendSlice(gpa, loc) catch return false;
     } else return false;
+    const from = parseOrigin(r.url.items);
+    const to = parseOrigin(next.items) orelse {
+        next.deinit(gpa);
+        fail(r, "redirect to an unsupported url", .{});
+        return true;
+    };
+    if (from) |f| {
+        // Never downgrade: the response of an https request must not be
+        // fetched again in clear text (curl --proto-redir and
+        // HttpURLConnection refuse the same).
+        if (f.secure and !to.secure) {
+            next.deinit(gpa);
+            fail(r, "refused https -> http redirect", .{});
+            return true;
+        }
+        // Credentials were meant for the first origin only.
+        if (f.secure != to.secure or f.port != to.port or !std.ascii.eqlIgnoreCase(f.host, to.host))
+            dropCredentials(r);
+    } else dropCredentials(r);
     serial.print("http: {d} redirect -> {s}\n", .{ r.status, next.items });
     closePcb(r);
     r.url.deinit(gpa);

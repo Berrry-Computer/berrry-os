@@ -10,6 +10,7 @@
  * build sets (scripts/build-mac.sh). Not TARGET_OS_OSX: tools/ios/app-sweep
  * and http-smoke compile this file for macOS to run the iOS flavor. */
 #include "../../engine/engine.h"
+#include "../../engine/http_check.h"
 #import "LayerPresenter.h"
 #import "LayerGL.h"
 #import "PCMPlayer.h"
@@ -730,7 +731,10 @@ JSValue berrry_ios_http(JSContext *ctx, int argc, JSValueConst *argv) {
             engine.pending_render = 1;
         });
     };
-    if (!request || ![@[@"https", @"http"] containsObject:URL.scheme.lowercaseString]) {
+    /* js_env_http (engine/env.c) already ran berrry_http_check_js on the
+     * JS args; this is the same check again on what NSURLSession gets. */
+    if (!request || ![@[@"https", @"http"] containsObject:URL.scheme.lowercaseString] ||
+        berrry_http_check(url.UTF8String, request.HTTPMethod.UTF8String, NULL, NULL, 0)) {
         complete(nil, nil, [NSError errorWithDomain:@"Berrry" code:1 userInfo:@{NSLocalizedDescriptionKey:@"Invalid HTTP URL"}]);
     } else {
         [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:complete] resume];
