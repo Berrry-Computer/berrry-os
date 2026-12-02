@@ -3,10 +3,12 @@
 A hobby computer whose entire UI is a folder of JavaScript files you can edit
 while it's running — and the coding agent lives on the device.
 
-Berrry OS is a canvas-based widget OS for small e-ink devices. There is no
+Berrry OS is a canvas-based widget OS. It started on a 600x800 e-ink phone
+and now runs the same apps on Android phones, iPad and iPhone, a jailbroken
+Kindle, the Mac, a PC with no OS, and (early) the browser. There is no
 Android UI toolkit, no HTML, no React. A C core owns a pixel framebuffer, a JS
 engine runs each widget, and every app is one `index.js` exporting
-`render(ctx, env)`. Save the file and the screen changes — inotify hot reload,
+`render(ctx, env)`. Save the file and the screen changes — hot reload,
 no build step, no restart.
 
 That property is the point. You can sit in a terminal *on the phone*, with
@@ -21,8 +23,8 @@ build you an app. It writes a file; the app appears.
                                                         |
                                                         v
                                               +-------------------+
-                                              |  600x800 e-ink    |
                                               |  screen changes   |
+                                              |  (any host)       |
                                               +-------------------+
 ```
 
@@ -54,47 +56,32 @@ Expect sharp edges and expect to read code. Issues and PRs welcome.
 
 ---
 
-## Hardware targets
+## Targets
 
-Two daily drivers, both running the same widget JS from
-`os/` on the same C engine (`engine/`):
+One C engine (`engine/`, QuickJS) and one widget tree (`os/`) on every
+target. A host is a thin layer for display, input and platform services
+(`BerrryHost`); the apps are the same files everywhere.
 
-| | **Minimal Phone** (primary) | **Kindle** (port) |
-| --- | --- | --- |
-| Device | Minimal Phone MP series | Paperwhite 5 / KT5 / KT4 / PW4 |
-| OS | Android 9+ (minSdk 28) | Lab126 Linux, jailbroken |
-| Runtime | C NativeActivity + QuickJS (shared `engine/`) | Static ARM binary + QuickJS (same engine) |
-| Display | `ANativeWindow`, 600x800 | `/dev/fb0` + `eips`, 1236x1648 |
-| Input | Physical QWERTY + touch | evdev touch + on-screen keyboard |
-| Install | APK (can be the launcher) | KUAL extension under `/mnt/us` |
-| Coverage | everything | ~34 apps; capability-gated |
+| Target | State (December 2026) | Get it | Doc |
+| --- | --- | --- | --- |
+| **Minimal Phone** (600x800 e-ink, QWERTY) | Primary, daily driver. Everything: phone, SMS, camera, terminal, agents | [installer](#install-on-a-phone-without-building) or [`make run`](#build-for-the-phone) | [`docs/minimal-phone-hw.md`](docs/minimal-phone-hw.md) |
+| **Android touch phones** (LCD) | Same APK. Soft keyboard, pinch, 60 Hz animation, color. Tested on a Nothing A142 (1084x2412) | same APK | [`docs/input-event-system.md`](docs/input-event-system.md) |
+| **iPad / iPhone** (iOS 16+) | Native app, JS off the main thread, terminal with in-app git, Claude Code re-hosted, rescue mode. Developer builds, not in the App Store | [build](#build-for-ipad--iphone) | [`docs/ios-berrry-os.md`](docs/ios-berrry-os.md) |
+| **Kindle** (PW5/KT5/KT4/PW4, jailbroken) | Daily use: launcher, touch, PTY terminal, Alpine userland for Codex and Claude Code. ~34 apps; no telephony, camera, audio or browser | [build](#build-for-the-kindle) | [`docs/kindle-berrry-os.md`](docs/kindle-berrry-os.md) |
+| **Bare-metal PC** (x86, no OS) | Boots in QEMU, DOSBox-X or on a PC BIOS: Zig kernel, own drivers, FAT32, SB16/AC'97, NE2000 + TLS 1.3. Launcher, apps, Windows programs, Claude Code | [build](#boot-on-a-pc-with-no-os) | [`docs/baremetal-berrry-os.md`](docs/baremetal-berrry-os.md) |
+| **Mac** | `Berrry.app`, widgets run in place from the repo with hot reload, resizable window. No terminal yet | [build](#run-on-the-mac) | [`docs/mac-berrry-os.md`](docs/mac-berrry-os.md) |
+| **Web** | Early: the widget contract in browser JS, checked pixel-for-pixel against the C engine. Clock, canvas, notes, calculator, launcher. No layers, HTTP or PTY yet | [serve](#in-the-browser) | [`docs/web-berrry-os.md`](docs/web-berrry-os.md) |
 
-The Kindle port is genuinely working — persistent launcher, real touch, state
-persistence, a PTY terminal, and an Alpine userland that can host Codex and
-Claude Code. What it does not have: telephony, SMS, camera, GPS, audio,
-WebView/browser, maps, or any Android content provider. HTTP works only where
-`curl` is available. Apps declare what they need and the launcher hides the
-rest via `env.capabilities`. Details and the full milestone log:
-[`docs/kindle-berrry-os.md`](docs/kindle-berrry-os.md).
-
-Touch-only Android phones (no hardware keyboard) run the same APK. Beyond
-those two, the same engine and widget JS run on four more hosts, at different
-stages:
-
-| Host | Status (December 2026) | Doc |
-| --- | --- | --- |
-| **Android touch phones** | Same APK; soft keyboard, pinch, VSYNC animation. Tested on a Nothing A142 | [`docs/input-event-system.md`](docs/input-event-system.md) |
-| **iPad / iPhone** | Native app (UIKit + the shared engine), JS off the main thread, terminal with an in-app git, Claude Code re-hosted, boot guard + rescue. Developer builds; not in the App Store | [`docs/ios-berrry-os.md`](docs/ios-berrry-os.md) |
-| **Bare-metal PC** | Boots on x86 (QEMU, DOSBox-X, a PC BIOS) with no OS: Zig kernel, own drivers, FAT32 persistence, SB16/AC'97 audio, NE2000 + lwIP + TLS 1.3. Runs the launcher, apps, Windows programs and Claude Code | [`docs/baremetal-berrry-os.md`](docs/baremetal-berrry-os.md) |
-| **Mac** | `scripts/build-mac.sh` builds `Berrry.app` (no Xcode project): widgets run in place from the repo with hot reload. No terminal yet | [`docs/mac-berrry-os.md`](docs/mac-berrry-os.md) |
-| **Web** | Early: the widget contract in plain browser JS renders clock, canvas, notes and the launcher, checked pixel-for-pixel against the C engine. No layers, HTTP or PTY yet | [`docs/web-berrry-os.md`](docs/web-berrry-os.md) |
+Not every app makes sense everywhere. Apps declare what they need
+(`requires: ['telephony']`), each host reports what it has in
+`env.capabilities`, and the launcher hides the rest. Screens are sized from
+`env.w`/`env.h` and type metrics, and the layer engine runs the same scene at
+e-ink cadence (one frame per gesture) or at 60 Hz on an LCD.
 
 Widgets are written once. If yours only uses `ctx` drawing, `env.state`,
-`env.hitZone`, and timers, it already runs everywhere. The C engine in
-`engine/` (QuickJS, raster, `ctx`/`env`, layers) is shared by every host;
-adding a device means writing a thin host for it (display, input, a
-`BerrryHost` table), not porting the engine. See
-[`docs/porting.md`](docs/porting.md) and
+`env.hitZone`, and timers, it already runs everywhere. Adding a device means
+writing a host (display, input, a `BerrryHost` table), not porting the engine.
+See [`docs/porting.md`](docs/porting.md) and
 [`docs/architecture.md`](docs/architecture.md).
 
 ## Fun stuff
@@ -230,6 +217,49 @@ hosts/kindle/install-berrry-os-usbnet.sh   # install the extension over USBNet
 
 `build-berrry-js-runner.sh host` renders on your Mac/Linux box instead, for
 smoke tests. Start with [`hosts/kindle/README.md`](hosts/kindle/README.md).
+
+## Build for iPad / iPhone
+
+Needs Xcode and XcodeGen; the project is generated from
+`hosts/ios/project.yml`.
+
+```sh
+bash scripts/build-ios.sh iphonesimulator CODE_SIGN_IDENTITY=- ARCHS=arm64
+bash scripts/build-ios.sh iphoneos -allowProvisioningUpdates   # a device, your team
+```
+
+Signing, installing on a device and the remote-control bridge:
+[`docs/ios-berrry-os.md`](docs/ios-berrry-os.md).
+
+## Run on the Mac
+
+```sh
+bash scripts/build-mac.sh          # build/mac/Berrry.app, plain clang, no Xcode project
+open build/mac/Berrry.app
+```
+
+Widgets load straight from `os/`, so editing a file in the repo changes the
+open window. State lives in `build/mac/home/`.
+
+## Boot on a PC with no OS
+
+Needs qemu (`qemu-system-i386`), mtools, curl and cc; Zig 0.17.0 is
+downloaded and checked on first use.
+
+```sh
+sh tools/baremetal/run-qemu.sh                          # build + boot in a window
+sh tools/baremetal/mk-image.sh --boot 'app.clock@full()' # a disk image that boots into one app
+```
+
+DOSBox-X, real hardware, audio and networking:
+[`docs/baremetal-berrry-os.md`](docs/baremetal-berrry-os.md).
+
+## In the browser
+
+```sh
+node tools/web/serve.mjs     # no dependencies
+open 'http://127.0.0.1:8080/?spec=app.clock@full()&w=600&h=800'
+```
 
 ## Writing a widget
 
@@ -410,24 +440,26 @@ running Berrry OS as a device you have handed the keys to.
 ## Repo layout
 
 ```
-engine/             shared C engine (QuickJS): raster, env/ctx, layers, hosts
-hosts/android/jni/            Android host: host_android.c, JNI bridge, input, PTY
-hosts/android/java/           the few Java shims Android forces (WebView, camera, SMS)
-hosts/ios/            iOS host (Runtime.m) and its native tests
-hosts/mac/            Mac app shell around the iOS runtime
-hosts/baremetal/  bare-metal x86 kernel (Zig) hosting the engine
-engine/wine/        Berrry Wine glue: wasm2c guest, threads, GPU path
-web/                web host (the widget contract in browser JS)
-os/
-  apps/             ~100 apps by category (games under apps/games/)
+engine/               shared C engine (QuickJS): raster, env/ctx, layers
+engine/wine/          Berrry Wine glue: wasm2c guest, threads, GPU path
+hosts/                one host per target, each a BerrryHost over engine/
+  android/jni/        Android: host_android.c, JNI bridge, input, PTY
+  android/java/       the few Java shims Android forces (WebView, camera, SMS)
+  ios/                iPad / iPhone (Runtime.m) and its native tests
+  mac/                Mac app shell around the iOS runtime
+  kindle/             Kindle: QuickJS runner, installers, host smokes
+  baremetal/          x86 kernel (Zig) with its own drivers
+  web/                the widget contract in browser JS
+os/                   the widget tree every host runs
+  apps/               ~100 apps by category (games under apps/games/)
   widgets/ controls/  composable pieces
-  lib/_stdlib.js    auto-loaded standard library
-  services/         background services (agent bridge)
-  providers/   location, contacts, sms, calendar providers
-hosts/kindle/       Kindle port: QuickJS runner, installers, host smokes
-testbed/            offscreen render harness + fonts
-scripts/            build, deploy, debug, data tooling
-docs/               design notes and porting logs
+  lib/_stdlib.js      auto-loaded standard library
+  services/           background services (agent bridge)
+  providers/          location, contacts, sms, calendar providers
+agents/               on-device Claude Code, Codex and Fx wrappers
+testbed/              offscreen render harness + fonts
+scripts/ tools/       build, deploy, debug, data tooling
+docs/                 design notes and porting logs
 ```
 
 ## Contributing
