@@ -1126,7 +1126,6 @@ module.exports = {
     ctx.setFont(FONT.body);
     ctx.setColor(P.text);
     if (p > 0) drawButton(ctx, env, 'Prev', PAD, by, bw, G.btnH, 'prev');
-    ctx.setColor(P.text);
     if (p < PAGES.length - 1) drawButton(ctx, env, 'Next', env.w - PAD - bw, by, bw, G.btnH, 'next', { filled: true });
     var dr = Math.max(6, Math.round(G.k * 0.9)), gap = dr * 4;
     var dx = Math.round(env.w / 2 - (PAGES.length - 1) * gap / 2), dy = by + Math.round(G.btnH / 2);
