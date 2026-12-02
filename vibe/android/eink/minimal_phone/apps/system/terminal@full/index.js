@@ -1089,7 +1089,10 @@ function headerActions(env, s) {
     if (s.tabCount < MAX_TABS) acts.push({ label: 'New tab', id: 'new_tab' });
     if (s.tabCount > 1) acts.push({ label: 'Close tab', id: 'close_tab' });
     acts.push({ label: 'Keyboard', id: 'keyboard_btn' });
-    if (!isKindleTerminal(env) && fileExists(env, BOOTSTRAP_SD)) acts.push({ label: 'Reinstall', id: 'reinstall_bs' });
+    // Always there in skip mode: it is the only way back to the full install
+    // (without the archive it opens the setup screen, which says where to
+    // put it).
+    if (!isKindleTerminal(env) && (s.setupMode === 'skip' || fileExists(env, BOOTSTRAP_SD))) acts.push({ label: 'Reinstall', id: 'reinstall_bs' });
     acts.push({ label: 'Info', id: 'info_btn' });
     return acts;
 }
@@ -1210,30 +1213,86 @@ function drawHeaderMenu(ctx, env, acts, headerY) {
     }
 }
 
+// Where the full install comes from, in words a user can act on: the folder
+// as a file manager shows it on the phone's own storage.
+var BOOTSTRAP_NAME = 'bootstrap-aarch64.tar.gz';
+var BOOTSTRAP_FOLDER = 'berry-os/vibe/';
+
+// Setup choices. Every gap is a fraction of the measured line height, so the
+// small hint under a button never runs into the next button on a dense
+// screen (a fixed 28px gap did at DPI 420). Install is drawn disabled, with
+// no hit zone, until the archive is there. s.setupFrom === 'skip' means the
+// user came back here from Reinstall: "Basic shell only" and Back return to
+// the shell they had.
 function drawSetupScreen(ctx, env) {
+    var s = env.state;
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
     var y = drawHeader(ctx, env, 'Terminal setup');
     var W = env.w;
     var bw = W - PAD * 2;
+    var ready = fileExists(env, BOOTSTRAP_SD);
 
-    function line(text, fontSize, gap) {
-        ctx.setFont(fontSize);
-        var m = centerText(ctx, text, y, W);
-        y += m.height + (gap == null ? GAP : gap);
+    // Centred, wrapped paragraph; returns nothing, advances y.
+    function para(text, size, bold) {
+        ctx.setFont(size, bold ? 'bold' : undefined);
+        var lh = textHeight(ctx);
+        var lines = wrapText(ctx, text, bw);
+        for (var i = 0; i < lines.length; i++) {
+            centerText(ctx, lines[i], y, W);
+            y += lh + Math.round(lh * 0.3);
+        }
     }
+    function gap(size, k) { ctx.setFont(size); y += Math.round(textHeight(ctx) * k); }
+
+    ctx.setFont(FONT.body);
+    var bh = Math.max(uiTouchSize(env, 64), textHeight(ctx) + PAD * 2);
 
     y += PAD;
-    line('Shell environment not found.', FONT.body, 16);
-    line('Install bash, git, node, and tools.', FONT.body, 12);
-    line(fileExists(env, BOOTSTRAP_SD) ? 'Bootstrap archive ready.' : 'Push bootstrap archive first.', FONT.small, 28);
+    para(s.setupFrom === 'skip' ? 'Basic shell in use.' : 'Shell environment not found.', FONT.body, true);
+    para('The full install adds bash, git, node and the Claude, Codex and other agents.', FONT.body);
+    gap(FONT.body, 0.8);
 
     ctx.setFont(FONT.body);
-    drawButton(ctx, env, 'Install from SD card', PAD, y, bw, 76, 'btn_sd');
-    y += 76 + 24;
+    if (ready) {
+        drawButton(ctx, env, 'Install full environment', PAD, y, bw, bh, 'btn_sd');
+    } else {
+        // Disabled: dashed frame, no zone. The label stays black (e-ink: no
+        // gray text); the hint below says why it cannot be tapped.
+        // strokeRect ignores the dash; a closed polyline honours it.
+        ctx.setLineWidth(uiLine(env, 2));
+        ctx.setLineDash([uiPx(env, 8), uiPx(env, 6)]);
+        ctx.strokePolyline([PAD, y, PAD + bw, y, PAD + bw, y + bh, PAD, y + bh], true);
+        ctx.setLineDash([]);
+        ctx.setLineWidth(1);
+        var lbl = truncateText(ctx, 'Install full environment', bw - GAP * 2);
+        var lm = ctx.measureText(lbl);
+        ctx.fillText(lbl, PAD + Math.floor((bw - lm.width) / 2), y + Math.floor((bh - lm.height) / 2));
+    }
+    y += bh;
+    gap(FONT.small, 0.5);
+    para(ready ? BOOTSTRAP_NAME + ' found in ' + BOOTSTRAP_FOLDER + '.'
+               : 'Copy ' + BOOTSTRAP_NAME + ' to the ' + BOOTSTRAP_FOLDER + ' folder on the phone storage first.',
+         FONT.small);
+    gap(FONT.body, 0.8);
 
     ctx.setFont(FONT.body);
-    drawButton(ctx, env, 'Use sh without git', PAD, y, bw, 76, 'btn_sh');
+    drawButton(ctx, env, 'Basic shell only', PAD, y, bw, bh, 'btn_sh');
+    y += bh;
+    gap(FONT.small, 0.5);
+    para('No git and no agents. You can install later from the menu at the top right: Reinstall.', FONT.small);
+}
+
+// Back to the setup screen from Reinstall: kill every tab first, so the
+// extraction gets tab 0 to itself.
+function startBootstrapInstall(env, s, frame) {
+    for (var ti = 0; ti < MAX_TABS; ti++) frameTermKill(frame, env, ti);
+    s.setupMode = 'extracting';
+    s.setupFrom = null;
+    s.extractStarted = false;
+    s.started = false;
+    s.menuOpen = false;
+    env.cacheShared('sessionTabs', null);
 }
 
 function drawExtractingScreen(ctx, env) {
@@ -1658,9 +1717,17 @@ function handleTerminalInput(env, frame, ev) {
     var hit = env.input.hit;
 
     if (s.setupMode === 'setup') {
-        if (handleBack(env)) return true;
-        if (hit === 'btn_sd' || key === '1') { s.setupMode = 'extracting'; return true; }
-        if (hit === 'btn_sh' || key === '2') { s.setupMode = 'skip'; return true; }
+        var fromSkip = s.setupFrom === 'skip';
+        // Reached from Reinstall in skip mode: Back returns to the basic
+        // shell (claimed, a sub-view), not out of the terminal.
+        if (fromSkip && backPressed(env)) { s.setupMode = 'skip'; s.setupFrom = null; return claimed(); }
+        if (!fromSkip && handleBack(env)) return true;
+        if ((hit === 'btn_sd' || key === '1') && fileExists(env, BOOTSTRAP_SD)) {
+            if (fromSkip) startBootstrapInstall(env, s, frame);
+            else s.setupMode = 'extracting';
+            return true;
+        }
+        if (hit === 'btn_sh' || key === '2') { s.setupMode = 'skip'; s.setupFrom = null; return true; }
         return false;
     }
     if (s.setupMode === 'extracting') {
@@ -1719,12 +1786,15 @@ function handleTerminalInput(env, frame, ev) {
         return true;
     }
     if (hit === 'reinstall_bs') {
-        for (var ti2 = 0; ti2 < MAX_TABS; ti2++) frameTermKill(frame, env, ti2);
-        s.setupMode = 'extracting';
-        s.extractStarted = false;
-        s.started = false;
         s.menuOpen = false;
-        env.cacheShared('sessionTabs', null);
+        if (!fileExists(env, BOOTSTRAP_SD)) {
+            // Skip mode without the archive: the setup screen says where to
+            // put it. The basic shell keeps running underneath.
+            s.setupFrom = 'skip';
+            s.setupMode = 'setup';
+            return true;
+        }
+        startBootstrapInstall(env, s, frame);
         return true;
     }
     if (hit === 'new_tab') {
