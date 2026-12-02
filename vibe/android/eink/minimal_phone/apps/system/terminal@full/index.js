@@ -1241,6 +1241,9 @@ function headerActions(env, s) {
     if (s.tabCount < MAX_TABS) acts.push({ label: 'New tab', id: 'new_tab' });
     if (s.tabCount > 1) acts.push({ label: 'Close tab', id: 'close_tab' });
     acts.push({ label: 'Keyboard', id: 'keyboard_btn' });
+    // A visible Paste: RS+V needs the right Shift, which the Minimal Phone
+    // does not always report as such (a sign-in code ended up as a typed "v").
+    if (env.clipboard && env.clipboard.get) acts.push({ label: 'Paste', id: 'paste_btn' });
     // Always there in skip mode: it is the only way back to the full install
     // (without the archive it opens the setup screen, which says where to
     // put it).
@@ -1964,6 +1967,12 @@ function handleTerminalInput(env, frame, ev) {
             return true;
         }
         startBootstrapInstall(env, s, frame);
+        return true;
+    }
+    if (hit === 'paste_btn') {
+        s.menuOpen = false;
+        var clipText = env.clipboard.get();
+        if (typeof clipText === 'string' && clipText.length) frameTermPaste(frame, env, normalizeClipboardPaste(clipText), tab);
         return true;
     }
     if (hit === 'new_tab') {
