@@ -978,6 +978,8 @@ JSValue make_ctx(JSContext *ctx);
 
 /* terminal.c */
 void term_init(BerrryTerminal *t);
+/* BERRRY_TERM_LOG=1 (Android debug.vibe.term_log): log terminal input. */
+int berrry_term_log_enabled(void);
 void term_destroy(BerrryTerminal *t);
 int term_read_pending(BerrryTerminal *t);
 int drain_terminal_output(Runner *r);

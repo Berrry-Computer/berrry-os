@@ -239,6 +239,7 @@ static void apply_debug_props(void) {
     if (prop_get("debug.vibe.antialias", v, sizeof(v))) setenv("BERRRY_ANTIALIAS", v, 1);
     if (prop_get("debug.vibe.paper", v, sizeof(v))) setenv("BERRRY_PAPER", v, 1);
     if (prop_get("debug.vibe.js_thread", v, sizeof(v))) setenv("BERRRY_JS_THREAD", v, 1);
+    if (prop_get("debug.vibe.term_log", v, sizeof(v))) setenv("BERRRY_TERM_LOG", v, 1);
     /* The vibe-data network bridge (engine/bridge_net.c): only a prop turns
      * it on here (adb shell setprop; no app can), never a file on /sdcard. */
     if (prop_get("debug.vibe.bridge_port", v, sizeof(v))) setenv("BERRRY_BRIDGE_PORT", v, 1);
