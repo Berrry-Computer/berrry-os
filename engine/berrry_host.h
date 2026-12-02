@@ -196,6 +196,13 @@ typedef struct BerrryHost {
      * thread; must not block or run JS. NULL: the host ticks often enough
      * anyway, or polls berrry_bridge_net_wake_fd(). */
     void (*bridge_wake)(void);
+    /* A control-protocol method the host answers itself (engine/bcp.c;
+     * Android: testbed.render), on the JS thread. Return 0: not this host's
+     * (the request goes on to services/claude_bridge); 1: answered, *result
+     * holds the result value (ownership passes to the engine); -1: failed,
+     * err says why. NULL: every method goes to the bridge service. */
+    int (*bcp_method)(JSContext *ctx, const char *method, JSValueConst params,
+                      JSValue *result, char *err, size_t err_len);
 
     /* ---- terminals ---------------------------------------------------- */
     /* The engine owns the VT state (struct BerrryTerminal) and reads output

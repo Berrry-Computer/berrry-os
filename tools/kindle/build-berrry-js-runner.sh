@@ -2,7 +2,7 @@
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
-ARTIFACT_DIR="$ROOT/tools/kindle/artifacts"
+ARTIFACT_DIR="${ARTIFACT_DIR:-$ROOT/tools/kindle/artifacts}"
 QJS_VERSION="2026-06-04"
 QJS_TARBALL="$ARTIFACT_DIR/quickjs-$QJS_VERSION.tar.xz"
 QJS_DIR="$ARTIFACT_DIR/quickjs-$QJS_VERSION"
@@ -26,6 +26,7 @@ $ENGINE_DIR/widgets.c
 $ENGINE_DIR/state.c
 $ENGINE_DIR/runtime.c
 $ENGINE_DIR/bridge_net.c
+$ENGINE_DIR/bcp.c
 $ENGINE_DIR/services.c
 $ENGINE_DIR/trace.c
 $ENGINE_DIR/layers_env.c

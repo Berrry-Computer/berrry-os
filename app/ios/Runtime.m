@@ -375,12 +375,26 @@ static int start_impl(const char *resources, const char *documents, int width, i
 #endif
     berrry_engine_set_host(ios_host());
     if (initialize_runner(&engine, &options) != 0) return -1;
-    // vibe-data over Wi-Fi (engine/bridge_net.c): off unless
-    // Documents/data/bridge.conf (put there with afcclient) or
-    // BERRRY_BRIDGE_PORT names a port; the token lands in
-    // Documents/data/bridge.json.
-    if (berrry_bridge_net_start(options.data_root_path, 1) > 0)
-        NSLog(@"berrry: vibe-data bridge listening (token in Documents/data/bridge.json)");
+    // The control protocol over TCP (engine/bridge_net.c + bcp.c,
+    // docs/control-protocol.md). Documents/data/bridge.conf (afcclient) or
+    // BERRRY_BRIDGE_PORT may name a port and bind=lan; otherwise it listens
+    // on 127.0.0.1:8765, which the Mac reaches over USB with iproxy. The
+    // token goes to Library/Application Support/berrry (no other app, and
+    // not the Files app, can read it); a paired Mac fetches it with a
+    // bridge.info query through Documents/data (vibe-data --ios does).
+    {
+        NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,
+                                                                NSUserDomainMask, YES).firstObject;
+        NSString *privateDir = [support stringByAppendingPathComponent:@"berrry"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:privateDir withIntermediateDirectories:YES
+                                                   attributes:nil error:nil];
+        int started = berrry_bridge_net_start(options.data_root_path, privateDir.fileSystemRepresentation, 1);
+        if (started == 0) {
+            setenv("BERRRY_BRIDGE_PORT", "8765", 0);
+            started = berrry_bridge_net_start(options.data_root_path, privateDir.fileSystemRepresentation, 1);
+        }
+        if (started > 0) NSLog(@"berrry: control protocol listening (token in Library/Application Support/berrry)");
+    }
     if (create_js_context(&engine, &runtime, &context) != 0) return -1;
     if (load_js_app(context, &engine, &options, &module, &drawing, &environment,
         &state_path, &spec, &widget_path, &routes) != 0) {
@@ -450,7 +464,11 @@ static int resize_impl(int width, int height, double scale) {
  * writes land under Documents/data; the Mac reaches both with afcclient).
  * iOS runs no other services, so the bridge's module is started here on the
  * first query, and again after a hot reload (a new context has no
- * subscriber). JS thread only, like every tick. */
+ * subscriber). JS thread only, like every tick.
+ * Unlike Android's /sdcard trigger files this stays on whatever
+ * berrry_legacy_triggers() says: Documents is this app's own container, and
+ * the only other writer is a Mac the device is paired with (afc), so it is
+ * also how that Mac learns the control protocol's token (bridge.info). */
 static long long bridge_checked_ms;
 static void bridge_poll(void) {
     // The network transport (engine/bridge_net.c, vibe-data --host): queries

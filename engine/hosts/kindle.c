@@ -3075,8 +3075,22 @@ static int runner_main(int argc, char **argv) {
         {
             char *data_dir = r.data_root ? xstrdup(r.data_root)
                            : r.module_root ? join_path(r.module_root, "data") : NULL;
-            (void)berrry_bridge_net_start(data_dir, 1);
+            (void)berrry_bridge_net_start(data_dir, data_dir, 1);
             free(data_dir);
+        }
+        /* The control protocol's local socket (engine/bcp.c): root (the
+         * KUAL/ssh shell) and this process's own uid. BERRRY_BCP_SOCKET
+         * renames it ("@name" abstract, else a path; "off" disables). On the
+         * Mac host runner there are no abstract sockets: off unless named. */
+        {
+            const char *name = getenv("BERRRY_BCP_SOCKET");
+#ifdef __linux__
+            if (!name || !*name) name = "@berrry.kindle";
+#endif
+            if (name && *name && strcmp(name, "off") != 0) {
+                unsigned uids[2] = { 0, (unsigned)getuid() };
+                (void)berrry_bcp_listen_unix(name, uids, 2);
+            }
         }
         set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         if (render_persist_frame_to_state_report(ctx, &r, mod, ctx_obj, env_obj, &opts,
@@ -3346,6 +3360,7 @@ static int runner_main(int argc, char **argv) {
 
 done:
     berrry_bridge_net_stop();
+    berrry_bcp_stop();
     /* Error exits may still have one eips child using the mapped framebuffer.
      * Reap it before unmapping; unlike flush_refresh_display(), do not submit a
      * possibly half-rendered pending frame after an error. */
