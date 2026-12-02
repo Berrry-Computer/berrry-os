@@ -5,6 +5,7 @@ var AGENTS = require('_agents');
 var intents = require('./_intents.js');
 var inlineW = require('./_inline_widgets.js');
 var jobs = require('./_jobs.js');
+var bell = require('./_termbell.js');
 
 var KEYCODE = {
     A: 29, C: 31, D: 32, E: 33, G: 35,
@@ -436,6 +437,45 @@ function drawAgentLaunchFailure(ctx, env, s, y) {
     return y + height + GAP;
 }
 
+// "Tab N needs input": the first other live tab an agent rang
+// (service.term_bell, lib/_termbell.js). The active tab's own mark is cleared
+// as it is drawn (termTick), so the banner only ever names a tab you are not
+// looking at. Tap = switch to it.
+function bellTab(env, s, frame) {
+    var m = bell.marks(env), list = aliveTabs(env, frame);
+    for (var i = 0; i < list.length; i++) {
+        if (list[i] !== s.activeTab && m[String(list[i])]) return { tab: list[i], pos: i, mark: m[String(list[i])] };
+    }
+    return null;
+}
+
+function bellBannerText(b) {
+    return bell.MARK + ' Tab ' + (b.pos + 1) + ' needs input' + (b.mark.msg ? ': ' + b.mark.msg : '');
+}
+
+function bellBannerHeight(ctx, env, b) {
+    if (!b) return 0;
+    ctx.save();
+    ctx.setFont(FONT.small, 'bold');
+    var th = ctx.measureText('Mg').height;
+    ctx.restore();
+    return Math.max(uiMinTouchPx(env), th + GAP * 2);
+}
+
+function drawBellBanner(ctx, env, b, y) {
+    if (!b) return y;
+    var h = bellBannerHeight(ctx, env, b);
+    ctx.setColor('#000000');
+    ctx.fillRect(0, y, env.w, h);
+    ctx.setColor('#FFFFFF');
+    ctx.setFont(FONT.small, 'bold');
+    var th = ctx.measureText('Mg').height;
+    ctx.fillText(truncateText(ctx, bellBannerText(b), env.w - PAD * 2), PAD, y + Math.floor((h - th) / 2));
+    ctx.setColor('#000000');
+    env.hitZone(0, y, env.w, h, 'bell_go');
+    return y + h;
+}
+
 function parseCodexRolloutName(fn) {
     var m = /^rollout-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/.exec(fn);
     if (!m) return null;
@@ -863,7 +903,7 @@ function publishAgentJobs(env, tracks, now) {
         var jobId = 'agent:' + t.key;
         seen[jobId] = true;
         var age = agentJobAge(t.lastVisibleChange, now);
-        var detail = t.state + ' ' + age;
+        var detail = bell.jobDetail(env, t.index, t.state + ' ' + age);
         var existing = jobs.get(env, jobId);
         var stale = !existing || now - (existing.updatedAt || 0) >= AGENT_JOB_HEARTBEAT_MS;
         if (!stale && existing.meta && existing.meta.agentState === t.state && existing.detail === detail) continue;
@@ -1093,6 +1133,7 @@ function headerActions(env, s) {
     // (without the archive it opens the setup screen, which says where to
     // put it).
     if (!isKindleTerminal(env) && (s.setupMode === 'skip' || fileExists(env, BOOTSTRAP_SD))) acts.push({ label: 'Reinstall', id: 'reinstall_bs' });
+    if (bell.soundSupported(env)) acts.push({ label: bell.soundOn(env) ? 'Mute alerts' : 'Alert sound', id: 'bell_sound' });
     acts.push({ label: 'Info', id: 'info_btn' });
     return acts;
 }
@@ -1762,6 +1803,16 @@ function handleTerminalInput(env, frame, ev) {
         if (s.failedAgentLaunches) s.failedAgentLaunches.shift();
         return true;
     }
+    if (hit === 'bell_go') {
+        var rung = bellTab(env, s, frame);
+        if (rung) { setActiveTab(s, rung.tab); bell.viewed(env, rung.tab); }
+        return true;
+    }
+    if (hit === 'bell_sound') {
+        s.menuOpen = false;
+        bell.setSound(env, !bell.soundOn(env));
+        return true;
+    }
     if (hit === 'hdr_menu') { s.menuOpen = !s.menuOpen; return true; }
     if (hit === 'menu_scrim') { s.menuOpen = false; return true; }
     if (s.menuOpen && key === 'Escape') { s.menuOpen = false; return claimed(); }
@@ -1920,6 +1971,8 @@ function termTick(env) {
 
     tab = handleAgentHandoff(env, s, frame);
     resolvePendingAgentSession(env, s, frame);
+    // The tab in front is the one the user sees: its bell mark is read.
+    bell.viewed(env, tab);
     publishTerminalAgentStatus(env, s, tab, frame);
 
     if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('terminal');
@@ -2033,15 +2086,19 @@ function termTree(env, t) {
     var headerY = uiHeaderHeight(env);
     var chromeY = headerY;
     if (failures) headerY += FONT.small + GAP * 2 + Math.max(48, uiMinTouchPx(env)) + GAP;
+    var rung = bellTab(env, s, frame);
+    var bellY = headerY;
+    headerY += bellBannerHeight(mc, env, rung);
     s._headerY = headerY;
     var shown = overflow ? [{ icon: 'menu', id: 'hdr_menu' }] : acts;
     nodes.push(ui.canvas({
         key: 'chrome', x: 0, y: 0, w: W, h: headerY, z: 100, zones: true,
-        deps: [title, JSON.stringify(shown), failures, W],
+        deps: [title, JSON.stringify(shown), failures, W, rung ? bellBannerText(rung) : ''],
         transition: _UI_CUT,
         draw: function (c) {
             drawTerminalHeader(c, env, title, shown);
             drawAgentLaunchFailure(c, env, s, chromeY);
+            drawBellBanner(c, env, rung, bellY);
         }
     }).enter({ opacity: 1, scale: 1 }));
 
@@ -2286,6 +2343,7 @@ module.exports = {
         var headerY = drawTerminalHeader(ctx, env, title,
             overflow ? [{ icon: 'menu', id: 'hdr_menu' }] : acts);
         headerY = drawAgentLaunchFailure(ctx, env, s, headerY);
+        headerY = drawBellBanner(ctx, env, bellTab(env, s, frame), headerY);
         s._headerY = headerY;  // inline-focus tap math (next frame) needs the body top
 
         var keyboardInset = env.system && env.system.keyboardInset ? env.system.keyboardInset : 0;

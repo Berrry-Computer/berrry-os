@@ -144,16 +144,9 @@ module.exports = {
     // Drop any stale subscription from a previous load so hot-reload
     // doesn't accumulate dead closures that re-run old code.
     __bus.off('claude_query');
-    __bus.off('terminal_bell');
     __bus.on('claude_query', function(q) { handle(env, q); });
-    __bus.on('terminal_bell', function() {
-      var v = load('vibrate', env);
-      if (v && typeof v.pulse === 'function') {
-        try { v.pulse(env, { ms: 200 }); }
-        catch (e) { env.log('terminal_bell vibrate failed: ' + e); }
-      }
-    });
-    env.log('claude_bridge: subscribed to claude_query, terminal_bell');
+    // terminal_bell (vibrate, tone, tab marks) is service.term_bell's.
+    env.log('claude_bridge: subscribed to claude_query');
   },
 
   // No render in headless mode — but if someone navigates here, show status.

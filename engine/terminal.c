@@ -97,6 +97,7 @@ static void term_reset_parser(BerrryTerminal *t) {
     t->utf8_remain = 0;
     t->utf8_codepoint = 0;
     t->pending_open_url[0] = '\0';
+    t->pending_notify[0] = '\0';
     t->bell_pending = 0;
     t->bracketed_paste_mode = 0;
 }
@@ -584,6 +585,31 @@ static void term_handle_osc(BerrryTerminal *t) {
     size_t prefix_len = strlen(prefix);
     if (strncmp(t->osc_buf, prefix, prefix_len) == 0) {
         snprintf(t->pending_open_url, sizeof(t->pending_open_url), "%s", t->osc_buf + prefix_len);
+        return;
+    }
+    /* Desktop notifications ring the bell with a message (env.termConsumeNotify):
+     *   OSC 9 ; text                      iTerm2 / Windows Terminal
+     *   OSC 777 ; notify ; title ; body   rxvt / VTE
+     * "9;<digits>;..." and "9;<digits>" are ConEmu commands (9;4 progress,
+     * the 9;9 above), not messages. */
+    const char *msg = NULL;
+    int title_len = 0;
+    if (t->osc_buf[0] == '9' && t->osc_buf[1] == ';') {
+        const char *p = t->osc_buf + 2;
+        while (*p >= '0' && *p <= '9') p++;
+        if (p == t->osc_buf + 2 || (*p != ';' && *p != '\0')) msg = t->osc_buf + 2;
+    } else if (strncmp(t->osc_buf, "777;notify;", 11) == 0) {
+        msg = t->osc_buf + 11;
+        const char *semi = strchr(msg, ';');
+        if (semi) { title_len = (int)(semi - msg); msg = semi + 1; }
+    }
+    if (msg) {
+        if (title_len > 0)
+            snprintf(t->pending_notify, sizeof(t->pending_notify), "%.*s: %s",
+                     title_len, t->osc_buf + 11, msg);
+        else
+            snprintf(t->pending_notify, sizeof(t->pending_notify), "%s", msg);
+        t->bell_pending = 1;
     }
 }
 
@@ -1225,6 +1251,18 @@ JSValue js_env_term_consume_open_url(JSContext *ctx, JSValueConst this_val, int 
     if (!t->pending_open_url[0]) return JS_UNDEFINED;
     JSValue out = JS_NewString(ctx, t->pending_open_url);
     t->pending_open_url[0] = '\0';
+    return out;
+}
+
+/* env.termConsumeNotify(tab) -> the OSC 9 / 777 message that last rang the
+ * bell (once), or undefined. */
+JSValue js_env_term_consume_notify(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    BerrryTerminal *t = term_from_args(ctx, argc, argv, 0);
+    term_read_pending(t);
+    if (!t->pending_notify[0]) return JS_UNDEFINED;
+    JSValue out = JS_NewString(ctx, t->pending_notify);
+    t->pending_notify[0] = '\0';
     return out;
 }
 

@@ -3,6 +3,7 @@
 var AGENTS = require('_agents');
 var CODEX_TITLES = require('_codex_titles');
 var SEARCH = require('./_search.js');
+var BELL = require('./_termbell.js');
 var AGENT_HANDOFF = '.agent-handoff.json';
 
 var META_PREFIXES = [
@@ -108,7 +109,8 @@ var HINT = 'Type a question and tap New, or resume a session below.';
 // Terminal publishes {"provider:sessionId": tabIdx} into
 // env.cacheShared('sessionTabs').
 // we filter by env.termAlive(tabIdx) since the map can hold stale slots after
-// claude exits but bash stays.
+// claude exits but bash stays. A tab whose agent rang for input
+// (service.term_bell) maps to 'bell' instead of true.
 function _liveSessions(env) {
   var map = env.cacheShared('sessionTabs');
   if (!map || typeof map !== 'object') return null;
@@ -116,7 +118,7 @@ function _liveSessions(env) {
   for (var key in map) {
     var tab = map[key];
     if (typeof tab === 'number' && env.termAlive(tab)) {
-      live[key] = true;
+      live[key] = BELL.mark(env, tab) ? 'bell' : true;
     }
   }
   return live;
@@ -729,7 +731,7 @@ function agentTree(self, env) {
 
   var rowSig = visible.map(function(it) {
     var rowKey = it.provider + ':' + it.id;
-    return [rowKey, it.title, _formatAge(it.mtime, now.getTime()), !!(live && live[rowKey])];
+    return [rowKey, it.title, _formatAge(it.mtime, now.getTime()), live ? live[rowKey] || false : false];
   });
   kids.push(ui.canvas({
     key: 'list', x: 0, y: listTop, w: W, h: Math.max(1, H - listTop), origin: 'widget', zones: true,
@@ -846,7 +848,12 @@ function drawSessionList(ctx, env, o) {
 
     var model = AGENTS.label(it.provider);
 
-    if (isLive) {
+    if (isLive && live[rowKey] === 'bell') {
+      // Waiting for the user: a bold "!" in the live-dot gutter.
+      ctx.setFont(FONT.small, 'bold');
+      var bm = ctx.measureText(BELL.MARK);
+      ctx.fillText(BELL.MARK, Math.max(1, Math.floor((PAD - bm.width) / 2)), iy + Math.floor((sessionRowH - bm.height) / 2));
+    } else if (isLive) {
       ctx.fillCircle(PAD / 2, iy + Math.floor(sessionRowH / 2), 3);
     }
 
