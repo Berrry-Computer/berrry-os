@@ -97,7 +97,8 @@
 }
 
 // DNS, TLS (Security.framework roots) and HTTP from Go inside the app: a
-// bogus token reaches api.github.com and is rejected there.
+// bogus token reaches api.github.com and is rejected there. The ghp_ token
+// below is fake, test only (.gitleaks.toml allowlists it).
 - (void)testApiReachesGitHubWithBogusToken {
     BerrryTerminalSession *terminal = [self terminal];
     NSString *output = [self run:@"GH_TOKEN=ghp_berrryBogusToken000000000000000000000 gh api /zen" terminal:terminal timeout:60];

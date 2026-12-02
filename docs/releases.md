@@ -68,6 +68,20 @@ HEAD); HEAD must already be on a remote branch, and the release is created with
 `gh release create --target <HEAD sha>`, so the tag GitHub makes is exactly the
 commit that was built.
 
+**Secret scan before every release.** Run gitleaks over the whole history (not
+just HEAD) with the repo's config, and publish only on zero findings:
+
+```sh
+gitleaks git --config .gitleaks.toml --log-opts=--all .
+```
+
+`.gitleaks.toml` keeps gitleaks' default rules and allowlists only the fake
+test credentials, each by file and exact value (the bench key
+`sk-ant-bench-not-a-real-key`, the iOS NativeTests fixtures, the throwaway
+keys in `tools/ios/claude-host-builtins-test.js`). A finding is either a real
+secret (rotate it, then rewrite history) or a new fake one: mark it
+"fake, test only" where it is defined and add an exact entry there.
+
 `--box` is the practical path when the toolchain and the signing key live on
 the build box rather than your laptop. It reuses `scripts/box-rebuild.sh`
 (rsync a clean export of HEAD -> `make apk` on the box -> pull the APK back),
