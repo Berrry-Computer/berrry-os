@@ -27,7 +27,7 @@ Components are grouped by how they reach you:
 | Apache POI test file `test-data/slideshow/sample.pptx` (thumbnail and author removed; the .pptx export template) | `vibe/android/eink/minimal_phone/lib/_pptxtemplate.js` (base64) | Apache-2.0 | https://github.com/apache/poi |
 | jsQR 1.4.0 (patched: accepts luma input) | `vibe/android/eink/minimal_phone/lib/_jsqr.js` | Apache-2.0 | https://github.com/cozmo/jsQR |
 | HarfBuzz 12.3.2 (text shaping; pruned to the files `harfbuzz.cc` includes under our lean `config-override.h`, otherwise unmodified; tarball sha256 `6f6db164359a2da5a84ef826615b448b33e6306067ad829d85d5b0bf936f1bb8`) | `engine/vendor/harfbuzz/` (linked into the Android `libvibe.so`, the iOS app and every engine runner by `engine/shape.c`) | MIT ("Old MIT", `engine/vendor/harfbuzz/COPYING`) | https://github.com/harfbuzz/harfbuzz |
-| TinySoundFont v0.9 + TinyMidiLoader v0.7 (`tsf.h`, `tml.h`, unmodified; commit `853a0a171759f1ddba0de1442133a75912bbeffa`) | `engine/vendor/tinysoundfont/` (the `env.midi` General MIDI synth, `engine/midi.c`, in the Android `libvibe.so`, the iOS app and every engine runner) | MIT (`engine/vendor/tinysoundfont/LICENSE`; based on SFZero, MIT) | https://github.com/schellingb/TinySoundFont |
+| TinySoundFont v0.9 + TinyMidiLoader v0.7 (`tsf.h`, `tml.h`, unmodified; commit `853a0a171759f1ddba0de1442133a75912bbeffa`) | `engine/vendor/tinysoundfont/` (the `env.midi` General MIDI synth, `engine/midi.c`, in the Android `libvibe.so`, the iOS app and every engine runner) | `tsf.h`: MIT (`engine/vendor/tinysoundfont/LICENSE`; based on SFZero, MIT). `tml.h`: Zlib (license text in the file's header) | https://github.com/schellingb/TinySoundFont |
 | Unicode Character Database 17.0.0 data (`DerivedBidiClass.txt`, `BidiBrackets.txt`, `UnicodeData.txt`; not vendored: `tools/gen-bidi-tables.mjs` turns them into tables) | `engine/bidi_tables.h` (generated; used by our UAX #9 implementation `engine/bidi.c`) | Unicode License v3 | https://www.unicode.org/Public/17.0.0/ucd/ |
 | lwIP 2.2.1 (TCP/IP stack for the bare-x86 kernel: core, IPv4, DHCP, DNS, ARP, Ethernet netif and the headers those include, otherwise unmodified; release zip sha256 `7b622662dba2383d71f874f2e494b54ae948531559c17acbe75797966d646878`, signature by Simon Goldschmidt, key `746BEB8E56372EB695EA02E71D6B61C1B84299F5`; checked by `tools/baremetal/vendor-lwip.sh`) | `engine/hosts/baremetal/vendor/lwip/` (linked into the bare-metal kernel only, `engine/hosts/baremetal/net_build.zig`) | BSD-3-Clause (`engine/hosts/baremetal/vendor/lwip/COPYING`) | https://savannah.nongnu.org/projects/lwip/ |
 | Mozilla CA certificate bundle as published by curl (`cacert-2026-11-05.pem`, 118 roots, 200,116 B, sha256 `427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285`, unmodified; checked by `tools/baremetal/vendor-cacert.sh`) | `engine/hosts/baremetal/vendor/cacert/cacert.pem` (embedded in the bare-metal kernel as the TLS trust roots, `engine/hosts/baremetal/src/tls.zig`) | MPL-2.0 (data) | https://curl.se/docs/caextract.html |
@@ -44,13 +44,13 @@ Copyright notices are preserved in the vendored files; `ws` ships its own
 | `DroidSansMono.ttf`, `default.ttf` | Droid Sans Mono v1.00 build 113 | Apache-2.0 | https://github.com/google/fonts |
 | `DroidSans.ttf` | Roboto (file is historically misnamed) | Apache-2.0 | https://github.com/google/fonts |
 | `CutiveMono.ttf` | Cutive Mono | SIL OFL 1.1 | https://fonts.google.com/specimen/Cutive+Mono |
-| `NotoEmoji.ttf` | Noto Emoji (monochrome) | SIL OFL 1.1 | https://github.com/google/fonts |
-| `NotoSansSymbols.ttf` | Noto Sans Symbols | SIL OFL 1.1 | https://github.com/google/fonts |
-| `NotoSansSymbols2-Regular.ttf` | Noto Sans Symbols 2 | SIL OFL 1.1 | https://github.com/google/fonts |
 | `Inter-Regular.ttf`, `Inter-Bold.ttf` | Inter 4.0 (UI face; static TTFs from `extras/ttf/` of the release zip, unmodified; license text in `Inter-LICENSE.txt`) | SIL OFL 1.1 | https://github.com/rsms/inter (release v4.0) |
 
 Notes:
 
+- The Noto Emoji / Noto Sans Symbols fallback faces that
+  `testbed/fonts/fallback.conf` names are **not** committed; they are fetched
+  by `scripts/fetch-fonts.sh` (see "Fetched at build time" below).
 - `default.ttf` and `DroidSansMono.ttf` are the same file (identical SHA-256);
   the name-table records Apache-2.0. `scripts/fetch-fonts.sh` previously marked
   this file's provenance as unknown.

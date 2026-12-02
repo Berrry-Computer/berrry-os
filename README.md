@@ -26,7 +26,7 @@ It writes a file; the app appears.
                                               +-------------------+
 ```
 
-Roughly 150 widgets ship in-tree: launcher, terminal, phone, SMS, contacts,
+Roughly 130 apps and widgets ship in-tree: launcher, terminal, phone, SMS, contacts,
 calendar, notes, files, browser, weather, maps, camera, music, plus a pile of
 games (chess, solitaire, minesweeper, roguelike, Paper City city builder).
 
@@ -44,13 +44,10 @@ Expect sharp edges and expect to read code. Issues and PRs welcome.
 
 ---
 
-An initial native **iPad / iPhone port** shares the Kindle engine and widget JS.
-Build and capability details: [iOS port](docs/ios-berrry-os.md).
+## Hardware targets
 
-## Two hardware targets
-
-Both are real and both run the same widget JS from
-`vibe/android/eink/minimal_phone/`.
+Two daily drivers, both running the same widget JS from
+`vibe/android/eink/minimal_phone/` on the same C engine (`engine/`):
 
 | | **Minimal Phone** (primary) | **Kindle** (port) |
 | --- | --- | --- |
@@ -70,11 +67,19 @@ WebView/browser, maps, or any Android content provider. HTTP works only where
 rest via `env.capabilities`. Details and the full milestone log:
 [`docs/kindle-berrry-os.md`](docs/kindle-berrry-os.md).
 
+Touch-only Android phones (no hardware keyboard) run the same APK. Two more
+hosts run the same engine and widget JS: an initial native **iPad / iPhone
+port** ([`docs/ios-berrry-os.md`](docs/ios-berrry-os.md)) and a bare-x86
+proof of concept that boots with no OS underneath
+([`docs/baremetal-berrry-os.md`](docs/baremetal-berrry-os.md)).
+
 Widgets are written once. If yours only uses `ctx` drawing, `env.state`,
-`env.hitZone`, and timers, it already runs on both. Adding a third device means
-writing a host that satisfies the widget contract — not porting the C, which
-the two existing hosts don't share anyway. See
-[`docs/porting.md`](docs/porting.md).
+`env.hitZone`, and timers, it already runs everywhere. The C engine in
+`engine/` (QuickJS, raster, `ctx`/`env`, layers) is shared by every host;
+adding a device means writing a thin host for it (display, input, a
+`BerrryHost` table), not porting the engine. See
+[`docs/porting.md`](docs/porting.md) and
+[`docs/architecture.md`](docs/architecture.md).
 
 ## Install on a phone without building
 
@@ -98,7 +103,7 @@ plugged in. The Kindle host runner also builds for your laptop and renders any
 widget offscreen to a PGM — real widget JS, real renderer, no device.
 
 ```sh
-git clone git@github.com:Berrry-Computer/berrry-os.git && cd berrry-os
+git clone https://github.com/Berrry-Computer/berrry-os.git && cd berrry-os
 sh tools/kindle/build-berrry-js-runner.sh host     # needs cc + curl (fetches QuickJS)
 
 P=vibe/android/eink/minimal_phone
@@ -111,11 +116,14 @@ P=vibe/android/eink/minimal_phone
 Now edit `$P/apps/games/board/chess@full/index.js`, re-run, diff the image.
 That is the whole authoring loop. The screenshots above were made this way.
 
-Caveats: this is the QuickJS host, so Android-only APIs (JNI, WebView,
-telephony, content providers) are absent, and the bundled font is ASCII-only,
-so a widget leaning on Unicode glyphs will show `?` here and render fine on
-device. It also gets you `--tap`, `--swipe`, `--drag`, and `--dump-zones` for
-driving input headlessly.
+Caveats: this runner is the Kindle host built for your laptop, so
+Android-only APIs (JNI, WebView, telephony, content providers) are absent.
+Text is UTF-8: the UI face (Inter, committed under `testbed/fonts/`) covers
+Latin and more, and symbols and emoji come from the Noto fallback chain, which
+`bash scripts/fetch-fonts.sh` downloads; without it those glyphs are missing
+here but render on device. It also gets you `--tap`, `--swipe`, `--drag`, and
+`--dump-zones` for driving input headlessly. `scripts/vibe-testbed SPEC --out
+x.png` wraps all of this (builds the runner, sandboxes state, writes a PNG).
 
 On the phone itself there is `vibe-testbed`, the same engine runner built
 on-device with the bootstrap clang (or on an ARM Linux box), with a sandboxed
@@ -220,13 +228,13 @@ A C host owns pixels, input, and the JS engine. Everything above that line is
 JavaScript you can edit while it runs.
 
 ```
-   widgets/apps  (JS)   ~150 files, one index.js each
+   widgets/apps  (JS)   ~130 of them, one index.js each
    _stdlib.js    (JS)   auto-loaded helpers: FONT, drawHeader, pageList
   --------------------  ctx (drawing) + env (state, input, system)
    JS engine     (C)    QuickJS (shared engine/) on every host
    framebuffer   (C)    software raster, stb_truetype for text
-   presentation  (C)    ANativeWindow    / /dev/fb0 + eips
-   input         (C)    Android keycodes / evdev
+   presentation  (C)    ANativeWindow    / /dev/fb0 + eips   (per host)
+   input         (C)    Android keycodes / evdev            (per host)
    main loop     (C)    ALooper          / poll(), dirty-render only
 ```
 
@@ -308,8 +316,9 @@ running Berrry OS as a device you have handed the keys to.
 engine/             shared C engine (QuickJS): raster, env/ctx, layers, hosts
 app/jni/            Android host: host_android.c, JNI bridge, input, PTY
 app/java/           the few Java shims Android forces (WebView, camera, SMS)
+app/ios/            iOS host (Runtime.m) and its native tests
 vibe/android/eink/minimal_phone/
-  apps/             ~78 apps, by category
+  apps/             ~100 apps, by category
   widgets/ controls/  composable pieces
   lib/_stdlib.js    auto-loaded standard library
   services/         background services (agent bridge)
@@ -325,8 +334,13 @@ docs/               design notes and porting logs
 Small and pragmatic: no CLA, no template. Useful things to send are new
 widgets, Kindle capability parity, and Linux build fixes for the `Makefile`.
 
-The one scripted regression test is `bash scripts/test-gestures.sh` (it guards
-a one-finger-one-page-turn bug that shipped twice). Everything else is manual:
+There is no test suite, but there are a handful of scripted regression
+tests, all listed in [`CLAUDE.md`](CLAUDE.md): `bash scripts/test-android-host.sh`
+(the Android host on your Mac under ASan + UBSan, with stand-ins for JNI),
+`bash scripts/test-layer-model.sh` and `bash tools/kindle/layer-test.sh` (the
+layer compositor), `bash scripts/test-gestures.sh` (one finger, one page turn)
+and `bash scripts/test-hotreload.sh` (needs a Linux kernel). Before sending a
+widget, run `bash tools/lint-render-input.sh`. Everything else is manual:
 deploy, screenshot, read logcat. `vibe-testbed` is the fast path for anything
 visual.
 
