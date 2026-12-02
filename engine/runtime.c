@@ -1,6 +1,7 @@
 /* engine/runtime.c -- Screen metrics, keyboard overlay, frame rendering, job draining, JS context lifecycle, app load/reload, runner init.
  * Part of the Berrry widget engine; see docs/architecture.md. */
 #include "engine.h"
+#include "boot.h"
 /* The env.jni fake used by --fakes, shared verbatim with the Android offscreen
  * testbed so one fixture file drives both engines. */
 #include "../app/testbed/fake_jni_prelude.h"
@@ -722,6 +723,31 @@ static int install_fake_jni(JSContext *ctx, const char *path) {
     return rc;
 }
 
+/* The built-in rescue screen (engine/boot.h): its kernel snapshot and the
+ * widget itself come from strings compiled into the binary, so a broken or
+ * deleted code tree cannot take them down. */
+static int rescue_eval(JSContext *ctx, const char *src, const char *name) {
+    JSValue v = JS_Eval(ctx, src, strlen(src), name, JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(v)) {
+        dump_exception(ctx);
+        return -1;
+    }
+    JS_FreeValue(ctx, v);
+    return 0;
+}
+
+static JSValue rescue_module(JSContext *ctx) {
+    static const char pre[] = "(function(){var module={exports:{}};var exports=module.exports;\n";
+    static const char post[] = "\nreturn module.exports;})()";
+    size_t n = strlen(pre) + strlen(berrry_rescue_js) + strlen(post);
+    char *src = malloc(n + 1);
+    if (!src) return JS_EXCEPTION;
+    snprintf(src, n + 1, "%s%s%s", pre, berrry_rescue_js, post);
+    JSValue mod = JS_Eval(ctx, src, n, "<rescue>", JS_EVAL_TYPE_GLOBAL);
+    free(src);
+    return mod;
+}
+
 int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
                        JSValue *modp, JSValue *ctx_objp, JSValue *env_objp,
                        char **active_state_pathp, char **active_specp,
@@ -749,16 +775,31 @@ int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
                                                    * threw", not as a runner
                                                    * that refuses to start */
     }
-    if (eval_file(ctx, opts->stdlib_path, opts->stdlib_path != NULL) != 0) {
-        goto fail;
+    {
+        JSValue global = JS_GetGlobalObject(ctx);
+        if (opts->vibe_root && *opts->vibe_root)
+            JS_SetPropertyStr(ctx, global, "__berrryVibeRoot", JS_NewString(ctx, opts->vibe_root));
+        if (opts->vibe_home && *opts->vibe_home)
+            JS_SetPropertyStr(ctx, global, "__berrryHome", JS_NewString(ctx, opts->vibe_home));
+        JS_FreeValue(ctx, global);
     }
-    if (apply_stdlib_scale(ctx, r) != 0) {
-        goto fail;
-    }
-    /* The input kernel (lib/_runtime.js) loads right after the stdlib; input
-     * cannot be dispatched without it. */
-    if (kernel_load(ctx, opts) != 0) {
-        goto fail;
+    if (opts->rescue) {
+        /* No stdlib: rescue draws with ctx alone. */
+        if (rescue_eval(ctx, berrry_rescue_kernel_js, "<rescue-kernel>") != 0) {
+            goto fail;
+        }
+    } else {
+        if (eval_file(ctx, opts->stdlib_path, opts->stdlib_path != NULL) != 0) {
+            goto fail;
+        }
+        if (apply_stdlib_scale(ctx, r) != 0) {
+            goto fail;
+        }
+        /* The input kernel (lib/_runtime.js) loads right after the stdlib; input
+         * cannot be dispatched without it. */
+        if (kernel_load(ctx, opts) != 0) {
+            goto fail;
+        }
     }
     kernel_configure_gestures(ctx, r, opts);
     ink_tune_load(ctx, r);
@@ -780,7 +821,7 @@ int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
         JS_FreeValue(ctx, cfg);
     }
 
-    mod = load_commonjs(ctx, opts->widget_path);
+    mod = opts->rescue ? rescue_module(ctx) : load_commonjs(ctx, opts->widget_path);
     if (JS_IsException(mod)) {
         dump_exception(ctx);
         goto fail;
@@ -790,6 +831,14 @@ int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
     JS_SetPropertyStr(ctx, env_obj, "_ctx", JS_DupValue(ctx, ctx_obj));
     layers_bind_ctx(ctx, env_obj, ctx_obj);
     berrry_trace_wrap(ctx, ctx_obj, env_obj);
+    if (opts->rescue) {
+        berrry_rescue_install(ctx, env_obj, opts->rescue_info);
+        active_state_path = xstrdup("");
+        active_widget_path = xstrdup("<rescue>");
+        active_spec = xstrdup("app.rescue@full");
+        printf("route=%s (built-in)\n", active_spec);
+        parked_timers_clear();
+    } else {
     active_state_path = xstrdup(opts->state_path ? opts->state_path : "");
     active_widget_path = realpath_or_dup(opts->widget_path);
     active_spec = spec_for_widget_path(r, opts->widget_path);
@@ -798,6 +847,7 @@ int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
     parked_timers_clear();
     restore_route_session(ctx, r, opts, &mod, env_obj, &active_spec,
                           &active_widget_path, &active_state_path, route_stack);
+    }
     JS_SetPropertyStr(ctx, env_obj, "spec", JS_NewString(ctx, active_spec ? active_spec : ""));
     {
         /* The first screen is new to this (fresh) kernel: register it so a

@@ -1980,7 +1980,7 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--out-ppm path] [--out-png path] [--color] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--batch-hit id,id|--hit-seq 'x,y;id'|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2 [--drag-steps n --step-ms n --after-ms n]|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--trace-input] [--dump-zones] [--settle-ms n] [--cache-shared json|file.json] [--caps file.json] [--timeline file.json] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--out-ppm path] [--out-png path] [--color] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--batch-hit id,id|--hit-seq 'x,y;id'|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2 [--drag-steps n --step-ms n --after-ms n]|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--trace-input] [--dump-zones] [--settle-ms n] [--cache-shared json|file.json] [--caps file.json] [--timeline file.json] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] [--rescue rescue|choose [--rescue-info json]] widget.js\n",
             argv0);
 }
 
@@ -2544,6 +2544,19 @@ static Options parse_options(int argc, char **argv) {
             opts.fallback_h = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
             opts.param_format = argv[++i];
+        } else if (strcmp(argv[i], "--rescue") == 0 && i + 1 < argc) {
+            /* Render the built-in rescue screen (engine/boot.h): "rescue" or
+             * "choose" (the first-launch chooser). No widget path needed. */
+            static char info[512];
+            const char *screen = argv[++i];
+            opts.rescue = 1;
+            snprintf(info, sizeof(info),
+                     "{\"screen\":\"%s\",\"reason\":\"manual\",\"mode\":\"dev\"}", screen);
+            if (!opts.rescue_info) opts.rescue_info = info;
+            if (!opts.widget_path) opts.widget_path = "rescue";
+        } else if (strcmp(argv[i], "--rescue-info") == 0 && i + 1 < argc) {
+            /* Full env.rescue JSON (berrry_rescue_info_json's shape). */
+            opts.rescue_info = argv[++i];
         } else if (argv[i][0] == '-') {
             usage(argv[0]);
             exit(2);

@@ -1,6 +1,7 @@
 /* engine/env.c -- The `env` object: timers, keyboard, clipboard, http (host), fake providers, make_env().
  * Part of the Berrry widget engine; see docs/architecture.md. */
 #include "engine.h"
+#include "boot.h"
 
 static JSValue js_env_timer(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static JSValue js_env_cancel_timers(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
@@ -356,6 +357,7 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     if (terminal_profile && *terminal_profile) {
         JS_SetPropertyStr(ctx, system, "terminalProfile", JS_NewString(ctx, terminal_profile));
     }
+    berrry_mode_install(ctx, env, system);   /* env.system.devMode (engine/boot.h) */
     JS_SetPropertyStr(ctx, env, "system", system);
 
     JSValue caps = JS_NewObject(ctx);

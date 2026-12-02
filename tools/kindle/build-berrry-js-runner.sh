@@ -26,6 +26,7 @@ $ENGINE_DIR/widgets.c
 $ENGINE_DIR/state.c
 $ENGINE_DIR/runtime.c
 $ENGINE_DIR/bridge_net.c
+$ENGINE_DIR/boot.c
 $ENGINE_DIR/services.c
 $ENGINE_DIR/trace.c
 $ENGINE_DIR/layers_env.c

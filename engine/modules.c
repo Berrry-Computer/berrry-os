@@ -1,6 +1,7 @@
 /* engine/modules.c -- Widget/module resolution (spec <-> path), the CommonJS loader and require(), JS call helpers.
  * Part of the Berrry widget engine; see docs/architecture.md. */
 #include "engine.h"
+#include "boot.h"
 
 static char *try_module_file(const char *base);
 static const char *fixup_name(const char *dir_name);
@@ -262,6 +263,13 @@ static void build_widget_file_index_rec(Runner *r, const char *rel_prefix) {
         }
 
         if (S_ISDIR(st.st_mode)) {
+            /* dev/ (testbed runner, fixtures, probes) is a Dev-mode tree: in
+             * Normal mode its specs do not resolve (docs/security-modes.md). */
+            if (!(rel_prefix && *rel_prefix) && strcmp(ent->d_name, "dev") == 0 &&
+                !berrry_host_dev_mode()) {
+                free(child_full);
+                continue;
+            }
             build_widget_file_index_rec(r, child_rel);
             free(child_full);
             continue;
@@ -525,11 +533,17 @@ void dump_exception(JSContext *ctx) {
     } else {
         fprintf(stderr, "JS exception: %s\n", s ? s : "(unprintable)");
     }
+    berrry_note_error(s ? s : "(unprintable)", NULL);   /* the rescue screen shows it */
     JS_FreeCString(ctx, s);
     JSValue stack = JS_GetPropertyStr(ctx, ex, "stack");
     if (!JS_IsUndefined(stack)) {
         const char *st = JS_ToCString(ctx, stack);
         if (st) {
+            {
+                char head[400];
+                snprintf(head, sizeof(head), "%s", berrry_last_error());
+                berrry_note_error(head, st);
+            }
             if (report) report(st);
             else fprintf(stderr, "%s\n", st);
             JS_FreeCString(ctx, st);
