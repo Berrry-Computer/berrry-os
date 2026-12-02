@@ -16,7 +16,7 @@ const args = process.argv.slice(2);
 const arg = (k, d) => { const i = args.indexOf('--' + k); return i >= 0 ? args[i + 1] : d; };
 const has = k => args.includes('--' + k);
 
-const Wine = require(path.join(__dirname, '../../vibe/android/eink/minimal_phone/lib/_wine.js'));
+const Wine = require(path.join(__dirname, '../../os/lib/_wine.js'));
 
 function writePng(file, w, h, rgba) {
   const raw = Buffer.alloc((w * 4 + 1) * h);
@@ -68,7 +68,7 @@ async function main() {
       stat: p => { try { const st = fs.statSync(path.join(dataDir, p)); return { size: st.size, isDir: st.isDirectory() }; } catch (e) { return null; } },
     } };
     const Module = require('module');
-    const libDir = path.join(__dirname, '../../vibe/android/eink/minimal_phone/lib');
+    const libDir = path.join(__dirname, '../../os/lib');
     const origResolve = Module._resolveFilename;
     Module._resolveFilename = function (req, ...rest) {
       if (/^_wine/.test(req)) return path.join(libDir, req + '.js');

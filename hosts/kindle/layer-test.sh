@@ -27,7 +27,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 R=${BERRRY_RUNNER:-tools/kindle/artifacts/berrry-js-runner-host}
-JS=vibe/android/eink/minimal_phone
+JS=os
 W=dev/layertest@full/index.js
 T="${BERRRY_LAYER_TEST_DIR:-${TMPDIR:-/tmp}/berrry-layer-test}"
 mkdir -p "$T"

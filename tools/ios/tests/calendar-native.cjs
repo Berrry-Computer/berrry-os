@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const context = vm.createContext({module:{exports:{}}, require:() => new Proxy({}, {get() { throw Error('Android API called'); }})});
-vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/data/providers/calendar/index.js','utf8'),context);
+vm.runInContext(fs.readFileSync('os/providers/calendar/index.js','utf8'),context);
 const provider = context.module.exports, calls = [];
 const env = {calendar:Object.fromEntries(['listCalendars','listEvents','addEvent','updateEvent','removeEvent'].map(method => [method,arg => {
   calls.push([method,arg]); return Promise.resolve(method === 'addEvent' ? 'event-id' : []);

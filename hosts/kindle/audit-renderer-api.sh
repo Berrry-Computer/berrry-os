@@ -2,7 +2,7 @@
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
-JS_ROOT="$ROOT/vibe/android/eink/minimal_phone"
+JS_ROOT="$ROOT/os"
 RUNNER="$ROOT/engine/canvas.c"
 
 if ! command -v rg >/dev/null 2>&1; then

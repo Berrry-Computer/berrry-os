@@ -390,7 +390,7 @@ Files to create/modify:
 - `hosts/android/jni/terminal.c` / `terminal.h` — forkpty, read/write, libvterm integration
 - `hosts/android/jni/Android.mk` — add terminal.c and libvterm sources
 - `hosts/android/jni/jsc_bridge.c` — add termStart/termInput/termRender/termKill/termSpecial/termCtrl
-- `vibe/android/eink/minimal_phone/apps/system/terminal@full/index.js` — widget
+- `os/apps/system/terminal@full/index.js` — widget
 - Download and add libvterm source to `hosts/android/jni/libvterm/`
 
 Test with `/system/bin/sh` (always available, no bootstrap needed).

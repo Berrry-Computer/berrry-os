@@ -3,7 +3,7 @@ let writes = 0, complete, fail, backs = 0;
 const provider = {addEvent:()=>{writes++;return new Promise((resolve,reject)=>{complete=resolve;fail=reject;});},
   listCalendars:()=>{throw Error('permission denied');}};
 const context = vm.createContext({module:{exports:{}},require:name=>name==='./calendar'?provider:{}});
-vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/apps/productivity/eventedit@full/index.js','utf8'),context);
+vm.runInContext(fs.readFileSync('os/apps/productivity/eventedit@full/index.js','utf8'),context);
 const shared = {};
 const env = {state:{},system:{time:new Date()},calendar:{timezone:()=> 'UTC'},
   cacheShared:(key,value)=>value===undefined?shared[key]:(shared[key]=value),

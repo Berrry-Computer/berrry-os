@@ -103,7 +103,7 @@ ELF). That is 2.5 MB instead of 50 MB with DWARF (46.8 MB of it
 The first `mk-image.sh` fetches Limine's v8.x binary release into
 `build/baremetal/limine/` and builds its `limine` host tool. Nothing fetched
 is committed (see NOTICE.md). The ramfs is
-`vibe/android/eink/minimal_phone/` (the widget tree: in a checkout only the
+`os/` (the widget tree: in a checkout only the
 files the VCS would track, so none of the ignored runtime data under its
 `data/` such as the wine programs a host run fetched, screenshots or notes),
 plus fonts from `testbed/fonts/` staged into `/vibe/fonts`, and `LICENSE`,

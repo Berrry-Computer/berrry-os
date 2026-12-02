@@ -1060,7 +1060,7 @@ Port consequences:
 
 The first JS milestone is a Kindle-native runner for real Berrry JS files. It
 does not reuse the Android APK or JavaScriptCore. It embeds QuickJS
-`2026-06-04`, evaluates `vibe/android/eink/minimal_phone/lib/_stdlib.js`, loads
+`2026-06-04`, evaluates `os/lib/_stdlib.js`, loads
 a CommonJS Berrry module, builds minimal `ctx`/`env` objects, and draws to an
 8-bit grayscale buffer. On Kindle it writes directly to `/dev/fb0`; on macOS it
 falls back to an in-memory buffer and writes a PGM for smoke tests.
@@ -1068,20 +1068,20 @@ falls back to an in-memory buffer and writes a PGM for smoke tests.
 First supported real app target:
 
 ```text
-vibe/android/eink/minimal_phone/apps/time/clock@full/index.js
+os/apps/time/clock@full/index.js
 ```
 
 Also staged as an additional single-file app target:
 
 ```text
-vibe/android/eink/minimal_phone/apps/time/stopwatch@full/index.js
+os/apps/time/stopwatch@full/index.js
 ```
 
 Also staged as simple widget targets:
 
 ```text
-vibe/android/eink/minimal_phone/widgets/display/clock@small__format~str/index.js
-vibe/android/eink/minimal_phone/widgets/display/date@small__format~str/index.js
+os/widgets/display/clock@small__format~str/index.js
+os/widgets/display/date@small__format~str/index.js
 ```
 
 Build:
@@ -1663,8 +1663,8 @@ those to be considered complete for this Kindle pass.
 Current intentional limits:
 
 - `require()` resolves relative files, bare files under the module root/lib,
-  and `data/providers/<name>/index.js`. The extension now stages all JS under
-  `apps`, `controls`, `dev`, `widgets`, `lib`, and `data/providers`, plus
+  and `providers/<name>/index.js`. The extension now stages all JS under
+  `apps`, `controls`, `dev`, `widgets`, `lib`, and `providers`, plus
   curated `vibe/data`. The runner has a small widget-spec resolver for staged
   `index.js` and `icon.js` files, but it is still a subset of Android
   `widget.c`.
@@ -1792,7 +1792,7 @@ become a host of the shared `engine/`, and the JavaScriptCore stack below,
   `ctx` and `env`.
 - `hosts/android/jni/jni_bridge.c`, `net.c`, `webview.c`, Android paths, clipboard,
   content providers, and intent handling are Android-only.
-- Widget assets live under `vibe/android/eink/minimal_phone/`.
+- Widget assets live under `os/`.
 - Runtime storage currently assumes `/sdcard/berry-os/vibe`.
 
 Kindle port direction:

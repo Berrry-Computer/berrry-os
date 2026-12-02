@@ -6,7 +6,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 
 R=hosts/kindle/artifacts/berrry-js-runner-host
-JS=vibe/android/eink/minimal_phone
+JS=os
 T="${BERRRY_OWNER_LOCK_DIR:-${TMPDIR:-/tmp}/berrry-owner-lock}"
 mkdir -p "$T"
 rc=0

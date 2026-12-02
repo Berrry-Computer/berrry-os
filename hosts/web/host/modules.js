@@ -116,7 +116,7 @@ export class Modules {
   exists(path) {
     if (this.files.has(path)) return true;
     if (path.startsWith('data/')) {
-      // A regular file only (try_module_file): data/providers/x is a directory.
+      // A regular file only (try_module_file): providers/x is a directory.
       if (!this.statCache) this.statCache = new Map();
       if (!this.statCache.has(path)) {
         let st = null;
@@ -138,7 +138,7 @@ export class Modules {
   }
 
   // resolve_module_path. Absolute ids are taken relative to the module root
-  // when they point inside it (/sdcard/berry-os/vibe/android/eink/minimal_phone/...).
+  // when they point inside it (/sdcard/berry-os/os/...).
   resolve(baseDir, rawId) {
     if (!rawId) return null;
     const isRel = rawId[0] === '.' && (rawId[1] === '/' || rawId[1] === '.');
@@ -155,7 +155,7 @@ export class Modules {
     if (!isAbs) {
       if ((r = this.tryFile(rawId))) return r;
       if ((r = this.tryFile('lib/' + rawId))) return r;
-      if ((r = this.tryFile('data/providers/' + rawId))) return r;
+      if ((r = this.tryFile('providers/' + rawId))) return r;
       if (!isRel && baseDir && (r = this.tryFile(join(baseDir, rawId)))) return r;
     }
     return null;
@@ -200,7 +200,7 @@ export class Modules {
 }
 
 export const VIBE_ROOT = '/sdcard/berry-os/vibe';
-export const MODULE_ROOT_ABS = VIBE_ROOT + '/android/eink/minimal_phone';
+export const MODULE_ROOT_ABS = '/sdcard/berry-os/os';
 
 // An absolute device path -> module-root-relative path, or null when it is
 // outside the module root (the web host has no files there).

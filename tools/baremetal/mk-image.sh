@@ -163,18 +163,18 @@ KERNEL="$OUT/zig-out/bin/berrry-boot.elf"
 STAGE="$OUT/ramfs"
 rm -rf "${STAGE:?}"
 mkdir -p "$STAGE/vibe/fonts" "$STAGE/vibe/data" "$STAGE/vibe/state"
-PLAT="$ROOT/vibe/android/eink/minimal_phone"
+PLAT="$ROOT/os"
 # Copy the tree without dev-only / heavy data (the ramfs lives in RAM).
 # In a checkout, only what git would track: the working copy's edits and new
-# files, never the gitignored runtime data under minimal_phone/data/ (the
+# files, never the gitignored runtime data under os/data/ (the
 # wine programs a host run fetched into data/wine/, screenshots, notes).
 if [ "$TINY" = false ]; then
   if git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
-    ( cd "$ROOT/vibe/android/eink" && git ls-files -co --exclude-standard minimal_phone \
+    ( cd "$ROOT" && git ls-files -co --exclude-standard os \
         | while IFS= read -r f; do [ -f "$f" ] && printf '%s\n' "$f"; done \
-        | tar -cf - -T - ) | ( mkdir -p "$STAGE/vibe/android/eink" && cd "$STAGE/vibe/android/eink" && tar -xf - )
+        | tar -cf - -T - ) | ( cd "$STAGE" && tar -xf - )
   else
-    ( cd "$ROOT/vibe/android/eink" && tar -cf - --exclude '.DS_Store' --exclude 'minimal_phone/data/wine' minimal_phone ) | ( mkdir -p "$STAGE/vibe/android/eink" && cd "$STAGE/vibe/android/eink" && tar -xf - )
+    ( cd "$ROOT" && tar -cf - --exclude '.DS_Store' --exclude 'os/data/wine' os ) | ( cd "$STAGE" && tar -xf - )
   fi
 fi
 # Our license and the third-party notices (NOTICE.md), plus the font

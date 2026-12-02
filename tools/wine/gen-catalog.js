@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Generate vibe/android/eink/minimal_phone/lib/_wine_catalog.js: the programs
+// Generate os/lib/_wine_catalog.js: the programs
 // app.wine@full shows, the same set the web desktop shows, from the pinned
 // site version (tools/wine/wine-assembly.lock WINE_SITE_VERSION).
 //
@@ -44,7 +44,7 @@ const vm = require('vm');
 const crypto = require('crypto');
 
 const ROOT = path.join(__dirname, '../..');
-const OUT = path.join(ROOT, 'vibe/android/eink/minimal_phone/lib/_wine_catalog.js');
+const OUT = path.join(ROOT, 'os/lib/_wine_catalog.js');
 const lock = fs.readFileSync(path.join(__dirname, 'wine-assembly.lock'), 'utf8');
 const VERSION = (lock.match(/^WINE_SITE_VERSION=(\d+)/m) || [])[1];
 if (!VERSION) throw new Error('no WINE_SITE_VERSION in wine-assembly.lock');

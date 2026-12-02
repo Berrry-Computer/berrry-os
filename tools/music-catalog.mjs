@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const OUT = path.join(ROOT, 'vibe/android/eink/minimal_phone/apps/media/music@full/catalog.js');
+const OUT = path.join(ROOT, 'os/apps/media/music@full/catalog.js');
 
 async function meta(i) {
   const res = await fetch('https://archive.org/metadata/' + i);

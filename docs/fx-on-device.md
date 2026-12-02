@@ -7,7 +7,7 @@ binary also could not reach the network here, for three reasons:
 
 | Breakage | Fix |
 | --- | --- |
-| No `/etc/resolv.conf`, and musl sockets carry no per-UID fwmark, so DNS and direct connects fail | Tunnel through the bionic-node CONNECT proxy codex already uses (`vibe/codex/codex-proxy.js`, 127.0.0.1:8891) |
+| No `/etc/resolv.conf`, and musl sockets carry no per-UID fwmark, so DNS and direct connects fail | Tunnel through the bionic-node CONNECT proxy codex already uses (`agents/codex/codex-proxy.js`, 127.0.0.1:8891) |
 | Fx builds its own `std.http.Client`s and never calls `initDefaultProxies`, so it ignores `HTTPS_PROXY`. Std's own CONNECT path doesn't help either: through an `http://` proxy it never starts TLS inside the tunnel, so an https request goes out as plain HTTP (the gateway answers `308`) | `hosts/kindle/fx-android-zig-std-proxy.patch` changes `connectTcpOptions`: when `HTTPS_PROXY`/`ALL_PROXY` is set (and the target isn't loopback), it opens the TCP stream as a raw `CONNECT` tunnel, and the normal TLS setup runs on top of it. The patch goes into a copy of the Zig std (`artifacts/zig-lib-android`), not into the Fx source |
 | `~/.fx` needs file locks and 0600 credentials, which `/sdcard` (the shell's `$HOME`, FUSE) doesn't support | The wrapper sets `HOME=/data/data/com.vibe.os/files/home` for Fx only |
 | Fx v0.0.14's `shell` tool runs commands through the user's login shell, which it reads from the passwd database. Static musl finds no `/etc/passwd` on Android, so every agent command failed with `MissingLoginShell` | `fx-armv7.patch` falls back to `$SHELL` when no passwd entry names a shell, and the wrapper exports `SHELL=$PREFIX/bin/bash` |
@@ -33,7 +33,7 @@ Kindle build. The Kindle ARMv7 patch is applied too; its changes are no-ops on
 ## Install (per phone)
 
 ```sh
-adb -s $S push hosts/kindle/artifacts/fx-android-arm64/fx /sdcard/berry-os/vibe/fx/fx-aarch64
+adb -s $S push hosts/kindle/artifacts/fx-android-arm64/fx /sdcard/berry-os/agents/fx/fx-aarch64
 # then, in the phone's terminal:
 bash scripts/install-fx.sh      # -> $PREFIX/opt/fx/bin/fx + $PREFIX/bin/fx wrapper
 fx --version                    # 0.0.14
@@ -84,4 +84,4 @@ A headless `fx ask` against a local gateway stand-in ran `read_file`, the
 unverified until it runs on a phone: after installing, `fx ask "run pwd"`
 should print a directory, not `shell run profile is invalid: MissingLoginShell`.
 
-`vibe/fx/fx-aarch64` is git-ignored. The wrapper is `vibe/fx/fx`.
+`agents/fx/fx-aarch64` is git-ignored. The wrapper is `agents/fx/fx`.

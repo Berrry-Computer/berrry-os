@@ -97,7 +97,7 @@ BOOL BerrryCodexArgumentsUseTerminal(NSArray<NSString *> *arguments) {
 // The TUI (bare `codex`, a prompt, resume, fork) auto-starts a shared
 // app-server daemon; run in-process here, that exited the whole app with
 // status 1 on `codex`. --no-daemon keeps the app-server in-process, as
-// `codex exec` always does (same fix as Android's vibe/codex/codex
+// `codex exec` always does (same fix as Android's agents/codex/codex
 // wrapper). Not added with --remote, which rejects it.
 NSArray<NSString *> *BerrryCodexNoDaemonArguments(NSArray<NSString *> *arguments) {
     for (NSString *argument in arguments) {

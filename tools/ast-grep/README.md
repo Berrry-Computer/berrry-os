@@ -7,7 +7,7 @@ inside `onInput`, and the risky sites are defined by their position in the
 tree, not their spelling.
 
 ```sh
-ast-grep scan -r tools/ast-grep/rules/return-false.yml vibe/android/eink/minimal_phone
+ast-grep scan -r tools/ast-grep/rules/return-false.yml os
 ```
 
 | rule | what it finds | why it matters |

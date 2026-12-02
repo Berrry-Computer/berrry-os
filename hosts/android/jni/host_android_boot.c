@@ -21,7 +21,7 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
-#define PAYLOAD_ASSET "payload.tar"   /* git archive HEAD vibe/android (Makefile) */
+#define PAYLOAD_ASSET "payload.tar"   /* git archive HEAD os (Makefile) */
 
 static int g_mode = BERRRY_MODE_DEV;
 static int g_screen = HAB_CODE;
@@ -41,7 +41,8 @@ static int exists(const char *path) { struct stat st; return stat(path, &st) == 
 
 /* An install from before modes existed: a Dev tree on /sdcard. */
 static int existing_install(void) {
-    return exists(VIBE_ROOT "/android/eink/minimal_phone/lib/_stdlib.js") ||
+    return exists(VIBE_ROOT "/../os/lib/_stdlib.js") ||
+           exists(VIBE_ROOT "/android/eink/minimal_phone/lib/_stdlib.js") ||
            exists(VIBE_ROOT "/state");
 }
 
@@ -130,17 +131,21 @@ static int payload_available(void) {
     return 1;
 }
 
-/* Extract the shipped vibe/android into <root>/android via a fresh sibling,
- * moving the old tree aside. */
+/* Extract the shipped os/ into <home>/os (home = <root>/..) via a fresh
+ * sibling, moving the old tree aside. */
 static int install_shipped(const char *root, char *msg, size_t n) {
     Payload p;
     if (!payload_open(&p)) { snprintf(msg, n, "this build carries no shipped code"); return 0; }
     char fresh[640], live[640], backup[640], moved[700] = "", commit[64] = "";
-    snprintf(fresh, sizeof(fresh), "%s/android.shipped-new", root);
-    snprintf(live, sizeof(live), "%s/android", root);
+    char home[600];
+    snprintf(home, sizeof(home), "%s", root);
+    char *slash = strrchr(home, '/');
+    if (slash && slash != home) *slash = '\0';
+    snprintf(fresh, sizeof(fresh), "%s/os.shipped-new", home);
+    snprintf(live, sizeof(live), "%s/os", home);
     snprintf(backup, sizeof(backup), "%s/rescue-backup", root);
     berrry_remove_tree(fresh);
-    int files = berrry_untar(payload_read, &p, fresh, "vibe/android/", commit, sizeof(commit));
+    int files = berrry_untar(payload_read, &p, fresh, "os/", commit, sizeof(commit));
     payload_close(&p);
     if (files <= 0) {
         berrry_remove_tree(fresh);

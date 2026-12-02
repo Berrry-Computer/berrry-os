@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const context = vm.createContext({module:{exports:{}}, require:() => { return new Proxy({}, {get() { throw Error('Android provider called'); }}); }});
-vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/data/providers/contacts/index.js', 'utf8'), context);
+vm.runInContext(fs.readFileSync('os/providers/contacts/index.js', 'utf8'), context);
 const provider = context.module.exports;
 const calls = [];
 const env = {contacts:Object.fromEntries(['list', 'getByPhone', 'add', 'remove'].map(method => [method, arg => {

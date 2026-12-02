@@ -2,7 +2,7 @@
 
 In-app Camera2 preview rendered to e-ink via the JNI bridge primitives
 (`createProxy`, `callSync`, `readBuffer`, `ctx.blitLuma`). Widget lives at
-`vibe/android/eink/minimal_phone/apps/media/camera@full/index.js`.
+`os/apps/media/camera@full/index.js`.
 
 ## Done
 

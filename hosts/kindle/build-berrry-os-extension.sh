@@ -77,7 +77,7 @@ if [ -f "$ROOT/testbed/fonts/fallback.conf" ]; then
   cp "$ROOT/testbed/fonts/fallback.conf" "$EXT/fonts/fallback.conf"
 fi
 
-SRC_ROOT="$ROOT/vibe/android/eink/minimal_phone"
+SRC_ROOT="$ROOT/os"
 for rel in $(cd "$SRC_ROOT" && find apps controls dev widgets lib data -name '*.js' -type f | sort); do
   mkdir -p "$EXT/$(dirname "$rel")"
   cp "$SRC_ROOT/$rel" "$EXT/$rel"

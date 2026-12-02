@@ -1,6 +1,6 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const sandbox={Date:{now:()=>0}};vm.createContext(sandbox);
-vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/lib/_stdlib.js','utf8'),sandbox);
+vm.runInContext(fs.readFileSync('os/lib/_stdlib.js','utf8'),sandbox);
 const segmenter=new Intl.Segmenter('en',{granularity:'grapheme'});
 function boundary(text,index,direction){const points=[...segmenter.segment(text)].map(x=>x.index).concat(text.length);return direction<0?(points.filter(x=>x<index).at(-1)||0):direction>0?(points.find(x=>x>index)??text.length):(points.filter(x=>x<=index).at(-1)||0)}
 const cache=new Map();let clipboard='';

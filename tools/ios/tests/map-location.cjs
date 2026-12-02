@@ -7,7 +7,7 @@ const provider = {
   getFresh: () => { liveRequests++; return new Promise((resolve, reject) => { resolveFix = resolve; rejectFix = reject; }); }
 };
 const context = vm.createContext({module:{exports:{}}, require:() => provider});
-vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/apps/internet/map@full/index.js', 'utf8'), context);
+vm.runInContext(fs.readFileSync('os/apps/internet/map@full/index.js', 'utf8'), context);
 const settle = () => new Promise(resolve => setImmediate(resolve));
 (async () => {
   context.requestLocation({}); await settle();

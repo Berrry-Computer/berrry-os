@@ -28,7 +28,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 R=hosts/kindle/artifacts/berrry-js-runner-host
-JS=vibe/android/eink/minimal_phone
+JS=os
 # --fakes gives every row an env.jni backed by a fixture and an inert env.web,
 # which is the only reason the bottom half of this list can run at all: browser,
 # contacts, email, map and eventedit all die on their first frame without one,

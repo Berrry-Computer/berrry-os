@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Generate vibe/android/eink/minimal_phone/lib/_wine_ordinals.js: the system
+// Generate os/lib/_wine_ordinals.js: the system
 // DLL imports a program names by ordinal (SHELL32 #61 RunFileDlg, DSOUND #1
 // DirectSoundCreate, ...), mapped to the guest's API ids, for the
 // resolve_ordinal import in lib/_wine.js.
@@ -16,7 +16,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '../..');
-const OUT = path.join(ROOT, 'vibe/android/eink/minimal_phone/lib/_wine_ordinals.js');
+const OUT = path.join(ROOT, 'os/lib/_wine_ordinals.js');
 const lock = fs.readFileSync(path.join(__dirname, 'wine-assembly.lock'), 'utf8');
 const VERSION = (lock.match(/^WINE_SITE_VERSION=(\d+)/m) || [])[1];
 const BASE = `https://wine-assembly-v${VERSION}.dev.berrry.app/`;

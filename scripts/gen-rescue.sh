@@ -9,7 +9,7 @@
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 RESCUE="$ROOT/engine/rescue/rescue.js"
-KERNEL="$ROOT/vibe/android/eink/minimal_phone/lib/_runtime.js"
+KERNEL="$ROOT/os/lib/_runtime.js"
 OUT="$ROOT/engine/rescue_js.h"
 TMP="$OUT.tmp.$$"
 

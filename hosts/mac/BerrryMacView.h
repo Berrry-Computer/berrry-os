@@ -7,7 +7,7 @@
  * pinch into berrry_pinch and keys into berrry_key. The raster is in device
  * pixels (points x backingScaleFactor) and follows window resizes. */
 @interface BerrryMacView : NSView
-/* The widget tree (the repo's vibe/android/eink/minimal_phone) and the
+/* The widget tree (the repo's os) and the
  * data root holding data/ and state/. Set before the view joins a window:
  * the engine starts on the first layout. */
 - (instancetype)initWithFrame:(NSRect)frame resources:(NSString *)resources

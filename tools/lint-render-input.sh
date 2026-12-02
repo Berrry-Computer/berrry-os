@@ -19,7 +19,7 @@
 # Using drawButton's return value (if (drawButton(...))) counts as a read too.
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-JS="$ROOT/vibe/android/eink/minimal_phone"
+JS="$ROOT/os"
 INCLUDE_DEV=0
 [ "${1:-}" = "--all" ] && INCLUDE_DEV=1
 

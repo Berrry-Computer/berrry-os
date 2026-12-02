@@ -1,5 +1,5 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
-const sandbox={};vm.createContext(sandbox);vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/lib/_stdlib.js','utf8'),sandbox);
+const sandbox={};vm.createContext(sandbox);vm.runInContext(fs.readFileSync('os/lib/_stdlib.js','utf8'),sandbox);
 const cache=new Map();let clipboard='',allowCopy=true,reads=0;
 const env={input:{},cache(key,value){if(arguments.length>1)cache.set(key,value);return cache.get(key)},showKeyboard(){},hideKeyboard(){},clipboard:{get(){reads++;return clipboard},set(value){if(!allowCopy)return false;clipboard=value;return true}}};
 let state={value:'original',focus:'field'};let opts={id:'field'};

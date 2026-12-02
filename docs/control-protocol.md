@@ -45,7 +45,7 @@ Newline-delimited JSON over a stream socket, UTF-8, one object per line.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `<provider>.<method>` | the provider's args | the provider's data. Providers: `data/providers/<name>/` (location, contacts, calendar, sms, calllog, fs, system, updater, vibrate, audio, venues, clipboard, food, jobs, wine, office, calls) |
+| `<provider>.<method>` | the provider's args | the provider's data. Providers: `providers/<name>/` (location, contacts, calendar, sms, calllog, fs, system, updater, vibrate, audio, venues, clipboard, food, jobs, wine, office, calls) |
 | `hello` | | `{protocol: 1, server, build, methods, providers, peer: {transport, uid?}, legacyFiles}`. `build` = `{native, js, mode, platform}`: `native` the 12-hex sha (+`-dirty`) the native code was built from (`scripts/git-sha.sh` -> `BERRRY_GIT_SHA`; `"unknown"` when not built from a checkout, and on iOS for now), `js` the 12-hex HEAD of the checkout holding the loaded code tree (read from `.git`, no process; null when it is not one), `mode` `dev`\|`normal`, `platform` `android`\|`ios`\|`kindle`\|`mac`. The same object is `env.system.build` |
 | `subscribe` / `unsubscribe` | `{events: [name, ...]}` | `{events}` this connection now gets. Any `__bus` event except `bcp_request`/`claude_query`; e.g. `terminal_bell`, `app_pause`, `app_resume` |
 | `terminal.dump` | `{tab?}` | `{tabs: [{tab, alive, lines}]}`, trailing blanks trimmed; every live tab without `tab` |

@@ -4,7 +4,7 @@ let requests = 0, revision = 0;
 const provider = {listCalendars:async()=>[{id:'cal',writable:true,visible:true}],
   listEvents:()=>{requests++; return new Promise((resolve,reject)=>pending.push({resolve,reject}));}};
 const context = vm.createContext({module:{exports:{}}, require:name=>name==='./calendar'?provider:{}, pad2:n=>String(n).padStart(2,'0')});
-vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/apps/productivity/calendar@full/index.js','utf8'),context);
+vm.runInContext(fs.readFileSync('os/apps/productivity/calendar@full/index.js','utf8'),context);
 const widget = context.module.exports;
 const env = {calendar:{revision:()=>revision,timezone:()=> 'UTC'},system:{time:new Date()},state:{},timer(){},cancelTimers(){},log(){}};
 const settle = ()=>new Promise(resolve=>setImmediate(resolve));

@@ -36,7 +36,7 @@ async function fetchAndCache(url, opts) {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '../..');
-const PLATFORM_DIR = resolve(ROOT, 'vibe/android/eink/minimal_phone');
+const PLATFORM_DIR = resolve(ROOT, 'os');
 const APPS_DIR = resolve(ROOT, 'vibe/apps'); // legacy fallback
 const FONTS_DIR = resolve(__dirname, '../fonts');
 const OUT_DIR = resolve(__dirname, 'output');
@@ -189,7 +189,7 @@ Module._load = function(request, parent, isMain) {
     observe: () => -1, unobserve: () => {}
   };
   // On device, a bare `require('./sms')` from a widget resolves against
-  // data/providers/. Without this only the one hand-stubbed provider loaded and
+  // providers/. Without this only the one hand-stubbed provider loaded and
   // every app built on a provider died with "Cannot find module".
   const bare = /^\.\/([a-z0-9_]+)$/.exec(request);
   if (bare) {

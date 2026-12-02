@@ -32,7 +32,7 @@ set -eu
 export BERRRY_TERM_LOG=1
 cd "$(dirname "$0")/../.."
 R=hosts/kindle/artifacts/berrry-js-runner-host
-JS=vibe/android/eink/minimal_phone
+JS=os
 T="${BERRRY_INLINE_DIR:-${TMPDIR:-/tmp}/berrry-inline}"
 mkdir -p "$T"
 rc=0

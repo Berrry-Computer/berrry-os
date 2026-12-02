@@ -75,10 +75,10 @@ run-claude-tui.sh    -> exec $PREFIX/bin/node -r .../bun-shim.js .../launch.cjs
 Push (from a dev machine):
 
 ```sh
-adb push bun-shim.js                        /sdcard/berry-os/vibe/claude-node/
-adb push claude-unpacked/cli.js             /sdcard/berry-os/vibe/claude-node/
-adb push claude-unpacked/launch.cjs         /sdcard/berry-os/vibe/claude-node/
-adb push vendor/ws                          /sdcard/berry-os/vibe/claude-node/vendor/
+adb push bun-shim.js                        /sdcard/berry-os/agents/claude-node/
+adb push claude-unpacked/cli.js             /sdcard/berry-os/agents/claude-node/
+adb push claude-unpacked/launch.cjs         /sdcard/berry-os/agents/claude-node/
+adb push vendor/ws                          /sdcard/berry-os/agents/claude-node/vendor/
 ```
 
 Then in the on-device terminal:
@@ -129,7 +129,7 @@ wrapper around `globalThis.fetch`.
   `listening` event fires async, and we have no clean way to surface it
   synchronously without `worker_threads` + `Atomics.wait`. Default Max
   login doesn't hit this; custom OAuth / egress-gateway does.
-- Long-term, move `/sdcard/berry-os/vibe/claude-node/` to
+- Long-term, move `/sdcard/berry-os/agents/claude-node/` to
   `$PREFIX/opt/claude-node/` (off FUSE) and expose a `claude` bashrc
   function similar to the one in `scripts/build-bootstrap.sh`.
 

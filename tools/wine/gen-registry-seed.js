@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Generate vibe/android/eink/minimal_phone/lib/_wine_registry_seed.js: the
+// Generate os/lib/_wine_registry_seed.js: the
 // keys a fresh guest registry starts with, from the web's _initDefaultRegistry
 // in lib/storage.js at the pinned site version (wine-assembly.lock). Programs
 // read their install paths and options there (RollerCoaster Tycoon's
@@ -17,7 +17,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '../..');
-const OUT = path.join(ROOT, 'vibe/android/eink/minimal_phone/lib/_wine_registry_seed.js');
+const OUT = path.join(ROOT, 'os/lib/_wine_registry_seed.js');
 const lock = fs.readFileSync(path.join(__dirname, 'wine-assembly.lock'), 'utf8');
 const VERSION = (lock.match(/^WINE_SITE_VERSION=(\d+)/m) || [])[1];
 const BASE = `https://wine-assembly-v${VERSION}.dev.berrry.app/`;

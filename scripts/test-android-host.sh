@@ -43,7 +43,7 @@ rm -f "${PRIV:?}/mode" "${PRIV:?}/boot-guard"
 # The terminal past its bootstrap screen (no $PREFIX bash at the device path
 # here): its tabs run the fallback shell, /bin/sh (PTY_SYSTEM_SH below).
 [ -f "$VROOT/state/app.terminal@full().json" ] || echo '{"setupMode":"skip"}' > "$VROOT/state/app.terminal@full().json"
-ln -sfn "$ROOT/vibe/android" "$VROOT/android"
+ln -sfn "$ROOT/os" "$WORK/os"
 [ -d "$ROOT/vibe/fonts" ] && ln -sfn "$ROOT/vibe/fonts" "$VROOT/fonts"
 # A stand-in bootstrap $PREFIX (pty_android.c PTY_PREFIX): terminal.run picks
 # $PREFIX/bin/bash and finds its tools on the PATH the terminal gets.
@@ -112,7 +112,7 @@ rc=$?
 NHOME="$PRIV/berry-os"
 mkdir -p "$NHOME/vibe/state" "$NHOME/vibe/data"
 echo '{"onboarded":true}' > "$NHOME/vibe/data/settings.json"
-ln -sfn "$ROOT/vibe/android" "$NHOME/vibe/android"
+ln -sfn "$ROOT/os" "$NHOME/os"
 [ -d "$ROOT/vibe/fonts" ] && ln -sfn "$ROOT/vibe/fonts" "$NHOME/vibe/fonts"
 phase() {
   HARNESS_PHASE="$1" HARNESS_LOG="$WORK/logcat-$1.txt" HARNESS_OUT="$WORK/out" \
@@ -128,12 +128,12 @@ rm -f "${PRIV:?}/boot-guard"
 phase normal
 printf 'start %s\nstart %s\nstart %s\n' "$NOW" "$NOW" "$NOW" > "$PRIV/boot-guard"
 phase crashloop
-rm -f "${PRIV:?}/boot-guard" "${NHOME:?}/vibe/android"
-mkdir -p "$NHOME/vibe/android/eink/minimal_phone/lib"
-echo 'throw new Error("harness: broken stdlib");' > "$NHOME/vibe/android/eink/minimal_phone/lib/_stdlib.js"
+rm -f "${PRIV:?}/boot-guard" "${NHOME:?}/os"
+mkdir -p "$NHOME/os/lib"
+echo 'throw new Error("harness: broken stdlib");' > "$NHOME/os/lib/_stdlib.js"
 phase loadfail
 # reset: Rescue's "reset to shipped" from a git archive (the APK's payload.tar)
-git -C "$ROOT" archive --format=tar -o "$WORK/payload.tar" HEAD vibe/android
+git -C "$ROOT" archive --format=tar -o "$WORK/payload.tar" HEAD os
 rm -f "${PRIV:?}/boot-guard"
 BERRRY_PAYLOAD_TAR="$WORK/payload.tar" phase reset
 echo dev > "$PRIV/mode"

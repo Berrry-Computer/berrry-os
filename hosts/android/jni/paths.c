@@ -5,6 +5,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static int g_dev = 1;
 static char g_dev_home[512], g_home[512], g_root[560], g_platform[640];
@@ -18,7 +19,17 @@ static void fill(void) {
     }
     snprintf(g_home, sizeof(g_home), "%s", g_dev ? g_dev_home : VIBE_NORMAL_HOME);
     snprintf(g_root, sizeof(g_root), "%s/vibe", g_home);
-    snprintf(g_platform, sizeof(g_platform), "%s/android/eink/minimal_phone", g_root);
+    /* The code tree is <home>/os. A checkout from before the move (or a
+     * rescue rollback to one) still has it at vibe/android/eink/minimal_phone. */
+    struct stat st;
+    char probe[700];
+    snprintf(g_platform, sizeof(g_platform), "%s/os", g_home);
+    snprintf(probe, sizeof(probe), "%s/lib/_stdlib.js", g_platform);
+    if (stat(probe, &st) != 0) {
+        snprintf(probe, sizeof(probe), "%s/android/eink/minimal_phone/lib/_stdlib.js", g_root);
+        if (stat(probe, &st) == 0)
+            snprintf(g_platform, sizeof(g_platform), "%s/android/eink/minimal_phone", g_root);
+    }
     snprintf(g_state, sizeof(g_state), "%s/state/", g_root);
     snprintf(g_data, sizeof(g_data), "%s/data/", g_root);
     snprintf(g_fonts, sizeof(g_fonts), "%s/fonts/", g_root);

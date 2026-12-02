@@ -147,9 +147,9 @@ if [ -f "$PREFIX/home/.ssh/id_ed25519" ]; then
 fi
 
 # Claude Code via bionic node + JS Bun-API polyfill. The generated upstream
-# cli.js bundle is staged on-device under vibe/claude-node and intentionally
+# cli.js bundle is staged on-device under agents/claude-node and intentionally
 # ignored by git.
-CLAUDE_NODE_DIR=/sdcard/berry-os/vibe/claude-node
+CLAUDE_NODE_DIR=/sdcard/berry-os/agents/claude-node
 claude() {
   node -r "$CLAUDE_NODE_DIR/bun-shim.js" "$CLAUDE_NODE_DIR/launch.cjs" "$@"
   status=$?
@@ -161,11 +161,11 @@ claude() {
 # Codex CLI loopback proxy warm start. Probe in a subshell so a successful
 # /dev/tcp connect never leaves readline with a borrowed fd.
 CODEX_PROXY_PORT=${CODEX_PROXY_PORT:-8891}
-if [ -f /sdcard/berry-os/vibe/codex/codex-proxy.js ] && \
+if [ -f /sdcard/berry-os/agents/codex/codex-proxy.js ] && \
    ! ( exec 3<>/dev/tcp/127.0.0.1/$CODEX_PROXY_PORT ) 2>/dev/null; then
   mkdir -p /data/data/com.vibe.os/files/home/.codex
   CODEX_PROXY_PORT=$CODEX_PROXY_PORT setsid "$PREFIX/bin/node" \
-    /sdcard/berry-os/vibe/codex/codex-proxy.js \
+    /sdcard/berry-os/agents/codex/codex-proxy.js \
     >/data/data/com.vibe.os/files/home/.codex/proxy.log 2>&1 </dev/null &
   disown 2>/dev/null || true
 fi

@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const player = require('../../../vibe/android/eink/minimal_phone/lib/_player.js');
+const player = require('../../../os/lib/_player.js');
 const cache = {};
 let native = {handle:0}, generation = 0, pauses = 0;
 const env = {

@@ -11,8 +11,8 @@ rm -rf "$OUT"
 mkdir -p "$OUT/bun/vendor"
 cp -R "$ROOT/hosts/ios/ClaudeHost/js" "$OUT/js"
 cp -R "$ROOT/hosts/ios/ClaudeHost/vendor" "$OUT/vendor"
-cp "$ROOT/vibe/claude-node/bun-shim.js" "$ROOT/vibe/claude-node/bun-ant.js" "$OUT/bun/"
-cp -R "$ROOT/vibe/claude-node/vendor/ws" "$OUT/bun/vendor/ws"
+cp "$ROOT/agents/claude-node/bun-shim.js" "$ROOT/agents/claude-node/bun-ant.js" "$OUT/bun/"
+cp -R "$ROOT/agents/claude-node/vendor/ws" "$OUT/bun/vendor/ws"
 # just-bash runs bash/sh in-process (see node.js spawnShell); built by
 # tools/just-bash/build.sh, optional (without it there is no shell).
 if [ -f "$ROOT/tools/just-bash/build/jb.cjs" ]; then

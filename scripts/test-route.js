@@ -7,7 +7,7 @@
 var fs = require('fs');
 var path = require('path');
 var root = path.join(__dirname, '..');
-var R = require(path.join(root, 'vibe/android/eink/minimal_phone/lib/_route.js'));
+var R = require(path.join(root, 'os/lib/_route.js'));
 var verbose = process.argv.indexOf('-v') >= 0;
 
 var failed = 0, passed = 0;

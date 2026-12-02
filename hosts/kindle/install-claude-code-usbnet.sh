@@ -20,9 +20,9 @@ WRAP="$REMOTE_ROOT/bin/berrry-alpine-shell"
 MNT="${BERRRY_ALPINE_MNT:-/var/tmp/berrry-alpine-root}"
 DST="${CLAUDE_NODE_DIR:-/opt/claude-node}"
 STAGE="$ARTIFACT_DIR/claude-code"
-NODE_DIR="$ROOT/vibe/claude-node"
+NODE_DIR="$ROOT/agents/claude-node"
 SHIM="$NODE_DIR/bun-shim.js"
-VENDOR="$ROOT/vibe/claude-node/vendor"
+VENDOR="$ROOT/agents/claude-node/vendor"
 RELEASES="https://downloads.claude.ai/claude-code-releases"
 ACTION="${1:-install}"
 . "$ROOT/hosts/kindle/pins.sh"
@@ -195,7 +195,7 @@ case "$ACTION" in
       ssh_base "$USER@$HOST" "cat > $RDST/$f" < "$NODE_DIR/$f"
     done
     if [ -d "$VENDOR" ]; then
-      tar -C "$ROOT/vibe/claude-node" -cf - vendor \
+      tar -C "$ROOT/agents/claude-node" -cf - vendor \
         | ssh_base "$USER@$HOST" "cd $RDST && tar -xf -"
     fi
     remote_sh finish

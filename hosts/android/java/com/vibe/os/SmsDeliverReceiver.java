@@ -14,7 +14,7 @@ import android.util.Log;
  * longer auto-records inbound SMS, so if this fails the message is lost.
  *
  * The insert fires the SMS ContentObserver in the running app (see
- * data/providers/sms/index.js), so the inbox + open thread refresh live with
+ * providers/sms/index.js), so the inbox + open thread refresh live with
  * no polling.
  */
 public class SmsDeliverReceiver extends BroadcastReceiver {

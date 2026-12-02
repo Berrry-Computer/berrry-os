@@ -8,7 +8,7 @@
 //
 // Prints one line per difficulty: wins, median day of a win, losses by cause.
 var Module = require('module'), fs = require('fs'), path = require('path');
-var DIR = path.join(__dirname, '../vibe/android/eink/minimal_phone/apps/games/adventure/paperheroes@full');
+var DIR = path.join(__dirname, '../os/apps/games/adventure/paperheroes@full');
 var GAMES = +(process.argv[2] || 40), SIZE = process.argv[3] || 'medium', RIVALS = +(process.argv[4] || 1);
 var CAUTION = +(process.env.BOT_CAUTION || 1.8); // attack only when this much stronger
 var MAX_DAY = SIZE === "large" ? 210 : 140, TRACE = process.env.BOT_TRACE; // BOT_TRACE=1: log one game's fights

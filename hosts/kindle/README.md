@@ -121,7 +121,7 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   QuickJS, evaluates `_stdlib.js`, loads a CommonJS Berrry widget/app, and
   draws through a minimal grayscale framebuffer ctx implementation. It has a
   small CommonJS resolver/cache for relative files, module-root/lib files, and
-  `data/providers/<name>/index.js`, JSON-backed top-level `env.state`
+  `providers/<name>/index.js`, JSON-backed top-level `env.state`
   persistence via `--state`, child-state and route-session sidecars, staged
   child `env.render()`, bounded `env.fs` writes under extension `data`, route
   params/back stack, unsupported-route fallback, a Berrry-owned JS keyboard
@@ -715,7 +715,7 @@ layers, sticky Shift/Ctrl, Esc/Tab in the typing rows, Shift+Backspace for
 Delete, a Hide key, and one `kbd:joy` drag target for terminal arrows.
 
 The extension builder stages all JS under `apps`, `controls`, `dev`, `widgets`,
-`lib`, and `data/providers`, plus curated `vibe/data`. Unsupported Android-only
+`lib`, and `providers`, plus curated `vibe/data`. Unsupported Android-only
 routes opened from Home land on the Kindle fallback app instead of killing the
 runner.
 

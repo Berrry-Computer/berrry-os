@@ -13,7 +13,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 R=hosts/kindle/artifacts/berrry-js-runner-host
-JS=vibe/android/eink/minimal_phone
+JS=os
 W=$JS/dev/navtest@full/index.js
 T="${BERRRY_AUDIT_DIR:-${TMPDIR:-/tmp}/berrry-nav-policy}"
 mkdir -p "$T"

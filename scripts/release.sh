@@ -181,17 +181,17 @@ STAGE="$(mktemp -d)"; trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/vibe/fonts/licenses" "$STAGE/vibe/data/services"
 # Stage the committed tree, not the working copy: the platform dir accumulates
 # runtime data the host runner and the on-device app write (data/cache,
-# data/notes, .agent-handoff.json, ...), and vibe/claude-node holds Claude
+# data/notes, .agent-handoff.json, ...), and agents/claude-node holds Claude
 # Code itself (cli.js, bundle/), which is not ours to redistribute. All of
 # that is gitignored, so a git export of HEAD leaves it out and the payload
 # describes exactly what $VERSION_NAME says.
 #   vibe/android      every widget, lib and service
-#   vibe/claude-node  our Bun shim + launcher + vendored ws (no cli.js)
-#   vibe/codex        codex wrapper + loopback proxy (no binary)
-#   vibe/fx           fx wrapper (no fx-aarch64)
+#   agents/claude-node  our Bun shim + launcher + vendored ws (no cli.js)
+#   agents/codex        codex wrapper + loopback proxy (no binary)
+#   agents/fx           fx wrapper (no fx-aarch64)
 #   vibe/browser.css  WebView stylesheet
 git archive --format=tar HEAD \
-  vibe/android vibe/claude-node vibe/codex vibe/fx vibe/browser.css \
+  vibe/android agents/claude-node agents/codex agents/fx vibe/browser.css \
   | tar x -C "$STAGE"
 # Copy one committed file out of HEAD. A --dry-run of a dirty tree may use a
 # file that is not committed yet (with a warning); a real release may not.
@@ -229,7 +229,7 @@ JSON
 # outside fonts/ (codex/fx binaries are fetched on-device, never shipped).
 # No Windows content either: programs, DLLs and fonts for app.wine come from
 # the berrry.wine site at run time (docs/berrry-wine.md, "Windows content").
-bad="$(cd "$STAGE" && find vibe \( -name 'cli.js*' -o -path 'vibe/claude-node/bundle' \
+bad="$(cd "$STAGE" && find vibe \( -name 'cli.js*' -o -path 'agents/claude-node/bundle' \
         -o -name 'fx-aarch64' -o -name '*.so' -o -name '*.apk' \
         -o -iname '*.exe' -o -iname '*.dll' -o -iname '*.fon' -o -iname '*.cpl' -o -iname '*.scr' \
         -o -path '*/data/wine/*' \) -print)"

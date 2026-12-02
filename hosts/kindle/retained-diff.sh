@@ -13,7 +13,7 @@ set -eu
 # Each run gets its own directory (the runner writes route/state files next
 # to --state) and --after-ms ${AFTER_MS:-600} so transitions have landed.
 #
-# The widget dir is relative to vibe/android/eink/minimal_phone. STATE seeds
+# The widget dir is relative to os. STATE seeds
 # each run with a fresh copy of that state file; other args go to the runner
 # (--hit-seq, --fakes, --data-root, --params, ...); PATCHJS appends a test
 # override to both stdlibs (hosts/kindle/fixtures/fake-web.js fakes env.web
@@ -22,7 +22,7 @@ set -eu
 # land in OUT (default build/retained-diff/<name>).
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
-JS="$ROOT/vibe/android/eink/minimal_phone"
+JS="$ROOT/os"
 RUNNER="${BERRRY_RUNNER:-$ROOT/hosts/kindle/artifacts/berrry-js-runner-host}"
 [ $# -ge 1 ] || { echo "usage: $0 <widget dir> [runner flags...]" >&2; exit 2; }
 DIR="${1%/}"; shift
@@ -41,22 +41,22 @@ mkdir -p "$OUT"
 for side in old new; do
   rm -rf "${OUT:?}/$side"
   mkdir -p "$OUT/$side"
-  (cd "$ROOT" && git archive "$REF" vibe/android/eink/minimal_phone) | tar -x -C "$OUT/$side"
-  T="$OUT/$side/vibe/android/eink/minimal_phone"
+  (cd "$ROOT" && git archive "$REF" os) | tar -x -C "$OUT/$side"
+  T="$OUT/$side/os"
   rm -rf "${T:?}/lib"
   cp -R "$JS/lib" "$T/lib"
   if [ "$side" = new ]; then rm -rf "${T:?}/$DIR"; cp -R "$JS/$DIR" "$T/$DIR"; fi
   [ -z "${PATCHJS:-}" ] || cat "$PATCHJS" >> "$T/lib/_stdlib.js"
   for fix in ${LIBFIX:-}; do cp "$ROOT/${fix#*=}" "$T/lib/${fix%%=*}"; done
 done
-[ -f "$OUT/old/vibe/android/eink/minimal_phone/$DIR/index.js" ] || { echo "$DIR is not in $REF" >&2; exit 2; }
+[ -f "$OUT/old/os/$DIR/index.js" ] || { echo "$DIR is not in $REF" >&2; exit 2; }
 
 fail=0
 for clock in ${CLOCKS:-ink vsync}; do
   for g in ${SIZES:-600x800 1084x2412 1236x1648}; do
     w="${g%x*}"; h="${g#*x}"
     for side in old new; do
-      root="$OUT/$side/vibe/android/eink/minimal_phone"
+      root="$OUT/$side/os"
       # A fresh directory per run: the runner keeps spec-named route/state
       # files next to --state, which would otherwise leak between runs.
       run="$OUT/run-$side-$clock-$g"

@@ -17,7 +17,7 @@ xcrun clang -fobjc-arc -fblocks -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION='"2026-06
   "$root/tools/ios/app-sweep.m" "$root/hosts/mac/AppleHostStubs.m" "$root/hosts/ios/RescueHost.m" "$engine" \
   -framework Foundation -o "$bin"
 
-apps=$root/vibe/android/eink/minimal_phone/apps
+apps=$root/os/apps
 if [ $# -eq 0 ]; then
   set -- $(cd "$apps" && find . -name index.js -path '*@full*' | sed -E 's#^\./##; s#/index\.js$##' |
     awk -F/ '{ n=$NF; sub(/\+.*/, "", n); sub(/__.*/, "", n); print "app." n "()" }' | sort -u)

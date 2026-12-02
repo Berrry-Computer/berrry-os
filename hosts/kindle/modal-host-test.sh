@@ -22,7 +22,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 R=hosts/kindle/artifacts/berrry-js-runner-host
-JS=vibe/android/eink/minimal_phone
+JS=os
 T="${BERRRY_MODAL_DIR:-${TMPDIR:-/tmp}/berrry-modal}"
 mkdir -p "$T"
 rc=0

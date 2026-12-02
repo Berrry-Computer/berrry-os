@@ -391,6 +391,14 @@ static char *resolve_module_path(Runner *r, const char *base_dir, const char *ra
         free(lib_candidate);
         if (resolved) return resolved;
 
+        candidate = join_path(r->module_root, "providers");
+        char *prov = join_path(candidate, raw_id);
+        free(candidate);
+        resolved = try_module_file(prov);
+        free(prov);
+        if (resolved) return resolved;
+
+        /* A tree from before os/providers (rescue rollback, older checkouts). */
         candidate = join_path(r->module_root, "data/providers");
         char *provider_candidate = join_path(candidate, raw_id);
         free(candidate);

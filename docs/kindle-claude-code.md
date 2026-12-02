@@ -33,8 +33,8 @@ Code does not, which makes it the easier of the two to host here.
 official binary   linux-arm64 ELF, 272 MB, Bun-compiled
 extracted         cli.js, ~22 MB of JS  (scripts/unpack-claude.js)
 runtime           Alpine v3.24 chroot, node v24.18.1 armv7l, npm 11.12.1
-shim              vibe/claude-node/bun-shim.js, loaded with node -r
-vendored          vibe/claude-node/vendor/ws
+shim              agents/claude-node/bun-shim.js, loaded with node -r
+vendored          agents/claude-node/vendor/ws
 install dir       /opt/claude-node inside the chroot
 wrapper           /usr/local/bin/claude  (already on the Terminal's PATH)
 ```
@@ -92,4 +92,4 @@ the pin and the latest release; take the new ELF's sha256 from that release's
 re-run the installer. A one-off test of another release:
 `CLAUDE_CODE_VERSION=x.y.z CLAUDE_CODE_SHA256=<hex>`. If a new release trips a
 `ReferenceError` on some `Bun.*` call, add the polyfill to
-`vibe/claude-node/bun-shim.js` — that file is shared with the Android port.
+`agents/claude-node/bun-shim.js` — that file is shared with the Android port.

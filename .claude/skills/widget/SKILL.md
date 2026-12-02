@@ -26,9 +26,9 @@ Everything specific lives in the repo — read it, don't guess:
 
 - URL/param/`_rows` contract + how detection & inline render work, incl. the
   spec→`()` and safety rules:
-  `vibe/android/eink/minimal_phone/apps/system/terminal@full/_inline_widgets.js`
+  `os/apps/system/terminal@full/_inline_widgets.js`
 - Complete working widget incl. the tap→reply (`env.termWrite(text+'\r', env.params._replyTab)`):
-  `vibe/android/eink/minimal_phone/apps/system/citypick@full/index.js`
+  `os/apps/system/citypick@full/index.js`
 - Widget structure, where files live (`apps/<category>/<name>@<size>/index.js`),
   the full `ctx` / `env` / stdlib drawing API, `isEmbedded(env)`, and e-ink design
   rules: the repo `CLAUDE.md`.

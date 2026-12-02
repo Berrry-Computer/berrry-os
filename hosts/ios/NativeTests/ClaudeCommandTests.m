@@ -12,7 +12,7 @@
 // $BERRRY_CLAUDE_TEST_CLI (pass as TEST_RUNNER_BERRRY_CLAUDE_TEST_CLI), else
 // the newest flattened bundle from tools/ios/prepare-claude-ios.sh
 // (build/claude-ios/<version>/cli.js), else the dev checkout's old single-file
-// vibe/claude-node/cli.js. Skipped when none exists.
+// agents/claude-node/cli.js. Skipped when none exists.
 @interface ClaudeCommandTests : XCTestCase
 @end
 @implementation ClaudeCommandTests
@@ -38,7 +38,7 @@ static NSString *FlatBundle(void) {
 
 - (void)setUp {
     NSString *source = NSProcessInfo.processInfo.environment[@"BERRRY_CLAUDE_TEST_CLI"] ?: FlatBundle()
-        ?: [kCheckout stringByAppendingPathComponent:@"vibe/claude-node/cli.js"];
+        ?: [kCheckout stringByAppendingPathComponent:@"agents/claude-node/cli.js"];
     NSString *target = BerrryClaudeScriptPath(@{});
     NSFileManager *fm = NSFileManager.defaultManager;
     if (![fm fileExistsAtPath:source]) return;

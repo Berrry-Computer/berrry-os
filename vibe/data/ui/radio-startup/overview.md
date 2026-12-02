@@ -16,8 +16,8 @@ The JS/UI work is not the main delay. The code already marks buffering immediate
 
 Relevant code:
 
-- vibe/android/eink/minimal_phone/controls/input/radio@full/index.js calls android.radioPlay()
-- vibe/android/eink/minimal_phone/lib/_android.js calls MediaPlayer.prepare() before start()
+- os/controls/input/radio@full/index.js calls android.radioPlay()
+- os/lib/_android.js calls MediaPlayer.prepare() before start()
 
 Potential fix direction:
 

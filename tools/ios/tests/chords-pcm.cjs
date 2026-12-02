@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
 const sandbox={module:{exports:{}},FONT:{body:20,hero:42,section:20},Date,Math,Uint8Array,Float32Array};
-vm.createContext(sandbox);vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/apps/media/chords@full/index.js','utf8'),sandbox);
+vm.createContext(sandbox);vm.runInContext(fs.readFileSync('os/apps/media/chords@full/index.js','utf8'),sandbox);
 let writes=[],pending=[],stops=0,playing=false;
 const env={log(){},timeout(){},pcm:{start(){playing=true;return{playing:true}},stop(){stops++;playing=false},status(){return{playing,frames:2646}},write(bytes){
   writes.push(new Uint8Array(bytes)); return new Promise((resolve,reject)=>pending.push({resolve,reject}));

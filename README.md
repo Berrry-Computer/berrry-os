@@ -56,7 +56,7 @@ Expect sharp edges and expect to read code. Issues and PRs welcome.
 ## Hardware targets
 
 Two daily drivers, both running the same widget JS from
-`vibe/android/eink/minimal_phone/` on the same C engine (`engine/`):
+`os/` on the same C engine (`engine/`):
 
 | | **Minimal Phone** (primary) | **Kindle** (port) |
 | --- | --- | --- |
@@ -158,7 +158,7 @@ widget offscreen to a PGM — real widget JS, real renderer, no device.
 git clone https://github.com/Berrry-Computer/berrry-os.git && cd berrry-os
 sh hosts/kindle/build-berrry-js-runner.sh host     # needs cc + curl (fetches QuickJS)
 
-P=vibe/android/eink/minimal_phone
+P=os
 ./hosts/kindle/artifacts/berrry-js-runner-host \
   --stdlib $P/lib/_stdlib.js --module-root $P --data-root vibe/data \
   --w 600 --h 800 --out-pgm chess.pgm \
@@ -255,7 +255,7 @@ module.exports = {
 };
 ```
 
-Drop it at `vibe/android/eink/minimal_phone/apps/tools/counter@full/index.js`
+Drop it at `os/apps/tools/counter@full/index.js`
 and it becomes the spec `app.counter@full()`. `env.state` persists to disk.
 `drawHeader`, `drawButton`, `centerText`, `initState`, `FONT` come from an
 auto-loaded standard library.
@@ -417,12 +417,12 @@ hosts/mac/            Mac app shell around the iOS runtime
 hosts/baremetal/  bare-metal x86 kernel (Zig) hosting the engine
 engine/wine/        Berrry Wine glue: wasm2c guest, threads, GPU path
 web/                web host (the widget contract in browser JS)
-vibe/android/eink/minimal_phone/
+os/
   apps/             ~100 apps by category (games under apps/games/)
   widgets/ controls/  composable pieces
   lib/_stdlib.js    auto-loaded standard library
   services/         background services (agent bridge)
-  data/providers/   location, contacts, sms, calendar providers
+  providers/   location, contacts, sms, calendar providers
 hosts/kindle/       Kindle port: QuickJS runner, installers, host smokes
 testbed/            offscreen render harness + fonts
 scripts/            build, deploy, debug, data tooling

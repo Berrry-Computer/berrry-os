@@ -1,5 +1,5 @@
-// Host-specific tweaks on top of the shared Bun shim (vibe/claude-node/bun-shim.js),
-// mirroring what vibe/claude-node/launch.cjs does on Android.
+// Host-specific tweaks on top of the shared Bun shim (agents/claude-node/bun-shim.js),
+// mirroring what agents/claude-node/launch.cjs does on Android.
 'use strict';
 var G = globalThis, env = G.process.env;
 if (G.Bun) G.Bun.isStandaloneExecutable = true;

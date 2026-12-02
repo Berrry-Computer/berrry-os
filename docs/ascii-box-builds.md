@@ -445,7 +445,7 @@ somewhere else.)
 ### Self-update on the phone
 
 A new headless service at
-`vibe/android/eink/minimal_phone/services/updater/index.js` runs alongside
+`os/services/updater/index.js` runs alongside
 `services/claude_bridge/` and polls the manifest URL every N hours.
 
 Manifest format (`vibe-latest.json`):
@@ -464,7 +464,7 @@ Manifest format (`vibe-latest.json`):
 Update flow inside the service:
 
 1. On init (app boot, hot reload) and on the bus event `updater_check`
-   (emitted by `data/providers/updater.check` via the existing claude_bridge
+   (emitted by `providers/updater.check` via the existing claude_bridge
    dispatch), call `env.http(manifestUrl, cb)`. There is no internal timer
    in v1 — periodic polling would need the C main loop to emit a recurring
    event the service can subscribe to. Re-trigger from a cron via
@@ -549,10 +549,10 @@ enough for hundreds of builds.
 - `scripts/box-bootstrap.sh` — one-time toolchain install on a fresh box.
 - `scripts/box-build.sh` — retired Mode B script; refuses and points at `scripts/release.sh`.
 - `scripts/release.sh` — the release path (`--box` builds on the Ascii Box).
-- `vibe/android/eink/minimal_phone/services/updater/index.js` — Mode B
+- `os/services/updater/index.js` — Mode B
   phone-side poll-and-prompt-to-update service (dormant until a manifest URL
   is dropped at `data/services/updater.json`).
-- `vibe/android/eink/minimal_phone/data/providers/updater/index.js` — vibe-data
+- `os/providers/updater/index.js` — vibe-data
   CLI provider that emits `updater_check` / reads service state.
 - `Makefile` — `apk` (debug, Mode A) and `apk-release` (Mode B) targets, plus
   the host-OS NDK toolchain auto-detect.

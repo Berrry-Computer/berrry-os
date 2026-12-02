@@ -172,5 +172,5 @@ adb shell am start -n com.vibe.os/com.vibe.os.VibeNativeActivity >/dev/null
 
 echo
 echo "done. Berrry OS is running."
-echo "Edit any file under /sdcard/berry-os/vibe/android/eink/minimal_phone/ and"
+echo "Edit any file under /sdcard/berry-os/os/ and"
 echo "the screen updates on save — no rebuild, no restart."

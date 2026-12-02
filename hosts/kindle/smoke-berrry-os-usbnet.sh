@@ -61,11 +61,11 @@ run_remote() {
 HOST_STATE="$ARTIFACT_DIR/smoke-home-index.json"
 rm -f "$HOST_STATE"
 "$ARTIFACT_DIR/berrry-js-runner-host" \
-  --stdlib "$ROOT/vibe/android/eink/minimal_phone/lib/_stdlib.js" \
-  --module-root "$ROOT/vibe/android/eink/minimal_phone" \
+  --stdlib "$ROOT/os/lib/_stdlib.js" \
+  --module-root "$ROOT/os" \
   --w 600 --h 800 --out-pgm "$ARTIFACT_DIR/smoke-home-index.pgm" \
   --state "$HOST_STATE" \
-  "$ROOT/vibe/android/eink/minimal_phone/apps/system/home_launcher@full+scroll__columns~int/index.js" >/dev/null 2>&1
+  "$ROOT/os/apps/system/home_launcher@full+scroll__columns~int/index.js" >/dev/null 2>&1
 clock_tile="$(node -e 'const a=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).apps; const i=a.map(x=>x.spec).indexOf("app.clock@full()"); if (i<0) process.exit(1); console.log(i)' "$HOST_STATE")" \
   || fail "no Clock tile in $HOST_STATE"
 ssh_kindle "rm -f /mnt/us/extensions/berrry-os/state/home.routes.json; printf '{\"page\":1}\n' > /mnt/us/extensions/berrry-os/state/home.json"

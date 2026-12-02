@@ -37,7 +37,7 @@ set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 RUNNER="$ROOT/hosts/kindle/artifacts/berrry-js-runner-host"
-JS_ROOT="$ROOT/vibe/android/eink/minimal_phone"
+JS_ROOT="$ROOT/os"
 W="${BERRRY_RENDER_W:-1236}"
 H="${BERRRY_RENDER_H:-1648}"
 

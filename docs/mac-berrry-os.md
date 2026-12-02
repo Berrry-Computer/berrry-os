@@ -28,7 +28,7 @@ Status: M0 and M1 built (2026-11-29). M2 onward is design. Written 2026-11-29.
     `openUrl`, clipboard. No `pty`, no `appGl`, no `ios`. The terminal hooks
     are compiled out.
   - **Paths:** widgets run in place from the repo's
-    `vibe/android/eink/minimal_phone` with hot reload. Data and state live in
+    `os` with hot reload. Data and state live in
     `build/mac/home/`. `BERRRY_WIDGET_ROOT`, `BERRRY_DOCUMENTS` and
     `BERRRY_WINDOW=WxH` override them.
   - **Verified on this Mac:** welcome screen, then launcher; a click opens
@@ -332,7 +332,7 @@ later WKWebView and camera.
 
 The DIY OS app has a better dev loop than any device. In the Develop menu,
 point the widget root at the repo checkout
-(`vibe/android/eink/minimal_phone`). `Runtime.m` already polls the tree for
+(`os`). `Runtime.m` already polls the tree for
 hot reload (1 s mtime stamp) **[verified, read]**, so editing in your editor
 redraws the window. The terminal runs your real shell in the repo. The
 vibe-data bridge (`engine/bridge_net.c`) works over localhost.
@@ -433,7 +433,7 @@ uses:{http, gl, mic, location, …}, warnings[]}`.
    `icon.js`, `_*.js`, `link-params`, assets).
 3. **Static scan, recursive:** `require('x')` literals, resolved by the
    engine's rules (relative to the file; bare → `lib/x.js`, then
-   `data/providers/x/index.js`). For a conditional
+   `providers/x/index.js`). For a conditional
    `require(c ? '_docx' : '_doc')`, take every string literal inside the
    parens. There are 5 non-literal require sites in the whole tree, 4 of them
    this shape **[verified]**. Spec literals in `env.render` / `env.navigate`
@@ -680,7 +680,7 @@ the agent session browser for one project folder. Tapping a session (or
     "name": "Berrry Agent", "bundleId": "com.berrry.agent",
     "nav":    ["app.terminal@full()", "app.modal_host@full()"],
     "inline": ["app.ask@full", "app.pick@full", "app.citypick@full"],
-    "exclude": ["data/providers/contacts", "lib/_android.js"],
+    "exclude": ["providers/contacts", "lib/_android.js"],
     "runtime": "diy", "fonts": ["mono", "symbols", "cjk-subset"] }
   ```
 

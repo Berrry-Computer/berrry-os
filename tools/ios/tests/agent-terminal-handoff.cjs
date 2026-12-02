@@ -1,7 +1,7 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 let now=1000,raw='',shared={sessionTabs:{'fx:saved':2}},calls=[];
 const c=vm.createContext({module:{exports:{}},require:()=>({}),Date:{now:()=>now},console,FONT:{small:16}});
-vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/apps/system/terminal@full/index.js','utf8'),c);
+vm.runInContext(fs.readFileSync('os/apps/system/terminal@full/index.js','utf8'),c);
 c.frameTermAlive=()=>true;c.frameTermWrite=()=>{throw Error('structured handoff must not write shell input')};
 const env={fs:{read:()=>raw,write:(p,v)=>raw=v},cacheShared(k,v){if(arguments.length>1)shared[k]=v;return shared[k]},termExecute:(argv,tab)=>{calls.push({argv:Array.from(argv),tab});return true},timer(){},log(){}};
 const s={activeTab:0,tabCount:3};

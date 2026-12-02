@@ -1549,7 +1549,7 @@ Not done:
 ## Remote control (`vibe-data wine`)
 
 A Mac-side agent can see and drive the running program without a human:
-`data/providers/wine/index.js` behind the `claude_bridge` (`scripts/vibe-data`;
+`providers/wine/index.js` behind the `claude_bridge` (`scripts/vibe-data`;
 `--ios` over afcclient for the iPad, `--adb` for an Android phone, plain on the
 phone itself; `--host <ip>` over Wi-Fi through the network bridge,
 `engine/bridge_net.c`, ~20 ms a call instead of seconds; transport, how to
@@ -1582,10 +1582,10 @@ way with no device:
 ```sh
 BERRRY_BRIDGE_PORT=8765 BERRRY_BRIDGE_BIND=local BERRRY_JS_MEMORY_MB=256 \
   hosts/kindle/artifacts/berrry-js-runner-host-wine \
-  --stdlib vibe/android/eink/minimal_phone/lib/_stdlib.js \
-  --module-root vibe/android/eink/minimal_phone --w 1640 --h 2360 --color \
+  --stdlib os/lib/_stdlib.js \
+  --module-root os --w 1640 --h 2360 --color \
   --data-root build/wine/data --params '{"exe":"SKI32.EXE"}' --interactive \
-  vibe/android/eink/minimal_phone/apps/tools/wine@full/index.js &
+  os/apps/tools/wine@full/index.js &
 node scripts/vibe-data --host 127.0.0.1 --token-file build/wine/data/bridge.json wine status
 ```
 
@@ -1737,7 +1737,7 @@ device (Rodent, Pinball, DX-Ball, Moorhuhn, Heroes, SimCity, Diablo,
 Minesweeper).
 
 ```sh
-rsync -a --delete vibe/android/eink/minimal_phone/ build/ios-resources/widgets/
+rsync -a --delete os/ build/ios-resources/widgets/
 T=BerrryUITests/WineControlsTests
 for o in portrait landscape; do
   TEST_RUNNER_ORIENTATION=$o xcodebuild test -project hosts/ios/Berrry.xcodeproj -scheme Berrry \

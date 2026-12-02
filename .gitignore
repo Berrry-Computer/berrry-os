@@ -24,10 +24,10 @@ vibe/.ssh/
 vibe/profile.tmp
 vibe/testbed-output.png
 vibe/data/
-vibe/android/eink/minimal_phone/data/agent-track/
-vibe/android/eink/minimal_phone/data/cache/
-vibe/android/eink/minimal_phone/data/notes/
-vibe/android/eink/minimal_phone/data/.agent-handoff.json
+os/data/agent-track/
+os/data/cache/
+os/data/notes/
+os/data/.agent-handoff.json
 vibe/fonts/
 vibe/lib/
 tmp/
@@ -52,11 +52,11 @@ vibe/state-testbed/
 .claude.json
 .claude.json.tmp.*
 
-# Generated/unpacked Claude Code bundles. Keep vibe/claude-node/{bun-shim.js,launch.cjs,vendor/}
+# Generated/unpacked Claude Code bundles. Keep agents/claude-node/{bun-shim.js,launch.cjs,vendor/}
 # trackable; only the extracted upstream bundle is generated.
-vibe/claude-node/cli.js*
-vibe/claude-node/bundle/
-vibe/fx/fx-aarch64
+agents/claude-node/cli.js*
+agents/claude-node/bundle/
+agents/fx/fx-aarch64
 vibe/claude-unpacked/
 
 # CLI bridge RPC scratch (vibe-data query/reply — can contain secrets)
@@ -89,9 +89,9 @@ testbed/fonts/Noto*.ttf
 hosts/android/jni/wpe-ref/
 
 # Runtime data the host runner / on-device app writes under the platform dir
-vibe/android/eink/minimal_phone/data/cache/
-vibe/android/eink/minimal_phone/data/notes/
-vibe/android/eink/minimal_phone/data/.agent-handoff.json
+os/data/cache/
+os/data/notes/
+os/data/.agent-handoff.json
 
 # Generated iOS project (source is hosts/ios/project.yml)
 hosts/ios/Berrry.xcodeproj/
@@ -102,13 +102,13 @@ hosts/ios/Info.plist
 messageboard.txt
 log.txt
 # vibe-testbed resolves the data dir to the module tree: its route cache lands here
-vibe/android/eink/minimal_phone/data/routes/
+os/data/routes/
 
 # Runtime output under the platform data dir (providers/ is source and stays tracked)
-vibe/android/eink/minimal_phone/data/wine/
-vibe/android/eink/minimal_phone/data/gpushots/
-vibe/android/eink/minimal_phone/data/q3shots/
-vibe/android/eink/minimal_phone/data/maptime.log
+os/data/wine/
+os/data/gpushots/
+os/data/q3shots/
+os/data/maptime.log
 
 # Credentials and agent sessions, wherever a HOME lands
 .env

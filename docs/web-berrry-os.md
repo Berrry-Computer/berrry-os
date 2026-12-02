@@ -320,7 +320,7 @@ A capability is true only when web-conformance.md's honesty check sees
 its API on the web objects. `audio`, `audioCapture`, `camera`, `gps` are
 possible later (WebAudio, getUserMedia, Geolocation) through web backends in
 the layer-4 libs (`_tone.js`, `_mic.js`, `_camera.js`,
-`data/providers/location`).
+`providers/location`).
 
 ### Layers: the DOM compositor
 
@@ -379,7 +379,7 @@ into a `.app`): **`scripts/app-closure.mjs <spec> [--fixture name]
     "files": [ {"path": "apps/time/orrery@full/index.js", "sha256": "..."},
                {"path": "apps/time/orrery@full/icon.js", ...},
                {"path": "lib/_stdlib.js", ...}, {"path": "lib/_runtime.js"},
-               {"path": "lib/_tone.js"}, {"path": "data/providers/location/index.js"},
+               {"path": "lib/_tone.js"}, {"path": "providers/location/index.js"},
                {"path": "fonts/Inter-Regular.ttf"}, ... ],
     "state": {...}, "fixtures": "...", "hosts": ["api.open-meteo.com", ...],
     "requires": ["network"], "warnings": ["http://ip-api.com: mixed content"]
@@ -391,7 +391,7 @@ Two passes:
 1. **Static.** The app dir (`index.js`, `icon.js`, `_*.js`, `link-params`,
    assets), then `require('...')` literals resolved with the engine's rules
    (`resolve_module_path` in `engine/modules.c`: relative, module root,
-   `lib/`, `data/providers/`, the `_android` special case) [verified],
+   `lib/`, `providers/`, the `_android` special case) [verified],
    recursively. Plus stdlib, runtime, fonts.
 2. **Dynamic.** Run the host runner (`--settle-ms`) and parse its
    `required X -> path` lines (`modules.c:510`) [verified]. Catches
@@ -444,7 +444,7 @@ Same formats for the Mac export and for web-conformance.md timelines.
 
 ```
   local dev     scripts/web-serve.mjs [spec]   (node, no deps)
-                serves vibe/android/eink/minimal_phone/ and web/ live;
+                serves os/ and web/ live;
                 files are fetched lazily (no closure step); fs.watch ->
                 server-sent event -> the host reloads changed files and
                 re-evaluates stdlib, kernel and widgets, keeping env.state,

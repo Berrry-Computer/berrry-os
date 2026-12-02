@@ -1,6 +1,6 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const sandbox={module:{exports:{}},require:()=>({}),console,FONT:{small:16}};vm.createContext(sandbox);
-vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/apps/system/terminal@full/index.js','utf8'),sandbox);
+vm.runInContext(fs.readFileSync('os/apps/system/terminal@full/index.js','utf8'),sandbox);
 let clipboard='echo first\r\necho second\u2028\0',reads=0;const writes=[];
 const env={input:{key:'Paste',hit:'kbd:paste'},clipboard:{get(){reads++;return clipboard}},termPaste(text,tab){writes.push([text,tab])}};
 assert.equal(sandbox.handleTerminalKeyInput(env,{},2,sandbox.makeTermFrame()),true);

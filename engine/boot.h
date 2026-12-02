@@ -117,7 +117,7 @@ typedef struct BerrryRescueInfo {
     int retry;               /* a code-tree edit retries the load (hot reload) */
     int starts;
     const char *home;        /* the active root: Dev /sdcard/berry-os, Normal private */
-    const char *code_root;   /* .../vibe/android/eink/minimal_phone */
+    const char *code_root;   /* <home>/os */
     const char *other_home;  /* where a switch would move it, or NULL */
     const char *repo;        /* git repo holding code_root, or NULL */
     const char *code_subdir; /* code_root relative to repo */

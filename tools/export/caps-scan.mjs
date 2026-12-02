@@ -9,7 +9,7 @@
 //   checks     the app's own files feature-detect it (hostSupports, hasJni,
 //              env.capabilities.x): it degrades without it
 //   libUses / libChecks   the same, seen only inside shared lib/ or
-//              data/providers modules: hints, the app may not reach them
+//              providers modules: hints, the app may not reach them
 //
 // Exit 4 with --flavor <name> when a `requires` key is not available there.
 

@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict'), vm = require('node:vm'), fs = require('node:fs');
-const root = 'vibe/android/eink/minimal_phone/apps/';
+const root = 'os/apps/';
 function load(path) {
   const sandbox = {module:{exports:{}}, Date, VIBE_DATA:'/test', PAD:16,GAP:8,RULE:2,
     FONT:{jumbo:80,title:30,body:20,small:16,label:16},hasJni:()=>false,

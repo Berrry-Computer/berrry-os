@@ -15,8 +15,8 @@ and what could realistically move between the two layers.
 
 ```
      JS LAND (widgets)        │      NATIVE LAND (C)
-     vibe/android/eink/       │      hosts/android/jni/*.c
-     minimal_phone/apps/      │
+     os/apps/                 │      hosts/android/jni/*.c
+                              │
                               │
   ┌───────────────────┐       │   ┌────────────────────┐
   │ widget module     │       │   │ NativeActivity     │

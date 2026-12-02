@@ -8,7 +8,7 @@
 #   scripts/build-mac.sh --run      build, then open it (open -n)
 #
 # Dev layout (M1): the app runs the widgets straight from this checkout
-# (vibe/android/eink/minimal_phone, hot reload on) and keeps its data and
+# (os, hot reload on) and keeps its data and
 # state in build/mac/home/. Both paths are written into Info.plist
 # (BerrryWidgetRoot, BerrryDocuments); BERRRY_WIDGET_ROOT / BERRRY_DOCUMENTS
 # override them at launch. Nothing goes to ~ or /Applications.
@@ -69,7 +69,7 @@ cat > "$plist" <<'EOF'
 EOF
 plutil -replace CFBundleVersion -string "$(git rev-list --count HEAD 2>/dev/null || echo 1)" "$plist"
 plutil -replace CFBundleShortVersionString -string "$(git describe --tags --always 2>/dev/null | sed 's/^v//' | grep -E '^[0-9.]+$' || echo 0.1)" "$plist"
-plutil -replace BerrryWidgetRoot -string "$ROOT/vibe/android/eink/minimal_phone" "$plist"
+plutil -replace BerrryWidgetRoot -string "$ROOT/os" "$plist"
 plutil -replace BerrryDocuments -string "$ROOT/$OUT/home" "$plist"
 
 # Ad-hoc signature: runs on this Mac only (Developer ID is M4).

@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const location = require('../../../vibe/android/eink/minimal_phone/data/providers/location');
+const location = require('../../../os/providers/location');
 (async () => {
   const fix = {lat:0, lng:0, acc:5000, time:123, age:20, provider:'corelocation'};
   let requests = 0;

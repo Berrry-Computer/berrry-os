@@ -1,0 +1,46 @@
+#!/data/data/com.vibe.os/files/usr/bin/bash
+# Wrapper for Vercel Fx (aarch64-linux-musl build) on the Android phones.
+# Installed to $PREFIX/bin/fx by scripts/install-fx.sh. The binary is built on
+# a dev machine with `hosts/kindle/build-fx-armv7.sh build-android`, which
+# patches Zig's std http client to honor HTTPS_PROXY (Fx never reads it).
+#   1. no /etc/resolv.conf + musl sockets not fwmark-tagged -> tunnel through
+#      the bionic-node CONNECT proxy codex already uses (agents/codex/codex-proxy.js).
+#   2. Fx keeps ~/.fx with file locks and 0600 credentials; /sdcard (FUSE, the
+#      shell's $HOME) supports neither -> HOME = the real ext4 home.
+#   3. auto-upgrade would swap in an upstream binary that cannot reach the
+#      network -> off; upgrade by rebuilding.
+#   4. no /etc/passwd for musl -> SHELL names the login shell for Fx's shell tool.
+# See docs/fx-on-device.md.
+
+PREFIX=/data/data/com.vibe.os/files/usr
+FX_BIN="$PREFIX/opt/fx/bin/fx"
+PROXY_JS=/sdcard/berry-os/agents/codex/codex-proxy.js
+[ -f "$PROXY_JS" ] || PROXY_JS="$PREFIX/opt/fx/codex-proxy.js"
+PROXY_PORT="${CODEX_PROXY_PORT:-8891}"
+FX_REAL_HOME=/data/data/com.vibe.os/files/home
+
+# Bring up the loopback proxy if nothing is listening on its port.
+if ! { exec 9<>"/dev/tcp/127.0.0.1/$PROXY_PORT"; } 2>/dev/null; then
+  mkdir -p "$FX_REAL_HOME/.fx"
+  CODEX_PROXY_PORT="$PROXY_PORT" setsid "$PREFIX/bin/node" "$PROXY_JS" \
+    >"$FX_REAL_HOME/.fx/proxy.log" 2>&1 </dev/null &
+  disown 2>/dev/null || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if { exec 9<>"/dev/tcp/127.0.0.1/$PROXY_PORT"; } 2>/dev/null; then exec 9>&-; break; fi
+    sleep 0.2
+  done
+else
+  exec 9>&-
+fi
+
+export HOME="$FX_REAL_HOME"
+export HTTPS_PROXY="${HTTPS_PROXY:-http://127.0.0.1:$PROXY_PORT}"
+export HTTP_PROXY="${HTTP_PROXY:-http://127.0.0.1:$PROXY_PORT}"
+export ALL_PROXY="${ALL_PROXY:-http://127.0.0.1:$PROXY_PORT}"
+export NO_PROXY="${NO_PROXY:-127.0.0.1,localhost}"
+export FX_AUTO_UPGRADE=0
+# Fx v0.0.14's shell tool runs commands through the login shell; musl finds no
+# /etc/passwd here, so the patched build falls back to $SHELL.
+export SHELL="$PREFIX/bin/bash"
+
+exec "$FX_BIN" "$@"

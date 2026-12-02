@@ -127,6 +127,12 @@ void pty_android_exec_shell(const char* shell) {
     const char* prefix = PTY_PREFIX;
     const char* home_buf = vibe_home();
     const char* vroot = vibe_root();
+    /* claude-node / codex / fx wrappers: <home>/agents, or vibe/ in a
+     * checkout from before the move. */
+    char agents[600];
+    struct stat agents_st;
+    snprintf(agents, sizeof(agents), "%s/agents", home_buf);
+    if (stat(agents, &agents_st) != 0) snprintf(agents, sizeof(agents), "%s", vroot);
 
     /* Try to chdir to home */
     if (chdir(home_buf) != 0) {
@@ -172,7 +178,7 @@ void pty_android_exec_shell(const char* shell) {
         FILE* dst = fopen(claude_bin, "w");
         if (dst) {
             fprintf(dst, "#!%s/bin/bash\n", prefix);
-            fprintf(dst, "CLAUDE_NODE_DIR=%s/claude-node\n", vroot);
+            fprintf(dst, "CLAUDE_NODE_DIR=%s/claude-node\n", agents);
             fprintf(dst, "%s/bin/node -r \"$CLAUDE_NODE_DIR/bun-shim.js\" \"$CLAUDE_NODE_DIR/launch.cjs\" \"$@\"\n",
                     prefix);
             fprintf(dst, "status=$?\n");
@@ -186,7 +192,7 @@ void pty_android_exec_shell(const char* shell) {
         if (dst) {
             fprintf(dst, "#!%s/bin/bash\n", prefix);
             fprintf(dst, "exec %s/bin/bash %s/codex/codex \"$@\"\n",
-                    prefix, vroot);
+                    prefix, agents);
             fclose(dst);
             chmod(codex_bin, 0755);
         }
@@ -230,7 +236,7 @@ void pty_android_exec_shell(const char* shell) {
                         prefix, prefix);
                 fputs("fi\n", dst);
                 fputs("\n", dst);
-                fprintf(dst, "CLAUDE_NODE_DIR=%s/claude-node\n", vroot);
+                fprintf(dst, "CLAUDE_NODE_DIR=%s/claude-node\n", agents);
                 fprintf(dst, "claude() {\n");
                 fprintf(dst, "  %s/bin/claude \"$@\"\n", prefix);
                 fprintf(dst, "  status=$?\n");
@@ -240,11 +246,11 @@ void pty_android_exec_shell(const char* shell) {
                 fprintf(dst, "}\n");
                 fputs("\n", dst);
                 fputs("CODEX_PROXY_PORT=${CODEX_PROXY_PORT:-8891}\n", dst);
-                fprintf(dst, "if [ -f %s/codex/codex-proxy.js ] && \\\n", vroot);
+                fprintf(dst, "if [ -f %s/codex/codex-proxy.js ] && \\\n", agents);
                 fputs("   ! ( exec 3<>/dev/tcp/127.0.0.1/$CODEX_PROXY_PORT ) 2>/dev/null; then\n", dst);
                 fputs("  mkdir -p /data/data/com.vibe.os/files/home/.codex\n", dst);
                 fprintf(dst, "  CODEX_PROXY_PORT=$CODEX_PROXY_PORT setsid \"%s/bin/node\" \\\n", prefix);
-                fprintf(dst, "    %s/codex/codex-proxy.js \\\n", vroot);
+                fprintf(dst, "    %s/codex/codex-proxy.js \\\n", agents);
                 fputs("    >/data/data/com.vibe.os/files/home/.codex/proxy.log 2>&1 </dev/null &\n", dst);
                 fputs("  disown 2>/dev/null || true\n", dst);
                 fputs("fi\n", dst);

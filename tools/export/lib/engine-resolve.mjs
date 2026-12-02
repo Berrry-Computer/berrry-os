@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-export const DEFAULT_MODULE_ROOT = path.join(REPO_ROOT, 'vibe/android/eink/minimal_phone');
+export const DEFAULT_MODULE_ROOT = path.join(REPO_ROOT, 'os');
 export const DEFAULT_FONTS_DIR = path.join(REPO_ROOT, 'vibe/fonts');
 
 // modules.c fixup_name(): directory names whose spec differs from the name.
@@ -92,7 +92,7 @@ export function resolveModulePath(moduleRoot, baseDir, rawId) {
     }
     if ((r = tryModuleFile(join(moduleRoot, rawId)))) return r;
     if ((r = tryModuleFile(join(join(moduleRoot, 'lib'), rawId)))) return r;
-    if ((r = tryModuleFile(join(join(moduleRoot, 'data/providers'), rawId)))) return r;
+    if ((r = tryModuleFile(join(join(moduleRoot, 'providers'), rawId)))) return r;
   }
   if (!isRelative && baseDir) {
     if ((r = tryModuleFile(join(baseDir, rawId)))) return r;

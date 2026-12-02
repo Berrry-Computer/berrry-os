@@ -18,7 +18,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 R=${BERRRY_RUNNER:-tools/kindle/artifacts/berrry-js-runner-host}
-JS=vibe/android/eink/minimal_phone
+JS=os
 T="${BERRRY_BCP_RUN_TEST_DIR:-${TMPDIR:-/tmp}/berrry-bcp-run-test}"
 mkdir -p "$T"
 SOCK="$T/bcp.sock"

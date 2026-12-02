@@ -61,7 +61,7 @@ defer to it.
 - **require(id), from the requiring file's dir:** `./` `../` `/` relative or
   absolute first (exact, `+.js`, `/index.js`); then `_android` special case
   -> `lib/_android.js`; then `<root>/id`, `<root>/lib/id`,
-  `<root>/data/providers/id`; then (non-relative) `<dir>/id`. So the
+  `<root>/providers/id`; then (non-relative) `<dir>/id`. So the
   terminal's `require('./_intents.js')` lands in `lib/`.
 
 ## The closure
@@ -115,7 +115,7 @@ defer to it.
   "root": "app.claude@full()",
   "nav": ["app.terminal@full()", "app.modal_host@full()"],
   "inline": ["app.ask@full", "app.pick@full", "app.citypick@full"],
-  "exclude": ["data/providers/contacts", "lib/_android.js", "app.browser@full()"],
+  "exclude": ["providers/contacts", "lib/_android.js", "app.browser@full()"],
   "files": ["lib/_md.js"],
   "capabilities": ["pty", "terminal"],
   "fonts": ["mono", "symbols"],
@@ -174,7 +174,7 @@ dynamic     {traceFiles, runs[], dynamicOnly[], staticOnlyJs[], missing[], outsi
   `hasJni`, `env.capabilities.x`): it degrades without it, so no permission
   is requested up front.
 - `libUses`/`libChecks`: the same seen only inside shared `lib/` or
-  `data/providers` modules. Hints: `_android.js` touches many APIs; the app
+  `providers` modules. Hints: `_android.js` touches many APIs; the app
   may call one function.
 
 `caps-scan` maps `requires` + `uses` to Mac `Info.plist` usage strings,

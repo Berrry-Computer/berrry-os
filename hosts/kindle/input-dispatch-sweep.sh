@@ -4,7 +4,7 @@
 # means step 3 changed nothing it relies on.
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 R=hosts/kindle/artifacts/berrry-js-runner-host
-JS=vibe/android/eink/minimal_phone
+JS=os
 T=${BERRRY_SWEEP_DIR:-${TMPDIR:-/tmp}/berrry-sweep}
 mkdir -p "$T"
 SPECS="apps/system/ask@full apps/system/pick@full apps/system/citypick@full

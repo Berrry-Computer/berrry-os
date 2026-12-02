@@ -35,7 +35,7 @@ set -u
 if [ -z "${VT_JS_ROOT:-}" ]; then
     # Mac / Linux dev checkout: everything relative to the repo.
     VT_REPO="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-    VT_JS_ROOT="$VT_REPO/vibe/android/eink/minimal_phone"
+    VT_JS_ROOT="$VT_REPO/os"
     VT_RUNNER="${VT_RUNNER:-$VT_REPO/hosts/kindle/artifacts/berrry-js-runner-host}"
     VT_DATA="${VT_DATA:-$VT_REPO/vibe/data}"
     VT_SANDBOX="${VT_SANDBOX:-$VT_REPO/vibe/state-testbed}"

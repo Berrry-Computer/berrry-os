@@ -32,7 +32,7 @@ int vibe_paths_dev(void);
 const char *vibe_dev_home(void);     /* dirname(VIBE_ROOT), whatever the mode */
 const char *vibe_home(void);         /* $HOME, the git checkout, terminal cwd */
 const char *vibe_root(void);         /* <home>/vibe */
-const char *vibe_platform_dir(void); /* <root>/android/eink/minimal_phone: the code tree */
+const char *vibe_platform_dir(void); /* <home>/os (old checkouts: <root>/android/eink/minimal_phone) */
 const char *vibe_state_dir(void);    /* <root>/state/ (trailing slash) */
 const char *vibe_data_dir(void);     /* <root>/data/  (trailing slash) */
 const char *vibe_fonts_dir(void);    /* <root>/fonts/ (trailing slash) */

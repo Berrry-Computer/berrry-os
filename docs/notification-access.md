@@ -82,7 +82,7 @@ service.notif (headless, JS thread)
         |
         v
 lib/_notif.js  <- app.notifications@full, home status strip,
-                  data/providers/notif (vibe-data, agents)
+                  providers/notif (vibe-data, agents)
 ```
 
 Why pull instead of pushing each event's JSON:
@@ -261,7 +261,7 @@ R3 OTP redaction on A142 (Android 15) vs MP01.
 3. services/notif (ping -> snapshot -> cache)     ~60
 4. apps/system/notifications@full + icon.js      ~280
 5. home status strip + tile                       ~30
-6. data/providers/notif + bridge gate             ~60
+6. providers/notif + bridge gate             ~60
                                                  ~780 lines
 Ship 1-5 first; 6 after R1 holds.
 ```

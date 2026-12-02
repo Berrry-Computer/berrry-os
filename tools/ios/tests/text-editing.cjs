@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const sandbox={module:{exports:{}},console};vm.createContext(sandbox);
-vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/lib/_stdlib.js','utf8'),sandbox);
-vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/widgets/view/notes_editor@full/index.js','utf8'),sandbox);
+vm.runInContext(fs.readFileSync('os/lib/_stdlib.js','utf8'),sandbox);
+vm.runInContext(fs.readFileSync('os/widgets/view/notes_editor@full/index.js','utf8'),sandbox);
 const editor=sandbox.module.exports;
 const segmenter=new Intl.Segmenter('en',{granularity:'grapheme'});
 function boundary(text,index,direction){const boundaries=[...segmenter.segment(text)].map(x=>x.index).concat(text.length);return direction<0?(boundaries.filter(x=>x<index).at(-1)||0):direction>0?(boundaries.find(x=>x>index)??text.length):(boundaries.filter(x=>x<=index).at(-1)||0);}

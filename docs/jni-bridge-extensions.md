@@ -479,6 +479,6 @@ Q5. Front camera mirror: native (in blitLuma via negative srcW
 
 - `hosts/android/jni/jni_bridge_qjs.c` — current implementation (QuickJS port of the
   old `jni_bridge.c`).
-- `vibe/android/eink/minimal_phone/lib/_android.js` — existing usage
+- `os/lib/_android.js` — existing usage
   patterns we'd preserve.
 - `docs/native-vs-js-split.md` — the layering this doc extends.

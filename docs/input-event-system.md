@@ -1296,7 +1296,7 @@ any of it ran:
 
   pending jobs          NOTHING in the runner drained QuickJS's job
                         queue, and QuickJS does not drain it itself.
-                        Every provider under data/providers/ is
+                        Every provider under providers/ is
                         Promise-based, so a widget could hold a
                         resolved fixture and still render its empty
                         state forever, with no error to show for it.
@@ -1526,7 +1526,7 @@ for, whether a return value claims, whether an unclaimed Back pops -- used to
 be written twice in C (`engine/input.c` + `engine/widgets.c` for QuickJS,
 `hosts/android/jni/jsc_bridge.c` + `input.c` + `main.c` for Android) and three times for
 gestures (Android `input.c`, the Kindle evdev loop, iOS `berrry_touch`). It is
-one ES5 file now, `vibe/android/eink/minimal_phone/lib/_runtime.js`, evaluated
+one ES5 file now, `os/lib/_runtime.js`, evaluated
 by the engine on every host right after `_stdlib.js` (and by Android's JSC
 runtime too, until that was deleted). C keeps mechanism: raw capture, the
 hit-zone table and its lookup, the nav stack, calling widget functions, the

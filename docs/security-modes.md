@@ -51,7 +51,7 @@ because a mode file another app could write would undo the point of Normal mode.
 On startup, `hab_startup` in `hosts/android/jni/host_android_boot.c` handles a missing
 mode file:
 
-- **Existing install** (no mode file, but `/sdcard/berry-os/vibe/android/eink/minimal_phone/lib/_stdlib.js`
+- **Existing install** (no mode file, but `/sdcard/berry-os/os/lib/_stdlib.js`
   or `/sdcard/berry-os/vibe/state` exists): the host writes `dev` and says
   nothing. Nothing moves, and the phone behaves exactly as before.
 - **Fresh install** (neither exists): the host shows the built-in chooser

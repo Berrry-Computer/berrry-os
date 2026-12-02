@@ -1,7 +1,7 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
-const agents=require('../../../vibe/android/eink/minimal_phone/lib/_agents.js');
+const agents=require('../../../os/lib/_agents.js');
 const c=vm.createContext({module:{exports:{}},require:()=>agents});
-vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/apps/system/claude@full/index.js','utf8'),c);
+vm.runInContext(fs.readFileSync('os/apps/system/claude@full/index.js','utf8'),c);
 const app=c.module.exports,root='/sandbox/.fx/sessions',files=new Map();
 let entries=[];const reads=[];
 const env={system:{platform:'ios',homeDirectory:'/sandbox'},fs:{readDirStat:p=>{assert.equal(p,root);return entries},readHead:(p,n)=>{assert.ok(n<=65537);reads.push(p);return (files.get(p)||'').slice(0,n)}},scratch(){}};

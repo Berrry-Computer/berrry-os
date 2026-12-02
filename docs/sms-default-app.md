@@ -15,7 +15,7 @@ store. This fixes three things the non-default build can't do:
 
 Becoming default **flips ownership of the write path to us**. While Vibe is not
 default, the OEM/telephony stack auto-writes incoming + sent SMS to
-`content://sms` and our `ContentObserver` (see `data/providers/sms/index.js`
+`content://sms` and our `ContentObserver` (see `providers/sms/index.js`
 `observe()` and the per-widget `ensureObserver`) just reacts. Once we are
 default:
 
@@ -69,7 +69,7 @@ RoleManager.createRequestRoleIntent(RoleManager.ROLE_SMS)
 
 The NativeActivity is an `Activity`, so `startActivityForResult` works; we don't
 need to read the result (the role state is observable via `RoleManager
-.isRoleHeld`). New JS surface: `data/providers/sms/index.js` gains
+.isRoleHeld`). New JS surface: `providers/sms/index.js` gains
 `requestDefault(env)` and `isDefault(env)`, backed by an `env.jni` helper.
 Reversible: the user can switch the default back in system Settings.
 
@@ -106,7 +106,7 @@ P1 (SMS-as-default):
 - `hosts/android/java/com/vibe/os/HeadlessSmsSendService.java` — **new**, stub.
 - `hosts/android/jni/jni_bridge_qjs.c` — `env.jni` helper for `requestDefault` / `isDefault`
   (RoleManager). Native build.
-- `data/providers/sms/index.js` — `send()` gains `content.insert` of the sent
+- `providers/sms/index.js` — `send()` gains `content.insert` of the sent
   row; add `requestDefault()` / `isDefault()`. `markRead()` already present.
 - `apps/communication/sms@full/index.js` — "Set as default" affordance (shown
   only when `!isDefault`).

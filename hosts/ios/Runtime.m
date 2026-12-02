@@ -379,8 +379,14 @@ static int from_checkout;
 // "Start Berrry OS".
 static void choose_widget_root(void) {
     char *checkout = widget_root_override ? strdup(widget_root_override)
-                                          : join_path(documents_dir, "berry-os/vibe/android/eink/minimal_phone");
+                                          : join_path(documents_dir, "berry-os/os");
     char *checkout_stdlib = join_path(checkout, "lib/_stdlib.js");
+    if (!widget_root_override && access(checkout_stdlib, R_OK) != 0) {
+        /* a checkout from before the move to os/ */
+        free(checkout); free(checkout_stdlib);
+        checkout = join_path(documents_dir, "berry-os/vibe/android/eink/minimal_phone");
+        checkout_stdlib = join_path(checkout, "lib/_stdlib.js");
+    }
     from_checkout = !getenv("BERRRY_BUNDLED_WIDGETS") && access(checkout_stdlib, R_OK) == 0;
     free(checkout_stdlib);
     if (from_checkout) set_widget_root(checkout);

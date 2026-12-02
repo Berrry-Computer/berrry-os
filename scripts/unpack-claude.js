@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Unpack a Bun-compiled `claude` binary so vibe/claude-node/launch.cjs can run
+// Unpack a Bun-compiled `claude` binary so agents/claude-node/launch.cjs can run
 // it under plain node + bun-shim.js.
 //
 // Two layouts, detected automatically:
@@ -9,7 +9,7 @@
 //
 // Usage:
 //   node scripts/unpack-claude.js <path-to-claude-binary> [<output-dir>]
-//   (output defaults to vibe/claude-node; launch.cjs picks bundle/ over cli.js)
+//   (output defaults to agents/claude-node; launch.cjs picks bundle/ over cli.js)
 //
 // The bundle is written with its original '/$bunfs/root/' import paths;
 // launch.cjs rewrites them to the real directory on first run.

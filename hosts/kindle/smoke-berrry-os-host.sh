@@ -4,7 +4,7 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 ARTIFACT_DIR="$ROOT/hosts/kindle/artifacts"
 RUNNER="$ARTIFACT_DIR/berrry-js-runner-host"
-JS_ROOT="$ROOT/vibe/android/eink/minimal_phone"
+JS_ROOT="$ROOT/os"
 STDLIB="$JS_ROOT/lib/_stdlib.js"
 FONT="$ROOT/testbed/fonts/default.ttf"
 SMOKE_DIR="$ARTIFACT_DIR/berrry-os-host-smoke"

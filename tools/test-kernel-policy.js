@@ -11,7 +11,7 @@ var path = require('path');
 var vm = require('vm');
 
 var src = fs.readFileSync(path.join(__dirname,
-  '../vibe/android/eink/minimal_phone/lib/_runtime.js'), 'utf8');
+  '../os/lib/_runtime.js'), 'utf8');
 function fresh() {
   var sandbox = {};
   vm.createContext(sandbox);

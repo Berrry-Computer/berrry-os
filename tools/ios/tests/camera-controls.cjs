@@ -4,7 +4,7 @@ const context=vm.createContext({module:{exports:{}},Date:{now:()=>now},PAD:16,GA
  initState:(env,defaults)=>Object.assign(env.state,defaults),clamp:(v,a,b)=>Math.max(a,Math.min(b,v)),
  eachInputEvent:(env,events,fn)=>{for(const event of events){env.input=event;fn(env);}},
  backPressed:env=>env.input.hit==='back_btn',drawHeader:()=>60,uiTouchSize:()=>64,drawButton(){},centerText(){},truncateText:(_,text)=>text});
-vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/apps/media/camera@full/_native_camera.js','utf8'),context);
+vm.runInContext(fs.readFileSync('os/apps/media/camera@full/_native_camera.js','utf8'),context);
 const widget=context.module.exports;
 const env={state:{},w:800,h:1100,timer(){},cancelTimers(){},hitZone(){},navigate(){},camera:{start(){},stop(){},flash(){},exposure(){},setRect(){},
  status:()=>({state,qr}),capture:mono=>captures.push(mono)}};

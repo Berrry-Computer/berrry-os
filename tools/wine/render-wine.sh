@@ -25,15 +25,15 @@ rm -f "$OUT/state/$NAME.routes.json" "$OUT/state/$NAME.json"
 # program decoding sound outgrows: Half-Life ran out at its first waveOut).
 BERRRY_JS_MEMORY_MB="${BERRRY_JS_MEMORY_MB:-256}" \
 "${WINE_RUNNER:-$ROOT/hosts/kindle/artifacts/berrry-js-runner-host-wine}" \
-  --stdlib "$ROOT/vibe/android/eink/minimal_phone/lib/_stdlib.js" \
-  --module-root "$ROOT/vibe/android/eink/minimal_phone" \
+  --stdlib "$ROOT/os/lib/_stdlib.js" \
+  --module-root "$ROOT/os" \
   --font "$ROOT/testbed/fonts/Inter-Regular.ttf" \
   --w "$W" --h "$H" --color \
   --data-root "${WINE_DATA:-$ROOT/build/wine/data}" \
   --out-png "$OUT/$NAME.png" \
   --state "$OUT/state/$NAME.json" --no-restore \
   --params "{\"exe\":\"$EXE\",\"bootMs\":\"$BOOT\",\"stats\":\"1\"${WINE_PARAMS:+,$WINE_PARAMS}}" "$@" \
-  "$ROOT/vibe/android/eink/minimal_phone/apps/tools/wine@full/index.js" > "$OUT/$NAME.log" 2>&1 || {
+  "$ROOT/os/apps/tools/wine@full/index.js" > "$OUT/$NAME.log" 2>&1 || {
     tail -n 30 "$OUT/$NAME.log" >&2; exit 1; }
 grep -E '^\[wine\]|render ok|JS exception|frame_timing' "$OUT/$NAME.log" | head -40
 echo "png=$OUT/$NAME.png"

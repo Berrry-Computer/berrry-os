@@ -23,7 +23,7 @@ set -eu
 export BERRRY_TERM_LOG=1
 cd "$(dirname "$0")/../.."
 R=hosts/kindle/artifacts/berrry-js-runner-host
-JS=vibe/android/eink/minimal_phone
+JS=os
 T="${BERRRY_FOCUS_DIR:-${TMPDIR:-/tmp}/berrry-focus}"
 mkdir -p "$T"
 rc=0

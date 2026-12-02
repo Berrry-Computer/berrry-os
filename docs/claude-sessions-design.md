@@ -188,7 +188,7 @@ from a manual `claude --resume` in the shell.
 
 ## File map
 
-- `vibe/android/eink/minimal_phone/apps/system/claude@full/index.js` — widget
-- `vibe/android/eink/minimal_phone/apps/system/terminal@full/index.js` — handoff consumer
+- `os/apps/system/claude@full/index.js` — widget
+- `os/apps/system/terminal@full/index.js` — handoff consumer
 - `vibe/data/.agent-handoff.json` — single-shot agent handoff JSON
 - `~/.claude/projects/-storage-emulated-0-berry-os/*.jsonl` — Claude's own session log (read-only)

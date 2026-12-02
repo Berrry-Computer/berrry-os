@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Generate vibe/android/eink/minimal_phone/lib/_wine_compat.js: the web's
+// Generate os/lib/_wine_compat.js: the web's
 // per-exe compatibility byte patches (EXE_PATCHES in lib/app-profiles.js at
 // the pinned site version, wine-assembly.lock), applied by lib/_wine.js right
 // after load_pe. Each patch is written only when the bytes at its address are
@@ -15,7 +15,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '../..');
-const OUT = path.join(ROOT, 'vibe/android/eink/minimal_phone/lib/_wine_compat.js');
+const OUT = path.join(ROOT, 'os/lib/_wine_compat.js');
 const lock = fs.readFileSync(path.join(__dirname, 'wine-assembly.lock'), 'utf8');
 const VERSION = (lock.match(/^WINE_SITE_VERSION=(\d+)/m) || [])[1];
 const BASE = `https://wine-assembly-v${VERSION}.dev.berrry.app/`;

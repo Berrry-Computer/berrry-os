@@ -13,7 +13,7 @@ separate Kindle ARMv7 source build or provide an embedded iOS Codex port.
 JS bundle we run under bionic Node), Codex ships **only a static
 `aarch64-unknown-linux-musl` binary** — there is no JS to re-host. The binary
 execs fine on Android, but three things break (four, counting the sandbox) and the `codex` wrapper
-(`vibe/codex/codex`, installed to `$PREFIX/bin/codex`) fixes all of them.
+(`agents/codex/codex`, installed to `$PREFIX/bin/codex`) fixes all of them.
 
 This Android path does not apply to the Kindle PW5 port because that device is
 ARMv7 (`armv7l`), not aarch64. See `docs/kindle-alpine-codex.md` for the Alpine
@@ -60,7 +60,7 @@ The musl binary has two networking problems on Android:
   the kernel drops the SYN. (Same root cause that sank the raw-ELF Claude path —
   see `tools/bun-shim-experiment/README.md`.)
 
-Both are solved by routing codex through **`vibe/codex/codex-proxy.js`**, a tiny
+Both are solved by routing codex through **`agents/codex/codex-proxy.js`**, a tiny
 HTTP `CONNECT` proxy run under **bionic Node**. Codex connects to
 `127.0.0.1:8891` (loopback needs no fwmark and no DNS) and the proxy — being a
 bionic process — does the DNS lookup and the fwmark-tagged outbound connect for

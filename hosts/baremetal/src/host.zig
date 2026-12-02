@@ -40,7 +40,7 @@ extern fn bm_net_set_caps(?*c.JSContext, c.JSValue, c_int) callconv(.c) void;
 pub const c = @import("engine_c");
 
 const VIBE = "/vibe";
-const PLATFORM = VIBE ++ "/android/eink/minimal_phone";
+const PLATFORM = "/os";
 const DEFAULT_BOOT = "app.home.launcher@full+scroll(columns~int)";
 
 // ---- system bring-up --------------------------------------------------------------

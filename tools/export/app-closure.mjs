@@ -20,7 +20,7 @@ const USAGE = `usage: app-closure.mjs <spec> [options]
   --no-optional-fonts leave the symbol/emoji fallback faces out of --stage
   --exclude PATH      extra exclude (module-root path or spec), repeatable
   --no-manifest       ignore the app's export.json
-  --module-root DIR   widget tree (default vibe/android/eink/minimal_phone)
+  --module-root DIR   widget tree (default os)
   --fonts-dir DIR     font source (default vibe/fonts)`;
 
 function parseArgs(argv) {

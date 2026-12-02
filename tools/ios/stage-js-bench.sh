@@ -3,7 +3,7 @@
 # into build/ios-jsbench-fixtures/. Used by the iOS JSBench project and the Mac CLI.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-W="$ROOT/vibe/android/eink/minimal_phone"
+W="$ROOT/os"
 OUT="${1:-$ROOT/build/ios-jsbench-fixtures}"
 mkdir -p "$OUT"
 cp "$ROOT/hosts/ios/JSBench/workloads.js"                            "$OUT/workloads.js"
@@ -12,7 +12,7 @@ cp "$W/lib/_android.js"                                             "$OUT/_andro
 cp "$W/lib/_jobs.js"                                                "$OUT/_jobs.js"
 cp "$W/lib/_agents.js"                                              "$OUT/_agents.js"
 cp "$W/apps/system/terminal@full/_inline_widgets.js"               "$OUT/_inline_widgets.js"
-cp "$W/data/providers/calendar/index.js"                            "$OUT/calendar_provider.js"
+cp "$W/providers/calendar/index.js"                            "$OUT/calendar_provider.js"
 cp "$W/apps/system/terminal@full/index.js"                          "$OUT/terminal.js"
 cp "$W/apps/system/home_launcher@full+scroll__columns~int/index.js" "$OUT/home_launcher.js"
 cp "$W/apps/productivity/calendar@full/index.js"                    "$OUT/calendar_app.js"

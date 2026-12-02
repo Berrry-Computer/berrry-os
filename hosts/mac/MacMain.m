@@ -2,7 +2,7 @@
  * around the shared Apple runtime (hosts/ios/Runtime.m) and the engine.
  *
  * Paths come from Info.plist, which scripts/build-mac.sh writes:
- *   BerrryWidgetRoot  the widget tree (the repo's vibe/android/eink/minimal_phone),
+ *   BerrryWidgetRoot  the widget tree (the repo's os),
  *                     run in place with hot reload
  *   BerrryDocuments   the data root: data/ (env.fs) and state/ (env.state)
  * BERRRY_WIDGET_ROOT / BERRRY_DOCUMENTS in the environment override both. */

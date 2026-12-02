@@ -47,7 +47,7 @@ static int pending_starts(void) {
 }
 
 /* A fresh world per case: private dir, Documents with a git checkout whose
- * code tree is .../vibe/android/eink/minimal_phone, and a shipped copy. */
+ * code tree is .../os, and a shipped copy. */
 static void fresh(void) {
     sh("rm -rf '%s' && mkdir -p '%s' '%s' '%s'", root, priv, docs, shipped);
     sh("mkdir -p '%s/lib' && echo good > '%s/lib/_stdlib.js'", code, code);
@@ -86,7 +86,7 @@ static void crash_loop(void) {
     CHECK(strstr(o.rescue_info, "\"canSwitch\":0"));
     CHECK(strstr(o.rescue_info, "\"canReset\":1"));
     CHECK(strstr(o.rescue_info, "\"rollbackBackup\":\""));
-    CHECK(strstr(o.rescue_info, "\"codeSubdir\":\"vibe/android/eink/minimal_phone\""));
+    CHECK(strstr(o.rescue_info, "\"codeSubdir\":\"os\""));
     CHECK(strstr(o.rescue_info, "\"lastGood\":null"));   /* never healthy yet */
 }
 
@@ -192,7 +192,7 @@ static void reset_to_shipped(void) {
     CHECK(exists(p));
     /* The old tree, untracked file included, is in Documents/rescue-backup. */
     char cmd[1400];
-    snprintf(cmd, sizeof(cmd), "ls '%s/rescue-backup'/*-minimal_phone/untracked.js >/dev/null 2>&1", docs);
+    snprintf(cmd, sizeof(cmd), "ls '%s/rescue-backup'/*-os/untracked.js >/dev/null 2>&1", docs);
     CHECK(system(cmd) == 0);
     CHECK(strstr(msg, "old tree in"));
 }
@@ -261,7 +261,7 @@ int main(int argc, char **argv) {
     snprintf(docs, sizeof(docs), "%s/Documents", root);
     snprintf(shipped, sizeof(shipped), "%s/App.app/widgets", root);
     snprintf(repo, sizeof(repo), "%s/berry-os", docs);
-    snprintf(code, sizeof(code), "%s/vibe/android/eink/minimal_phone", repo);
+    snprintf(code, sizeof(code), "%s/os", repo);
     run("crash loop: 3 unhealthy starts in 120 s -> rescue", crash_loop);
     run("starts older than the window age out", window_expires);
     run("a clean background does not count", clean_background_does_not_count);

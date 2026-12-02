@@ -29,8 +29,10 @@ static NSString *documentsDirectory(void) {
 // Same tree the live app runs (Runtime.m): the workdir checkout, else the bundle.
 static NSString *widgetRoot(NSString **vibe) {
     NSString *documents = documentsDirectory();
-    NSString *checkout = [documents stringByAppendingPathComponent:@"berry-os/vibe/android/eink/minimal_phone"];
     NSFileManager *files = NSFileManager.defaultManager;
+    NSString *checkout = [documents stringByAppendingPathComponent:@"berry-os/os"];
+    if (![files isReadableFileAtPath:[checkout stringByAppendingPathComponent:@"lib/_stdlib.js"]])
+        checkout = [documents stringByAppendingPathComponent:@"berry-os/vibe/android/eink/minimal_phone"];
     if (!getenv("BERRRY_BUNDLED_WIDGETS") &&
         [files isReadableFileAtPath:[checkout stringByAppendingPathComponent:@"lib/_stdlib.js"]]) {
         *vibe = [documents stringByAppendingPathComponent:@"berry-os/vibe"];

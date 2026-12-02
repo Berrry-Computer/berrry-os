@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
-const sandbox={module:{exports:{}},require:name=>name.includes('_android')?require('../../../vibe/android/eink/minimal_phone/lib/_android.js'):({set(){},remove(){}}),Date,Math,FONT:{},formatSec:String,pad2:n=>String(n).padStart(2,'0'),initState:(env,defaults)=>Object.assign(env.state,defaults),claimed:()=>true};
-vm.createContext(sandbox);vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/apps/time/clock@full/index.js','utf8'),sandbox);
+const sandbox={module:{exports:{}},require:name=>name.includes('_android')?require('../../../os/lib/_android.js'):({set(){},remove(){}}),Date,Math,FONT:{},formatSec:String,pad2:n=>String(n).padStart(2,'0'),initState:(env,defaults)=>Object.assign(env.state,defaults),claimed:()=>true};
+vm.createContext(sandbox);vm.runInContext(fs.readFileSync('os/apps/time/clock@full/index.js','utf8'),sandbox);
 const widget=sandbox.module.exports,pending=[],calls=[];
 const env={state:{},input:{},cancelTimers(){},timer(){},alarms:{}};
 for(const method of ['list','add','toggle','remove'])env.alarms[method]=args=>{calls.push({method,args});return new Promise((resolve,reject)=>pending.push({resolve,reject}));};

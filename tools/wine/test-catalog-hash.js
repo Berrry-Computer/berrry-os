@@ -29,7 +29,7 @@ function load(cat) {
   global.VIBE_DATA = '/d';
   global.isNetError = r => !r || !!r.error;
   global.netErrorText = () => 'net';
-  const file = path.join(WT, 'vibe/android/eink/minimal_phone/lib/_wine_apps.js');
+  const file = path.join(WT, 'os/lib/_wine_apps.js');
   delete require.cache[file];
   require.cache['/fake/_wine_catalog'] = { id: '/fake/_wine_catalog', filename: '/fake/_wine_catalog', loaded: true, exports: cat };
   Module._resolveFilename = function (r, ...a) { return r === '_wine_catalog' ? '/fake/_wine_catalog' : orig.call(this, r, ...a); };

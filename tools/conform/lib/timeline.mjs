@@ -11,7 +11,7 @@ import { dirname, join, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-const JS_ROOT = join(ROOT, 'vibe/android/eink/minimal_phone');
+const JS_ROOT = join(ROOT, 'os');
 
 export const DEFAULTS = {
   geometry: { w: 600, h: 800, dpi: 160 },

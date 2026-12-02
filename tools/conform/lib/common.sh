@@ -1,6 +1,6 @@
 # tools/conform/lib/common.sh -- shared by run-c.sh and api-manifest.sh.
 # Sourced; expects ROOT set to the repo root.
-JS_ROOT="$ROOT/vibe/android/eink/minimal_phone"
+JS_ROOT="$ROOT/os"
 RUNNER="${BERRRY_RUNNER:-$ROOT/hosts/kindle/artifacts/berrry-js-runner-host}"
 FONTS="$ROOT/testbed/fonts"
 

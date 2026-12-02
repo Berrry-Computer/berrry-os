@@ -1,6 +1,6 @@
 /* Claude host on QuickJS: the `__host` native binding surface of
  * hosts/ios/ClaudeHost/ClaudeHost.m, in portable C, so the same JS layer
- * (hosts/ios/ClaudeHost/js/*.js + vibe/claude-node/bun-shim.js) runs Claude
+ * (hosts/ios/ClaudeHost/js/*.js + agents/claude-node/bun-shim.js) runs Claude
  * Code's bundle on any host that can fill a ClaudePlatform.
  *
  * Single-threaded. The host owns one QuickJS runtime and an event queue; the

@@ -18,7 +18,7 @@ SERIAL="$1"
 DIR="${2:?usage: app-sweep.sh <serial> <outdir> [spec-list]}"
 LIST="$3"
 DELAY="${DELAY:-4}"
-LAUNCHER='vibe/android/eink/minimal_phone/apps/system/home_launcher@full+scroll__columns~int/index.js'
+LAUNCHER='os/apps/system/home_launcher@full+scroll__columns~int/index.js'
 A="adb -s $SERIAL"
 
 mkdir -p "$DIR"

@@ -20,12 +20,12 @@ Components are grouped by how they reach you:
 | stb_truetype v1.26 | `hosts/android/jni/stb_truetype.h` | Public domain / MIT (dual) | https://github.com/nothings/stb |
 | stb_image v2.30 | `hosts/android/jni/stb_image.h` | Public domain / MIT (dual) | https://github.com/nothings/stb |
 | stb_image_write v1.16 | `hosts/android/jni/stb_image_write.h` | Public domain / MIT (dual) | https://github.com/nothings/stb |
-| ws (Node WebSocket) | `vibe/claude-node/vendor/ws/`, `tools/bun-shim-experiment/vendor/ws/` | MIT | https://github.com/websockets/ws |
+| ws (Node WebSocket) | `agents/claude-node/vendor/ws/`, `tools/bun-shim-experiment/vendor/ws/` | MIT | https://github.com/websockets/ws |
 | netprobe.wasm test fixture (our `tools/ios/wasix/netprobe.c` statically linked with wasix-libc v2026-07-30.1) | `hosts/ios/NativeTests/Fixtures/netprobe.wasm` (test bundle only, not in the app), rebuilt by `tools/ios/build-wasix-netprobe.sh` | Our code MIT; wasix-libc (a wasi-libc fork) Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT, with musl (MIT), cloudlibc (BSD-2-Clause), dlmalloc (CC0) portions | https://github.com/wasix-org/wasix-libc |
-| Node core polyfills for the iOS Claude host: buffer 6.0.3, base64-js 1.5.1, ieee754 1.2.1, events 3.3.0, readable-stream 4.7.0, string_decoder 1.3.0, safe-buffer 5.2.1, web-streams-polyfill 4.1.0 | `hosts/ios/ClaudeHost/vendor/node_modules/` (bundled into the iOS app with `ws` and the `vibe/claude-node` Bun shim by `tools/ios/stage-claude-host.sh`) | MIT; ieee754 is BSD-3-Clause | https://www.npmjs.com/ (fetched by `tools/ios/vendor-claude-host-deps.sh`) |
-| fflate 0.8.3 (`lib/browser.cjs`, unmodified under a two-line header) | `vibe/android/eink/minimal_phone/lib/_fflate.js` (ZIP read/write for Office files) | MIT | https://github.com/101arrowz/fflate |
-| Apache POI test file `test-data/slideshow/sample.pptx` (thumbnail and author removed; the .pptx export template) | `vibe/android/eink/minimal_phone/lib/_pptxtemplate.js` (base64) | Apache-2.0 | https://github.com/apache/poi |
-| jsQR 1.4.0 (patched: accepts luma input) | `vibe/android/eink/minimal_phone/lib/_jsqr.js` | Apache-2.0 | https://github.com/cozmo/jsQR |
+| Node core polyfills for the iOS Claude host: buffer 6.0.3, base64-js 1.5.1, ieee754 1.2.1, events 3.3.0, readable-stream 4.7.0, string_decoder 1.3.0, safe-buffer 5.2.1, web-streams-polyfill 4.1.0 | `hosts/ios/ClaudeHost/vendor/node_modules/` (bundled into the iOS app with `ws` and the `agents/claude-node` Bun shim by `tools/ios/stage-claude-host.sh`) | MIT; ieee754 is BSD-3-Clause | https://www.npmjs.com/ (fetched by `tools/ios/vendor-claude-host-deps.sh`) |
+| fflate 0.8.3 (`lib/browser.cjs`, unmodified under a two-line header) | `os/lib/_fflate.js` (ZIP read/write for Office files) | MIT | https://github.com/101arrowz/fflate |
+| Apache POI test file `test-data/slideshow/sample.pptx` (thumbnail and author removed; the .pptx export template) | `os/lib/_pptxtemplate.js` (base64) | Apache-2.0 | https://github.com/apache/poi |
+| jsQR 1.4.0 (patched: accepts luma input) | `os/lib/_jsqr.js` | Apache-2.0 | https://github.com/cozmo/jsQR |
 | HarfBuzz 12.3.2 (text shaping; pruned to the files `harfbuzz.cc` includes under our lean `config-override.h`, otherwise unmodified; tarball sha256 `6f6db164359a2da5a84ef826615b448b33e6306067ad829d85d5b0bf936f1bb8`) | `engine/vendor/harfbuzz/` (linked into the Android `libvibe.so`, the iOS app and every engine runner by `engine/shape.c`) | MIT ("Old MIT", `engine/vendor/harfbuzz/COPYING`) | https://github.com/harfbuzz/harfbuzz |
 | TinySoundFont v0.9 + TinyMidiLoader v0.7 (`tsf.h`, `tml.h`, unmodified; commit `853a0a171759f1ddba0de1442133a75912bbeffa`) | `engine/vendor/tinysoundfont/` (the `env.midi` General MIDI synth, `engine/midi.c`, in the Android `libvibe.so`, the iOS app and every engine runner) | `tsf.h`: MIT (`engine/vendor/tinysoundfont/LICENSE`; based on SFZero, MIT). `tml.h`: Zlib (license text in the file's header) | https://github.com/schellingb/TinySoundFont |
 | Unicode Character Database 17.0.0 data (`DerivedBidiClass.txt`, `BidiBrackets.txt`, `UnicodeData.txt`; not vendored: `tools/gen-bidi-tables.mjs` turns them into tables) | `engine/bidi_tables.h` (generated; used by our UAX #9 implementation `engine/bidi.c`) | Unicode License v3 | https://www.unicode.org/Public/17.0.0/ucd/ |
@@ -121,10 +121,10 @@ QuickJS engine; no APK contains `libjsc.so` (or `libc++_shared.so`) any more.
 JS engine benchmarks only. JavaScriptCore is LGPL-2.1 in part, so if you
 redistribute a benchmark build, keep it an unmodified dynamic link.
 
-**Claude Code is not redistributable.** The on-device host in `vibe/claude-node/`
+**Claude Code is not redistributable.** The on-device host in `agents/claude-node/`
 is our own MIT-licensed shim code; it unpacks a copy of Claude Code that *you*
 download under Anthropic's terms. No Anthropic-owned bytes are committed here
-(`vibe/claude-node/cli.js*` and `vibe/claude-unpacked/` are gitignored).
+(`agents/claude-node/cli.js*` and `vibe/claude-unpacked/` are gitignored).
 The iOS host (`hosts/ios/ClaudeHost/`, build flag `BERRRY_CLAUDE_HOST`) follows the
 same rule: it loads the user's `cli.js` from the app's Documents at run time and
 never bundles it. `tools/ios/prepare-claude-ios.sh` builds that file on the Mac
@@ -349,8 +349,8 @@ ICU or expat: those were leftovers of the removed WPE WebKit experiment.
 
 The release widget payload (`berrry-payload-<versionCode>.tar.gz`, built by
 `scripts/release.sh`) contains our committed `vibe/` tree (widgets, the
-`vibe/claude-node` hosting shims with the vendored `ws`, and the `vibe/codex`
-and `vibe/fx` wrappers; never Claude Code's `cli.js`/`bundle/` or any Codex/Fx
+`agents/claude-node` hosting shims with the vendored `ws`, and the `agents/codex`
+and `agents/fx` wrappers; never Claude Code's `cli.js`/`bundle/` or any Codex/Fx
 binary), plus `LICENSE`, this file, and the fonts from `scripts/fetch-fonts.sh`
 (Inter, Droid Sans Mono as `default.ttf`, Hack, Noto Emoji, Noto Sans Symbols
 1/2, Noto Sans CJK SC) with their license texts under `vibe/fonts/licenses/`.

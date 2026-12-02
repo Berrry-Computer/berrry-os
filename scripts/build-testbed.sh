@@ -39,7 +39,8 @@ ELF="$PREFIX/bin/vibe-testbed.bin"   # the runner
 BIN="$PREFIX/bin/vibe-testbed"       # spec-resolving wrapper
 
 VIBE="/sdcard/berry-os/vibe"
-JS_ROOT="$VIBE/android/eink/minimal_phone"
+JS_ROOT="/sdcard/berry-os/os"
+[ -f "$JS_ROOT/lib/_stdlib.js" ] || JS_ROOT="$VIBE/android/eink/minimal_phone"   # pre-os/ checkout
 # Sandbox state dir — kept separate from the live app's state/ dir.
 SANDBOX_STATE="$VIBE/state-testbed"
 

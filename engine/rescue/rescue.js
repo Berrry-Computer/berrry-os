@@ -96,10 +96,25 @@ function stamp(sec) {
 
 function q(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
 
+// The code tree moved from vibe/android/eink/minimal_phone to os/ (December
+// 2026). A last good commit from the other side of the move has it at the
+// other path: restore that one and drop this one, and the host's path
+// fallback (paths.c, Runtime.m) boots it.
+var OLD_TREE = 'vibe/android/eink/minimal_phone';
+
+function restoreCommand(git, r) {
+  var sub = r.codeSubdir, lg = r.lastGood;
+  var one = git + ' restore --source=' + lg + ' --staged --worktree -- ' + q(sub);
+  var other = sub === 'os' ? OLD_TREE : sub === OLD_TREE ? 'os' : '';
+  if (!other) return one;
+  return 'if ' + git + ' cat-file -e ' + lg + ':' + sub + ' 2>/dev/null; then ' + one + '; else ' +
+         git + ' rm -r -q --ignore-unmatch -- ' + q(sub) + ' && ' +
+         git + ' restore --source=' + lg + ' --staged --worktree -- ' + q(other) + '; fi';
+}
+
 function rollbackCommand(r) {
   var tag = 'berrry-rescue ' + when(Date.now() / 1000);
-  var restore = 'git restore --source=' + r.lastGood + ' --staged --worktree -- ' + q(r.codeSubdir) + ' && ' +
-                'echo && echo "Rolled back ' + r.codeSubdir + ' to ' + short(r.lastGood) + '." && ';
+  var done = ' && echo && echo "Rolled back to ' + short(r.lastGood) + '." && ';
   if (r.rollbackBackup) {
     // Move the whole subdir aside (tracked, staged and untracked files alike),
     // then check the last good tree out into its place.
@@ -110,12 +125,12 @@ function rollbackCommand(r) {
     return 'mkdir -p ' + q(r.rollbackBackup) + ' && ' +
            'echo "Moving ' + r.codeSubdir + ' aside..." && ' +
            'mv ' + q(r.repo + '/' + r.codeSubdir) + ' ' + q(dest) + ' && ' +
-           'git -C ' + q(r.repo) + ' ' + restore.slice(4) +
+           restoreCommand('git -C ' + q(r.repo), r) + done +
            'echo "Your files are in ' + dest + '." && ' +
            'echo "Tap Close, then Start Berrry OS."\r';
   }
   return 'cd ' + q(r.repo) + ' && echo "Stashing local changes under ' + r.codeSubdir + '..." && ' +
-         'git stash push -u -m ' + q(tag) + ' -- ' + q(r.codeSubdir) + ' && ' + restore +
+         'git stash push -u -m ' + q(tag) + ' -- ' + q(r.codeSubdir) + ' && ' + restoreCommand('git', r) + done +
          'echo "Your changes are in: git stash list (' + tag + ')." && ' +
          'echo "Tap Close, then Start Berrry OS."\r';
 }

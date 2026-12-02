@@ -8,7 +8,7 @@
 // in memory, so this server never writes):
 //   /                      hosts/web/index.html
 //   /hosts/web/...         hosts/web/ (the host: hosts/web/host/*.js, hosts/web/conform/...)
-//   /m/...                 the module root (vibe/android/eink/minimal_phone)
+//   /m/...                 the module root (os)
 //   /fonts/...             testbed/fonts (the faces the host runner uses)
 //   /tools/conform/...     tools/conform (determinism prelude, cases)
 //   /__tree                JSON: every file under the module root that the
@@ -26,7 +26,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const MODULE_ROOT = path.join(ROOT, 'vibe/android/eink/minimal_phone');
+const MODULE_ROOT = path.join(ROOT, 'os');
 
 function arg(name, def) {
   const i = process.argv.indexOf(name);

@@ -32,15 +32,15 @@ SF=""
 # less than one catalog program's data files).
 BERRRY_JS_MEMORY_MB="${BERRRY_JS_MEMORY_MB:-256}" \
 "${WINE_RUNNER:-$ROOT/hosts/kindle/artifacts/berrry-js-runner-host-wine}" \
-  --stdlib "$ROOT/vibe/android/eink/minimal_phone/lib/_stdlib.js" \
-  --module-root "$ROOT/vibe/android/eink/minimal_phone" \
+  --stdlib "$ROOT/os/lib/_stdlib.js" \
+  --module-root "$ROOT/os" \
   --font "$ROOT/testbed/fonts/Inter-Regular.ttf" \
   --w "$W" --h "$H" --color \
   --data-root "$DATA" \
   --out-png "$OUT/$NAME.png" \
   --state "$OUT/state/$NAME.json" --no-restore \
   --params "{\"run\":\"$RUN\",\"sync\":\"1\"$SF${WINE_PARAMS:+,$WINE_PARAMS}}" \
-  "$ROOT/vibe/android/eink/minimal_phone/dev/winetest@full/index.js" > "$LOG" 2>&1 || {
+  "$ROOT/os/dev/winetest@full/index.js" > "$LOG" 2>&1 || {
     tail -n 30 "$LOG" >&2; exit 1; }
 grep -E '^\[winetest\]|JS exception' "$LOG" || true
 echo "log=$LOG png=$OUT/$NAME.png"

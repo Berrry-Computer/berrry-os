@@ -5,7 +5,7 @@ const pending = [];
 const provider = {list:() => new Promise((resolve,reject) => pending.push({resolve,reject}))};
 const context = vm.createContext({module:{exports:{}}, require:name => name === './contacts' ? provider : {},
   initState:(env, defaults) => Object.assign(env.state, defaults)});
-vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/apps/communication/contacts@full/index.js','utf8'), context);
+vm.runInContext(fs.readFileSync('os/apps/communication/contacts@full/index.js','utf8'), context);
 let timers = 0;
 const env = {contacts:{}, state:{}, timer:() => timers++, cancelTimers(){}, log(){}, hideKeyboard(){}};
 const widget = context.module.exports;

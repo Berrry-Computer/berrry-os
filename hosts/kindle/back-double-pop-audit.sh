@@ -19,7 +19,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 R=hosts/kindle/artifacts/berrry-js-runner-host
-JS=vibe/android/eink/minimal_phone
+JS=os
 FAKES=testbed/fixtures/contacts.json
 T="${BERRRY_AUDIT_DIR:-${TMPDIR:-/tmp}/berrry-audit}"
 mkdir -p "$T"

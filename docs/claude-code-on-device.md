@@ -1,9 +1,9 @@
 # Running Claude Code On-Device
 
 Release check (2026-10-16): the official `claude-code-releases/latest` endpoint
-reports **2.1.302**. The ignored local `vibe/claude-node/bundle/` has been
-refreshed from that release; `node -r ./vibe/claude-node/bun-shim.js
-./vibe/claude-node/launch.cjs --version` reports 2.1.302, and `--help` succeeds.
+reports **2.1.302**. The ignored local `agents/claude-node/bundle/` has been
+refreshed from that release; `node -r ./agents/claude-node/bun-shim.js
+./agents/claude-node/launch.cjs --version` reports 2.1.302, and `--help` succeeds.
 This is a host launch check, not device or model-call validation. No Android
 device was connected for deployment.
 
@@ -18,7 +18,7 @@ Why this and not the raw ELF under glibc (the older path, kept below): bionic No
 
 ## node + JS bun-shim (current)
 
-The pieces live in `vibe/claude-node/`:
+The pieces live in `agents/claude-node/`:
 
 | File | Role |
 |---|---|
@@ -33,7 +33,7 @@ The pieces live in `vibe/claude-node/`:
 `/sdcard/berry-os/.bashrc` (sourced via `.profile`; the terminal sets `HOME=/sdcard/berry-os`) defines:
 
 ```sh
-CLAUDE_NODE_DIR=/sdcard/berry-os/vibe/claude-node
+CLAUDE_NODE_DIR=/sdcard/berry-os/agents/claude-node
 claude() {
   node -r "$CLAUDE_NODE_DIR/bun-shim.js" "$CLAUDE_NODE_DIR/launch.cjs" "$@"
   status=$?; [ -t 1 ] && printf '\r\n'; return "$status"
@@ -52,7 +52,7 @@ claude() {
    sha256sum "$TMPDIR/claude-$VER"
    ```
 
-2. Unpack straight into `vibe/claude-node/` (the default output). The script reads Bun's standalone module table and writes `bundle/`; for an old single-file build it falls back to finding `cli.js` by byte-pattern:
+2. Unpack straight into `agents/claude-node/` (the default output). The script reads Bun's standalone module table and writes `bundle/`; for an old single-file build it falls back to finding `cli.js` by byte-pattern:
 
    ```bash
    node scripts/unpack-claude.js "$TMPDIR/claude-$VER"
@@ -60,7 +60,7 @@ claude() {
 
    The bundle keeps its `/$bunfs/root/` paths, so it can be unpacked on a Mac and `adb push`ed; `launch.cjs` roots it on the first run (a few seconds on `/sdcard`). It needs node >= 22.
 
-3. Add `Bun.*` polyfills to `bun-shim.js` / `bun-ant.js` only if a new release trips on one. To list what a bundle calls: `rg -oh 'Bun\.[a-zA-Z_.]+' vibe/claude-node/bundle | sort | uniq -c`. Known unimplemented and so far unreached: `Bun.serve`, `Bun.connect`, `Bun.file`, `Bun.SQL`, `Bun.WebView`, `Bun.Image`.
+3. Add `Bun.*` polyfills to `bun-shim.js` / `bun-ant.js` only if a new release trips on one. To list what a bundle calls: `rg -oh 'Bun\.[a-zA-Z_.]+' agents/claude-node/bundle | sort | uniq -c`. Known unimplemented and so far unreached: `Bun.serve`, `Bun.connect`, `Bun.file`, `Bun.SQL`, `Bun.WebView`, `Bun.Image`.
 
 `CLAUDE_CODE_EXECPATH`: the Bash tool's shell snapshot defines `grep`/`find` functions that re-exec `$CLAUDE_CODE_EXECPATH` as the embedded ugrep/bfs. Under node that path is `node`, so every bare `grep`/`find` failed. `launch.cjs` patches the bundle to export `$VIBE_CC_EXECPATH` (unset = empty) instead, and the functions fall back to the real `grep`/`find`.
 

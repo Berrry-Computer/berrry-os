@@ -253,7 +253,7 @@ for `app.sheet@full`, `app.doc@full` or `app.deck@full` with `? path=office/<fil
 | `lib/_officeimg.js` | pictures: resolve `docx:`/`pptx:` parts and relative paths to a drawable file, draw or label |
 | `lib/_deck.js` | deck model: open any of the three, save, slide <-> text, slide diff |
 | `apps/productivity/{sheet,doc,deck,sheetapp}@full/` | the apps |
-| `data/providers/office/` | the bridge provider |
+| `providers/office/` | the bridge provider |
 
 No large dependencies: no LibreOffice, no SheetJS. Everything is pure JS on
 the shared engine, so it runs on the Kindle and iOS hosts too.

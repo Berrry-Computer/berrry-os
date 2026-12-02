@@ -10,12 +10,12 @@ C on Android and why: [native-vs-js-split.md](native-vs-js-split.md).
 ```
   +--------------------------------------------------------------------+
   | 5  APPS & WIDGETS            JS, common                            |
-  |    vibe/android/eink/minimal_phone/{apps,widgets,controls}/**      |
+  |    os/{apps,widgets,controls}/**      |
   |    draw with ctx, keep state in env, feature-detect capabilities.  |
   |    never touch env.jni or iOS native objects directly (step 3)     |
   +--------------------------------------------------------------------+
   | 4  JS PLATFORM LIBS          JS, common                            |
-  |    lib/_stdlib.js, lib/_*.js, data/providers/**                    |
+  |    lib/_stdlib.js, lib/_*.js, providers/**                    |
   |    one JS API per service; Android = JS over env.jni,              |
   |    iOS = env.native op -> ObjC, Kindle = absent via capabilities   |
   +--------------------------------------------------------------------+
@@ -466,7 +466,7 @@ constant. The vocabulary itself: [porting.md](porting.md#the-capability-contract
 
 ## The JS kernel (layer 3)
 
-`vibe/android/eink/minimal_phone/lib/_runtime.js` defines one global,
+`os/lib/_runtime.js` defines one global,
 `__runtime`, evaluated right after `_stdlib.js` by `engine/input.c`
 (`kernel_load`, from next to the stdlib) on every host. It is not widget API:
 widgets keep calling `env.*` and returning `true` / `claimed()`, and the engine
@@ -748,7 +748,7 @@ host decision.
      provider API, which iOS backs with its env.* native objects and
      Kindle omits (available() false -> drawUnavailable or a notice).
      No app, widget, control or service calls env.jni any more
-     (rg 'env\.jni' outside lib/ and data/providers/ finds comments
+     (rg 'env\.jni' outside lib/ and providers/ finds comments
      only). Providers:
        lib/_intents.js       openUrl, openLink, dial, composeSms
        lib/_android.js       activity hooks: keepalive, hardware-key
@@ -761,7 +761,7 @@ host decision.
        lib/_light.js         torch + screen brightness
        lib/_mic.js           recorder + pitch listener
        lib/_tone.js          PCM stream (AudioTrack / env.pcm)
-       data/providers/{contacts,calendar,sms}  + access, timezone,
+       providers/{contacts,calendar,sms}  + access, timezone,
                              compose
      Generic env.jni stays for those libs.
   4  RGBA32 raster                                               DONE

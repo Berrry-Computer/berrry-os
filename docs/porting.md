@@ -20,7 +20,7 @@ and the engine/host contract: [architecture.md](architecture.md). iOS details:
     hosts/android/jni/host_android.c         ~2,150 lines    Android host
       + jni_bridge_qjs.c           ~4,500 lines      env.jni on QuickJS
 
-  shared JS: vibe/android/eink/minimal_phone/**   ~150 apps, verbatim
+  shared JS: os/**   ~150 apps, verbatim
 ```
 
 The original plan (`kindle-berrry-os.md`, "Port Design") was to split
@@ -74,7 +74,7 @@ is JS.
                           v
    +---------------------------------------------------+
    |  WIDGETS (portable JS, unchanged)                  |
-   |  vibe/android/eink/minimal_phone/**                |
+   |  os/**                |
    +---------------------------------------------------+
 ```
 
@@ -221,7 +221,7 @@ Most of this is free if you stay inside the core API. The rules:
   architecture step 3 every app, widget, control and service goes through a
   layer-4 lib: `lib/_camera.js`, `_light.js`, `_mic.js`, `_tone.js`,
   `_player.js`, `_volume.js`, `_connectivity.js`, `_intents.js`, the activity
-  hooks in `_android.js`, and `data/providers/{contacts,calendar,sms}`. Each
+  hooks in `_android.js`, and `providers/{contacts,calendar,sms}`. Each
   has an `available(env)` (or `control`/`statusOnly`) check: Android backs it
   with `env.jni`, iOS with the `env.*` object its host installs, and on a host
   with neither it answers false so the app shows `drawUnavailable` or a

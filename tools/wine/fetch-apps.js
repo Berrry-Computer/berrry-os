@@ -17,7 +17,7 @@ const crypto = require('crypto');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '../..');
-const Catalog = require(path.join(ROOT, 'vibe/android/eink/minimal_phone/lib/_wine_catalog.js'));
+const Catalog = require(path.join(ROOT, 'os/lib/_wine_catalog.js'));
 const CACHE = path.join(ROOT, 'build/wine/cache/site-v' + Catalog.version, 'files');
 
 const args = process.argv.slice(2);

@@ -279,7 +279,7 @@ export function buildClosure(spec, opts = {}) {
   const launcher = launcherEntries(moduleRoot);
   const tile = launcher.get(rootEntry.spec) || null;
   // uses/checks: from the widgets' own files (strong). libUses/libChecks:
-  // from shared lib/ and data/providers modules the app pulls in; a lib like
+  // from shared lib/ and providers modules the app pulls in; a lib like
   // _android.js touches many APIs but the app may call one of its functions,
   // so these are hints, not demands.
   const caps = { requires: [], uses: {}, checks: {}, libUses: {}, libChecks: {} };

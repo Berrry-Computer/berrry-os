@@ -8,8 +8,8 @@ answer for a day/topic).
 The widgets themselves take a `path` param to the JSON file — see the resolution
 contract in the widget source, don't re-document it here:
 
-- `vibe/android/eink/minimal_phone/apps/internet/schedule@full/index.js`
-- `vibe/android/eink/minimal_phone/apps/internet/map@full/index.js`
+- `os/apps/internet/schedule@full/index.js`
+- `os/apps/internet/map@full/index.js`
 
 For **where to look** (the source catalog — which venues/sites/APIs to sweep, and how
 to hit each), see the registry at `data/source-registry/` — a folder tree keyed
@@ -42,7 +42,7 @@ updated data.
    ```
 
    The script calls the running app's `claude_bridge` service, which dispatches
-   to `vibe/android/eink/minimal_phone/data/providers/location/index.js`. The
+   to `os/providers/location/index.js`. The
    provider returns `{lat,lng,acc,time,age,provider,src}` from Android
    LocationManager. In widgets, use `require('location').get(env)` for the best
    last-known fix and `getFresh(env)` when the UI can accept a live upgrade.

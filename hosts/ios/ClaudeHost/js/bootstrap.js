@@ -1,7 +1,7 @@
 // Berrry Claude host: Node/Bun-shaped runtime on system JavaScriptCore.
 // Evaluated once by ClaudeHost.m with `__host` (native bindings) installed.
 // Loads web globals (web.js), process/Buffer, the Bun shim from
-// vibe/claude-node, then the user-supplied Claude Code cli.js.
+// agents/claude-node, then the user-supplied Claude Code cli.js.
 (function () {
   'use strict';
   var G = globalThis;
@@ -535,7 +535,7 @@
     loadHostFile('js/node.js');     // defines builtins, process, Buffer
     report('runtime ready');
     if (H.nodeMode) { runNode(); return; }
-    // Bun shim (ours, shared with Android): vibe/claude-node/bun-shim.js.
+    // Bun shim (ours, shared with Android): agents/claude-node/bun-shim.js.
     var shimDir = HOST_DIR + '/bun';
     loadFile(shimDir + '/bun-shim.js', null);
     loadHostFile('js/bun-extra.js');

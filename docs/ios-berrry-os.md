@@ -1173,7 +1173,7 @@ node scripts/vibe-data --ios wine shot --pull /tmp/shots  # -> data.localPath (P
 never reads half a file), then `get`s the reply until its `reqId` matches and
 `rm`s it. Each afcclient call takes about a second, so a request is 3-5 s and
 the default `--timeout` is 30 s with `--ios`. `--adb` is the same over adb for
-an Android phone. The `wine` provider (`data/providers/wine`) is described in
+an Android phone. The `wine` provider (`providers/wine`) is described in
 `docs/berrry-wine.md`, "Remote control".
 
 ### Over USB (iproxy) and Wi-Fi (vibe-data --host)
@@ -1217,7 +1217,7 @@ with `TEST_RUNNER_HOLD_APP=<catalog id>` (empty: the desktop),
 `TEST_RUNNER_HOLD_EXTRA` (default `&stats=1`) and `TEST_RUNNER_HOLD_SECONDS`
 (default 600). It runs with `BERRRY_BUNDLED_WIDGETS=1`, so the bundled JS
 (rsync'd into `build/ios-resources/widgets/` before the build) is what runs; a
-normal launch runs `Documents/berry-os/vibe/android/eink/minimal_phone`
+normal launch runs `Documents/berry-os/os`
 instead, so copy changed widget JS there too.
 
 ## Validation
@@ -1548,7 +1548,7 @@ How it fits:
   throws ENOENT the way Bun does instead of leaving `exited` pending, and
   `execPath` + `argv0` runs the command named `argv0`. `child_process.spawn`
   does the same `argv0` mapping, so Claude's embedded-mode Grep/Glob would
-  also reach the native `rg`. `vibe/claude-node/bun-shim.js` is unchanged.
+  also reach the native `rg`. `agents/claude-node/bun-shim.js` is unchanged.
 - **Ctrl-C.** It cancels the run: I/O and open calls fail inside ripgrep, and
   the command exits 130.
 
@@ -2606,7 +2606,7 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
 - Host layer: `hosts/ios/ClaudeHost/`.
   - The Node builtins live in `js/node.js`; MIT polyfills are under
     `vendor/`.
-  - `tools/ios/stage-claude-host.sh` stages them with the `vibe/claude-node`
+  - `tools/ios/stage-claude-host.sh` stages them with the `agents/claude-node`
     Bun shim into the app's `claude-host` resource folder.
   - The command is `CommandClaude.m`.
   - Everything is behind `BERRRY_CLAUDE_HOST=1` (set in `project.yml`), so a
@@ -2860,7 +2860,7 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
 - Tests: `-only-testing:BerrryNativeTests/ClaudeCommandTests`.
   - It copies `cli.js` from `$BERRRY_CLAUDE_TEST_CLI` (default: the newest
     `build/claude-ios/<version>/cli.js`, else the dev checkout's
-    `vibe/claude-node/cli.js`) into the simulator app's Documents.
+    `agents/claude-node/cli.js`) into the simulator app's Documents.
   - `testClaudeAuthLoginThroughTerminal` (flat bundles only, needs network)
     types `claude auth status` and then `claude auth login`. It waits for the
     paste prompt, types a bogus code and expects "Login failed: ... status
@@ -2871,7 +2871,7 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
   - It is skipped when no bundle is found. On hardware the Mac path does not
     exist, so upload the bundle first:
     `ios-deploy --id <udid> --no-wifi --bundle_id com.berrry.os --upload
-    vibe/claude-node/cli.js --to Documents/claude/cli.js`. With that, 4/4 pass
+    agents/claude-node/cli.js --to Documents/claude/cli.js`. With that, 4/4 pass
     on the iPad Air 5 (iOS 16.5.1) in about 9s
     (`build/ios-claude-ipad-tests.log`).
 

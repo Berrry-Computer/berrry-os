@@ -44,7 +44,7 @@ KEY_PASS      ?= $(KEYSTORE_PASS)
 VERSION_CODE  ?= 1
 VERSION_NAME  ?= dev-$(shell git rev-parse --short=9 HEAD 2>/dev/null || echo 0)
 # The shipped code tree, assets/payload.tar in the APK: the commit's
-# vibe/android (committed files only; the pax header names the commit).
+# os/ (committed files only; the pax header names the commit).
 # Normal mode installs from it on first launch and Rescue resets to it
 # (docs/security-modes.md). ~6 MB tar, ~1.7 MB zipped.
 PAYLOAD_REF   ?= HEAD
@@ -172,7 +172,7 @@ apk: ndk dex
 	# programs find their libs in $$PREFIX/lib via LD_LIBRARY_PATH (pty_android.c).
 	cp $(OUT)/classes.dex $(OUT)/apk_contents/
 	mkdir -p $(OUT)/apk_contents/assets
-	git archive --format=tar -o $(OUT)/apk_contents/assets/payload.tar $(PAYLOAD_REF) vibe/android
+	git archive --format=tar -o $(OUT)/apk_contents/assets/payload.tar $(PAYLOAD_REF) os
 	cd $(OUT)/apk_contents && zip -r ../apk/base.apk lib/ classes.dex assets/
 	# Align
 	$(ZIPALIGN) -f 4 $(OUT)/apk/base.apk $(OUT)/apk/aligned.apk
@@ -302,7 +302,7 @@ loader-apk: ndk dex loader-manifest
 	cp $(OUT)/libs/arm64-v8a/libvibe_loader.so $(OUT)/loader_contents/lib/arm64-v8a/
 	cp $(OUT)/classes.dex $(OUT)/loader_contents/
 	mkdir -p $(OUT)/loader_contents/assets
-	git archive --format=tar -o $(OUT)/loader_contents/assets/payload.tar $(PAYLOAD_REF) vibe/android
+	git archive --format=tar -o $(OUT)/loader_contents/assets/payload.tar $(PAYLOAD_REF) os
 	cd $(OUT)/loader_contents && zip -r ../loader/base.apk lib/ classes.dex assets/
 	$(ZIPALIGN) -f 4 $(OUT)/loader/base.apk $(OUT)/loader/aligned.apk
 	# Same key as `apk` (KEYSTORE_PATH), or the loader can't install over it.

@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const android = require('../../../vibe/android/eink/minimal_phone/lib/_android.js');
+const android = require('../../../os/lib/_android.js');
 const calls = [];
 const env = {haptics:{play:timings=>{calls.push(timings);return true;}},jni:{getService(){throw Error('native haptics must take priority')}}};
 assert.equal(android.vibrate(env, 125), true);

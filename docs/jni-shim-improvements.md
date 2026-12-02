@@ -54,7 +54,7 @@ in one call. Eliminates N+1 round-trips per array.
 
 ```
 lib/_content.js              -> spec "_content"  (impl)
-data/providers/_content.js   -> spec "_content"  (stub)
+providers/_content.js   -> spec "_content"  (stub)
 ```
 
 Both files start with `_` so the lib branch of the old JSC runtime's
@@ -253,5 +253,5 @@ helpers (third PR, performance + new-feature unlock).
 - `lib/_android.js`, `lib/_content.js` — current pure-JS
   wrappers; these are the shape Promise variants should
   replace.
-- `data/providers/{contacts,sms,calllog}/index.js` — the
+- `providers/{contacts,sms,calllog}/index.js` — the
   callers that break when `_content.query` returns nothing.

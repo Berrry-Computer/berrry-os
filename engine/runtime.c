@@ -252,7 +252,7 @@ int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_obj) {
 
 /* Run QuickJS's pending-job queue to empty. Nothing else in this process does,
  * and QuickJS never drains it on its own -- so before this existed, a Promise
- * in a widget simply never settled here. Every provider under data/providers/
+ * in a widget simply never settled here. Every provider under providers/
  * is Promise-based (_content.js wraps each env.jni.content call in one), which
  * meant a widget could hold a resolved fixture and still render its empty
  * state forever, with no error to show for it. Called after every render, so
@@ -782,6 +782,12 @@ int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
             JS_SetPropertyStr(ctx, global, "__berrryVibeRoot", JS_NewString(ctx, opts->vibe_root));
         if (opts->vibe_home && *opts->vibe_home)
             JS_SetPropertyStr(ctx, global, "__berrryHome", JS_NewString(ctx, opts->vibe_home));
+        /* The code tree (<home>/os; older checkouts os):
+         * the stdlib's VIBE_CODE. */
+        char *code_root = infer_module_root(opts);
+        if (code_root && *code_root)
+            JS_SetPropertyStr(ctx, global, "__berrryCodeRoot", JS_NewString(ctx, code_root));
+        free(code_root);
         JS_FreeValue(ctx, global);
     }
     if (opts->rescue) {

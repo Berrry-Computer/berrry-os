@@ -94,7 +94,7 @@ static const char* FAKE_JNI_PRELUDE =
 "  };\n"
 "};\n"
 /* globalThis.__tbMakeLocation: a fake env.location (the shape iOS has, which
- * data/providers/location prefers over env.jni) from fixture `location`:
+ * providers/location prefers over env.jni) from fixture `location`:
  * one fix {lat, lng, acc, age} or a track [fix, ...] that advances one fix
  * per get()/request() and then stays on the last. No `location`: no fake. */
 "globalThis.__tbMakeLocation = function(env){\n"

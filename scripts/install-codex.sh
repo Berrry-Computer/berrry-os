@@ -3,7 +3,7 @@
 #
 # Codex ships only a static aarch64-musl binary inside its npm platform
 # package. It runs on Android but needs three fixups, all handled by the
-# `codex` wrapper (vibe/codex/codex) this script installs:
+# `codex` wrapper (agents/codex/codex) this script installs:
 #   1. CODEX_HOME on ext4 (flock() is ENOSYS on the /sdcard FUSE mount).
 #   2. a bionic-node loopback CONNECT proxy (musl has no DNS + no fwmark).
 #   3. SSL_CERT_FILE pointed at the bootstrap CA bundle.
@@ -56,8 +56,8 @@ EOF
 fi
 
 echo "  installing wrapper + proxy"
-install -m 0755 "$REPO/vibe/codex/codex" "$PREFIX/bin/codex"
-cp "$REPO/vibe/codex/codex-proxy.js" "$OPT/codex-proxy.js"   # fallback copy
+install -m 0755 "$REPO/agents/codex/codex" "$PREFIX/bin/codex"
+cp "$REPO/agents/codex/codex-proxy.js" "$OPT/codex-proxy.js"   # fallback copy
 
 rm -rf "$WORK" "$TGZ"
 echo

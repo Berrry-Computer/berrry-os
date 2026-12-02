@@ -1,5 +1,5 @@
 # ast-grep config. Rules are audits, not lint gates -- they inventory work
 # rather than fail a build. Run one with:
-#   ast-grep scan -r tools/ast-grep/rules/<name>.yml vibe/android/eink/minimal_phone
+#   ast-grep scan -r tools/ast-grep/rules/<name>.yml os
 ruleDirs:
   - tools/ast-grep/rules
