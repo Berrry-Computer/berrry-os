@@ -15,9 +15,9 @@ and the engine/host contract: [architecture.md](architecture.md). iOS details:
 
 ```
   engine/*.c                     ~10,500 lines   QuickJS engine core
-    engine/hosts/kindle.c          ~2,650 lines    Kindle host (+ macOS smoke)
-    app/ios/Runtime.m                ~750 lines    iOS host (UIKit, ObjC)
-    app/jni/host_android.c         ~2,150 lines    Android host
+    hosts/kindle/kindle.c          ~2,650 lines    Kindle host (+ macOS smoke)
+    hosts/ios/Runtime.m                ~750 lines    iOS host (UIKit, ObjC)
+    hosts/android/jni/host_android.c         ~2,150 lines    Android host
       + jni_bridge_qjs.c           ~4,500 lines      env.jni on QuickJS
 
   shared JS: vibe/android/eink/minimal_phone/**   ~150 apps, verbatim
@@ -26,7 +26,7 @@ and the engine/host contract: [architecture.md](architecture.md). iOS details:
 The original plan (`kindle-berrry-os.md`, "Port Design") was to split
 `renderer.c` into `renderer_core` + `platform_android` + `platform_kindle` and
 share the C. That is not what happened. The Kindle runner was written
-from scratch as a single standalone file (`tools/kindle/berrry-js-runner.c`);
+from scratch as a single standalone file (`hosts/kindle/berrry-js-runner.c`);
 when iOS arrived it first `#include`d that file, and then the file was split into
 `engine/` plus per-device hosts behind `engine/berrry_host.h` (architecture.md,
 step 1). Kindle and iOS shared the engine C first; Android became a host of it
@@ -138,8 +138,8 @@ against it instead of sniffing the platform.
 runtime".** Android deliberately does not set it. Any new host must set it.
 
 Canonical keys, as defaulted by the engine (`engine/env.c`, `make_env`) and
-flipped by each host's `describe` hook (`engine/hosts/kindle.c`,
-`app/ios/Runtime.m`):
+flipped by each host's `describe` hook (`hosts/kindle/kindle.c`,
+`hosts/ios/Runtime.m`):
 
 ```
   identity      android  kindle
@@ -177,7 +177,7 @@ means the app drawer can open other apps; `appList` means it can enumerate
 them (Android only: iOS offers a fixed URL-scheme catalog, filtered by
 `canOpenURL`). `deepLink` means `berrry://app.foo@full` opens that app from
 outside (Android intent filter, iOS URL scheme, both parsed by
-`app/jni/deeplink.h`: `app.*` specs only, unknown apps ignored, and `?query`
+`hosts/android/jni/deeplink.h`: `app.*` specs only, unknown apps ignored, and `?query`
 params only for the names an app lists in a `link-params` file next to its
 `index.js`, as strings).
 The Kindle sets all five false; iOS sets all but `appList`.

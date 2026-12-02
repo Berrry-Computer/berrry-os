@@ -4,7 +4,7 @@
 // carousel, the scrub bar and its knob layer -- can be reviewed on a host
 // without a player (the Kindle runner, the Mac host runner):
 //
-//   tools/kindle/render-app-host.sh app.music@full --params '{"fixture":"demo"}'
+//   hosts/kindle/render-app-host.sh app.music@full --params '{"fixture":"demo"}'
 //
 // Seeded with track 3 of the first catalogue album, paused at 1:00.
 var CATALOG = require('./catalog.js');

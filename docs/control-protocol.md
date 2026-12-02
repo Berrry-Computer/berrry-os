@@ -7,10 +7,10 @@ on shared storage (`claude-query.json`, `testbed.json`, `term_dump_req`,
 
 Code: `engine/bcp.c` (framing, sockets, auth, dispatch), `engine/bridge_net.c`
 (the TCP port), `services/claude_bridge/index.js` (the methods),
-`app/jni/host_android.c` (`android_bcp_method`: `testbed.render`),
-`engine/hosts/posix_run.h` (`terminal.run`'s fork/exec), the client
+`hosts/android/jni/host_android.c` (`android_bcp_method`: `testbed.render`),
+`engine/posix_run.h` (`terminal.run`'s fork/exec), the client
 `scripts/vibe-data`. Tests: `scripts/test-android-host.sh`,
-`tools/kindle/bcp-run-test.sh`.
+`hosts/kindle/bcp-run-test.sh`.
 
 ## Wire format
 
@@ -76,7 +76,7 @@ command` on Android (falls back to `/system/bin/sh`), with the terminal's
 environment (`PATH`, `PREFIX`, `HOME`, `TMPDIR`, git's ssh key) plus
 `TERM=dumb` and no pager; `/bin/sh -c` on the Kindle. `engine/bcp.c` owns the
 method (gates, params, threads, the reply); the host forks through
-`BerrryHost.run_command` (`engine/hosts/posix_run.h`). A host without the hook
+`BerrryHost.run_command` (`engine/posix_run.h`). A host without the hook
 does not have the method: iOS (no fork; `unknown_method`).
 
 - `cwd`: default the mode's home (`vibe_home()`: `/sdcard/berry-os` in Dev);
@@ -134,7 +134,7 @@ node scripts/vibe-data --json run 'ls | wc -l'           # the result object
 
 **Unix socket (Android, Kindle).** Abstract, so nothing on disk and nothing
 to chmod: Android `@berrry.com.vibe.os` (named after the package so a second
-install does not collide; `BCP_SOCKET_NAME` in `app/jni/paths.h`), Kindle
+install does not collide; `BCP_SOCKET_NAME` in `hosts/android/jni/paths.h`), Kindle
 `@berrry.kindle` (`BERRRY_BCP_SOCKET` renames it, `off` disables; the Mac
 host runner has no abstract sockets and listens only when given a path). The
 kernel reports the peer's uid (`SO_PEERCRED`); only listed uids get in, no

@@ -1,8 +1,8 @@
 # Sourced by the bare-metal scripts: sets ZIG to a pinned Zig 0.17.0.
 #
 #   BAREMETAL_ZIG=/path/to/zig   use that binary (must report 0.17.0)
-#   otherwise tools/kindle/artifacts/zig-<platform>-0.17.0/zig, the same pin
-#   and layout as tools/kindle/build-fx-armv7.sh (looked up in this checkout,
+#   otherwise hosts/kindle/artifacts/zig-<platform>-0.17.0/zig, the same pin
+#   and layout as hosts/kindle/build-fx-armv7.sh (looked up in this checkout,
 #   then in the main checkout of a git worktree), else downloaded from
 #   ziglang.org and checked against the sha256 below.
 # Expects ROOT (the repo root).
@@ -35,13 +35,13 @@ bm_ensure_zig() {
     platform="${info%% *}"
     want_sha="${info#* }"
     name="zig-$platform-$BAREMETAL_ZIG_VERSION"
-    art="$ROOT/tools/kindle/artifacts"
+    art="$ROOT/hosts/kindle/artifacts"
     ZIG="$art/$name/zig"
     if [ ! -x "$ZIG" ]; then
       # A git worktree: reuse the main checkout's already-verified download.
       common="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-      if [ -n "$common" ] && [ -x "$(dirname "$common")/tools/kindle/artifacts/$name/zig" ]; then
-        ZIG="$(dirname "$common")/tools/kindle/artifacts/$name/zig"
+      if [ -n "$common" ] && [ -x "$(dirname "$common")/hosts/kindle/artifacts/$name/zig" ]; then
+        ZIG="$(dirname "$common")/hosts/kindle/artifacts/$name/zig"
       fi
     fi
     if [ ! -x "$ZIG" ]; then

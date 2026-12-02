@@ -1,4 +1,4 @@
-// Fixture for tools/kindle/layer-test.sh: a retained child hung under its
+// Fixture for hosts/kindle/layer-test.sh: a retained child hung under its
 // host's layer (env.render {retained, parent}). The host has a clipped
 // viewport group (y 100..500, fixed) and a body group inside it moved by
 // state.off -- a clip is in its own layer's space, so a scroll clips with the

@@ -40,7 +40,7 @@ if (first - end < 16) {
   process.exit(1);
 }
 JS
-git -C "$ROOT/tools/kindle/artifacts/fx-src" show 1a070af32cdfaf8cd0da6de3dc7f053302828b17:LICENSE > "$FX_FRAMEWORK/.LICENSE.txt"
+git -C "$ROOT/hosts/kindle/artifacts/fx-src" show 1a070af32cdfaf8cd0da6de3dc7f053302828b17:LICENSE > "$FX_FRAMEWORK/.LICENSE.txt"
 update "$FX_FRAMEWORK/.LICENSE.txt" "$FX_FRAMEWORK/LICENSE.txt"
 for symbol in berrry_fx_run berrry_fx_run_cancellable berrry_fx_cancel_ask berrry_fx_interrupt_probe berrry_fx_network_probe berrry_fx_connect_probe berrry_fx_unix_connect_probe; do
   nm -gU "$FX_FRAMEWORK/FxEmbedded" | grep -E "[[:space:]]_${symbol}$" >/dev/null
@@ -62,7 +62,7 @@ update "$FX_FRAMEWORK/.Info.plist" "$FX_FRAMEWORK/Info.plist"
 # Copies for concurrent runs (CommandFx.m: one image per run, since Fx keeps
 # its state in globals): FxEmbedded2..N, each its own framework and install
 # name so dyld loads it as a separate image. Keep FX_SLOTS in step with
-# CommandFx.m and the frameworks listed in app/ios/project.yml.
+# CommandFx.m and the frameworks listed in hosts/ios/project.yml.
 FX_SLOTS=4
 for slot in $(seq 2 "$FX_SLOTS"); do
   name="FxEmbedded$slot"

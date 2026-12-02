@@ -5,7 +5,7 @@
 // ramp, and fillText maxWidth / measureText / align / rotation on the same
 // strings, each drawn against its measured box so a width disagreement shows.
 // A/B against the legacy layout with BERRRY_SHAPING=0:
-//   BERRRY_RENDER_W=600 BERRRY_RENDER_H=800 tools/kindle/render-app-host.sh app.shaping@full
+//   BERRRY_RENDER_W=600 BERRRY_RENDER_H=800 hosts/kindle/render-app-host.sh app.shaping@full
 // Scripts render only when a face in the fallback chain covers them
 // (vibe/fonts/fallback.conf); an uncovered character draws as '?'.
 

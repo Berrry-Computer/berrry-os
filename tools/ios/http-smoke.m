@@ -1,8 +1,8 @@
 #import <Foundation/Foundation.h>
 #include "quickjs.h"
 #include <assert.h>
-#include "../../app/ios/Runtime.m"
-#import "../../app/ios/TerminalSession.h"
+#include "../../hosts/ios/Runtime.m"
+#import "../../hosts/ios/TerminalSession.h"
 extern JSValue berrry_ios_http(JSContext *, int, JSValueConst *);
 /* The runtime now runs JS on its own thread and publishes a committed copy
  * of the frame (Runtime.h). This test drives the engine directly from main

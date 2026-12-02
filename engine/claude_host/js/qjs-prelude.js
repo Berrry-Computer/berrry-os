@@ -1,4 +1,4 @@
-// QuickJS gaps under app/ios/ClaudeHost/js (written for JavaScriptCore):
+// QuickJS gaps under hosts/ios/ClaudeHost/js (written for JavaScriptCore):
 // evaluated by engine/claude_host/claude_host.c before bootstrap.js.
 //
 //   - Error.captureStackTrace / stackTraceLimit (V8/JSC API; Node code calls it)

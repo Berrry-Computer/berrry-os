@@ -23,7 +23,7 @@
 # --autorun LINE: the terminal runs LINE when it opens (::/data/claude.autorun).
 # --entropy-seed: write 32 bytes of this host's /dev/urandom to
 #   ::/data/entropy.seed. The kernel credits it at boot and replaces it
-#   (engine/hosts/baremetal/src/entropy.zig). Needed under DOSBox-X, whose
+#   (hosts/baremetal/src/entropy.zig). Needed under DOSBox-X, whose
 #   cycle-derived TSC gives the boot jitter estimate ~11 of the 128 bits
 #   that crypto.randomUUID and TLS wait for. Rerun it for each copy of an
 #   image that will boot separately (run-dosbox.sh boots a fresh copy).

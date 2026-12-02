@@ -31,7 +31,9 @@ vibe/android/eink/minimal_phone/data/.agent-handoff.json
 vibe/fonts/
 vibe/lib/
 tmp/
-tools/kindle/artifacts/
+hosts/kindle/artifacts/
+# compat symlink to hosts/kindle/artifacts for older checkouts and scripts
+tools/kindle/artifacts
 .box-state/
 __pycache__/
 *.pyc
@@ -84,17 +86,17 @@ vibe/android/android/
 testbed/fonts/Noto*.ttf
 
 # WPE source checkout used as a reference while porting; not ours
-app/jni/wpe-ref/
+hosts/android/jni/wpe-ref/
 
 # Runtime data the host runner / on-device app writes under the platform dir
 vibe/android/eink/minimal_phone/data/cache/
 vibe/android/eink/minimal_phone/data/notes/
 vibe/android/eink/minimal_phone/data/.agent-handoff.json
 
-# Generated iOS project (source is app/ios/project.yml)
-app/ios/Berrry.xcodeproj/
-app/ios/JSBench/JSBench.xcodeproj/
-app/ios/Info.plist
+# Generated iOS project (source is hosts/ios/project.yml)
+hosts/ios/Berrry.xcodeproj/
+hosts/ios/JSBench/JSBench.xcodeproj/
+hosts/ios/Info.plist
 
 # Local scratch: agent coordination notes and logs
 messageboard.txt

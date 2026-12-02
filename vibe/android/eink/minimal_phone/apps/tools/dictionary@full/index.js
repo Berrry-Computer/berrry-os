@@ -9,7 +9,7 @@
 // Two other things this file is careful about, both learned the hard way:
 //   * en.wiktionary.org answers in <1s. api.dictionaryapi.dev (the previous
 //     endpoint) currently sits ~20s to first byte and 522s on a miss, which is
-//     past the 10s read timeout in app/jni/net.c -- every lookup came back as
+//     past the 10s read timeout in hosts/android/jni/net.c -- every lookup came back as
 //     a transport error, i.e. "Looking up..." forever.
 //   * a request that never calls back is a real state, so lookups carry their
 //     own deadline and turn into a friendly netErrorText line + Retry.

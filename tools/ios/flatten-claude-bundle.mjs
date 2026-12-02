@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Flatten an unpacked Claude Code ESM bundle (scripts/unpack-claude.js output:
 // bundle/cli + ~2500 bundle/chunk-*.js + assets) into ONE CommonJS script the
-// iOS Claude host (app/ios/ClaudeHost) can load with a plain evaluateScript.
+// iOS Claude host (hosts/ios/ClaudeHost) can load with a plain evaluateScript.
 //
 // System JavaScriptCore has no public ESM loader, and the host was built for
 // the old single-file cli.js, so we let esbuild do the module linking on the

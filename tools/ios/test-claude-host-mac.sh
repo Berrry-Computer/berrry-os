@@ -1,5 +1,5 @@
 #!/bin/bash
-# Regression checks for the iOS Claude host (app/ios/ClaudeHost) on the Mac
+# Regression checks for the iOS Claude host (hosts/ios/ClaudeHost) on the Mac
 # harness, against a flattened Claude Code from tools/ios/prepare-claude-ios.sh.
 # Same JS host + native ClaudeHost.m as the app, JIT off like iOS, sandboxed
 # HOME/TMPDIR. Network checks hit the real Anthropic endpoints with bogus

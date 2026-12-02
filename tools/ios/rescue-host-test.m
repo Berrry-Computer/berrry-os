@@ -1,4 +1,4 @@
-/* The iOS boot guard + rescue policy (app/ios/RescueHost.m) on the Mac, against
+/* The iOS boot guard + rescue policy (hosts/ios/RescueHost.m) on the Mac, against
  * the real engine pieces (engine/boot.c): crash loop, clean background, JS
  * errors, healthy + last good, load failure + retry, reset to shipped, logs.
  * Each case runs in its own forked process (RescueHost keeps process state).
@@ -12,7 +12,7 @@
 #include <unistd.h>
 
 #include "boot.h"
-#include "../../app/ios/RescueHost.h"
+#include "../../hosts/ios/RescueHost.h"
 
 static char root[1024], priv[1100], docs[1100], shipped[1100], repo[1100], code[1200];
 static int failures;

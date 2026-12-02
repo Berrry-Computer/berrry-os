@@ -12,7 +12,7 @@ const http = require('http');
 const PORT = parseInt(process.env.CODEX_PROXY_PORT || '8891', 10);
 const HOST = process.env.CODEX_PROXY_HOST || '127.0.0.1';
 // The one exception to loopback-only: a dev machine serving a USB-tethered
-// Kindle binds its USBNet address (tools/kindle/usbnet-proxy.sh), a point to
+// Kindle binds its USBNet address (hosts/kindle/usbnet-proxy.sh), a point to
 // point link, and says so explicitly with CODEX_PROXY_ALLOW_USBNET=1.
 const ALLOW_USBNET = process.env.CODEX_PROXY_ALLOW_USBNET === '1';
 const ALLOWED_PORTS = new Set([443]);

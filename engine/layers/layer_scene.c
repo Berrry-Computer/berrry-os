@@ -1,5 +1,5 @@
 /* The scene as data, for a host whose own compositor draws the layers (iOS:
- * one CALayer per layer, see app/ios/LayerPresenter.m). The model, its clock,
+ * one CALayer per layer, see hosts/ios/LayerPresenter.m). The model, its clock,
  * liveness, hit testing and damage are exactly the software path's; only the
  * final blend moves out of layer_cpu.c. Portable C, no host headers. */
 #include "layer_internal.h"

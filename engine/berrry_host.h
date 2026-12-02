@@ -10,11 +10,11 @@
  * such thing" and the engine's documented default applies.
  *
  * Hosts today:
- *   engine/hosts/kindle.c   Kindle (fb0 + eips/EPDC, evdev, forkpty, curl,
+ *   hosts/kindle/kindle.c   Kindle (fb0 + eips/EPDC, evdev, forkpty, curl,
  *                           inotify) and the macOS host-smoke build of it
- *   app/ios/Runtime.m       iOS (UIKit view, UIKeyInput, ios_system shells,
+ *   hosts/ios/Runtime.m       iOS (UIKit view, UIKeyInput, ios_system shells,
  *                           NSURLSession, ObjC services)
- *   app/jni/host_android.c  Android (ANativeWindow + GLES layer worker,
+ *   hosts/android/jni/host_android.c  Android (ANativeWindow + GLES layer worker,
  *                           NativeActivity input + IME, env.jni, WebView,
  *                           forkpty, the Java HTTP bridge, inotify, loader
  *                           .so swap); built with make ndk ENGINE=quickjs
@@ -133,7 +133,7 @@ typedef struct BerrryHost {
      * software (return 0) at any time. NULL -> 0. */
     int (*layers_native)(struct Runner *r);
     /* App shader layers (env.layers.gl) execute on this host: its own GL
-     * backend came up (iOS: app/ios/LayerGL.m, an ES3 context on a GL thread
+     * backend came up (iOS: hosts/ios/LayerGL.m, an ES3 context on a GL thread
      * running engine/layers/gles/). Sets env.capabilities.appGl and
      * env.layers.stats().gpu. NULL -> 0 (Android answers stats().gpu from its
      * GLES worker, layer_engine_gpu_ready, and leaves capabilities unset). */
@@ -235,7 +235,7 @@ typedef struct BerrryHost {
      * cancel by killing the whole process group, and block until the child
      * is reaped. Called on an engine worker thread (never the JS or main
      * thread), several at once. Return 0 with res filled, <0 with res->error
-     * set. engine/hosts/posix_run.h is the fork/exec implementation hosts
+     * set. engine/posix_run.h is the fork/exec implementation hosts
      * share. NULL: terminal.run does not exist on this host (iOS: no fork). */
     int (*run_command)(const BerrryRunRequest *req, BerrryRunResult *res);
 

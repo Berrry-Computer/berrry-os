@@ -4,13 +4,13 @@ This tracks the real Linux userland behind the Kindle Berrry Terminal. The
 initial repo-local implementation is host-driven over USBNet:
 
 ```sh
-tools/kindle/prepare-alpine-rootfs.sh
-tools/kindle/install-alpine-usbnet.sh --dry-run
-tools/kindle/install-alpine-usbnet.sh
+hosts/kindle/prepare-alpine-rootfs.sh
+hosts/kindle/install-alpine-usbnet.sh --dry-run
+hosts/kindle/install-alpine-usbnet.sh
 ```
 
 The installer uses the already-downloaded Alpine v3.24 armv7 minirootfs from
-`tools/kindle/artifacts`, creates an ext4 image on Kindle storage only if it is
+`hosts/kindle/artifacts`, creates an ext4 image on Kindle storage only if it is
 missing, mounts it through loopback under `/var/tmp`, extracts Alpine, configures
 repositories, installs the baseline packages, and unmounts cleanly.
 
@@ -96,9 +96,9 @@ Host-driven first install is safer than a fully on-device installer. The
 implemented flow is:
 
 ```sh
-tools/kindle/prepare-alpine-rootfs.sh
-tools/kindle/install-alpine-usbnet.sh --dry-run
-tools/kindle/install-alpine-usbnet.sh
+hosts/kindle/prepare-alpine-rootfs.sh
+hosts/kindle/install-alpine-usbnet.sh --dry-run
+hosts/kindle/install-alpine-usbnet.sh
 ```
 
 On Kindle, the installer performs the equivalent of:
@@ -151,7 +151,7 @@ Implemented hardening:
   `access(X_OK)` can reject scripts stored on `/mnt/us` even when
   `/bin/sh wrapper` is valid.
 - The image can be grown later while unmounted:
-  `tools/kindle/install-alpine-usbnet.sh --image-size-mb 2048 grow` extends the
+  `hosts/kindle/install-alpine-usbnet.sh --image-size-mb 2048 grow` extends the
   image, runs `e2fsck -fy`, then `resize2fs`.
 ```
 
@@ -215,8 +215,8 @@ crate is `codex-cli` with a `codex` binary.
 Native Kindle path:
 
 ```sh
-tools/kindle/build-codex-armv7.sh fetch
-tools/kindle/build-codex-armv7.sh build
+hosts/kindle/build-codex-armv7.sh fetch
+hosts/kindle/build-codex-armv7.sh build
 ```
 
 Current host build status:
@@ -224,7 +224,7 @@ Current host build status:
 ```text
 source            upstream openai/codex at bb5054f
 target            armv7-unknown-linux-musleabihf
-output            tools/kindle/artifacts/codex-armv7/codex
+output            hosts/kindle/artifacts/codex-armv7/codex
 binary            ELF 32-bit ARM EABI5, statically linked, stripped
 exported size     about 220 MB
 host build time   cached final export is seconds; clean build is large
@@ -235,17 +235,17 @@ kindle model      defaults to gpt-5.5; override with BERRRY_CODEX_MODEL
 ```
 
 The helper keeps upstream source, Cargo target directories, support libraries,
-and the exported binary under ignored `tools/kindle/artifacts`. Do not commit
+and the exported binary under ignored `hosts/kindle/artifacts`. Do not commit
 those generated files.
 
 Install and smoke on the connected Kindle:
 
 ```sh
-tools/kindle/install-codex-usbnet.sh install
-tools/kindle/install-codex-usbnet.sh smoke
-tools/kindle/install-codex-usbnet.sh doctor
-tools/kindle/install-codex-usbnet.sh login-status
-tools/kindle/install-codex-usbnet.sh login-device
+hosts/kindle/install-codex-usbnet.sh install
+hosts/kindle/install-codex-usbnet.sh smoke
+hosts/kindle/install-codex-usbnet.sh doctor
+hosts/kindle/install-codex-usbnet.sh login-status
+hosts/kindle/install-codex-usbnet.sh login-device
 ```
 
 Verified on-device:
@@ -262,8 +262,8 @@ Codex Terminal target        launches in Berrry Terminal and shows auth UI
 Launch Codex inside the Berrry Terminal:
 
 ```sh
-tools/kindle/install-berrry-os-usbnet.sh --install-only
-tools/kindle/control-berrry-os-usbnet.sh restart codex
+hosts/kindle/install-berrry-os-usbnet.sh --install-only
+hosts/kindle/control-berrry-os-usbnet.sh restart codex
 ```
 
 The `codex` target uses `BERRRY_TERMINAL_PROFILE=codex`, starts
@@ -324,7 +324,7 @@ Build helper fixes now handled:
   `armv7-unknown-linux-musleabihf` into Zig target strings such as
   `arm-linux-musleabihf`; `cc-rs` forwards Rust triples to C build scripts.
 - Upstream only enables vendored OpenSSL for x86_64/aarch64 musl today, so the
-  Kindle build helper applies `tools/kindle/codex-armv7-build.patch` to enable
+  Kindle build helper applies `hosts/kindle/codex-armv7-build.patch` to enable
   vendored OpenSSL for `armv7-unknown-linux-musleabihf`.
 - `pagable` 0.4.1 has a 32-bit size assertion that rejects ARMv7's valid
   layout; the helper vendors and patches that crate under the ignored upstream
@@ -377,7 +377,7 @@ daily workflow while native ARMv7 build issues are being worked through.
 
 ```text
 Done:
-1. Add Alpine installer scripts under tools/kindle and extension bin/.
+1. Add Alpine installer scripts under hosts/kindle and extension bin/.
 2. Add non-destructive status/mount/unmount commands for loop/chroot state.
 3. Create and mount alpine/alpine.img, then extract and configure Alpine.
 4. Add repositories and install nodejs/npm/ripgrep/baseline tools.
@@ -388,7 +388,7 @@ Done:
 8. Add a non-destructive Alpine image grow action for future package/toolchain
    expansion without rebuilding the rootfs.
 9. Cross-build upstream Codex CLI for static ARMv7 musl on host and export a
-   stripped `tools/kindle/artifacts/codex-armv7/codex` binary.
+   stripped `hosts/kindle/artifacts/codex-armv7/codex` binary.
 10. Install the Codex binary into Alpine over USBNet and verify
     `codex --version`, `codex exec --help`, HTTPS reachability, and
     `codex doctor`.

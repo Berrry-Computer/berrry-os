@@ -54,9 +54,9 @@ MANIFEST_URL_BASE ?= https://example.invalid
 LOADER_APK := vibe-os-loader.apk
 
 # libvibe.so is the shared engine (engine/*.c, also the Kindle and iOS core)
-# on QuickJS, hosted by app/jni/host_android.c. See docs/architecture.md.
+# on QuickJS, hosted by hosts/android/jni/host_android.c. See docs/architecture.md.
 QJS_VERSION := 2026-06-04
-QJS_ARTIFACTS := tools/kindle/artifacts
+QJS_ARTIFACTS := hosts/kindle/artifacts
 QJS_DIR := $(QJS_ARTIFACTS)/quickjs-$(QJS_VERSION)
 
 # Which phone the device targets talk to: DEV=mp01 (MP01_SERIAL from the
@@ -128,15 +128,15 @@ NDK_OBJ := $(OUT)/obj-quickjs
 BERRRY_WINE ?= 0
 
 ndk: $(NDK_DEPS)
-	sh tools/kindle/patch-quickjs.sh $(QJS_DIR)
+	sh hosts/kindle/patch-quickjs.sh $(QJS_DIR)
 	rm -f $(OUT)/libs/arm64-v8a/libvibe.so $(NDK_OBJ)/local/arm64-v8a/objs/vibe/__/__/engine/boot.o
 	@if [ "$(BERRRY_WINE)" = "1" ]; then QJS_DIR=$(CURDIR)/$(QJS_DIR) WINE_GEN_ONLY=1 tools/wine/build-wine.sh >/dev/null; fi
 	$(NDK_BUILD) BERRRY_WINE=$(BERRRY_WINE) BERRRY_GIT_SHA=$$(sh scripts/git-sha.sh) \
-		NDK_PROJECT_PATH=$(CURDIR)/app \
+		NDK_PROJECT_PATH=$(CURDIR)/hosts/android \
 		NDK_OUT=$(CURDIR)/$(NDK_OBJ) \
 		NDK_LIBS_OUT=$(CURDIR)/$(OUT)/libs \
-		APP_BUILD_SCRIPT=$(CURDIR)/app/jni/Android.mk \
-		NDK_APPLICATION_MK=$(CURDIR)/app/jni/Application.mk \
+		APP_BUILD_SCRIPT=$(CURDIR)/hosts/android/jni/Android.mk \
+		NDK_APPLICATION_MK=$(CURDIR)/hosts/android/jni/Application.mk \
 		-j$$(nproc 2>/dev/null || sysctl -n hw.ncpu)
 
 # Step 2: Compile Java → DEX
@@ -144,7 +144,7 @@ dex:
 	@mkdir -p $(OUT)/java
 	$(JAVAC) -source 11 -target 11 -classpath $(PLATFORM) \
 		-d $(OUT)/java \
-		app/java/com/vibe/os/*.java
+		hosts/android/java/com/vibe/os/*.java
 	$(D8) --min-api 28 --output $(OUT) $(OUT)/java/com/vibe/os/*.class
 
 # Step 3: Package APK
@@ -152,10 +152,10 @@ apk: ndk dex
 	@mkdir -p $(OUT)/apk
 	# Compile resources (the launcher icon; regenerate with
 	# tools/android/make-launcher-icon.sh)
-	$(AAPT2) compile --dir app/res -o $(OUT)/res.zip
+	$(AAPT2) compile --dir hosts/android/res -o $(OUT)/res.zip
 	$(AAPT2) link \
 		-o $(OUT)/apk/base.apk \
-		--manifest app/src/main/AndroidManifest.xml \
+		--manifest hosts/android/src/main/AndroidManifest.xml \
 		$(OUT)/res.zip \
 		-I $(PLATFORM) \
 		--min-sdk-version 28 \
@@ -281,13 +281,13 @@ sync-device:
 loader-manifest:
 	@mkdir -p $(OUT)
 	sed 's|android:value="vibe"|android:value="vibe_loader"|' \
-		app/src/main/AndroidManifest.xml > $(OUT)/AndroidManifest-loader.xml
+		hosts/android/src/main/AndroidManifest.xml > $(OUT)/AndroidManifest-loader.xml
 	@grep -q 'vibe_loader' $(OUT)/AndroidManifest-loader.xml
 
 loader-apk: ndk dex loader-manifest
 	@rm -rf $(OUT)/loader $(OUT)/loader_contents
 	@mkdir -p $(OUT)/loader
-	$(AAPT2) compile --dir app/res -o $(OUT)/res.zip
+	$(AAPT2) compile --dir hosts/android/res -o $(OUT)/res.zip
 	$(AAPT2) link \
 		-o $(OUT)/loader/base.apk \
 		--manifest $(OUT)/AndroidManifest-loader.xml \
@@ -381,10 +381,10 @@ loader-template: loader-apk
 
 clean:
 	rm -rf $(OUT)
-	$(NDK_BUILD) -C app/jni \
-		NDK_PROJECT_PATH=app \
+	$(NDK_BUILD) -C hosts/android/jni \
+		NDK_PROJECT_PATH=hosts/android \
 		NDK_OUT=$(CURDIR)/$(NDK_OBJ) \
 		NDK_LIBS_OUT=$(CURDIR)/$(OUT)/libs \
-		APP_BUILD_SCRIPT=app/jni/Android.mk \
-		NDK_APPLICATION_MK=app/jni/Application.mk \
+		APP_BUILD_SCRIPT=hosts/android/jni/Android.mk \
+		NDK_APPLICATION_MK=hosts/android/jni/Application.mk \
 		clean 2>/dev/null || true

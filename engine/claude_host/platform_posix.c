@@ -1,7 +1,7 @@
 /* ClaudePlatform for macOS (and other POSIX hosts): poll() event loop over
  * stdin and nonblocking sockets, CommonCrypto + zlib, the real terminal.
  * The Mac harness of the bare-metal Claude host (main_posix.c); bare metal
- * fills the same table in engine/hosts/baremetal/src/claude_platform.zig.
+ * fills the same table in hosts/baremetal/src/claude_platform.zig.
  * Plain HTTP only: TLS belongs to the bare-metal stack (tls.zig), and the
  * Mac runs test against a local mock.
  */

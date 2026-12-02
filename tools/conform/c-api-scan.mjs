@@ -23,10 +23,10 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 const dirs = [
   ['engine', /\.c$/, null],
-  ['engine/hosts', /\.c$/, 'kindle'],
-  ['app/jni', /\.c$/, 'android'],
-  ['app/ios', /\.m$/, 'ios'],
-  ['app/mac', /\.(c|m)$/, 'mac'],
+  ['hosts/kindle', /\.c$/, 'kindle'],
+  ['hosts/android/jni', /\.c$/, 'android'],
+  ['hosts/ios', /\.m$/, 'ios'],
+  ['hosts/mac', /\.(c|m)$/, 'mac'],
 ];
 
 const patterns = [

@@ -2,7 +2,7 @@
 # Embedded OpenAI Codex CLI (codex-rs) as CodexEmbedded.framework for the iOS
 # app. The codex `cli` bin is linked as a dylib; its iOS-only
 # module (cli/src/ios_embedded.rs, added by the patch) exports the C ABI used
-# by app/ios/CommandCodex.m. Optional: the app works without the framework.
+# by hosts/ios/CommandCodex.m. Optional: the app works without the framework.
 # Usage: build-codex-framework.sh [iphonesimulator|iphoneos]
 # Env: CODEX_PROFILE (default dev-small: codex's own no-debug-info, stripped
 # profile; plain dev keeps line tables and needs ~25 GB of target dir per SDK),

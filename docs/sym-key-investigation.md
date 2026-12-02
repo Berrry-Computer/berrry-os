@@ -83,7 +83,7 @@ adb shell input keyevent 63    # KEYCODE_SYM
 
 Hardware key events on Android are dispatched to the bound IME (via `InputMethodService.onKeyDown()`) **before** they reach the focused window's normal input pipeline. The IME can either handle the event (return `true`) or pass it through (call `super`). `KEYCODE_SYM` is **not** filtered out of this path.
 
-Verified by reading [`lersi/minimal_phone_keyboard/InputMethodService.kt:207`](https://github.com/lersi/minimal_phone_keyboard/blob/main/app/src/main/java/io/github/lersi/minimal_phone_keyboard/InputMethodService.kt):
+Verified by reading [`lersi/minimal_phone_keyboard/InputMethodService.kt:207`](https://github.com/lersi/minimal_phone_keyboard/blob/main/hosts/android/src/main/java/io/github/lersi/minimal_phone_keyboard/InputMethodService.kt):
 
 ```kotlin
 override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {

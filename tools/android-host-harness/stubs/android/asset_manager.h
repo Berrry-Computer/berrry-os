@@ -1,5 +1,5 @@
 /* Mac stand-in for the NDK's android/asset_manager.h: what
- * app/jni/host_android_boot.c reads the shipped payload with. The harness
+ * hosts/android/jni/host_android_boot.c reads the shipped payload with. The harness
  * has no APK, so AAssetManager_open always fails and the host falls back to
  * BERRRY_PAYLOAD_TAR (see ../../harness.c). */
 #pragma once

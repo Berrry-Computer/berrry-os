@@ -12,7 +12,7 @@ Upstream Fx v0.0.14 does not publish an ARMv7 binary. Build the pinned source
 and local compatibility patch on macOS arm64/x86_64 or Linux arm64/x86_64:
 
 ```sh
-tools/kindle/build-fx-armv7.sh build
+hosts/kindle/build-fx-armv7.sh build
 ```
 
 The helper verifies upstream commit
@@ -21,10 +21,10 @@ Zig 0.17.0 toolchain (Fx's `minimum_zig_version`) unless `FX_ZIG` is set, and ta
 ignored by Git at:
 
 ```text
-tools/kindle/artifacts/fx-armv7/fx
+hosts/kindle/artifacts/fx-armv7/fx
 ```
 
-`tools/kindle/fx-armv7.patch` supplies locked 64-bit atomics on 32-bit native
+`hosts/kindle/fx-armv7.patch` supplies locked 64-bit atomics on 32-bit native
 targets (`src/core/mcp/atomic_value.zig`, used by the ACP server, debug trace,
 HTTP pool, subagent metrics and upgrade runtime), adds the two explicit 32-bit
 casts v0.0.14 still needs (socket timeout seconds, ACP history length), and
@@ -39,14 +39,14 @@ reinstalling a reviewed source revision.
 Enable USBNetLite on the Kindle, connect its USB gadget interface, then run:
 
 ```sh
-tools/kindle/install-fx-usbnet.sh install
-tools/kindle/install-fx-usbnet.sh smoke
-tools/kindle/install-fx-usbnet.sh doctor
+hosts/kindle/install-fx-usbnet.sh install
+hosts/kindle/install-fx-usbnet.sh smoke
+hosts/kindle/install-fx-usbnet.sh doctor
 ```
 
 The installer stages the binary under the Berrry extension cache and copies it
 into the mounted Alpine image as `/usr/local/bin/fx`. Smoke output is saved in
-the ignored `tools/kindle/artifacts/kindle-fx-smoke.txt` file.
+the ignored `hosts/kindle/artifacts/kindle-fx-smoke.txt` file.
 
 The extension builder also includes an existing local Fx artifact as
 `cache/fx-armv7`. On launch, `berrry-alpine-shell fx` compares that cached copy
@@ -58,19 +58,19 @@ For a granular USB-storage deployment that preserves the existing extension's
 Alpine image and state, run:
 
 ```sh
-tools/kindle/prepare-fx-usbms.sh
-open tools/kindle/artifacts/BerrryKindlePush.app
+hosts/kindle/prepare-fx-usbms.sh
+open hosts/kindle/artifacts/BerrryKindlePush.app
 ```
 
 The generated manifest copies only nine Fx integration files. Confirm that
-`tools/kindle/artifacts/kindle-push-log.txt` reports `done: 9 ok, 0 failed`,
+`hosts/kindle/artifacts/kindle-push-log.txt` reports `done: 9 ok, 0 failed`,
 then eject/unplug, reopen KUAL, and choose `Berrry OS > Apps > Fx Terminal`.
 
 Reinstall the extension to add the wrapper and KUAL menu entry, then launch Fx:
 
 ```sh
-tools/kindle/install-berrry-os-usbnet.sh --install-only
-tools/kindle/control-berrry-os-usbnet.sh restart fx
+hosts/kindle/install-berrry-os-usbnet.sh --install-only
+hosts/kindle/control-berrry-os-usbnet.sh restart fx
 ```
 
 The KUAL alternative is `Berrry OS > Apps > Fx Terminal`.
@@ -81,7 +81,7 @@ The Kindle has no browser Fx can open, so use Vercel's device-code flow. Either
 over SSH from the Mac:
 
 ```sh
-tools/kindle/install-fx-usbnet.sh login
+hosts/kindle/install-fx-usbnet.sh login
 ```
 
 or on the Kindle itself: open `Berrry OS > Apps > Fx Terminal` and type

@@ -11,7 +11,7 @@ Companion to `accessibility-automation.md`: a11y scrapes the screen, a
 parsed. Use the listener for data, a11y only for apps that suppress it.
 
 Status: built November 2026 (steps 1-5 of the plan below; the agent
-provider, step 6, waits on R1). Code: `app/java/com/vibe/os/VibeNotificationListenerService.java`,
+provider, step 6, waits on R1). Code: `hosts/android/java/com/vibe/os/VibeNotificationListenerService.java`,
 `lib/_notif.js`, `services/notif/`, `apps/system/notifications@full/`, the
 strip in the home launcher. Needs an APK with the service; an older APK shows
 "Needs Android" in the app and no strip.
@@ -189,7 +189,7 @@ being masked on the A142 and not on older builds.
 ## The Java service
 
 ```java
-// app/java/com/vibe/os/VibeNotificationListenerService.java  (~200 lines)
+// hosts/android/java/com/vibe/os/VibeNotificationListenerService.java  (~200 lines)
 public class VibeNotificationListenerService extends NotificationListenerService {
     private static volatile VibeNotificationListenerService sInstance;
     private static volatile Runnable sListener;     // JS proxy, from setListener

@@ -19,7 +19,7 @@ useDefault = true
 [[allowlists]]
 description = "Claude test fixtures (fake, test only)"
 condition = "AND"
-paths = ['''^app/ios/NativeTests/ClaudeCommandTests\.m$''']
+paths = ['''^hosts/ios/NativeTests/ClaudeCommandTests\.m$''']
 regexes = [
   '''sk-ant-bench-not-a-real-key''',
   '''sk-ant-dummy-not-a-key''',
@@ -40,13 +40,13 @@ regexes = ['''sk-ant-bench-not-a-real-key''']
 [[allowlists]]
 description = "Codex login test key (fake, test only)"
 condition = "AND"
-paths = ['''^app/ios/NativeTests/CodexCommandTests\.m$''']
+paths = ['''^hosts/ios/NativeTests/CodexCommandTests\.m$''']
 regexes = ['''sk-berrry-test-0000000000''']
 
 [[allowlists]]
 description = "gh bogus token (fake, test only)"
 condition = "AND"
-paths = ['''^app/ios/NativeTests/GhCommandTests\.m$''']
+paths = ['''^hosts/ios/NativeTests/GhCommandTests\.m$''']
 regexes = ['''ghp_berrryBogusToken000000000000000000000''']
 
 # Throwaway RSA / EC keys generated with openssl for the crypto builtins test.

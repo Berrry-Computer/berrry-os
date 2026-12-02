@@ -4,8 +4,8 @@ Claude Code runs on the jailbroken PW5, inside the Alpine armv7 chroot that
 backs the Berrry OS Terminal.
 
 ```sh
-tools/kindle/install-claude-code-usbnet.sh install
-tools/kindle/control-berrry-os-usbnet.sh restart claude   # launch it on the device
+hosts/kindle/install-claude-code-usbnet.sh install
+hosts/kindle/control-berrry-os-usbnet.sh restart claude   # launch it on the device
 ```
 
 There is a Claude profile for the Terminal, alongside the existing Codex one:
@@ -84,7 +84,7 @@ ext4, so `0600` works there (unlike `/mnt/us`, which is noexec FUSE).
 
 ## Updating
 
-The release is pinned, version and sha256, in `tools/kindle/pins.txt`
+The release is pinned, version and sha256, in `hosts/kindle/pins.txt`
 (`claude-code-linux-arm64`); the installer refuses a download or a cached ELF
 whose hash differs. To move up: `install-claude-code-usbnet.sh version` shows
 the pin and the latest release; take the new ELF's sha256 from that release's

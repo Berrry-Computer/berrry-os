@@ -693,12 +693,12 @@ license texts in both built apps match staged resources byte-for-byte.
 
 ## Architecture
 
-`app/ios/Runtime.m` is a host of the shared engine (`engine/*.c`, see
+`hosts/ios/Runtime.m` is a host of the shared engine (`engine/*.c`, see
 [architecture.md](architecture.md)): it fills the `BerrryHost` table
 (`ios_host()`: frame hooks, capabilities, `env.native` services, soft keyboard,
 NSURLSession http, ios_system terminals) and calls the same
 `initialize_runner()` as the Kindle CLI host. Xcode compiles `engine/` (minus
-`engine/hosts/`) at -O2. The renderer, module loader,
+`hosts/`) at -O2. The renderer, module loader,
 widget contract, input dispatch, route stack, persistence, fonts, and Berrry
 keyboard are compiled from the existing engine, not duplicated in a third host.
 `Main.m` owns UIKit presentation, safe-area layout, physical keyboard events,
@@ -714,7 +714,7 @@ view shows one "could not start" label and later layout passes only resize
 it; they do not retry the start.
 
 App shader layers (`env.layers.gl`, Present Lab's Portal page) run on OpenGL
-ES 3 on a third thread, `berrry.gl` (`app/ios/LayerGL.m`): neither main nor the
+ES 3 on a third thread, `berrry.gl` (`hosts/ios/LayerGL.m`): neither main nor the
 JS thread. It runs the executor Android's compositor runs
 (`engine/layers/gles/layer_app_gl.c`: GLSL compile/link, buffers, uniforms,
 draw into a surface FBO, repeat with the engine's time uniform). Each GL
@@ -1030,7 +1030,7 @@ a stale container or bundle path   maps to the current one
   symbol may be imported.
 - **The cwd is real underneath**, getcwd reports it virtually; a symlink
   target is stored real (the kernel follows it) and read back virtually.
-- **App image:** keeps libSystem's calls. `app/ios/VirtualPaths.{h,m}` maps at
+- **App image:** keeps libSystem's calls. `hosts/ios/VirtualPaths.{h,m}` maps at
   the boundary: `CommandJob` stores a virtual directory and environment
   (HOME=/home/berrry, TMPDIR=/tmp/) and enters the real one; CommandJS,
   CommandMixed redirects, CommandWasi output, CommandCodex (CODEX_HOME) and
@@ -1071,7 +1071,7 @@ iPad, enable Developer Mode when prompted, then build with automatic signing:
 
 ```sh
 bash scripts/build-ios.sh iphoneos -allowProvisioningUpdates
-open app/ios/Berrry.xcodeproj
+open hosts/ios/Berrry.xcodeproj
 ```
 
 Choose the connected iPad in Xcode and Run. For a different signing team, pass
@@ -1114,7 +1114,7 @@ cache.
 ## Boot guard and rescue
 
 The same built-in rescue screen as Android (`engine/rescue/rescue.js`), wired
-by `app/ios/RescueHost.{h,m}`. Policy, background-kill rule, actions and why
+by `hosts/ios/RescueHost.{h,m}`. Policy, background-kill rule, actions and why
 iOS has no Normal mode: docs/security-modes.md, "iOS".
 
 ```sh
@@ -1223,10 +1223,10 @@ instead, so copy changed widget JS there too.
 ## Validation
 
 ```sh
-xcodebuild -project app/ios/Berrry.xcodeproj -scheme Berrry \
+xcodebuild -project hosts/ios/Berrry.xcodeproj -scheme Berrry \
   -destination 'platform=iOS Simulator,name=iPad (10th generation)' \
   -derivedDataPath build/ios CODE_SIGN_IDENTITY=- test
-bash tools/kindle/build-berrry-js-runner.sh host
+bash hosts/kindle/build-berrry-js-runner.sh host
 bash tools/lint-render-input.sh
 node tools/ios/test-http.mjs
 ```
@@ -1354,7 +1354,7 @@ which rg cat                    a .wasm path, or the name for a native command
 ```
 
 **Lookup.** A name that is not a registered native command resolves to
-`<name>.wasm` through `berrry_wasi_resolve` (`app/ios/CommandWasi.m`, called
+`<name>.wasm` through `berrry_wasi_resolve` (`hosts/ios/CommandWasi.m`, called
 from ios_system's launcher via `ios-system-wasi-tools.patch`). It searches
 `$PATH`, then always `Documents/bin` (user installs) and the bundled
 `wasi-bin`. Native commands win; an unknown name exits 127 with
@@ -1496,7 +1496,7 @@ Interactive use is fine. Data-heavy jobs pay about 20x.
 ### Native ripgrep (2026-10-26)
 
 `rg` is ripgrep 15.2.0 built for iOS as `RipgrepEmbedded.framework`. It is a
-registered ios_system command (`app/ios/CommandRipgrep.m`), so typed commands,
+registered ios_system command (`hosts/ios/CommandRipgrep.m`), so typed commands,
 pipelines, Codex's shell and Claude Code's Grep/Glob tools all get it. The
 framework is optional: without it, `rg` is `wasi-bin/rg.wasm` again.
 
@@ -1658,7 +1658,7 @@ execution". Turn on Settings > Developer > Enable UI Automation, unlock the
 phone, stay with it to enter the passcode, and run:
 
 ```sh
-xcodebuild -project app/ios/Berrry.xcodeproj -scheme Berrry \
+xcodebuild -project hosts/ios/Berrry.xcodeproj -scheme Berrry \
   -destination "platform=iOS,id=$IPHONE_UDID" \
   -derivedDataPath build/ios-device -allowProvisioningUpdates test \
   -only-testing:BerrryUITests/SmokeTests/testPhoneAndMessagesHandoffOnIPhone
@@ -1736,10 +1736,10 @@ dlopened the same way as Fx.
   the patch adds a QuickJS backend to `code-mode-runtime` (rquickjs, behind
   the `quickjs` feature) and an in-process host over an in-memory duplex; the
   iOS `cli` build turns both on. Other targets keep V8.
-- Opt-out: remove the framework dependency in `app/ios/project.yml`. With
+- Opt-out: remove the framework dependency in `hosts/ios/project.yml`. With
   the framework absent, `codex` prints "Codex is not bundled with this build"
   and CodexCommandTests skip.
-- App side (`app/ios/CommandCodex.m`): `berrry_codex_run_instance(argc, argv,
+- App side (`hosts/ios/CommandCodex.m`): `berrry_codex_run_instance(argc, argv,
   envp, cwd, in, out, err, host)` runs in an embedded job, any number at once
   (see "Concurrent agents" below). `CODEX_HOME` defaults to
   `$HOME/.codex`, or `Library/Application Support/codex` when that can't be
@@ -1783,7 +1783,7 @@ dlopened the same way as Fx.
   `$CODEX_HOME/auth.json` (file store is the default; `CODEX_HOME` defaults as above), which `codex exec` and `codex login status` read. Ctrl-C
   stops the poll. `codex login --with-api-key` reads the key from typed stdin
   (end with Ctrl-D).
-- Tests (`app/ios/NativeTests/CodexCommandTests.m`):
+- Tests (`hosts/ios/NativeTests/CodexCommandTests.m`):
   - `--version` and `--help` both run, typed and via a structured launch.
   - The exec layer runs `bash -lc 'echo; pwd'`, a `zsh -lc` pipe, and a
     failing `ls`.
@@ -1805,7 +1805,7 @@ dlopened the same way as Fx.
   - Run:
 
     ```
-    xcodebuild test -project app/ios/Berrry.xcodeproj -scheme BerrryNative \
+    xcodebuild test -project hosts/ios/Berrry.xcodeproj -scheme BerrryNative \
       -destination 'id=<sim>' -derivedDataPath build/ios-codex ARCHS=arm64 \
       CODE_SIGN_IDENTITY=- -only-testing:BerrryNativeTests/CodexCommandTests
     ```
@@ -1879,11 +1879,11 @@ which also fetches a private Go 1.27.4 toolchain into `build/go-1.27.4`
   (`tools/ios/vfs/berrry_vfs_libc.c`): `build/ios-gh-products/Debug-<sdk>/GhEmbedded.framework`,
   about 38 MB (stripped, no debug info). `scripts/build-ios.sh` calls it after
   lg2; `BERRRY_GH=0` skips it. Opt-out: delete the framework entry in
-  `app/ios/project.yml`; without the framework `gh` is not registered.
+  `hosts/ios/project.yml`; without the framework `gh` is not registered.
 - The patch (`tools/ios/patches/gh-ios-embedded.patch`) only adds hooks: the
   base context of every command (`ghcmd.BaseContext`) and
   `root.ResetForEmbeddedRun` (gh's sticky `hasFailed`).
-- App side (`app/ios/CommandGh.m`): an ios_system command like `rg`. The first
+- App side (`hosts/ios/CommandGh.m`): an ios_system command like `rg`. The first
   `gh` dlopens the framework, which starts the Go runtime (one per process,
   never torn down). Runs are serialized. Each run gets dups of the job's
   streams as `os.Stdin/Stdout/Stderr`, its argv and a complete environment
@@ -1918,7 +1918,7 @@ which also fetches a private Go 1.27.4 toolchain into `build/go-1.27.4`
   cwd is not the job's for Go's threads (only `PWD` is set). A Go fatal error
   inside a run parks like `os.Exit` and leaves gh unusable until the app
   restarts.
-- Tests (`app/ios/NativeTests/GhCommandTests.m`, typed into a terminal with
+- Tests (`hosts/ios/NativeTests/GhCommandTests.m`, typed into a terminal with
   HOME in a temp dir): `--version` twice and piped; `auth status` logged out;
   `config set/get` writes `$HOME/.config/gh/config.yml`; unauthenticated
   `gh api` says to log in; a bogus `GH_TOKEN` reaches api.github.com and gets
@@ -1930,7 +1930,7 @@ which also fetches a private Go 1.27.4 toolchain into `build/go-1.27.4`
   (iPadOS 16.5.1): 6/6 passed (`build/gh-ios-test-4.log`).
 
     ```
-    TEST_RUNNER_BERRRY_GH_NETWORK_TEST=1 xcodebuild test -project app/ios/Berrry.xcodeproj \
+    TEST_RUNNER_BERRRY_GH_NETWORK_TEST=1 xcodebuild test -project hosts/ios/Berrry.xcodeproj \
       -scheme BerrryNative -sdk iphoneos -derivedDataPath build/ios -destination id=<ipad> \
       "BERRRY_WINE_LDFLAGS=-force_load $PWD/build/wine/ios-iphoneos/libberrry_wine.a" \
       -only-testing:BerrryNativeTests/GhCommandTests
@@ -1941,7 +1941,7 @@ which also fetches a private Go 1.27.4 toolchain into `build/go-1.27.4`
 Claude Code in the iOS terminal can check its widget work with the same
 commands it has on Android: `vibe-testbed` and `node`.
 
-**`vibe-testbed`** (`app/ios/CommandTestbed.m`) uses the CLI of
+**`vibe-testbed`** (`hosts/ios/CommandTestbed.m`) uses the CLI of
 `scripts/vibe-testbed`:
 
     vibe-testbed SPEC [--out F.png] [--w W --h H] [--all-sizes] [--params JSON]
@@ -1958,7 +1958,7 @@ commands it has on Android: `vibe-testbed` and `node`.
 
 How it works:
 
-- The command runs the Kindle host's scripted runner (`engine/hosts/kindle.c`), compiled into the app a second time with `-DBERRRY_RUNNER_LIBRARY`. In that mode `main()` becomes `berrry_runner_library_main(argc, argv, out, err, cancelled)`. `exit()` in option parsing longjmps back, and stdout/stderr go to the FILE*s it was handed.
+- The command runs the Kindle host's scripted runner (`hosts/kindle/kindle.c`), compiled into the app a second time with `-DBERRRY_RUNNER_LIBRARY`. In that mode `main()` becomes `berrry_runner_library_main(argc, argv, out, err, cancelled)`. `exit()` in option parsing longjmps back, and stdout/stderr go to the FILE*s it was handed.
 - The render runs on its own 8 MiB thread, with its own Runner and QuickJS runtime. It installs the runner's host table as that thread's host (`berrry_engine_set_thread_host`, engine/runtime.c); every other thread keeps the app's `ios_host`.
 - Engine changes this needed, with no host `#ifdef`:
   - the page-layer cache is per Runner (`Runner.page_store`, engine/layers_env.c), not a process global;
@@ -1976,7 +1976,7 @@ Gaps compared with Android:
 - No `env.layers` and no wine.
 - `env.capabilities` is the Kindle runner's set, not the iOS app's, so a widget gated on an iOS-only capability renders its unavailable state.
 
-**`node`** (`app/ios/CommandNode.m`) is the JavaScriptCore Node host that runs Claude Code (`ClaudeHost/`), started in node mode. Node mode skips the Bun shim, and `process.argv` is `[execPath, ...]` as node builds it.
+**`node`** (`hosts/ios/CommandNode.m`) is the JavaScriptCore Node host that runs Claude Code (`ClaudeHost/`), started in node mode. Node mode skips the Bun shim, and `process.argv` is `[execPath, ...]` as node builds it.
 
     node script.js args...      node -e 'code' args...     node -p 'expr'
     node - args... < script     cmd | node -e '...'        node --version
@@ -1996,7 +1996,7 @@ Tests: `NativeTests/VibeTestbedCommandTests.m` and `NativeTests/NodeCommandTests
 2026-11-30, iPad Air 5: 8/8 passed (4 vibe-testbed, 4 node), and ClaudeCommandTests
 still passes (9 passed, 2 skipped):
 
-    xcodebuild test -project app/ios/Berrry.xcodeproj -scheme BerrryNative -sdk iphoneos \
+    xcodebuild test -project hosts/ios/Berrry.xcodeproj -scheme BerrryNative -sdk iphoneos \
       -derivedDataPath build/ios -destination id=<ipad> \
       "BERRRY_WINE_LDFLAGS=-force_load $PWD/build/wine/ios-iphoneos/libberrry_wine.a" \
       -only-testing:BerrryNativeTests/VibeTestbedCommandTests -only-testing:BerrryNativeTests/NodeCommandTests
@@ -2017,7 +2017,7 @@ a subset, and output formats differ in places.
   `prepare-command-resources.py` registers `lg2` and `git` only when the
   framework exists.
 - Opt-out: build with `BERRRY_LG2=0` and delete the `lg2.framework` entry from
-  `app/ios/project.yml`. `Lg2CommandTests` then skip.
+  `hosts/ios/project.yml`. `Lg2CommandTests` then skip.
 - Why source and not the release binary: the only published asset (`ios_1.0`,
   `lg2.xcframework.zip`, 2021, sha256 `7d205a77...`) has no arm64-simulator
   slice. It also needs holzschu's `libssh2.framework` and `openssl.framework`.
@@ -2092,7 +2092,7 @@ a subset, and output formats differ in places.
   `$HOME/.gitconfig` when a terminal starts). Without it `git stash` and
   `git commit` fail with "Unable to get signature". A name or email already
   set is never changed.
-- Tests (`app/ios/NativeTests/Lg2CommandTests.m`):
+- Tests (`hosts/ios/NativeTests/Lg2CommandTests.m`):
   - A typed terminal workflow: init, add, commit with `-c` identity and then
     with `git config` identity, status, log, diff, diff HEAD, diff --cached,
     the `lg2` alias, and an error that leaves the terminal alive.
@@ -2103,7 +2103,7 @@ a subset, and output formats differ in places.
   - Run:
 
     ```
-    xcodebuild test -project app/ios/Berrry.xcodeproj -scheme BerrryNative \
+    xcodebuild test -project hosts/ios/Berrry.xcodeproj -scheme BerrryNative \
       -destination 'id=<sim>' -derivedDataPath build/ios-lg2 ARCHS=arm64 \
       CODE_SIGN_IDENTITY=- -only-testing:BerrryNativeTests/Lg2CommandTests
     ```
@@ -2350,7 +2350,7 @@ a `host` that is a `Host` alias in `~/.ssh/config` (all tested).
   a QR code (`CFBundleURLTypes` in project.yml; `application:openURL:` in
   Main.m; `berrry_open_link` in Runtime.m). Android gets the same through a
   `VIEW`/`BROWSABLE` intent filter read in `host_android.c:apply_launch_intent`. Both
-  parse with `app/jni/deeplink.h`: `app.*` specs only, and an app the build
+  parse with `hosts/android/jni/deeplink.h`: `app.*` specs only, and an app the build
   lacks is ignored. Any page can fire a link, so `?query` params are opt-in
   per app: the app lists the names it accepts in a `link-params` file next to
   its `index.js` (one per line), and only those reach `env.params`, as
@@ -2377,7 +2377,7 @@ a `host` that is a `Host` alias in `~/.ssh/config` (all tested).
 
 `cd notes && fx ask -- 'summarize todo.md' > summary.txt; cat summary.txt`,
 `js -e '...' < in.txt >> out.txt` and `js -e '...' 2>&1 || echo failed` now
-run. `BerrryParseCommandList` in `app/ios/CommandMixed.m` claims terminal text
+run. `BerrryParseCommandList` in `hosts/ios/CommandMixed.m` claims terminal text
 that names `fx` or `js` and uses `;`, `&&`, `||` or a redirection. Plain
 pipelines still go to the mixed pipeline parser. Text without fx/js that has
 `;`, `&&` or `||` runs through the same list runner as Codex's `sh -c`
@@ -2603,7 +2603,7 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
   bundled.
   - Copy it to `Documents/claude/cli.js`, or set `BERRRY_CLAUDE_CLI`.
   - If the file is missing, `claude` exits 127 and says where to put it.
-- Host layer: `app/ios/ClaudeHost/`.
+- Host layer: `hosts/ios/ClaudeHost/`.
   - The Node builtins live in `js/node.js`; MIT polyfills are under
     `vendor/`.
   - `tools/ios/stage-claude-host.sh` stages them with the `vibe/claude-node`
@@ -2867,7 +2867,7 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
     code 4xx". It then writes a credentials file and expects `auth status` to
     report `claude.ai`.
   - `xcodebuild test` does not restage `build/ios-resources/claude-host`, so
-    copy `app/ios/ClaudeHost/js/*` over it first.
+    copy `hosts/ios/ClaudeHost/js/*` over it first.
   - It is skipped when no bundle is found. On hardware the Mac path does not
     exist, so upload the bundle first:
     `ios-deploy --id <udid> --no-wifi --bundle_id com.berrry.os --upload
@@ -3198,7 +3198,7 @@ shortcuts and iCloud/external file providers.
 ### Fx and JS in terminal pipelines (2026-10-17)
 
 `cat notes.txt | fx ask -- 'summarize' | head -n 5` and
-`echo x | js -e '...' | cat` now run. `app/ios/CommandMixed.m` handles any
+`echo x | js -e '...' | cat` now run. `hosts/ios/CommandMixed.m` handles any
 pipeline naming `fx` or `js`, typed in the terminal or passed to JS
 `execPipeline`. ios_system cannot run these stages itself: its stages share one
 serialized command queue, and Fx's own tool commands need that queue.
@@ -3245,7 +3245,7 @@ process-hosted library none of that. So the patch
 `tools/ios/probe-fx-native.sh`) asks the host instead:
 
 - `berrry_fx_terminal_interactive()` and `berrry_fx_terminal_size()` are
-  exported by `app/ios/CommandFx.m` and found with `dlsym`. They are set only
+  exported by `hosts/ios/CommandFx.m` and found with `dlsym`. They are set only
   while bare `fx`, `fx login` or `fx setup` runs from the human terminal
   (`BerrryFxArgumentsUseTerminal`). API, JS and pipeline callers are refused
   for these forms.
@@ -3987,7 +3987,7 @@ exporting `main`. It is not linked into Berrry yet.
 
 The optional `BerrryFx` scheme now runs the framework inside Berrry's iOS test
 host. Build the probe with `bash tools/ios/build-fx-framework.sh iphonesimulator`,
-then regenerate the project with `xcodegen generate --spec app/ios/project.yml`
+then regenerate the project with `xcodegen generate --spec hosts/ios/project.yml`
 and test that scheme with the same simulator destination used for Berrry tests.
 The framework's install name is set at link time; post-link renaming can exceed
 Zig's reserved Mach-O load-command space. The framework is embedded only in
@@ -4003,7 +4003,7 @@ model requests, native tool dispatch, cancellation during inference, or TUI
 support. The existing Mac ACP probe additionally checks session close.
 
 The native process-adapter boundary is now available in
-`app/ios/CommandProcess.h`: start a registered command with exact argv, complete
+`hosts/ios/CommandProcess.h`: start a registered command with exact argv, complete
 environment, and absolute cwd; receive a Berrry handle and three owned blocking
 descriptors; cancel cooperatively; wait/reap on a dedicated caller thread. These
 handles are not OS PIDs. The caller drains output and closes its descriptors;
@@ -4104,7 +4104,7 @@ network vtable returns unavailable, while Kqueue's cancellation and task-group
 functions still contain TODO panics. Neither currently preserves the required
 agent networking/concurrency behavior without additional implementation.
 
-`app/ios/CommandIO.{h,c}` provides a host-side stream adapter for the embedded
+`hosts/ios/CommandIO.{h,c}` provides a host-side stream adapter for the embedded
 Fx backend. `berrry_io_read/write` return POSIX errors and byte counts, poll stream
 readiness every 25 ms, and consult a caller cancellation callback. Writes use
 per-send MSG_NOSIGNAL for sockets and Darwin's per-descriptor F_SETNOSIGPIPE
@@ -4331,7 +4331,7 @@ The older physical-iPad run was polled live and remains at its 09:45 preflight;
 its bundle was preserved in a separate build directory. No new physical-device
 runtime result is claimed.
 
-`app/ios/CommandFx.{h,m}` now owns Fx loading and job setup, previously duplicated
+`hosts/ios/CommandFx.{h,m}` now owns Fx loading and job setup, previously duplicated
 inside the gateway test. `BerrryStartFxCommand` accepts exact argv, cwd, complete
 environment and the bundle owning FxEmbedded.framework. It checks the embedded
 ABI, keeps the framework loaded, configures process/pipeline callbacks only on
@@ -5046,7 +5046,7 @@ captured output, JS exception status, and unknown-command status. This proves
 native/JS stream interoperability inside the iOS app, not terminal/agent parity.
 The same hosted test now executes `echo | js | wasm3 copy.wasm | cat`. The
 small WASI fixture exercises real stdin/stdout imports; its WAT source is in
-`app/ios/NativeTests/Fixtures`, alongside the compiled test resource. Regenerate
+`hosts/ios/NativeTests/Fixtures`, alongside the compiled test resource. Regenerate
 with `wat2wasm copy.wat -o copy.wasm` when changing it. A valid module without
 `_start` returns an error and a subsequent command still works. A tracked
 `ios_system` patch checks that entry point instead of calling an uninitialized
@@ -5209,7 +5209,7 @@ iPad execution remains pending the live, older Xcode test preflight.
 
 ## JS engine benchmark (JSC vs QuickJS, no JIT)
 
-`app/ios/JSBench/` runs the same workloads (cold boot of `_stdlib.js` plus 8
+`hosts/ios/JSBench/` runs the same workloads (cold boot of `_stdlib.js` plus 8
 real modules, a 2000-host-call render, 218KB JSON, a compute mix) in system
 JavaScriptCore and in the QuickJS the app embeds. Run it with
 `bash tools/ios/js-bench-ios.sh device <udid>`, `... sim <udid>`, or
@@ -5270,6 +5270,6 @@ off changes nothing, so jsc-jit is the baseline JIT at best. QuickJS -O2
 ties or beats it on every workload. Host calls, which is the render path,
 are about 12x cheaper, and it uses about a third of the memory (10.5 MB
 over start vs 29 MB). For step 6 that favors moving Android onto
-QuickJS. The cost is porting app/jni to a host of engine/; speed and RAM
+QuickJS. The cost is porting hosts/android/jni to a host of engine/; speed and RAM
 are not reasons to keep JSC. (Done: Android runs QuickJS and the JSC stack
 was deleted in October 2026.)

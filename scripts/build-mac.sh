@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build Berrry OS for the Mac (docs/mac-berrry-os.md, M1): an AppKit shell
-# (app/mac/) around the shared Apple runtime (app/ios/Runtime.m) and the
-# engine (app/mac/build-engine.sh), as build/mac/Berrry.app. Plain clang, no
+# (hosts/mac/) around the shared Apple runtime (hosts/ios/Runtime.m) and the
+# engine (hosts/mac/build-engine.sh), as build/mac/Berrry.app. Plain clang, no
 # Xcode project. arm64 only for now (universal is M4).
 #
 #   scripts/build-mac.sh            build
@@ -17,13 +17,13 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 ARCH=arm64
 MIN_MACOS=14.0
-QJS=tools/kindle/artifacts/quickjs-2026-06-04
+QJS=hosts/kindle/artifacts/quickjs-2026-06-04
 OUT=build/mac
 APP="$OUT/Berrry.app"
 run=0
 [[ "${1:-}" == --run ]] && run=1
 
-engine=$(BERRRY_MAC_MIN=$MIN_MACOS bash app/mac/build-engine.sh "$ARCH")
+engine=$(BERRRY_MAC_MIN=$MIN_MACOS bash hosts/mac/build-engine.sh "$ARCH")
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$OUT/home/data" "$OUT/home/state"
 # Fonts: the same staged set as the iOS app (Inter, mono, symbols, emoji, CJK).
@@ -36,10 +36,10 @@ fi
 # Runtime.m (identity, capabilities, no terminal yet, mouse thresholds).
 CFLAGS=(-target "$ARCH-apple-macos$MIN_MACOS" -O2 -g -fobjc-arc -fblocks -fwrapv -D_GNU_SOURCE
   '-DCONFIG_VERSION="2026-06-04"' -DBERRRY_MAC=1
-  -iquote "$QJS" -Iengine -Iengine/layers -Iapp/jni -Wall -Wno-unused-function)
+  -iquote "$QJS" -Iengine -Iengine/layers -Ihosts/android/jni -Wall -Wno-unused-function)
 xcrun clang "${CFLAGS[@]}" \
-  app/mac/MacMain.m app/mac/BerrryMacView.m app/mac/MacServices.m app/mac/AppleHostStubs.m \
-  app/ios/Runtime.m app/ios/RescueHost.m "$engine" \
+  hosts/mac/MacMain.m hosts/mac/BerrryMacView.m hosts/mac/MacServices.m hosts/mac/AppleHostStubs.m \
+  hosts/ios/Runtime.m hosts/ios/RescueHost.m "$engine" \
   -framework AppKit -framework QuartzCore -framework IOKit -framework Foundation \
   -o "$APP/Contents/MacOS/Berrry"
 

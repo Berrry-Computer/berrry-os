@@ -154,7 +154,7 @@ desc, cls, clickable, editable }`, ANDed. Returns nodeRefs.
 ## The Java service
 
 ```java
-// app/java/com/vibe/os/VibeAccessibilityService.java  (~250 lines)
+// hosts/android/java/com/vibe/os/VibeAccessibilityService.java  (~250 lines)
 public class VibeAccessibilityService extends AccessibilityService {
     private static volatile VibeAccessibilityService sInstance;
     private JsProxyHandler watcher;        // set from JS via static register
@@ -211,7 +211,7 @@ proxy so JS can await it if needed.
 ```
 
 ```xml
-<!-- app/src/main/res/xml/accessibility_config.xml (new) -->
+<!-- hosts/android/src/main/res/xml/accessibility_config.xml (new) -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeAllMask"
     android:accessibilityFeedbackType="feedbackGeneric"
@@ -226,7 +226,7 @@ resource table** (Makefile:46, comment: "minimal - just manifest"). The
 `@xml/accessibility_config` reference forces a real resource:
 
 ```
-1. aapt2 compile app/src/main/res/xml/accessibility_config.xml \
+1. aapt2 compile hosts/android/src/main/res/xml/accessibility_config.xml \
         -o $(OUT)/apk/compiled/
 2. aapt2 link ... -R $(OUT)/apk/compiled/*.flat ...   (adds resources.arsc)
 ```
@@ -337,11 +337,11 @@ manifest could replace the hard-coded prefix. Flagged for the review pass (Q1).
 7. JS: apps/tools/automate@full — record/replay macro demo. ~200 lines
 
 Estimated diff:
-  app/java/com/vibe/os/         +250
-  app/src/main/res/xml/          +25
+  hosts/android/java/com/vibe/os/         +250
+  hosts/android/src/main/res/xml/          +25
   AndroidManifest.xml            +12
   Makefile                        +6
-  app/jni/jni_bridge_qjs.c      0–40
+  hosts/android/jni/jni_bridge_qjs.c      0–40
   vibe/.../lib/_a11y.js          +200
   vibe/.../dev + apps/tools      +380
                                  ~900 lines
@@ -380,7 +380,7 @@ Q6. Gesture vs node actions as the default for taps? Node ACTION_CLICK is
 - `docs/system-grants.md` — the Tier-2 enablement flow this surface plugs into.
 - `docs/jni-bridge-extensions.md` — createProxy / callSync / pump this rides on.
 - `docs/native-vs-js-split.md` — the layering this extends.
-- `app/jni/host_android.c` (+ `loader.c`) — tick / jni_bridge_pump loop (the
+- `hosts/android/jni/host_android.c` (+ `loader.c`) — tick / jni_bridge_pump loop (the
   "keeps running backgrounded" property).
-- `app/java/com/vibe/os/JsProxyHandler.java` — Java→JS callback path used for
+- `hosts/android/java/com/vibe/os/JsProxyHandler.java` — Java→JS callback path used for
   event delivery.

@@ -3,7 +3,7 @@
  * through navigation (docs/background-jobs.md). Each has its own env
  * (prototype: the screen env), env.state in <state_dir>/service.<name>.json,
  * its own interval/one-shot and a tick(env) beat that repaints only when it
- * returns true. Moved here from app/jni/host_android.c so service.jobs runs
+ * returns true. Moved here from hosts/android/jni/host_android.c so service.jobs runs
  * on iOS and the Kindle too; a host calls services_start after loading the
  * app, services_tick from its loop (waking by services_next_due_ms),
  * services_save_all with its own saves and services_stop before freeing the

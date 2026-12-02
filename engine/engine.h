@@ -2,7 +2,7 @@
  *
  * The engine is the host-neutral native core (QuickJS bindings for ctx/env,
  * raster + fonts + images, VT terminal, module loader, JSON state, input
- * dispatch, frame loop). Hosts (engine/hosts/kindle.c, app/ios/Runtime.m)
+ * dispatch, frame loop). Hosts (hosts/kindle/kindle.c, hosts/ios/Runtime.m)
  * include this header, fill a BerrryHost table (berrry_host.h) and drive the
  * engine through the functions declared below. Layering and the rule for what
  * belongs here vs in a host: docs/architecture.md.
@@ -715,14 +715,14 @@ typedef struct {
      * eventedit, calendar, the browser's chrome) can be driven off-device at
      * all. Without it they throw on the first `env.jni.getActivity()` and every
      * Back/claim gate that names them silently SKIPs -- the gate reads green
-     * while covering nothing. Fixtures live in app/testbed/fixtures/; the
-     * prelude is app/testbed/fake_jni_prelude.h. */
+     * while covering nothing. Fixtures live in testbed/fixtures/; the
+     * prelude is testbed/fake_jni_prelude.h. */
     const char *fakes_path;
     /* --caps file.json: env.capabilities is exactly this object (a
-     * conformance profile, web/conform/caps/), replacing what the host's
+     * conformance profile, hosts/web/conform/caps/), replacing what the host's
      * describe() computed. env.system is left alone. */
     const char *caps_path;
-    /* --timeline file.json: a conformance timeline (web/conform/README.md)
+    /* --timeline file.json: a conformance timeline (hosts/web/conform/README.md)
      * the host runner plays on the virtual clock. Hosts without a timeline
      * loop ignore it. */
     const char *timeline_path;

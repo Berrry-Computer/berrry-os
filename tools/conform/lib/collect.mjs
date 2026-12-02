@@ -1,5 +1,5 @@
 // tools/conform/lib/collect.mjs -- turn one C run's raw streams into the
-// out-dir files web/conform/README.md pins (the web runner writes the same
+// out-dir files hosts/web/conform/README.md pins (the web runner writes the same
 // files directly).
 //
 //   node collect.mjs <out/c/case>

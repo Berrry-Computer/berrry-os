@@ -321,4 +321,4 @@ Q4. InCallService gating: dialer is sensitive (can answer/place calls). Same
 - `docs/system-grants.md` — Tier-3 role request/check, legacy fallback.
 - `docs/notification-access.md` — inline reply pairs with the messaging UI.
 - `lib/_content.js` — the ContentResolver query path all the reads use.
-- `app/java/com/vibe/os/JsProxyHandler.java` — live SMS/call event delivery.
+- `hosts/android/java/com/vibe/os/JsProxyHandler.java` — live SMS/call event delivery.

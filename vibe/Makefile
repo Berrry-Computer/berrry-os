@@ -22,8 +22,8 @@ ndk:
 		NDK_PROJECT_PATH=$(CURDIR)/app \
 		NDK_OUT=$(CURDIR)/$(OUT)/obj \
 		NDK_LIBS_OUT=$(CURDIR)/$(OUT)/libs \
-		APP_BUILD_SCRIPT=$(CURDIR)/app/jni/Android.mk \
-		NDK_APPLICATION_MK=$(CURDIR)/app/jni/Application.mk \
+		APP_BUILD_SCRIPT=$(CURDIR)/hosts/android/jni/Android.mk \
+		NDK_APPLICATION_MK=$(CURDIR)/hosts/android/jni/Application.mk \
 		-j$$(nproc 2>/dev/null || sysctl -n hw.ncpu)
 
 # Step 2: Package APK
@@ -32,7 +32,7 @@ apk: ndk
 	# Compile resources (minimal - just manifest)
 	$(AAPT2) link \
 		-o $(OUT)/apk/base.apk \
-		--manifest app/src/main/AndroidManifest.xml \
+		--manifest hosts/android/src/main/AndroidManifest.xml \
 		-I $(PLATFORM) \
 		--min-sdk-version 28 \
 		--target-sdk-version 28 \
@@ -84,10 +84,10 @@ run: install push
 
 clean:
 	rm -rf $(OUT)
-	$(NDK_BUILD) -C app/jni \
+	$(NDK_BUILD) -C hosts/android/jni \
 		NDK_PROJECT_PATH=app \
 		NDK_OUT=$(CURDIR)/$(OUT)/obj \
 		NDK_LIBS_OUT=$(CURDIR)/$(OUT)/libs \
-		APP_BUILD_SCRIPT=app/jni/Android.mk \
-		NDK_APPLICATION_MK=app/jni/Application.mk \
+		APP_BUILD_SCRIPT=hosts/android/jni/Android.mk \
+		NDK_APPLICATION_MK=hosts/android/jni/Application.mk \
 		clean 2>/dev/null || true

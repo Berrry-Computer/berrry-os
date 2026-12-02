@@ -18,7 +18,7 @@
 // Backends:
 //   Android  CameraManager.setTorchMode on the first camera id, after a CAMERA
 //            grant; Activity.setScreenBrightnessLevel(F). All through env.jni.
-//   iOS      env.light.{status,torch,brightness} (app/ios/LightController.m).
+//   iOS      env.light.{status,torch,brightness} (hosts/ios/LightController.m).
 //   Kindle   none: available() is false and every call is a no-op.
 
 var Android = require('_android');

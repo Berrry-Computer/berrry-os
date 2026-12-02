@@ -64,7 +64,7 @@ Threads (the web's worker model, in C):
   composes the frame. See "Guest threads".
 - **Gating.** `env.wine` and `env.capabilities.wine = true` exist only in a
   runner linked with the guest. The hook is `BerrryHost.install_env`; the
-  Kindle/Mac host (`engine/hosts/kindle.c`) calls a weak
+  Kindle/Mac host (`hosts/kindle/kindle.c`) calls a weak
   `berrry_wine_install`, which is a no-op unless `engine/wine/wine_env.c` is
   linked. No `#ifdef` in `engine/*.c`. Without `env.wine` the app shows
   `drawUnavailable`.
@@ -492,9 +492,9 @@ Hosts give one hook, `gl_worker_post(fn, arg)` (NULL: kick answers 0):
 
 | host | GL thread |
 | --- | --- |
-| Mac host runner | `engine/hosts/gl_worker_cgl.c`, offscreen CGL 3.2+ core, linked into `berrry-js-runner-host-wine` |
-| iOS | `app/ios/LayerGL.m`'s GL thread, with an ES3 context of its own (the app-GL context is dropped on a JS reload) |
-| Android | `app/jni/gl_worker_egl.c`, its own thread + ES3 pbuffer context (the compositor's context goes with its window); stopped in `a_shutdown` before a .so swap |
+| Mac host runner | `hosts/kindle/gl_worker_cgl.c`, offscreen CGL 3.2+ core, linked into `berrry-js-runner-host-wine` |
+| iOS | `hosts/ios/LayerGL.m`'s GL thread, with an ES3 context of its own (the app-GL context is dropped on a JS reload) |
+| Android | `hosts/android/jni/gl_worker_egl.c`, its own thread + ES3 pbuffer context (the compositor's context goes with its window); stopped in `a_shutdown` before a .so swap |
 | Kindle | none |
 
 ### Results
@@ -555,11 +555,11 @@ the same guest (a local build, sha256 `196667d2...`; the lock now pins site v701
 
 | Target | Built | Artifact | Size without / with wine | Run |
 | --- | --- | --- | --- | --- |
-| Mac host runner | yes | `tools/kindle/artifacts/berrry-js-runner-host-wine` | guard pages, -O2 | yes: render sweep, `test-android-host.sh` |
+| Mac host runner | yes | `hosts/kindle/artifacts/berrry-js-runner-host-wine` | guard pages, -O2 | yes: render sweep, `test-android-host.sh` |
 | Android arm64 | yes | `build/libs/arm64-v8a/libvibe.so`, `build/vibe-os.apk` | .so 2.13 MB / 10.25 MB; APK 1.22 MB / 4.04 MB | no (not installed) |
 | Android loader APK | yes | `build/vibe-os-loader.apk` | 248 KB both (it carries only the loader; the guest is in the pushed `libvibe_real.so`) | no |
 | iOS iphoneos (Debug) | yes | `build/ios/Build/Products/Debug-iphoneos/Berrry.app`, `build/wine/ios-iphoneos/libberrry_wine.a` (9.8 MB) | `Berrry.debug.dylib` 3.54 MB / 11.40 MB; .app 417 MB / 424 MB | yes: iPad Air 5, iOS 16.5 (the 512 MB reservation is accepted) |
-| Kindle armhf | yes | `tools/kindle/artifacts/berrry-js-runner-wine` (static, stripped) | 1.44 MB / 9.15 MB | no (not copied) |
+| Kindle armhf | yes | `hosts/kindle/artifacts/berrry-js-runner-wine` (static, stripped) | 1.44 MB / 9.15 MB | no (not copied) |
 | Bare-metal x86 (i586) | yes | `build/baremetal/zig-out/bin/berrry-boot.elf` (`-Dwine=true`) | boot ELF 2.91 MB / 10.79 MB | yes: Solitaire and Notepad in QEMU and DOSBox-X |
 
 The Kindle and Mac runners cap the JS heap at 16 MB unless
@@ -572,7 +572,7 @@ How each one is built:
 
 - **Android.** `make apk BERRRY_WINE=1` (or `make ndk` / `loader-apk`). The
   Makefile runs `tools/wine/build-wine.sh` with `WINE_GEN_ONLY=1`, and
-  `app/jni/Android.mk` compiles the generated C as the `berrry_wine` static
+  `hosts/android/jni/Android.mk` compiles the generated C as the `berrry_wine` static
   library. It is linked with `LOCAL_WHOLE_STATIC_LIBRARIES`; a normal static
   link would keep the weak no-op and drop the guest. For the loader flow,
   push the BERRRY_WINE `libvibe.so` as `libvibe_real.so` as usual.
@@ -588,7 +588,7 @@ How each one is built:
   `Runtime.m`'s `install_env` (`berrry_ios_install_services`) calls the hook.
   The guest runs inside widget `render()`, so it is on the JS thread, never
   on main.
-- **Kindle.** `BERRRY_WINE=1 tools/kindle/build-berrry-js-runner.sh kindle`
+- **Kindle.** `BERRRY_WINE=1 hosts/kindle/build-berrry-js-runner.sh kindle`
   cross-compiles the guest with
   `zig cc -target arm-linux-musleabihf -mcpu=cortex_a53` into
   `build/wine/kindle/` (`wa.o` is 48 MB unstripped, about a minute to
@@ -606,7 +606,7 @@ How each one is built:
 
 ### Bare metal (QEMU, DOSBox-X)
 
-`engine/hosts/baremetal/wine_build.zig` compiles `wa.c` (through
+`hosts/baremetal/wine_build.zig` compiles `wa.c` (through
 `src/wine_guest.c`), `wine_bind.c`, `engine/wine/*.c` and the wasm2c
 runtime for i586 at ReleaseFast with explicit bounds checks; the first
 build takes ~170 s and 2 GB, relinks 27 s. `src/libc_wine.zig` adds what
@@ -885,8 +885,8 @@ layers) keeps the painted path, everything flattened by `compose()`.
 - A window drag changes its card's position only. On INK the dragged
   window stays where it was until the finger lifts (one refresh for the
   move); on VSYNC it follows the finger.
-- A/B (`tools/kindle/retained-diff.sh apps/tools/wine@full` with
-  `BERRRY_RUNNER=tools/kindle/artifacts/berrry-js-runner-host-wine --color
+- A/B (`hosts/kindle/retained-diff.sh apps/tools/wine@full` with
+  `BERRRY_RUNNER=hosts/kindle/artifacts/berrry-js-runner-host-wine --color
   --data-root build/wine/data --params '{"exe":"NOTEPAD.EXE","bootMs":"2500"}'`):
   0 px at 1640x2360 and 1084x2412 on both clocks, idle, with the File menu
   open, and after a window drag. At 600x800 the fitted view's scale is
@@ -1581,7 +1581,7 @@ way with no device:
 
 ```sh
 BERRRY_BRIDGE_PORT=8765 BERRRY_BRIDGE_BIND=local BERRRY_JS_MEMORY_MB=256 \
-  tools/kindle/artifacts/berrry-js-runner-host-wine \
+  hosts/kindle/artifacts/berrry-js-runner-host-wine \
   --stdlib vibe/android/eink/minimal_phone/lib/_stdlib.js \
   --module-root vibe/android/eink/minimal_phone --w 1640 --h 2360 --color \
   --data-root build/wine/data --params '{"exe":"SKI32.EXE"}' --interactive \
@@ -1644,7 +1644,7 @@ taps the Solitaire icon on an empty desktop).
   `workingDirectory` beyond resolving relative paths are not applied yet
   (`args`, `environment`, `colorDepth`, registry seeds are).
 - **iOS tap tests**: the game pad and the trackpad mouse have XCUITests
-  (`app/ios/Tests/WineControlsTests.swift`, both passed on the iPad: New game,
+  (`hosts/ios/Tests/WineControlsTests.swift`, both passed on the iPad: New game,
   then a still 1.5 s hold on the right arrow pushes Rodent's blocks, the
   board stays put after the finger lifts, the Pad toggle hides and shows;
   Minesweeper with `mouse=trackpad`: drags move the drawn cursor, a long
@@ -1685,9 +1685,9 @@ taps the Solitaire icon on an empty desktop).
 
 ```sh
 # once: the QuickJS tree the glue compiles against
-sh tools/kindle/build-berrry-js-runner.sh host
-# runner with the guest -> tools/kindle/artifacts/berrry-js-runner-host-wine
-BERRRY_WINE=1 sh tools/kindle/build-berrry-js-runner.sh host
+sh hosts/kindle/build-berrry-js-runner.sh host
+# runner with the guest -> hosts/kindle/artifacts/berrry-js-runner-host-wine
+BERRRY_WINE=1 sh hosts/kindle/build-berrry-js-runner.sh host
 # data dir: fonts + programs (dx-sdk samples bring their .ppm/.bmp textures)
 python3 tools/wine/stage-data.py /path/to/wine-assembly build/wine/data \
   /path/to/SKI32.EXE /path/to/wine-assembly/binaries/dx-sdk/bin
@@ -1704,7 +1704,7 @@ Device builds (build only; install as usual):
 ```sh
 make apk loader-apk BERRRY_WINE=1                      # Android
 BERRRY_WINE=1 scripts/build-ios.sh iphoneos -allowProvisioningUpdates
-BERRRY_WINE=1 tools/kindle/build-berrry-js-runner.sh kindle
+BERRRY_WINE=1 hosts/kindle/build-berrry-js-runner.sh kindle
 ```
 
 On the iPad (data goes to the app's `Documents/data/wine/`, including
@@ -1721,7 +1721,7 @@ idevicedebug -u <ipad> -e BERRRY_BUNDLED_WIDGETS=1 -e BERRRY_TEST_RUN=1 \
 
 ### iPad UI tests, portrait and landscape
 
-`app/ios/Tests/WineControlsTests.swift` turns the iPad before every test:
+`hosts/ios/Tests/WineControlsTests.swift` turns the iPad before every test:
 `TEST_RUNNER_ORIENTATION=portrait|landscape` (default portrait; landscape is
 the device's `landscapeLeft`). Attachment names end with `[portrait]` or
 `[landscape]`. The tests read geometry from the zones' frames, never from
@@ -1740,7 +1740,7 @@ Minesweeper).
 rsync -a --delete vibe/android/eink/minimal_phone/ build/ios-resources/widgets/
 T=BerrryUITests/WineControlsTests
 for o in portrait landscape; do
-  TEST_RUNNER_ORIENTATION=$o xcodebuild test -project app/ios/Berrry.xcodeproj -scheme Berrry \
+  TEST_RUNNER_ORIENTATION=$o xcodebuild test -project hosts/ios/Berrry.xcodeproj -scheme Berrry \
     -destination platform=iOS,id=<ipad> -derivedDataPath build/ios -allowProvisioningUpdates \
     "BERRRY_WINE_LDFLAGS=-force_load $PWD/build/wine/ios-iphoneos/libberrry_wine.a" \
     -only-testing:$T -skip-testing:$T/testSweepEveryCatalogApp -skip-testing:$T/testWinetestOnDevice \

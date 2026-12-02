@@ -15,10 +15,10 @@ bash tools/ios/build-codex-framework.sh "$sdk"
 [[ "${BERRRY_GH:-1}" == 0 ]] || bash tools/ios/build-gh-framework.sh "$sdk"
 node tools/ios/prepare-command-resources.mjs
 # Download/build the existing, pinned engine dependency if absent.
-if [[ ! -f tools/kindle/artifacts/quickjs-2026-06-04/quickjs.c ]]; then
-  bash tools/kindle/build-berrry-js-runner.sh host
+if [[ ! -f hosts/kindle/artifacts/quickjs-2026-06-04/quickjs.c ]]; then
+  bash hosts/kindle/build-berrry-js-runner.sh host
 fi
-sh tools/kindle/patch-quickjs.sh tools/kindle/artifacts/quickjs-2026-06-04
+sh hosts/kindle/patch-quickjs.sh hosts/kindle/artifacts/quickjs-2026-06-04
 mkdir -p build/ios-resources/widgets build/ios-resources/fonts
 # Bundle source only. Never copy personal data, caches, credentials or state,
 # nor the Windows programs a host run fetched into data/wine/ (app.wine
@@ -53,12 +53,12 @@ fi
 # unset, so it adds to the project's defines instead of replacing them.
 store_args=()
 [[ "${BERRRY_STORE:-0}" == 1 ]] && store_args=("GCC_PREPROCESSOR_DEFINITIONS_NOT_USED_IN_PRECOMPS=BERRRY_STORE=1")
-xcodegen generate --spec app/ios/project.yml
+xcodegen generate --spec hosts/ios/project.yml
 # The command frameworks are built arm64-only for the simulator; without this a
 # generic simulator build also links x86_64 and fails on missing ios_system symbols.
 arch_args=()
 [[ "$sdk" == iphonesimulator ]] && arch_args=(ARCHS=arm64)
-xcodebuild -project app/ios/Berrry.xcodeproj -scheme Berrry -configuration Debug \
+xcodebuild -project hosts/ios/Berrry.xcodeproj -scheme Berrry -configuration Debug \
   -sdk "$sdk" -derivedDataPath build/ios ${arch_args[@]+"${arch_args[@]}"} \
   ${wine_args[@]+"${wine_args[@]}"} \
   ${store_args[@]+"${store_args[@]}"} \

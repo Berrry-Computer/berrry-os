@@ -1,11 +1,11 @@
 #!/bin/bash
 # Refresh the pure-JS Node polyfills vendored for the iOS Claude host
-# (app/ios/ClaudeHost/vendor/node_modules). Pinned versions; all MIT.
+# (hosts/ios/ClaudeHost/vendor/node_modules). Pinned versions; all MIT.
 # See NOTICE.md. Only runtime files and licenses are copied.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 TMP="$ROOT/build/claude-host-npm"
-OUT="$ROOT/app/ios/ClaudeHost/vendor/node_modules"
+OUT="$ROOT/hosts/ios/ClaudeHost/vendor/node_modules"
 rm -rf "$TMP"; mkdir -p "$TMP"
 npm install --prefix "$TMP" --no-audit --no-fund --ignore-scripts \
   buffer@6.0.3 events@3.3.0 readable-stream@4.7.0 string_decoder@1.3.0 \

@@ -13,8 +13,8 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 QJS_VERSION="2026-06-04"
-QJS="$ROOT/tools/kindle/artifacts/quickjs-$QJS_VERSION"
-[ -d "$QJS" ] || sh "$ROOT/tools/kindle/build-berrry-js-runner.sh" host >/dev/null
+QJS="$ROOT/hosts/kindle/artifacts/quickjs-$QJS_VERSION"
+[ -d "$QJS" ] || sh "$ROOT/hosts/kindle/build-berrry-js-runner.sh" host >/dev/null
 DIR="$ROOT/build/midi-test"
 mkdir -p "$DIR"
 SF2="${MIDI_SF2:-$DIR/TimGM6mb.sf2}"
@@ -32,6 +32,6 @@ for f in quickjs libregexp libunicode cutils dtoa; do
         -I"$QJS" -c "$QJS/$f.c" -o "$OBJ/$f.o"
 done
 ${CC:-cc} -std=gnu11 -O2 -Wall -fwrapv -D_GNU_SOURCE -I"$QJS" -I"$ROOT/engine" -I"$ROOT/engine/layers" \
-    -I"$ROOT/app/jni" -I"$ROOT/engine/vendor/harfbuzz/src" -o "$BIN" \
+    -I"$ROOT/hosts/android/jni" -I"$ROOT/engine/vendor/harfbuzz/src" -o "$BIN" \
     "$ROOT/engine/tests/midi_test.c" "$ROOT/engine/midi.c" "$OBJ"/*.o -lm
 "$BIN" "$ROOT/engine/tests/midi_test.js" "$SF2"

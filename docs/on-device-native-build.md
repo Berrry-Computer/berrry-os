@@ -70,7 +70,7 @@ APK (installed once via `make loader-install`)
 ### How it works with native_app_glue
 
 The loader links `android_native_app_glue` and owns the thread and main loop. The
-real .so (the shared QuickJS engine plus `app/jni/host_android.c`) exports
+real .so (the shared QuickJS engine plus `hosts/android/jni/host_android.c`) exports
 `vibe_get_api()`, a `VibeAPI` function table (startup/tick/render/handle_cmd/
 handle_input/shutdown); the same library also exports `android_main` for the
 plain (non-loader) APK. On a `.so` change the loader calls
@@ -79,7 +79,7 @@ plain (non-loader) APK. On a `.so` change the loader calls
 
 ### Loader implementation
 
-See `app/jni/loader.c`. Key features:
+See `hosts/android/jni/loader.c`. Key features:
 - Copies from staging path (`/sdcard/berry-os/vibe/lib/libvibe_real.so`) if newer
 - Creates `$DATA_DIR/lib/` directory if needed
 - Loads from `$DATA_DIR/lib/libvibe_real.so`
@@ -133,7 +133,7 @@ No root needed. No APK re-signing. No `pm install`. Just recompile and restart.
 ### Manifest
 
 There is no hand-written loader manifest. `make loader-manifest` derives
-`build/AndroidManifest-loader.xml` from `app/src/main/AndroidManifest.xml`,
+`build/AndroidManifest-loader.xml` from `hosts/android/src/main/AndroidManifest.xml`,
 changing only `android.app.lib_name` from `"vibe"` to `"vibe_loader"`, and
 `loader-apk` bundles the same `classes.dex`. The loader APK therefore runs
 `com.vibe.os.VibeNativeActivity` with the same permissions, services and
@@ -184,7 +184,7 @@ Clang runs natively on ARM64. No cross-compilation. The Termux clang package is
 
 ### 2. Android Headers (vendored) — DONE
 
-Vendored in `app/sysroot/usr/include/`:
+Vendored in `hosts/android/sysroot/usr/include/`:
 
 ```
 android/asset_manager.h    android/log.h              android/native_window_jni.h
@@ -194,7 +194,7 @@ android/hardware_buffer.h  android/native_window.h    pty.h
 android/input.h            android/keycodes.h
 ```
 
-Also `android_native_app_glue.{c,h}` in `app/sysroot/native_app_glue/`.
+Also `android_native_app_glue.{c,h}` in `hosts/android/sysroot/native_app_glue/`.
 
 ### 3. System Libraries (already on device)
 
@@ -213,7 +213,7 @@ the exact device:
 ### 4. QuickJS — DONE
 
 The JS engine is QuickJS, compiled from source with the rest of `engine/`. The
-build script fetches the pinned tarball into `tools/kindle/artifacts/quickjs-<ver>/`
+build script fetches the pinned tarball into `hosts/kindle/artifacts/quickjs-<ver>/`
 on first run (the same one `make ndk` and the Kindle runner use). Nothing is
 copied out of the installed APK any more; the old JavaScriptCore dependency
 (`libjsc.so` + `libc++_shared.so`) is gone.
@@ -221,7 +221,7 @@ copied out of the installed APK any more; the old JavaScriptCore dependency
 ### 5. Build Script — DONE
 
 `scripts/build-native.sh` — incremental compile (per-file `.o` + link) of the
-`engine/*.c`, QuickJS and `app/jni` host sources + native_app_glue into
+`engine/*.c`, QuickJS and `hosts/android/jni` host sources + native_app_glue into
 `libvibe_real.so`, linked with `-landroid -llog -ljnigraphics -lEGL -lGLESv3 -lm -ldl`.
 Supports `--restart` (relaunches `com.vibe.os/com.vibe.os.VibeNativeActivity`) and `--clean`.
 
@@ -233,7 +233,7 @@ The on-device build is completely separate from the Mac NDK build:
 |--|---------------|-----------|
 | **Toolchain** | NDK `ndk-build` | `clang` in app terminal |
 | **Build file** | `Android.mk` + `Application.mk` | `scripts/build-native.sh` |
-| **Headers** | NDK sysroot (automatic) | Vendored `app/sysroot/` |
+| **Headers** | NDK sysroot (automatic) | Vendored `hosts/android/sysroot/` |
 | **Glue** | NDK `native_app_glue` module | Vendored source |
 | **Output** | `build/libs/arm64-v8a/libvibe.so` | `$DATA_DIR/lib/libvibe_real.so` |
 | **APK variant** | `make apk` (libvibe.so baked in) | `make loader-apk` (loader + staging) |
@@ -246,7 +246,7 @@ and `build-native.sh`.
 
 ### Phase 1: Loader — DONE
 
-- [x] `app/jni/loader.c` — dlopen proxy with staging copy
+- [x] `hosts/android/jni/loader.c` — dlopen proxy with staging copy
 - [x] `make loader-manifest` — loader manifest derived from the real one
 - [x] `Android.mk` — loader build module added
 - [x] `Makefile` — `loader-apk`, `loader-install`, `loader-push-so`, `loader-run` targets
@@ -254,9 +254,9 @@ and `build-native.sh`.
 
 ### Phase 2: On-device compile — IN PROGRESS
 
-- [x] Vendor NDK headers into `app/sysroot/`
+- [x] Vendor NDK headers into `hosts/android/sysroot/`
 - [x] Vendor `native_app_glue` source
-- [x] Vendor JSC headers into `app/sysroot/usr/include/JavaScriptCore/` (obsolete: Android now runs QuickJS)
+- [x] Vendor JSC headers into `hosts/android/sysroot/usr/include/JavaScriptCore/` (obsolete: Android now runs QuickJS)
 - [x] Write `scripts/build-native.sh` (incremental, per-file .o + link)
 - [x] `scripts/build-clang-packages.sh` — cross-compile clang via vibe-packages
 - [ ] Build clang packages, add debs to `vibe-packages/output/`

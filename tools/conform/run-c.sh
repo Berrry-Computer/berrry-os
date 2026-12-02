@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tools/conform/run-c.sh -- run conformance timelines on the C engine (the
 # oracle) through the Mac host runner. docs/web-conformance.md is the design;
-# web/conform/README.md pins the timeline and out-dir formats.
+# hosts/web/conform/README.md pins the timeline and out-dir formats.
 #
 #   tools/conform/run-c.sh <case.timeline.json|dir>... [--out DIR]
 #     default DIR: build/conform/out/c
@@ -30,7 +30,7 @@ while [ $# -gt 0 ]; do
     *) CASES+=("$1"); shift ;;
   esac
 done
-[ ${#CASES[@]} -gt 0 ] || CASES=("$ROOT/web/conform/cases")
+[ ${#CASES[@]} -gt 0 ] || CASES=("$ROOT/hosts/web/conform/cases")
 
 FILES=()
 for c in "${CASES[@]}"; do

@@ -155,19 +155,19 @@ if [ "$INCLUDE_WORKTREE_DIFF" = "1" ]; then
   git diff --binary "$SOURCE_REF" | (cd "$SRC_TMP" && git apply --whitespace=nowarn --unsafe-paths -)
 fi
 # --delete would also wipe untracked files the build needs on the box: the
-# QuickJS tarball `make ndk` fetches into tools/kindle/artifacts/ and the
+# QuickJS tarball `make ndk` fetches into hosts/kindle/artifacts/ and the
 # box-local signing key. Excluded paths are left alone by --delete.
 "${RSYNC_SRC[@]}" --delete \
-  --exclude=/tools/kindle/artifacts/ --exclude=/release.keystore \
+  --exclude=/hosts/kindle/artifacts/ --exclude=/release.keystore \
   "$SRC_TMP"/ "user@$RHOST:work/berry-os/"
 
 # Ship the pinned QuickJS tarball if we have it, so the box build does not
 # depend on reaching bellard.org (make ndk falls back to curl otherwise).
-for t in "$REPO_DIR"/tools/kindle/artifacts/quickjs-*.tar.xz; do
+for t in "$REPO_DIR"/hosts/kindle/artifacts/quickjs-*.tar.xz; do
   [ -f "$t" ] || continue
   log "rsync $(basename "$t")"
-  $SSH "user@$IP" 'mkdir -p ~/work/berry-os/tools/kindle/artifacts'
-  "${RSYNC_SRC[@]}" "$t" "user@$RHOST:work/berry-os/tools/kindle/artifacts/"
+  $SSH "user@$IP" 'mkdir -p ~/work/berry-os/hosts/kindle/artifacts'
+  "${RSYNC_SRC[@]}" "$t" "user@$RHOST:work/berry-os/hosts/kindle/artifacts/"
 done
 
 # 3. push keystore if we have one (so the APK signature matches the

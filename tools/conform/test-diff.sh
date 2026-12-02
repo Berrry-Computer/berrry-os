@@ -10,7 +10,7 @@
 set -u
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 W="${1:-$ROOT/build/conform/test-diff}"
-CASE="$ROOT/web/conform/cases/layertest.timeline.json"
+CASE="$ROOT/hosts/web/conform/cases/layertest.timeline.json"
 NAME=layertest
 DIFF="node $ROOT/tools/conform/diff.mjs"
 pass=0 fail=0

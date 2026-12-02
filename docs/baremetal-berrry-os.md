@@ -45,7 +45,7 @@ QEMU / DOSBox-X / a PC BIOS
 
 ## Build and run
 
-Needs: Zig 0.17.0 (pinned by `tools/baremetal/zig.sh`: `BAREMETAL_ZIG`, else `tools/kindle/artifacts/zig-<platform>-0.17.0/`, else downloaded and sha256-checked), qemu (`qemu-system-i386`), mtools (`mformat`/`mcopy`),
+Needs: Zig 0.17.0 (pinned by `tools/baremetal/zig.sh`: `BAREMETAL_ZIG`, else `hosts/kindle/artifacts/zig-<platform>-0.17.0/`, else downloaded and sha256-checked), qemu (`qemu-system-i386`), mtools (`mformat`/`mcopy`),
 curl and cc. DOSBox-X is optional.
 
 ```bash
@@ -729,7 +729,7 @@ only `==` is right). DOSBox-X flags an unordered `fucom` as "greater"
 (C3=C2=C0=0), and clang's `seta`/`setae` after `fnstsw; sahf` read that
 as true. Worked around for JS: `build.zig -Dx87_nan_safe` (default on)
 compiles QuickJS with `-DCONFIG_X87_NAN_SAFE`, which
-`tools/kindle/quickjs-x87-nan-safe.patch` uses to test a float64
+`hosts/kindle/quickjs-x87-nan-safe.patch` uses to test a float64
 operand's bits for NaN in `js_relational_slow` before the FPU compare;
 other hosts build the same source without the define. DOSBox-X then
 prints `nan:000000000`. Cost: the boot selftest's `selftest cmp` (1M

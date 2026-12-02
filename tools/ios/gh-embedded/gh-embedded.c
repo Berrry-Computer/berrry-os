@@ -41,7 +41,7 @@ typedef struct BerrryGhJob {
 } BerrryGhJob;
 
 extern int berrry_gh_go_main(int argc, char **argv, char **envp, int in, int out, int err);
-extern int pthread_chdir_np(const char *path); // Darwin SPI, as in app/ios/ThreadDirectory.h
+extern int pthread_chdir_np(const char *path); // Darwin SPI, as in hosts/ios/ThreadDirectory.h
 
 #define HIDDEN __attribute__((visibility("hidden")))
 

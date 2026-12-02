@@ -103,7 +103,7 @@ Wi-Fi recovery from shell on 2026-08-04 UTC:
   not readable after framebuffer bring-up/recovery testing.
 - Confirmed over USBNet that `com.lab126.wifid` was running, Wi-Fi was enabled,
   and the Kindle could scan nearby access points.
-- Added `tools/kindle/connect-wifi-usbnet.sh`, which connects `wlan0` from the
+- Added `hosts/kindle/connect-wifi-usbnet.sh`, which connects `wlan0` from the
   host over USBNet using `wpa_cli`, then runs `udhcpc` for DHCP.
 - Connected to the home Wi-Fi network without using the screen.
 - Confirmed a DHCP `wlan0` address on the home LAN, the default route and
@@ -116,13 +116,13 @@ Wi-Fi recovery from shell on 2026-08-04 UTC:
 Canonical reusable tooling lives in:
 
 ```text
-tools/kindle/
+hosts/kindle/
 ```
 
 Generated/downloaded artifacts live in:
 
 ```text
-tools/kindle/artifacts/
+hosts/kindle/artifacts/
 ```
 
 SpringBreak was downloaded from the official latest GitHub release URL used by
@@ -131,128 +131,128 @@ the KindleModding guide:
 ```sh
 curl -L \
   https://github.com/KindleModding/SpringBreak/releases/latest/download/springbreak.zip \
-  -o tools/kindle/artifacts/springbreak.zip
+  -o hosts/kindle/artifacts/springbreak.zip
 ```
 
 Prepared files:
 
 ```text
-tools/kindle/README.md
-tools/kindle/prepare-springbreak.sh
-tools/kindle/prepare-community-tools.sh
-tools/kindle/configure-usbnet-macos.sh
-tools/kindle/ssh-kindle-usbnet.sh
-tools/kindle/connect-wifi-usbnet.sh
-tools/kindle/install-usbnet-ssh-key.sh
-tools/kindle/run-usbnet-probe.sh
-tools/kindle/run-js-usbnet.sh
-tools/kindle/build-springbreak-wrapper.sh
-tools/kindle/build-berrry-kindle-helper.sh
-tools/kindle/build-berrry-native-hello.sh
-tools/kindle/build-berrry-fb-hello.sh
-tools/kindle/build-berrry-input-hello.sh
-tools/kindle/build-berrry-js-runner.sh
-tools/kindle/SpringBreakWrapper.swift
-tools/kindle/SpringBreakWrapper.Info.plist
-tools/kindle/BerrryKindleHelper.swift
-tools/kindle/BerrryKindleHelper.Info.plist
-tools/kindle/berrry-hello.sh
-tools/kindle/berrry-native-hello.c
-tools/kindle/berrry-native-run.sh
-tools/kindle/berrry-fb-hello.c
-tools/kindle/berrry-fb-run.sh
-tools/kindle/berrry-input-hello.c
-tools/kindle/berrry-input-run.sh
-engine/*.c + engine/hosts/kindle.c   (was tools/kindle/berrry-js-runner.c)
-tools/kindle/berrry-js-run.sh
-tools/kindle/artifacts/springbreak.zip
-tools/kindle/artifacts/springbreak/springbreak-darwin
-tools/kindle/artifacts/springbreak/springbreak-linux
-tools/kindle/artifacts/springbreak/springbreak.exe
-tools/kindle/artifacts/run-springbreak-macos.sh
-tools/kindle/artifacts/SpringBreakWrapper.app
-tools/kindle/artifacts/BerrryKindleHelper.app
-tools/kindle/artifacts/community-tools/community-tools-manifest.txt
-tools/kindle/artifacts/community-tools/kindle-root/documents/KUAL.jar
-tools/kindle/artifacts/community-tools/kindle-root/documents/KUAL.sh
-tools/kindle/artifacts/community-tools/kindle-root/extensions/MRInstaller/
-tools/kindle/artifacts/community-tools/kindle-root/extensions/kterm/
-tools/kindle/artifacts/community-tools/kindle-root/mrpackages/
-tools/kindle/artifacts/berrry-hello.sh
-tools/kindle/artifacts/berrry-native-run.sh
-tools/kindle/artifacts/berrry-native-hello
-tools/kindle/artifacts/berrry-fb-run.sh
-tools/kindle/artifacts/berrry-fb-hello
-tools/kindle/artifacts/berrry-input-run.sh
-tools/kindle/artifacts/berrry-input-hello
-tools/kindle/artifacts/quickjs-2026-06-04.tar.xz
-tools/kindle/artifacts/quickjs-2026-06-04/
-tools/kindle/artifacts/berrry-js-run.sh
-tools/kindle/artifacts/berrry-js-runner
-tools/kindle/artifacts/berrry-js-runner-host
-tools/kindle/artifacts/berrry-js-stdlib.js
-tools/kindle/artifacts/_android.js
-tools/kindle/artifacts/berrry-js-stopwatch.js
-tools/kindle/artifacts/berrry-js-clock-app.js
-tools/kindle/artifacts/berrry-js-clock.js
-tools/kindle/artifacts/berrry-js-date.js
-tools/kindle/artifacts/berrry-js-clock-app-host.pgm
+hosts/kindle/README.md
+hosts/kindle/prepare-springbreak.sh
+hosts/kindle/prepare-community-tools.sh
+hosts/kindle/configure-usbnet-macos.sh
+hosts/kindle/ssh-kindle-usbnet.sh
+hosts/kindle/connect-wifi-usbnet.sh
+hosts/kindle/install-usbnet-ssh-key.sh
+hosts/kindle/run-usbnet-probe.sh
+hosts/kindle/run-js-usbnet.sh
+hosts/kindle/build-springbreak-wrapper.sh
+hosts/kindle/build-berrry-kindle-helper.sh
+hosts/kindle/build-berrry-native-hello.sh
+hosts/kindle/build-berrry-fb-hello.sh
+hosts/kindle/build-berrry-input-hello.sh
+hosts/kindle/build-berrry-js-runner.sh
+hosts/kindle/SpringBreakWrapper.swift
+hosts/kindle/SpringBreakWrapper.Info.plist
+hosts/kindle/BerrryKindleHelper.swift
+hosts/kindle/BerrryKindleHelper.Info.plist
+hosts/kindle/berrry-hello.sh
+hosts/kindle/berrry-native-hello.c
+hosts/kindle/berrry-native-run.sh
+hosts/kindle/berrry-fb-hello.c
+hosts/kindle/berrry-fb-run.sh
+hosts/kindle/berrry-input-hello.c
+hosts/kindle/berrry-input-run.sh
+engine/*.c + hosts/kindle/kindle.c   (was hosts/kindle/berrry-js-runner.c)
+hosts/kindle/berrry-js-run.sh
+hosts/kindle/artifacts/springbreak.zip
+hosts/kindle/artifacts/springbreak/springbreak-darwin
+hosts/kindle/artifacts/springbreak/springbreak-linux
+hosts/kindle/artifacts/springbreak/springbreak.exe
+hosts/kindle/artifacts/run-springbreak-macos.sh
+hosts/kindle/artifacts/SpringBreakWrapper.app
+hosts/kindle/artifacts/BerrryKindleHelper.app
+hosts/kindle/artifacts/community-tools/community-tools-manifest.txt
+hosts/kindle/artifacts/community-tools/kindle-root/documents/KUAL.jar
+hosts/kindle/artifacts/community-tools/kindle-root/documents/KUAL.sh
+hosts/kindle/artifacts/community-tools/kindle-root/extensions/MRInstaller/
+hosts/kindle/artifacts/community-tools/kindle-root/extensions/kterm/
+hosts/kindle/artifacts/community-tools/kindle-root/mrpackages/
+hosts/kindle/artifacts/berrry-hello.sh
+hosts/kindle/artifacts/berrry-native-run.sh
+hosts/kindle/artifacts/berrry-native-hello
+hosts/kindle/artifacts/berrry-fb-run.sh
+hosts/kindle/artifacts/berrry-fb-hello
+hosts/kindle/artifacts/berrry-input-run.sh
+hosts/kindle/artifacts/berrry-input-hello
+hosts/kindle/artifacts/quickjs-2026-06-04.tar.xz
+hosts/kindle/artifacts/quickjs-2026-06-04/
+hosts/kindle/artifacts/berrry-js-run.sh
+hosts/kindle/artifacts/berrry-js-runner
+hosts/kindle/artifacts/berrry-js-runner-host
+hosts/kindle/artifacts/berrry-js-stdlib.js
+hosts/kindle/artifacts/_android.js
+hosts/kindle/artifacts/berrry-js-stopwatch.js
+hosts/kindle/artifacts/berrry-js-clock-app.js
+hosts/kindle/artifacts/berrry-js-clock.js
+hosts/kindle/artifacts/berrry-js-date.js
+hosts/kindle/artifacts/berrry-js-clock-app-host.pgm
 ```
 
 To regenerate artifacts from the repo-owned tooling:
 
 ```sh
-tools/kindle/prepare-springbreak.sh
+hosts/kindle/prepare-springbreak.sh
 ```
 
 To rebuild only the wrapper app:
 
 ```sh
-tools/kindle/build-springbreak-wrapper.sh
+hosts/kindle/build-springbreak-wrapper.sh
 ```
 
 To rebuild only the post-jailbreak helper app:
 
 ```sh
-tools/kindle/build-berrry-kindle-helper.sh
+hosts/kindle/build-berrry-kindle-helper.sh
 ```
 
 To download and stage KUAL/PEKI, MRPI, KTerm, and USBNetLite for this mounted
 PW5:
 
 ```sh
-tools/kindle/prepare-community-tools.sh
-open tools/kindle/artifacts/BerrryKindleHelper.app
+hosts/kindle/prepare-community-tools.sh
+open hosts/kindle/artifacts/BerrryKindleHelper.app
 ```
 
 To rebuild only the native ARM Linux hello-world probe:
 
 ```sh
-tools/kindle/build-berrry-native-hello.sh
+hosts/kindle/build-berrry-native-hello.sh
 ```
 
 To rebuild only the framebuffer hello-world probe:
 
 ```sh
-tools/kindle/build-berrry-fb-hello.sh
+hosts/kindle/build-berrry-fb-hello.sh
 ```
 
 To rebuild only the input hello-world probe:
 
 ```sh
-tools/kindle/build-berrry-input-hello.sh
+hosts/kindle/build-berrry-input-hello.sh
 ```
 
 To rebuild only the first Kindle-native Berrry JS runner:
 
 ```sh
-tools/kindle/build-berrry-js-runner.sh
+hosts/kindle/build-berrry-js-runner.sh
 ```
 
 To run the host-side QuickJS smoke render into a PGM:
 
 ```sh
-tools/kindle/build-berrry-js-runner.sh host
+hosts/kindle/build-berrry-js-runner.sh host
 ```
 
 Host details:
@@ -277,10 +277,10 @@ b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a  quickjs-2026-0
 ```
 
 Do not commit the SpringBreak release binaries to this repo. They are local
-operator artifacts under `tools/kindle/artifacts/`, which is git-ignored.
+operator artifacts under `hosts/kindle/artifacts/`, which is git-ignored.
 
 Community helper artifacts are also local operator artifacts under
-`tools/kindle/artifacts/`. Source-controlled files only record the installer
+`hosts/kindle/artifacts/`. Source-controlled files only record the installer
 script, the helper copy logic, and this runbook.
 
 ## Community Helpers
@@ -304,8 +304,8 @@ Community helper package choices for this PW5 on `5.19.2`:
 Prepare and copy:
 
 ```sh
-tools/kindle/prepare-community-tools.sh
-open tools/kindle/artifacts/BerrryKindleHelper.app
+hosts/kindle/prepare-community-tools.sh
+open hosts/kindle/artifacts/BerrryKindleHelper.app
 ```
 
 Checksums from the 2026-08-02 staging run:
@@ -374,7 +374,7 @@ What happened on the first PW5 bring-up:
 10. Searching `;log runme` executed the smoke test as root and wrote both
     report files to `/mnt/us`.
 11. Reconnecting USB and reopening `BerrryKindleHelper.app` imported the reports
-    into `tools/kindle/artifacts/`.
+    into `hosts/kindle/artifacts/`.
 
 Operational notes:
 
@@ -383,7 +383,7 @@ Operational notes:
 - If `;log` prints the `mrpi`/`runme` message, do not rerun prep. Plug USB back
   in and run cleanup.
 - Keep the helper apps source-controlled; keep downloaded SpringBreak binaries
-  under ignored `tools/kindle/artifacts/`.
+  under ignored `hosts/kindle/artifacts/`.
 
 ## 2026-08-16 Factory Reset Recovery
 
@@ -423,7 +423,7 @@ there from the previous install and the block is skipped -- but
 `appmgrd` then answers every launch with
 `registry_lookup_fail:uri=app://com.mobileread.ixtab.kindlelauncher`.
 
-Fix: run `tools/kindle/kindle-kual-register.sh` via `;log runme`. It replays
+Fix: run `hosts/kindle/kindle-kual-register.sh` via `;log runme`. It replays
 KUAL.sh's exact `INSERT OR IGNORE` rows. Alternative: delete
 `/opt/amazon/ebook/booklet/KUALBooklet.jar`, put `KUAL.jar` back in
 `documents/`, tap KUAL, and let PEKI do both halves.
@@ -439,7 +439,7 @@ a network interface: on macOS it enumerates (`Lab126 0x1949`, config set) with
 zero interface nubs, no `/Volumes/Kindle`, no RNDIS port. It looks bricked and
 there is no KUAL toggle reachable to undo it. Leave `auto` off; toggle usbnet
 per session. Escape hatch if it happens anyway:
-`tools/kindle/kindle-usbms-restore.sh` via `;log runme` (drops the trigger,
+`hosts/kindle/kindle-usbms-restore.sh` via `;log runme` (drops the trigger,
 switches back to usbms).
 
 ### Reading and writing the volume from a shell
@@ -480,7 +480,7 @@ Other notes:
   36) -- less filler to delete.
 - A reset regenerates Dropbear host keys, so ssh fails with
   `REMOTE HOST IDENTIFICATION HAS CHANGED`. Clear it with
-  `ssh-keygen -R 192.168.15.244 -f tools/kindle/artifacts/kindle-usbnet-known-hosts`.
+  `ssh-keygen -R 192.168.15.244 -f hosts/kindle/artifacts/kindle-usbnet-known-hosts`.
 - `install-usbnet-ssh-key.sh` prompts twice (scp, then ssh); USBNetLite's
   default password is `kindle`.
 
@@ -525,14 +525,14 @@ Before running:
 Run:
 
 ```sh
-tools/kindle/artifacts/run-springbreak-macos.sh
+hosts/kindle/artifacts/run-springbreak-macos.sh
 ```
 
 If macOS blocks Terminal from writing to `/Volumes/Kindle`, use the wrapper
 app instead:
 
 ```sh
-open tools/kindle/artifacts/SpringBreakWrapper.app
+open hosts/kindle/artifacts/SpringBreakWrapper.app
 ```
 
 The wrapper runs `springbreak-darwin`, shows output in a log window, and
@@ -551,7 +551,7 @@ Then follow the SpringBreak prompts:
 6. Wait for the SpringBreak screen and success state.
 7. Return to the home screen after the system UI restarts.
 8. Plug USB back in.
-9. Run `tools/kindle/artifacts/run-springbreak-macos.sh` again.
+9. Run `hosts/kindle/artifacts/run-springbreak-macos.sh` again.
 10. Select the Kindle and let SpringBreak clean up.
 11. Eject USB and reboot once.
 
@@ -573,7 +573,7 @@ Kindle library.
 The prepared local script is:
 
 ```text
-tools/kindle/berrry-hello.sh
+hosts/kindle/berrry-hello.sh
 ```
 
 After the jailbreak is verified with `;log`, copy it to the Kindle documents
@@ -581,7 +581,7 @@ folder. Prefer the helper app because macOS may deny direct removable-volume
 writes from non-GUI shells:
 
 ```sh
-open tools/kindle/artifacts/BerrryKindleHelper.app
+open hosts/kindle/artifacts/BerrryKindleHelper.app
 ```
 
 The helper installs both:
@@ -594,13 +594,13 @@ The helper installs both:
 Manual fallback:
 
 ```sh
-cp tools/kindle/berrry-hello.sh /Volumes/Kindle/documents/
-cp tools/kindle/berrry-hello.sh /Volumes/Kindle/runme.sh
+cp hosts/kindle/berrry-hello.sh /Volumes/Kindle/documents/
+cp hosts/kindle/berrry-hello.sh /Volumes/Kindle/runme.sh
 sync
 ```
 
 If macOS volume permissions block the copy, use Finder to copy
-`tools/kindle/berrry-hello.sh` into the Kindle `documents` folder.
+`hosts/kindle/berrry-hello.sh` into the Kindle `documents` folder.
 
 The script content is:
 
@@ -717,9 +717,9 @@ the framebuffer or port the Berrry runtime.
 Build on macOS:
 
 ```sh
-tools/kindle/build-berrry-native-hello.sh
-tools/kindle/build-berrry-kindle-helper.sh
-open tools/kindle/artifacts/BerrryKindleHelper.app
+hosts/kindle/build-berrry-native-hello.sh
+hosts/kindle/build-berrry-kindle-helper.sh
+open hosts/kindle/artifacts/BerrryKindleHelper.app
 ```
 
 Expected local artifact type:
@@ -750,8 +750,8 @@ Run on Kindle:
 7. Reopen `BerrryKindleHelper.app` to import:
 
 ```text
-tools/kindle/artifacts/berrry-native-hello.txt
-tools/kindle/artifacts/berrry-native-report.txt
+hosts/kindle/artifacts/berrry-native-hello.txt
+hosts/kindle/artifacts/berrry-native-report.txt
 ```
 
 Pass criteria:
@@ -797,9 +797,9 @@ The framebuffer milestone proves direct writes to Kindle `/dev/fb0`.
 Build on macOS:
 
 ```sh
-tools/kindle/build-berrry-fb-hello.sh
-tools/kindle/build-berrry-kindle-helper.sh
-open tools/kindle/artifacts/BerrryKindleHelper.app
+hosts/kindle/build-berrry-fb-hello.sh
+hosts/kindle/build-berrry-kindle-helper.sh
+open hosts/kindle/artifacts/BerrryKindleHelper.app
 ```
 
 Expected local artifact type:
@@ -836,8 +836,8 @@ Run on Kindle:
 7. Reopen `BerrryKindleHelper.app` to import:
 
 ```text
-tools/kindle/artifacts/berrry-fb-hello.txt
-tools/kindle/artifacts/berrry-fb-report.txt
+hosts/kindle/artifacts/berrry-fb-hello.txt
+hosts/kindle/artifacts/berrry-fb-report.txt
 ```
 
 Pass criteria:
@@ -888,9 +888,9 @@ The input milestone proves direct evdev reads from the touch device.
 Build on macOS:
 
 ```sh
-tools/kindle/build-berrry-input-hello.sh
-tools/kindle/build-berrry-kindle-helper.sh
-open tools/kindle/artifacts/BerrryKindleHelper.app
+hosts/kindle/build-berrry-input-hello.sh
+hosts/kindle/build-berrry-kindle-helper.sh
+open hosts/kindle/artifacts/BerrryKindleHelper.app
 ```
 
 The helper installs:
@@ -917,8 +917,8 @@ Run on Kindle:
 7. Reopen `BerrryKindleHelper.app` to import:
 
 ```text
-tools/kindle/artifacts/berrry-input-hello.txt
-tools/kindle/artifacts/berrry-input-report.txt
+hosts/kindle/artifacts/berrry-input-hello.txt
+hosts/kindle/artifacts/berrry-input-report.txt
 ```
 
 Pass criteria:
@@ -1087,29 +1087,29 @@ vibe/android/eink/minimal_phone/widgets/display/date@small__format~str/index.js
 Build:
 
 ```sh
-tools/kindle/build-berrry-js-runner.sh
+hosts/kindle/build-berrry-js-runner.sh
 ```
 
 Host smoke render:
 
 ```sh
-tools/kindle/build-berrry-js-runner.sh host
+hosts/kindle/build-berrry-js-runner.sh host
 ```
 
 Observed host result on 2026-08-02 UTC:
 
 ```text
 berrry-js-runner
-widget=tools/kindle/artifacts/berrry-js-clock-app.js
-stdlib=tools/kindle/artifacts/berrry-js-stdlib.js
-module_root=tools/kindle/artifacts
+widget=hosts/kindle/artifacts/berrry-js-clock-app.js
+stdlib=hosts/kindle/artifacts/berrry-js-stdlib.js
+module_root=hosts/kindle/artifacts
 surface=600x800 stride=600 bpp=8 fb=no
 screen_dpi=167 scale=1.044 source=kindle-167 physical=91x122mm
 font=testbed/fonts/default.ttf
-required ./_android.js -> tools/kindle/artifacts/_android.js
+required ./_android.js -> hosts/kindle/artifacts/_android.js
 render ok
 timer_ms=57332
-pgm=tools/kindle/artifacts/berrry-js-clock-app-host.pgm
+pgm=hosts/kindle/artifacts/berrry-js-clock-app-host.pgm
 ```
 
 The rendered PGM was visually inspected after conversion to PNG. It showed the
@@ -1122,9 +1122,9 @@ falls back to the built-in bitmap font.
 Install through USB storage when `/Volumes/Kindle` is mounted:
 
 ```sh
-tools/kindle/build-berrry-js-runner.sh
-tools/kindle/build-berrry-kindle-helper.sh
-open tools/kindle/artifacts/BerrryKindleHelper.app
+hosts/kindle/build-berrry-js-runner.sh
+hosts/kindle/build-berrry-kindle-helper.sh
+open hosts/kindle/artifacts/BerrryKindleHelper.app
 ```
 
 The helper installs:
@@ -1152,26 +1152,26 @@ Run on Kindle:
 7. Reopen `BerrryKindleHelper.app` to import:
 
 ```text
-tools/kindle/artifacts/berrry-js-hello.txt
-tools/kindle/artifacts/berrry-js-report.txt
-tools/kindle/artifacts/berrry-js-last.pgm
+hosts/kindle/artifacts/berrry-js-hello.txt
+hosts/kindle/artifacts/berrry-js-report.txt
+hosts/kindle/artifacts/berrry-js-last.pgm
 ```
 
 Run over USBNet when USBNetLite is active:
 
 ```sh
-tools/kindle/run-js-usbnet.sh clock-app
-tools/kindle/run-js-usbnet.sh stopwatch
-tools/kindle/run-js-usbnet.sh clock
-tools/kindle/run-js-usbnet.sh date
+hosts/kindle/run-js-usbnet.sh clock-app
+hosts/kindle/run-js-usbnet.sh stopwatch
+hosts/kindle/run-js-usbnet.sh clock
+hosts/kindle/run-js-usbnet.sh date
 ```
 
 Build and install the persistent KUAL extension:
 
 ```sh
-tools/kindle/build-berrry-os-extension.sh
-tools/kindle/install-berrry-os-usbnet.sh clock-app
-tools/kindle/install-berrry-os-usbnet.sh home
+hosts/kindle/build-berrry-os-extension.sh
+hosts/kindle/install-berrry-os-usbnet.sh clock-app
+hosts/kindle/install-berrry-os-usbnet.sh home
 ```
 
 Persistent Kindle layout:
@@ -1231,7 +1231,7 @@ pgm=/mnt/us/extensions/berrry-os/reports/berrry-os-last.pgm
 js exit=0
 ```
 
-The imported `tools/kindle/artifacts/berrry-os-last.pgm` was converted to PNG
+The imported `hosts/kindle/artifacts/berrry-os-last.pgm` was converted to PNG
 and visually inspected. It showed the Clock app tabs, live time, date, 24h
 label, Cities section, and Add button sized for the Kindle's native framebuffer
 and physical DPI.
@@ -1293,7 +1293,7 @@ State persistence check on 2026-08-02 UTC:
 
 - Runner option: `--state /mnt/us/extensions/berrry-os/state/clock-app.json`.
 - Imported state artifact:
-  `tools/kindle/artifacts/berrry-os-state-clock-app.json`.
+  `hosts/kindle/artifacts/berrry-os-state-clock-app.json`.
 - The imported JSON contained initialized Clock app state (`tab`, `hour24`,
   `zones`, `alarms`, timer fields, and alarm edit fields), proving `env.state`
   is saved under the persistent extension directory and survives extension
@@ -1302,7 +1302,7 @@ State persistence check on 2026-08-02 UTC:
 Synthetic tap check on 2026-08-02 UTC:
 
 ```sh
-BERRRY_OS_TAP=724,335 tools/kindle/install-berrry-os-usbnet.sh clock-app
+BERRRY_OS_TAP=724,335 hosts/kindle/install-berrry-os-usbnet.sh clock-app
 ```
 
 Fresh Kindle output:
@@ -1343,7 +1343,7 @@ Interactive touch check on 2026-08-02 UTC:
 
 ```sh
 BERRRY_OS_INTERACTIVE=1 BERRRY_OS_DURATION_MS=60000 \
-  tools/kindle/install-berrry-os-usbnet.sh clock-app
+  hosts/kindle/install-berrry-os-usbnet.sh clock-app
 ```
 
 Successful Kindle output:
@@ -1412,16 +1412,16 @@ Experimental registered booklet path:
 
 ```text
 Host build:
-  tools/kindle/build-berrry-booklet.sh
-  tools/kindle/build-berrry-os-extension.sh
+  hosts/kindle/build-berrry-booklet.sh
+  hosts/kindle/build-berrry-os-extension.sh
 
 Install/register:
-  tools/kindle/install-berrry-booklet-usbnet.sh --install-only
+  hosts/kindle/install-berrry-booklet-usbnet.sh --install-only
 
 Launch:
-  tools/kindle/install-berrry-booklet-usbnet.sh home
-  tools/kindle/install-berrry-booklet-usbnet.sh terminal
-  tools/kindle/install-berrry-booklet-usbnet.sh codex
+  hosts/kindle/install-berrry-booklet-usbnet.sh home
+  hosts/kindle/install-berrry-booklet-usbnet.sh terminal
+  hosts/kindle/install-berrry-booklet-usbnet.sh codex
 
 Kindle app id:
   com.berrry.os.booklet
@@ -1461,7 +1461,7 @@ repeated launch/return/watchdog tests are still pending before this fully
 replaces the raw KUAL live launcher.
 
 Latest live verification on 2026-08-04 UTC: the pushed build was reinstalled
-with `tools/kindle/install-berrry-booklet-usbnet.sh terminal`.
+with `hosts/kindle/install-berrry-booklet-usbnet.sh terminal`.
 `berrry-booklet.log` showed the KUAL-style privileged launch through
 `/var/local/mkk/su -s /bin/ash -c /tmp/berrry-booklet-*.sh`, and the runner
 report showed `mono_font=/mnt/us/extensions/berrry-os/fonts/mono.ttf`,
@@ -1470,7 +1470,7 @@ report showed `mono_font=/mnt/us/extensions/berrry-os/fonts/mono.ttf`,
 Booklet smoke on 2026-08-04 UTC:
 
 ```sh
-tools/kindle/smoke-berrry-booklet-usbnet.sh
+hosts/kindle/smoke-berrry-booklet-usbnet.sh
 ```
 
 Result: passed appmgr Home launch, appmgr stop, Terminal launch, Terminal mono
@@ -1518,7 +1518,7 @@ could trigger a recursive filesystem scan.
 Home launcher route/back check on 2026-08-02 UTC:
 
 ```sh
-BERRRY_OS_HIT_SEQ=app:7,back_btn tools/kindle/install-berrry-os-usbnet.sh home
+BERRRY_OS_HIT_SEQ=app:7,back_btn hosts/kindle/install-berrry-os-usbnet.sh home
 ```
 
 Successful Kindle output:
@@ -1704,7 +1704,7 @@ Current intentional limits:
   `env.input.drag.{startX,startY,x,y,active,ended}`. There is still no
   launcher-wide app lifecycle integration with the Amazon framework.
 - The runner implements every `ctx.*` method currently referenced by staged
-  `apps`, `controls`, `widgets`, and `dev` JS. `tools/kindle/audit-renderer-api.sh`
+  `apps`, `controls`, `widgets`, and `dev` JS. `hosts/kindle/audit-renderer-api.sh`
   is the regression check for this surface.
 - Text uses `stb_truetype` when a TTF is loadable. On Kindle the default is
   `/usr/java/lib/fonts/Amazon-Ember-Regular.ttf`; on host the build script uses
@@ -1783,14 +1783,14 @@ become a host of the shared `engine/`, and the JavaScriptCore stack below,
 2026; see `architecture.md`):
 
 - The app is a C Android NativeActivity.
-- `app/jni/main.c` owns the Android `ALooper`, activity lifecycle, JNI setup,
+- `hosts/android/jni/main.c` owns the Android `ALooper`, activity lifecycle, JNI setup,
   `ANativeWindow`, hot reload, and render loop.
-- `app/jni/renderer.c` owns the software framebuffer and drawing primitives.
-- `app/jni/renderer.h` currently includes Android window types because
+- `hosts/android/jni/renderer.c` owns the software framebuffer and drawing primitives.
+- `hosts/android/jni/renderer.h` currently includes Android window types because
   `fb_present()` presents to `ANativeWindow`.
-- `app/jni/jsc_bridge.c` runs widget JS through JavaScriptCore and exposes
+- `hosts/android/jni/jsc_bridge.c` runs widget JS through JavaScriptCore and exposes
   `ctx` and `env`.
-- `app/jni/jni_bridge.c`, `net.c`, `webview.c`, Android paths, clipboard,
+- `hosts/android/jni/jni_bridge.c`, `net.c`, `webview.c`, Android paths, clipboard,
   content providers, and intent handling are Android-only.
 - Widget assets live under `vibe/android/eink/minimal_phone/`.
 - Runtime storage currently assumes `/sdcard/berry-os/vibe`.
@@ -2020,7 +2020,7 @@ M13: 2-6 pass plus launch/recovery helper.
   tap, matching the existing Escape suppression path.
 - Step 6 renderer/apps: add `ctx.blitLuma()` for grayscale image blits and a
   compatibility `ctx.fillTextRotated()` fallback. Add
-  `tools/kindle/audit-renderer-api.sh`; current audit reports no missing
+  `hosts/kindle/audit-renderer-api.sh`; current audit reports no missing
   `ctx.*` methods across staged app/control/widget/dev JS.
 - Step 1 launch/recovery: add `berrry-os-control.sh` to the persistent
   extension and `control-berrry-os-usbnet.sh` on the host. The new path supports
@@ -2040,11 +2040,11 @@ M14: route/child persistence and smoke matrices.
 - Replace direct JSON state writes with atomic temp-file writes followed by
   `rename()`. This covers top-level `env.state`, child state sidecars, and
   route-session sidecars.
-- Add `tools/kindle/smoke-berrry-os-host.sh`. It builds the host runner and
+- Add `hosts/kindle/smoke-berrry-os-host.sh`. It builds the host runner and
   checks Home -> Clock route persistence, restored Back, child sidecar
   persistence, Notes keyboard dismissal, Home swipe paging, and renderer API
   coverage.
-- Add `tools/kindle/smoke-berrry-os-usbnet.sh`. It stops the live runner,
+- Add `hosts/kindle/smoke-berrry-os-usbnet.sh`. It stops the live runner,
   installs the current extension, checks the same route restore/back class on
   the PW5 over USBNet, checks Notes Escape state, checks swipe input, verifies
   no `*.tmp.*` state files remain, then restarts live Home.
@@ -2124,14 +2124,14 @@ M17: Batched JS input policy hook.
 
 M18: registered appmgr booklet prototype.
 
-- Add `tools/kindle/booklet/src/com/berrry/os/booklet/BerrryBooklet.java`, an
+- Add `hosts/kindle/booklet/src/com/berrry/os/booklet/BerrryBooklet.java`, an
   experimental headless Kindle booklet that launches Berrry Home, Terminal, or
   Codex through the persistent extension control script.
-- Add `tools/kindle/build-berrry-booklet.sh`; it compiles against the Kindle
+- Add `hosts/kindle/build-berrry-booklet.sh`; it compiles against the Kindle
   framework jar (`kaf.jar`) when present locally, or imports it over USBNet.
 - Package `BerrryBooklet.jar` into the persistent extension bundle so the
   Kindle appreg row can point at `/mnt/us/extensions/berrry-os/bin/`.
-- Add `tools/kindle/install-berrry-booklet-usbnet.sh`; it installs the
+- Add `hosts/kindle/install-berrry-booklet-usbnet.sh`; it installs the
   extension, registers `com.berrry.os.booklet` in `/var/local/appreg.db`, and
   writes `state/booklet-target.txt` before launching
   `app://com.berrry.os.booklet?target=...`.
@@ -2147,7 +2147,7 @@ M18: registered appmgr booklet prototype.
 - Add Kindle runner mono font support. `ctx.setFont(size, "mono")` now selects a
   separate `mono_font` face and the host smoke verifies equal-width mono
   measurement.
-- Add `tools/kindle/smoke-berrry-booklet-usbnet.sh`; it verifies appmgr Home,
+- Add `hosts/kindle/smoke-berrry-booklet-usbnet.sh`; it verifies appmgr Home,
   appmgr stop, Terminal, mono font selection, and input grab over USBNet.
 - Status: local booklet build, extension packaging, shell syntax checks, host
   smokes, on-device appreg registration, Home launch, Terminal launch, appmgr

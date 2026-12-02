@@ -6,7 +6,7 @@
 //   Camera.backend(env)    'native' | 'camera2' | null
 //   Camera.available(env)  backend(env) !== null
 //
-// 'native' (iOS, app/ios/CameraController.m): the host owns the preview, the
+// 'native' (iOS, hosts/ios/CameraController.m): the host owns the preview, the
 //   still capture and a QR detector; JS hands it a rect and reads status():
 //     Camera.native.start/stop/status/setRect/capture/flip/flash/exposure/
 //                   focus/directory(env, ...)
@@ -40,7 +40,7 @@ function available(env) { return backend(env) !== null; }
 // destroying the widget, so a Camera2 session would keep the sensor held
 // (blocking other camera apps, draining the battery). The host emits
 // __bus 'app_pause' / 'app_resume' (APP_CMD_PAUSE / APP_CMD_RESUME in
-// app/jni/host_android.c). On pause every session that holds hardware tears
+// hosts/android/jni/host_android.c). On pause every session that holds hardware tears
 // down; ensureOpen is a no-op until resume, and the widget's next render
 // re-opens (the same path a re-navigation after Back takes).
 var _paused = false;

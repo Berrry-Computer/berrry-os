@@ -1,6 +1,6 @@
 /* engine/trace.c -- conformance switches: what a run did, written down so the
  * web host (or any other host) can be diffed against this engine
- * (docs/web-conformance.md, web/conform/README.md for the file formats).
+ * (docs/web-conformance.md, hosts/web/conform/README.md for the file formats).
  *
  * Host-neutral and off by default; each one is an env var read once:
  *   BERRRY_CONFORM=1          evaluate tools/conform/determinism_prelude.js

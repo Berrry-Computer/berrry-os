@@ -4,10 +4,10 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 WASM3_REV=28ecb9af6d2040e474a70f7cb7f43666740141fb
 FX_REV=14f00f6be246789496f987317cc5af28b81aad16
-FX_SOURCE="$ROOT/tools/kindle/artifacts/fx-src"
-FX_ZIG="$ROOT/tools/kindle/artifacts/zig-aarch64-macos-0.16.0/zig"
+FX_SOURCE="$ROOT/hosts/kindle/artifacts/fx-src"
+FX_ZIG="$ROOT/hosts/kindle/artifacts/zig-aarch64-macos-0.16.0/zig"
 if [[ ! -x "$FX_ZIG" || ! -d "$FX_SOURCE" ]]; then
-  echo 'First fetch the pinned Fx source and Zig with tools/kindle/build-fx-armv7.sh fetch.' >&2
+  echo 'First fetch the pinned Fx source and Zig with hosts/kindle/build-fx-armv7.sh fetch.' >&2
   exit 1
 fi
 [[ "$(git -C "$FX_SOURCE" rev-parse HEAD)" == "$FX_REV" ]]

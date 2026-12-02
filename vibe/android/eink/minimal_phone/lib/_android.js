@@ -317,7 +317,7 @@ function listApps(env, cb) {
                         function withPkg(pkg) {
                           // getLabel() -> CharSequence. The bridge auto-converts
                           // a String-runtime return straight to a JS string
-                          // (make_result_from_return in app/jni/jni_bridge_qjs.c), and app labels ARE Strings, so
+                          // (make_result_from_return in hosts/android/jni/jni_bridge_qjs.c), and app labels ARE Strings, so
                           // lbl is usually the text already. Only a rare non-
                           // String CharSequence comes back as a handle to
                           // toString.

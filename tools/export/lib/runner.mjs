@@ -1,5 +1,5 @@
-// Driving the Mac host runner (tools/kindle/artifacts/berrry-js-runner-host,
-// engine/*.c + engine/hosts/kindle.c on QuickJS) for the dynamic closure
+// Driving the Mac host runner (hosts/kindle/artifacts/berrry-js-runner-host,
+// engine/*.c + hosts/kindle/kindle.c on QuickJS) for the dynamic closure
 // pass, the copy-and-render check and icon renders.
 
 import fs from 'node:fs';
@@ -11,10 +11,10 @@ import { REPO_ROOT } from './engine-resolve.mjs';
 export const FAKE_TIME = '1764417600000'; // 2025-11-29 12:00 UTC: renders must not depend on the clock
 
 export function findRunner({ build = true } = {}) {
-  const p = process.env.BERRRY_RUNNER || path.join(REPO_ROOT, 'tools/kindle/artifacts/berrry-js-runner-host');
+  const p = process.env.BERRRY_RUNNER || path.join(REPO_ROOT, 'hosts/kindle/artifacts/berrry-js-runner-host');
   if (fs.existsSync(p)) return p;
   if (!build) return null;
-  const r = spawnSync('sh', [path.join(REPO_ROOT, 'tools/kindle/build-berrry-js-runner.sh'), 'host'], { stdio: ['ignore', 'ignore', 'inherit'] });
+  const r = spawnSync('sh', [path.join(REPO_ROOT, 'hosts/kindle/build-berrry-js-runner.sh'), 'host'], { stdio: ['ignore', 'ignore', 'inherit'] });
   if (r.status !== 0 || !fs.existsSync(p)) throw new Error('could not build the host runner');
   return p;
 }

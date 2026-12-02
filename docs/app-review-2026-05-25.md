@@ -167,7 +167,7 @@ multi-counter, phone, alarm, browser, camera — render correctly. Apart from Ge
 
 ## Infra notes
 
-- **Spec fixups inconsistent:** `multi_counter` → `app.multi-counter@full()` (hyphen via fixup table in `app/jni/widget.c:48`); `ime_test` keeps underscore. Worth normalizing one way.
+- **Spec fixups inconsistent:** `multi_counter` → `app.multi-counter@full()` (hyphen via fixup table in `hosts/android/jni/widget.c:48`); `ime_test` keeps underscore. Worth normalizing one way.
 - **Clock POMO tab** should use stdlib `drawHeader` for header consistency.
 - **Loading-state apps** (gallery/sms/wifi/sound/map) may only be testbed artifacts — verify on live device. If real, all need explicit empty states with retry actions.
 - **Leaky abstractions** are a pattern across reader/music/files/sysinfo: raw `/sdcard/...` paths, internal spec names, JSC internals exposed to the user.

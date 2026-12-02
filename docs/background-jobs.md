@@ -126,7 +126,7 @@ Activity showing the status line.
 
 ## Native
 
-`engine/services.c` (moved from `app/jni/host_android.c`; originally
+`engine/services.c` (moved from `hosts/android/jni/host_android.c`; originally
 `jsc_check_timers` in the deleted JSC runtime) runs the `service.*` widgets on
 every host: the host calls `services_start` after loading the app,
 `services_tick` from its loop (waking by `services_next_due_ms`),

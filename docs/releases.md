@@ -166,7 +166,7 @@ The payload points the on-device updater service at that URL by shipping
 
 `services/updater/index.js` polls it, compares `versionCode`, and on a newer
 release writes `vibe/update-pending.json`. The native half (in
-`app/jni/host_android.c`) that turns that marker into a DownloadManager fetch +
+`hosts/android/jni/host_android.c`) that turns that marker into a DownloadManager fetch +
 install intent is still a TODO — see the header comment in that service. Until
 it lands, self-update detects but does not install: Settings > "Update: build N
 - download" (Android only) opens the APK URL in the browser, and the user

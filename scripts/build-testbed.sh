@@ -1,7 +1,7 @@
 #!/bin/bash
 # build-testbed.sh — build the standalone offscreen testbed on-device.
 #
-# vibe-testbed is the shared engine runner (engine/*.c + engine/hosts/kindle.c
+# vibe-testbed is the shared engine runner (engine/*.c + hosts/kindle/kindle.c
 # on QuickJS, the same binary as the Mac host runner and the Kindle runner)
 # built with the bootstrap clang. It renders one widget to a PNG in a separate
 # process with a SANDBOXED state dir, so it never touches the live app's
@@ -27,7 +27,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 ENGINE="$PROJECT_DIR/engine"
-ARTIFACT_DIR="$PROJECT_DIR/tools/kindle/artifacts"
+ARTIFACT_DIR="$PROJECT_DIR/hosts/kindle/artifacts"
 QJS_VERSION="2026-06-04"
 QJS_DIR="$ARTIFACT_DIR/quickjs-$QJS_VERSION"
 QJS_TARBALL="$ARTIFACT_DIR/quickjs-$QJS_VERSION.tar.xz"
@@ -60,9 +60,9 @@ if [ ! -d "$QJS_DIR" ]; then
     [ -f "$QJS_TARBALL" ] || curl -fL "$QJS_URL" -o "$QJS_TARBALL"
     tar -xf "$QJS_TARBALL" -C "$ARTIFACT_DIR"
 fi
-sh "$PROJECT_DIR/tools/kindle/patch-quickjs.sh" "$QJS_DIR"
+sh "$PROJECT_DIR/hosts/kindle/patch-quickjs.sh" "$QJS_DIR"
 
-# Same source list as tools/kindle/build-berrry-js-runner.sh.
+# Same source list as hosts/kindle/build-berrry-js-runner.sh.
 SRC="
 $ENGINE/hosts/kindle.c
 $ENGINE/util.c $ENGINE/modules.c $ENGINE/raster.c $ENGINE/canvas.c $ENGINE/canvas_ext.c
@@ -79,7 +79,7 @@ $QJS_DIR/cutils.c $QJS_DIR/dtoa.c
 NEED=$CLEAN
 [ -f "$ELF" ] || NEED=1
 if [ "$NEED" = "0" ]; then
-    NEWER=$(find "$ENGINE" "$PROJECT_DIR/app/testbed/fake_jni_prelude.h" \
+    NEWER=$(find "$ENGINE" "$PROJECT_DIR/testbed/fake_jni_prelude.h" \
         -name '*.[ch]' -newer "$ELF" 2>/dev/null | head -1)
     [ -n "$NEWER" ] && NEED=1
 fi
@@ -97,7 +97,7 @@ if [ "$NEED" = "1" ]; then
     # shellcheck disable=SC2086
     clang -D_GNU_SOURCE -I"$QJS_DIR" -I"$ENGINE" -I"$ENGINE/layers" \
         -I"$V/harfbuzz/src" \
-        -I"$PROJECT_DIR/app/jni" -O2 -fwrapv \
+        -I"$PROJECT_DIR/hosts/android/jni" -O2 -fwrapv \
         -DCONFIG_VERSION="\"$QJS_VERSION\"" -Wno-unused-command-line-argument \
         $SRC $TEXT_OBJS -lm -o "$ELF.tmp"
     mv -f "$ELF.tmp" "$ELF"

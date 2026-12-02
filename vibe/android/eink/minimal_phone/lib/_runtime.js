@@ -1,8 +1,8 @@
 // _runtime.js -- the JS input kernel (architecture layer 3, step 2).
 //
 // One file, loaded by the shared QuickJS engine (engine/*.c) right after
-// _stdlib.js, on every host: Android (app/jni/host_android.c), Kindle
-// (engine/hosts/kindle.c), iOS (app/ios/Runtime.m) and the Mac host runner.
+// _stdlib.js, on every host: Android (hosts/android/jni/host_android.c), Kindle
+// (hosts/kindle/kindle.c), iOS (hosts/ios/Runtime.m) and the Mac host runner.
 //
 // The rule (docs/architecture.md): native = mechanism, JS = policy. C still
 // captures raw events, keeps the hit-zone table, the nav stack storage and the

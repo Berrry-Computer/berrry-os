@@ -1,4 +1,4 @@
-// Fixture for tools/kindle/nav-policy-test.sh: the kernel's navigation and
+// Fixture for hosts/kindle/nav-policy-test.sh: the kernel's navigation and
 // instance-lifetime policy (lib/_runtime.js (d), (e)). Every lifecycle call is
 // logged so the test can count them:
 //   navtest_init d=<depth>      init ran (a NEW instance)

@@ -4,7 +4,7 @@
 #include "boot.h"
 /* The env.jni fake used by --fakes, shared verbatim with the Android offscreen
  * testbed so one fixture file drives both engines. */
-#include "../app/testbed/fake_jni_prelude.h"
+#include "../testbed/fake_jni_prelude.h"
 
 /* ---- host table (berrry_host.h) ---- */
 

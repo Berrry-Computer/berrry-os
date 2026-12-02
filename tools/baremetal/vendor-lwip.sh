@@ -1,6 +1,6 @@
 #!/bin/sh
 # Check (default) or refresh the vendored lwIP in
-# engine/hosts/baremetal/vendor/lwip against the upstream release.
+# hosts/baremetal/vendor/lwip against the upstream release.
 #
 #   tools/baremetal/vendor-lwip.sh           fetch lwip-2.2.1.zip, verify its
 #                                            sha256, diff every vendored file
@@ -18,7 +18,7 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 VER=2.2.1
 SHA=7b622662dba2383d71f874f2e494b54ae948531559c17acbe75797966d646878
 URL="https://download.savannah.nongnu.org/releases/lwip/lwip-$VER.zip"
-DEST="$ROOT/engine/hosts/baremetal/vendor/lwip"
+DEST="$ROOT/hosts/baremetal/vendor/lwip"
 WORK="$ROOT/build/baremetal/dl"
 mkdir -p "$WORK"
 ZIP="$WORK/lwip-$VER.zip"

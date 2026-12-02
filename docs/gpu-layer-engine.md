@@ -15,11 +15,11 @@ deliberately deferred.
 
 Where the code lives (October 2026): the portable core (`layer_model.c`,
 `layer_cpu.c`, `layer_gpu_none.c`, headers, `layer_scene.c`) is in
-`engine/layers/`, compiled by both Android (`app/jni/Android.mk`) and the
-QuickJS engine (Kindle, iOS). `app/jni/layer_gpu.c` (EGL/GLES worker) stays
+`engine/layers/`, compiled by both Android (`hosts/android/jni/Android.mk`) and the
+QuickJS engine (Kindle, iOS). `hosts/android/jni/layer_gpu.c` (EGL/GLES worker) stays
 Android-only. On QuickJS, `engine/layers_env.c` binds the same `env.layers`
 API: the Kindle host composites in software at INK cadence, iOS hands the scene
-to a Core Animation presenter (`app/ios/LayerPresenter.m`) at VSYNC. `gl.*`
+to a Core Animation presenter (`hosts/ios/LayerPresenter.m`) at VSYNC. `gl.*`
 command streams need the GLES worker: there they are accepted but draw
 nothing (a `gl.createSurface` texture stays blank). See docs/architecture.md, "Layers on the QuickJS engine".
 
@@ -34,7 +34,7 @@ reveal of the new screen over the old one) and the launcher page swipe. A
 swipe over a page with no layers is a valid scene (`swipe_base_ready` on the
 GL path: the transition starts only once the new page is captured). On INK
 the drag produces no frame and the release exactly one; on VSYNC the drag
-tracks the finger and the settle animates. `tools/kindle/layer-test.sh`
+tracks the finger and the settle animates. `hosts/kindle/layer-test.sh`
 checks both cadences through the host runner (`--drag-steps`, `--step-ms`,
 `--after-ms`).
 

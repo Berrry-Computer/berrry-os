@@ -1,7 +1,7 @@
 # tools/conform/lib/common.sh -- shared by run-c.sh and api-manifest.sh.
 # Sourced; expects ROOT set to the repo root.
 JS_ROOT="$ROOT/vibe/android/eink/minimal_phone"
-RUNNER="${BERRRY_RUNNER:-$ROOT/tools/kindle/artifacts/berrry-js-runner-host}"
+RUNNER="${BERRRY_RUNNER:-$ROOT/hosts/kindle/artifacts/berrry-js-runner-host}"
 FONTS="$ROOT/testbed/fonts"
 
 # Rebuild the host runner when any engine source is newer than it (or when
@@ -14,7 +14,7 @@ conform_build_runner() {
     return 0
   fi
   echo "conform: building host runner" >&2
-  sh "$ROOT/tools/kindle/build-berrry-js-runner.sh" host >/dev/null || {
+  sh "$ROOT/hosts/kindle/build-berrry-js-runner.sh" host >/dev/null || {
     echo "conform: runner build failed" >&2; return 1; }
 }
 

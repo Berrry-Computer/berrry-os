@@ -3,9 +3,9 @@
 Berrry OS terminal app: a built-in terminal emulator that can run bash, git, and Claude Code on the Minimal Phone.
 
 > **Historical design.** Written for Android's original JavaScriptCore runtime
-> (`app/jni/terminal.c`, `jsc_bridge.c`), deleted in October 2026. The VT
+> (`hosts/android/jni/terminal.c`, `jsc_bridge.c`), deleted in October 2026. The VT
 > emulator and `env.term*` now live in the shared engine (`engine/terminal.c`),
-> and Android's PTY spawn is `app/jni/pty_android.c`; see `architecture.md`.
+> and Android's PTY spawn is `hosts/android/jni/pty_android.c`; see `architecture.md`.
 
 ## Goals
 
@@ -387,11 +387,11 @@ The main UX concern is e-ink refresh latency during Claude Code's streaming outp
 ### Phase 1: Bare Shell (1-2 days)
 
 Files to create/modify:
-- `app/jni/terminal.c` / `terminal.h` — forkpty, read/write, libvterm integration
-- `app/jni/Android.mk` — add terminal.c and libvterm sources
-- `app/jni/jsc_bridge.c` — add termStart/termInput/termRender/termKill/termSpecial/termCtrl
+- `hosts/android/jni/terminal.c` / `terminal.h` — forkpty, read/write, libvterm integration
+- `hosts/android/jni/Android.mk` — add terminal.c and libvterm sources
+- `hosts/android/jni/jsc_bridge.c` — add termStart/termInput/termRender/termKill/termSpecial/termCtrl
 - `vibe/android/eink/minimal_phone/apps/system/terminal@full/index.js` — widget
-- Download and add libvterm source to `app/jni/libvterm/`
+- Download and add libvterm source to `hosts/android/jni/libvterm/`
 
 Test with `/system/bin/sh` (always available, no bootstrap needed).
 

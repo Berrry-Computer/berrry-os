@@ -8,7 +8,7 @@
 //      env.http(manifestUrl, parse, compare versionCode).
 //   3. If manifest.versionCode > state.lastSeenVersionCode, write
 //      VIBE_ROOT + '/update-pending.json' with { versionCode, versionName,
-//      url, sha256 }. A native hook in app/jni/host_android.c (TODO, not
+//      url, sha256 }. A native hook in hosts/android/jni/host_android.c (TODO, not
 //      built yet: today the updater only detects) reads this file, uses
 //      Android's DownloadManager to fetch the APK to /sdcard/Download/,
 //      verifies SHA-256, then fires Intent ACTION_VIEW with mime
@@ -18,7 +18,7 @@
 //      build and opens its APK URL in the browser for a manual install.
 //
 // Why a marker file and not a direct fetch in JS: env.http body is exposed
-// as a string (engine/ http hook, Android side in app/jni/host_android.c) —
+// as a string (engine/ http hook, Android side in hosts/android/jni/host_android.c) —
 // fine for the manifest JSON, would corrupt a binary APK. DownloadManager
 // also handles progress, retry, and wifi-only policy. See docs/releases.md.
 

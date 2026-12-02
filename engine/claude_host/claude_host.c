@@ -1,5 +1,5 @@
-/* Claude host on QuickJS: the `__host` bindings of app/ios/ClaudeHost (see
- * claude_host.h), the event loop that drives app/ios/ClaudeHost/js/
+/* Claude host on QuickJS: the `__host` bindings of hosts/ios/ClaudeHost (see
+ * claude_host.h), the event loop that drives hosts/ios/ClaudeHost/js/
  * bootstrap.js, and the loader for Claude Code's bundle split into QuickJS
  * global-script chunks (tools/baremetal/claude/split-bundle.mjs) or their
  * precompiled bytecode.

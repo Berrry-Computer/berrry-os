@@ -5,8 +5,8 @@
 # network here (no resolv.conf, no fwmark, no proxy support). Build it on a dev
 # machine and push it, then run this on the phone:
 #
-#   tools/kindle/build-fx-armv7.sh build-android          # dev machine
-#   adb push tools/kindle/artifacts/fx-android-arm64/fx \
+#   hosts/kindle/build-fx-armv7.sh build-android          # dev machine
+#   adb push hosts/kindle/artifacts/fx-android-arm64/fx \
 #     /sdcard/berry-os/vibe/fx/fx-aarch64                 # dev machine
 #   bash scripts/install-fx.sh                            # on the phone
 #

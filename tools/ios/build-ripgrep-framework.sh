@@ -1,6 +1,6 @@
 #!/bin/bash
 # Native ripgrep as RipgrepEmbedded.framework for the iOS app: `rg` runs as an
-# in-process ios_system command (app/ios/CommandRipgrep.m), so Claude Code's
+# in-process ios_system command (hosts/ios/CommandRipgrep.m), so Claude Code's
 # Grep/Glob tools, Codex and the terminal get a native rg instead of the wasm3
 # one (about 20x slower). ripgrep's `rg` bin is linked as a dylib together with
 # tools/ios/ripgrep-embedded.c, which maps fds 0-2/isatty/getenv/cwd to the

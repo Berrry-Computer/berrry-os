@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Tests lib/_route.js (map directions) against saved Valhalla replies for one
 // SF trip, Union Square -> The Chapel, walk / bike / car
-// (app/testbed/fixtures/route/sf-*.json). No network, no device.
+// (testbed/fixtures/route/sf-*.json). No network, no device.
 //   node scripts/test-route.js         # -v prints the merged steps
 'use strict';
 var fs = require('fs');
@@ -15,7 +15,7 @@ function ok(cond, msg) {
   if (cond) passed++; else { failed++; console.log('FAIL ' + msg); }
 }
 function fixture(mode) {
-  return JSON.parse(fs.readFileSync(path.join(root, 'app/testbed/fixtures/route/sf-' + mode + '.json'), 'utf8'));
+  return JSON.parse(fs.readFileSync(path.join(root, 'testbed/fixtures/route/sf-' + mode + '.json'), 'utf8'));
 }
 
 var FROM = { lat: 37.788, lon: -122.4075 }, TO = { lat: 37.7605, lon: -122.4213 };

@@ -94,4 +94,4 @@ The Vibe app sees Back as `AKEYCODE_BACK` → `env.input.key === "Back"` (handle
 - Recent app input traces for attempted `Sym+C` / `Sym+V` showed plain `c` / `v` with `sym=0`, so app-level shortcuts must not assume the printed `SYM` key works as a modifier yet
 - No dedicated `/` key — use Alt+H (`:`) as closest available
 - MIC key (scancode 667) produces `.` with shift or alt
-- C input layer resolves Alt+key characters via `alt_char_for_keycode()` in `app/jni/input.c`
+- C input layer resolves Alt+key characters via `alt_char_for_keycode()` in `hosts/android/jni/input.c`

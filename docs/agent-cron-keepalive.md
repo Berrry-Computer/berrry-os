@@ -11,7 +11,7 @@ V1 keeps Claude and Codex sessions alive while they are running in the terminal.
 - Terminal keeps live tab state in `env.cacheShared('sessionTabs')`.
 - Terminal already has native PTY controls such as `env.termAlive()` and `env.termKill()`.
 - Claude and Codex are launched through terminal wrappers and can also be observed through tmux/session state.
-- Android wake locks require native code. `WAKE_LOCK` is already declared in `app/src/main/AndroidManifest.xml`.
+- Android wake locks require native code. `WAKE_LOCK` is already declared in `hosts/android/src/main/AndroidManifest.xml`.
 - Clock alarms already use Android `AlarmManager.setAlarmClock` through `_android.scheduleAlarm`; that path is useful for future cron wakes, not V1 keepalive.
 
 ## Non-Goals
@@ -175,8 +175,8 @@ app.pager@full(path=ui/agent-cron-keepalive/pages.json)
 
 ## Implementation Files
 
-- `app/src/main/AndroidManifest.xml`: declare `AgentRunnerService`.
-- `app/java/com/vibe/os/AgentRunnerService.java`: foreground service, notification, wake lock.
+- `hosts/android/src/main/AndroidManifest.xml`: declare `AgentRunnerService`.
+- `hosts/android/java/com/vibe/os/AgentRunnerService.java`: foreground service, notification, wake lock.
 - `vibe/android/eink/minimal_phone/lib/_android.js`: JS wrapper for native bridge calls.
 - `vibe/android/eink/minimal_phone/apps/system/terminal@full/index.js`: detect agent tabs and send runner heartbeats.
 - `vibe/android/eink/minimal_phone/services/agent_runner/`: optional headless publisher if terminal logic needs to be shared.

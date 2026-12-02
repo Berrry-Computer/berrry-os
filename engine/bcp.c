@@ -643,7 +643,7 @@ void berrry_bcp_install_globals(JSContext *ctx) {
  * Run one shell command as the app and answer with its exit status and
  * output (docs/control-protocol.md, "terminal.run"). The JS thread checks the
  * gates and the params, then hands the request to a worker thread that calls
- * BerrryHost.run_command (fork/exec in the host: engine/hosts/posix_run.h)
+ * BerrryHost.run_command (fork/exec in the host: engine/posix_run.h)
  * and answers the connection itself when the child is reaped, so a slow
  * command never holds up the JS thread. The reply is built here in C (no JS
  * off the JS thread). Gates, in order: the host has run_command; the switch

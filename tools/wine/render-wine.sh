@@ -1,6 +1,6 @@
 #!/bin/sh
 # Render app.wine@full running one .exe on the Mac host runner built with the
-# guest (BERRRY_WINE=1 tools/kindle/build-berrry-js-runner.sh host).
+# guest (BERRRY_WINE=1 hosts/kindle/build-berrry-js-runner.sh host).
 #
 #   tools/wine/render-wine.sh SKI32.EXE [bootMs] [WxH] [runner flags...]
 #   tools/wine/render-wine.sh WINMINE.EXE 2000 600x800 --tap 132,410 --after-ms 600
@@ -24,7 +24,7 @@ rm -f "$OUT/state/$NAME.routes.json" "$OUT/state/$NAME.json"
 # Android's and iOS's JS heap (the runner's own default is 16 MB, which a
 # program decoding sound outgrows: Half-Life ran out at its first waveOut).
 BERRRY_JS_MEMORY_MB="${BERRRY_JS_MEMORY_MB:-256}" \
-"${WINE_RUNNER:-$ROOT/tools/kindle/artifacts/berrry-js-runner-host-wine}" \
+"${WINE_RUNNER:-$ROOT/hosts/kindle/artifacts/berrry-js-runner-host-wine}" \
   --stdlib "$ROOT/vibe/android/eink/minimal_phone/lib/_stdlib.js" \
   --module-root "$ROOT/vibe/android/eink/minimal_phone" \
   --font "$ROOT/testbed/fonts/Inter-Regular.ttf" \

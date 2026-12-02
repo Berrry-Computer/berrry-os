@@ -11,16 +11,16 @@ build to an Ascii Box (see `ascii-box-builds.md`).
 ## Where Java lives, how it's built
 
 ```
-app/java/com/vibe/os/*.java
+hosts/android/java/com/vibe/os/*.java
         │ javac  -classpath android.jar
         ▼  *.class
         │ d8
         ▼  classes.dex   →  zipped into base.apk  (Makefile:83-84)
 ```
 
-The Makefile already compiles `app/java/**` and bundles `classes.dex` (the app
+The Makefile already compiles `hosts/android/java/**` and bundles `classes.dex` (the app
 is `android:hasCode="true"`). So **adding a new `.java` is free** — drop it in
-`app/java/com/vibe/os/`, declare the component in the manifest, rebuild. No
+`hosts/android/java/com/vibe/os/`, declare the component in the manifest, rebuild. No
 Makefile change for code-only additions. New classes follow the existing
 patterns: `JsProxyHandler` for Java→JS callbacks, a static facade + `volatile`
 singleton for JS→service queries (see the bound services in the surface docs).
@@ -42,12 +42,12 @@ before the link:
 
 ```make
 # in the apk: target, before aapt2 link
-$(AAPT2) compile --dir app/src/main/res -o $(OUT)/apk/res.zip
+$(AAPT2) compile --dir hosts/android/src/main/res -o $(OUT)/apk/res.zip
 
 # then add to the existing aapt2 link invocation:
 $(AAPT2) link \
     -o $(OUT)/apk/base.apk \
-    --manifest app/src/main/AndroidManifest.xml \
+    --manifest hosts/android/src/main/AndroidManifest.xml \
     -R $(OUT)/apk/res.zip \          # <-- new
     -I $(PLATFORM) \
     --min-sdk-version 28 --target-sdk-version 28 \
@@ -75,7 +75,7 @@ SMS/dialer surfaces land with a code-only rebuild.
 One manifest exists:
 
 ```
-app/src/main/AndroidManifest.xml          the real app
+hosts/android/src/main/AndroidManifest.xml          the real app
 ```
 
 Add services/receivers/permissions there. The loader APK (on-device hot .so)
@@ -87,9 +87,9 @@ build automatically.
 ## Checklist for a new system surface
 
 ```
-1. app/java/com/vibe/os/Vibe<Thing>Service.java   (+ shims if abstract callbacks)
+1. hosts/android/java/com/vibe/os/Vibe<Thing>Service.java   (+ shims if abstract callbacks)
 2. AndroidManifest.xml: <service>/<receiver> + android:permission + intent-filter
-3. (a11y only) app/src/main/res/xml/<config>.xml + Makefile aapt2 compile/-R
+3. (a11y only) hosts/android/src/main/res/xml/<config>.xml + Makefile aapt2 compile/-R
 4. (Tier-1 perms) <uses-permission> if not already declared
 5. vibe/.../lib/_<thing>.js: env.<thing>.* over callStaticSync + createProxy
 6. make apk && make install   (dev machine — NOT on-device)

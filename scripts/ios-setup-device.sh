@@ -49,7 +49,7 @@ provision() {
   ((PULL)) && test_env+=(TEST_RUNNER_BERRRY_WORKDIR_PULL=1)
   set +e
   env "${test_env[@]}" \
-    xcodebuild test -project app/ios/Berrry.xcodeproj -scheme BerrryNative -configuration Debug \
+    xcodebuild test -project hosts/ios/Berrry.xcodeproj -scheme BerrryNative -configuration Debug \
       -sdk iphoneos -derivedDataPath build/ios -destination "id=$UDID" -allowProvisioningUpdates \
       ${wine_args[@]+"${wine_args[@]}"} CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD)" \
       -only-testing:BerrryNativeTests/Lg2CommandTests/testProvisionWorkdirRepo \

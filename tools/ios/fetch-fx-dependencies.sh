@@ -2,7 +2,7 @@
 # Fetch only missing inputs; never reset the shared Kindle Fx checkout.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-ARTIFACTS="$ROOT/tools/kindle/artifacts"
+ARTIFACTS="$ROOT/hosts/kindle/artifacts"
 FX_SOURCE="$ARTIFACTS/fx-src"
 FX_REV=1a070af32cdfaf8cd0da6de3dc7f053302828b17
 ZIG_NAME=zig-aarch64-macos-0.17.0

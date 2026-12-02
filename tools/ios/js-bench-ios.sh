@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run the JS engine benchmark (app/ios/JSBench) on an iOS device or simulator.
+# Run the JS engine benchmark (hosts/ios/JSBench) on an iOS device or simulator.
 #   tools/ios/js-bench-ios.sh device "$IPAD_UDID"
 #   tools/ios/js-bench-ios.sh sim    "$IOS_SIM_UDID"
 # The id defaults to $IPAD_UDID / $IOS_SIM_UDID from tools/devices.env, which
@@ -17,7 +17,7 @@ if [[ "$kind" == device ]]; then id="${2:-${IPAD_UDID:-}}"; else id="${2:-${IOS_
 [[ -n "$id" ]] || { echo "usage: js-bench-ios.sh device|sim <id> (or set IPAD_UDID / IOS_SIM_UDID in tools/devices.env)" >&2; exit 2; }
 cd "$ROOT"
 bash tools/ios/stage-js-bench.sh >/dev/null
-xcodegen generate --spec app/ios/JSBench/project.yml >/dev/null
+xcodegen generate --spec hosts/ios/JSBench/project.yml >/dev/null
 if [[ "$kind" == device ]]; then sdk=iphoneos; else sdk=iphonesimulator; fi
 OUT="$ROOT/build/jsbench-ios"
 mkdir -p "$OUT"
@@ -26,13 +26,13 @@ for variant in "Debug:" "Release:" "Release:GCC_OPTIMIZATION_LEVEL=2"; do
   extra="${variant#*:}"
   tag="$cfg${extra:+-O2}"
   dd="$ROOT/build/jsbench-dd-$kind-$tag"
-  xcodebuild build-for-testing -project app/ios/JSBench/JSBench.xcodeproj -scheme JSBench \
+  xcodebuild build-for-testing -project hosts/ios/JSBench/JSBench.xcodeproj -scheme JSBench \
     -configuration "$cfg" -sdk "$sdk" -destination "id=$id" -derivedDataPath "$dd" \
     -allowProvisioningUpdates ${extra:+"$extra"} > "$OUT/$kind-$tag-build.log" 2>&1 \
     || { echo "build failed: $OUT/$kind-$tag-build.log"; exit 1; }
   for t in testJSC testQuickJS; do
     rm -rf "$OUT/$kind-$tag-$t.xcresult"
-    xcodebuild test-without-building -project app/ios/JSBench/JSBench.xcodeproj -scheme JSBench \
+    xcodebuild test-without-building -project hosts/ios/JSBench/JSBench.xcodeproj -scheme JSBench \
       -configuration "$cfg" -sdk "$sdk" -destination "id=$id" -derivedDataPath "$dd" \
       -only-testing:JSEngineBenchTests/JSEngineBenchTests/$t \
       -resultBundlePath "$OUT/$kind-$tag-$t.xcresult" > "$OUT/$kind-$tag-$t.log" 2>&1 || true

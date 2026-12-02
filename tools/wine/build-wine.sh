@@ -9,7 +9,7 @@
 # checked against the lock's sha256; a mismatch stops the build.
 #
 # Prints the object files to link (one per line) on stdout; everything else
-# goes to stderr and build/wine/*.log. tools/kindle/build-berrry-js-runner.sh
+# goes to stderr and build/wine/*.log. hosts/kindle/build-berrry-js-runner.sh
 # calls it when BERRRY_WINE=1.
 #
 # Steps, each skipped when its output is newer than its inputs:
@@ -40,7 +40,7 @@ OPT="${WINE_OPT:--O2}"
 # such as the Kindle has), WINE_OBJ_DIR keeps their objects apart.
 XFLAGS="${WINE_CFLAGS:-}"
 OBJ="${WINE_OBJ_DIR:-$OUT}"
-QJS_DIR="${QJS_DIR:-$(ls -d "$ROOT"/tools/kindle/artifacts/quickjs-*/ 2>/dev/null | head -1)}"
+QJS_DIR="${QJS_DIR:-$(ls -d "$ROOT"/hosts/kindle/artifacts/quickjs-*/ 2>/dev/null | head -1)}"
 mkdir -p "$TP" "$OUT" "$OBJ"
 
 newer() { [ ! -f "$1" ] || [ -n "$(find "$2" -newer "$1" 2>/dev/null | head -1)" ]; }
@@ -74,7 +74,7 @@ if [ ! -x "$TP/wabt/out/wasm2c" ] || [ "$(cat "$TP/wabt/.berrry-patches" 2>/dev/
   rm -f "$OUT/wa.c"
 fi
 [ -d "$TP/simde" ] || git clone --quiet --branch v0.8.2 --depth 1 https://github.com/simd-everywhere/simde "$TP/simde" >&2
-[ -n "$QJS_DIR" ] && [ -f "$QJS_DIR/quickjs.h" ] || { echo "[wine] no QuickJS tree; run tools/kindle/build-berrry-js-runner.sh host once" >&2; exit 1; }
+[ -n "$QJS_DIR" ] && [ -f "$QJS_DIR/quickjs.h" ] || { echo "[wine] no QuickJS tree; run hosts/kindle/build-berrry-js-runner.sh host once" >&2; exit 1; }
 sha256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
 }
@@ -126,7 +126,7 @@ if newer "$OUT/wine_bind.c" "$OUT/wa.h" || newer "$OUT/wine_bind.c" "$ROOT/tools
   python3 -I "$ROOT/tools/wine/gen-bind.py" "$OUT/wa.h" "$OUT/wine_bind.c" >&2
 fi
 # WINE_GEN_ONLY=1: stop at the generated C (build/wine/wa.c, wine_bind.c) for
-# a build system that compiles it itself (app/jni/Android.mk, the iOS lib).
+# a build system that compiles it itself (hosts/android/jni/Android.mk, the iOS lib).
 if [ "${WINE_GEN_ONLY:-0}" = "1" ]; then
   printf '%s\n' "$OUT/wa.c" "$OUT/wine_bind.c"
   exit 0

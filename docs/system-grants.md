@@ -184,7 +184,7 @@ Estimated diff:
   vibe/.../lib/_grants.js        +220
   vibe/.../apps/system/setup     +200
   AndroidManifest.xml             +3
-  app/java (optional)            +40
+  hosts/android/java (optional)            +40
                                  ~460 lines
 ```
 
@@ -194,4 +194,4 @@ Estimated diff:
 - `docs/notification-access.md` — Tier-2 notification access.
 - `docs/default-apps.md` — Tier-3 SMS/dialer role contracts.
 - `lib/_android.js` — existing runtime-permission idioms.
-- `app/jni/host_android.c` — APP_CMD_RESUME, the re-check trigger.
+- `hosts/android/jni/host_android.c` — APP_CMD_RESUME, the re-check trigger.

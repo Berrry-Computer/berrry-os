@@ -1,5 +1,5 @@
 /* Mac stand-in for the NDK's android_native_app_glue.h: only what
- * app/jni/host_android.c and its modules touch. See ../harness.c. */
+ * hosts/android/jni/host_android.c and its modules touch. See ../harness.c. */
 #pragma once
 #include <stdint.h>
 #include <jni.h>

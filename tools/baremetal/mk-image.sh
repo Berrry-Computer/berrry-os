@@ -134,14 +134,14 @@ fi
 
 # ---- QuickJS sources (shared with the Kindle build) ----------------------------
 QJS_VERSION="2026-06-04"
-ART="$ROOT/tools/kindle/artifacts"
+ART="$ROOT/hosts/kindle/artifacts"
 QJS_DIR="$ART/quickjs-$QJS_VERSION"
 if [ ! -d "$QJS_DIR" ]; then
   mkdir -p "$ART"
   [ -f "$ART/quickjs-$QJS_VERSION.tar.xz" ] || curl -fsSL "https://bellard.org/quickjs/quickjs-$QJS_VERSION.tar.xz" -o "$ART/quickjs-$QJS_VERSION.tar.xz"
   tar -xf "$ART/quickjs-$QJS_VERSION.tar.xz" -C "$ART"
 fi
-sh "$ROOT/tools/kindle/patch-quickjs.sh" "$QJS_DIR"
+sh "$ROOT/hosts/kindle/patch-quickjs.sh" "$QJS_DIR"
 
 # ---- kernel ----------------------------------------------------------------------
 . "$ROOT/tools/baremetal/zig.sh"
@@ -152,7 +152,7 @@ echo "zig: $ZIG ($("$ZIG" version))"
 if [ "$WINE" = true ]; then
   WINE_GEN_ONLY=1 QJS_DIR="$QJS_DIR" sh "$ROOT/tools/wine/build-wine.sh" >/dev/null
 fi
-( cd "$ROOT/engine/hosts/baremetal" && "$ZIG" build -Ddemo="$DEMO" -Dcpu="$CPU" -Dwine="$WINE" -Dx87_nan_safe="${BM_X87_NAN_SAFE:-true}" -p "$OUT/zig-out" )
+( cd "$ROOT/hosts/baremetal" && "$ZIG" build -Ddemo="$DEMO" -Dcpu="$CPU" -Dwine="$WINE" -Dx87_nan_safe="${BM_X87_NAN_SAFE:-true}" -p "$OUT/zig-out" )
 # The image gets berrry-boot.elf (loaded segments only, build.zig): the
 # std.crypto code behind HTTPS brings ~45 MB of DWARF, which Limine would
 # read from disk on every boot. zig-out/bin/berrry.elf keeps symbols and

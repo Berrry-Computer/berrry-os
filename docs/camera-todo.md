@@ -38,7 +38,7 @@ In-app Camera2 preview rendered to e-ink via the JNI bridge primitives
 ### 1. Lifecycle teardown on pause / screen-off  — DONE (needs on-device check)
 
 Home, an app switch or screen-off used to leave the sensor held (the widget
-isn't destroyed). Now `APP_CMD_PAUSE` in `app/jni/host_android.c` emits
+isn't destroyed). Now `APP_CMD_PAUSE` in `hosts/android/jni/host_android.c` emits
 `__bus 'app_pause'` and `APP_CMD_RESUME` emits `'app_resume'` (before its
 repaint). `lib/_camera.js` subscribes once per context: on pause every
 Camera2 session (photo and qrscan) that holds hardware (`_device`/`_session`/
@@ -118,6 +118,6 @@ DONE. pause teardown (#1) __bus app_pause/app_resume, lib/_camera.js
 
 - `docs/jni-bridge-extensions.md` — the primitives this widget rides on,
   plus the binary-write future work that gates capture.
-- `app/jni/jni_bridge_qjs.c` — bridge implementation.
+- `hosts/android/jni/jni_bridge_qjs.c` — bridge implementation.
 - `engine/canvas.c`, `engine/fs.c` — `blitLuma`, `fs.write` (re-check the
   absolute-path gap noted against the old `jsc_bridge.c`).

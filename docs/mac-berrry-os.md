@@ -4,20 +4,20 @@ Status: M0 and M1 built (2026-11-29). M2 onward is design. Written 2026-11-29.
 
 **Built so far:**
 
-- **M0.** `app/ios/LayerPresenter.h` no longer imports UIKit: it typedefs
+- **M0.** `hosts/ios/LayerPresenter.h` no longer imports UIKit: it typedefs
   `BerrryLayerHostView` to UIView or NSView. `tools/ios/app-sweep.sh` and
   `tools/ios/test-http.mjs` build and run on the Mac again. They link the
-  engine from `app/mac/build-engine.sh` plus the weak stubs in
-  `app/mac/AppleHostStubs.m`, and run with `BERRRY_JS_THREAD=0`.
+  engine from `hosts/mac/build-engine.sh` plus the weak stubs in
+  `hosts/mac/AppleHostStubs.m`, and run with `BERRRY_JS_THREAD=0`.
   - Known: `test-http` still stops at its pager-dot pixel assertion. The
     assertion predates the `drawPageIndicator` redesign. HTTP and fonts pass.
 - **M1.** `scripts/build-mac.sh` builds `build/mac/Berrry.app` with plain
   clang, no Xcode project. The engine is the static lib from
-  `app/mac/build-engine.sh`, and the Apple runtime is `app/ios/Runtime.m`
+  `hosts/mac/build-engine.sh`, and the Apple runtime is `hosts/ios/Runtime.m`
   itself, compiled with `-DBERRRY_MAC=1`.
   - **Why `BERRRY_MAC`, not `TARGET_OS_OSX`:** the macOS-built tools still run
     the iOS flavor.
-  - **Shell files:** `app/mac/{MacMain,BerrryMacView,MacServices,AppleHostStubs}.m`.
+  - **Shell files:** `hosts/mac/{MacMain,BerrryMacView,MacServices,AppleHostStubs}.m`.
   - **Display and input:** the view shows the committed frame as its layer's
     contents and ticks from `NSView.displayLink`. Mouse is one finger, trackpad
     magnify is pinch, keys go through `berrry_key`, Retina comes from
@@ -61,8 +61,8 @@ renderer and the export manifest. See "Shared with the Web port" at the end.
 ```
  Berrry.app (whole OS in a window)          export-mac-app.sh <spec> --dev|--devid|--appstore
  +---------------------------+              +---------------------------------------------+
- | app/mac  AppKit shell     |              | prebuilt universal player binary            |
- |  +- app/ios/Runtime.m     |   same  ->   | + app JS closure + lib + fonts              |
+ | hosts/mac  AppKit shell     |              | prebuilt universal player binary            |
+ |  +- hosts/ios/Runtime.m     |   same  ->   | + app JS closure + lib + fonts              |
  |     (Foundation only)     |   engine     | + icon.js -> .icns + berrry-app.json        |
  |  +- engine/*.c + QuickJS  |              | -> sign -> notarize | App Store build        |
  | real PTY: git claude codex|              +---------------------------------------------+
@@ -80,8 +80,8 @@ renderer and the export manifest. See "Shared with the Web port" at the end.
 
 
 ```
-Host          native AppKit shell (app/mac/) around the existing iOS
-              runtime adapter (app/ios/Runtime.m). It is Foundation-only and
+Host          native AppKit shell (hosts/mac/) around the existing iOS
+              runtime adapter (hosts/ios/Runtime.m). It is Foundation-only and
               already compiles for macOS. No Catalyst, no SwiftUI.
 Display       NSView + CGImage of the committed frame (as iOS), Core
               Animation layer presenter, VSYNC cadence, Retina via
@@ -109,17 +109,17 @@ Agent app     Berrry Agent.app (§6): session browser + terminal exported like
 
 ```
 engine/*.c + QuickJS          portable C, builds for macOS today
-engine/hosts/kindle.c         builds as berrry-js-runner-host on the Mac:
+hosts/kindle/kindle.c         builds as berrry-js-runner-host on the Mac:
                               headless, RAM raster -> PGM/PNG, forkpty, curl.
                               No window, no AppKit.                  [verified]
-app/ios/Runtime.m             the iOS host table + JS thread + frame commit +
+hosts/ios/Runtime.m             the iOS host table + JS thread + frame commit +
                               resize + touch/pinch + NSURLSession http +
                               vibe-data bridge. Imports Foundation only.
-app/ios/Main.m                UIKit shell: UIView, CADisplayLink, touches,
+hosts/ios/Main.m                UIKit shell: UIView, CADisplayLink, touches,
                               UIKeyCommand, app delegate
-app/ios/LayerPresenter.m      Core Animation presenter for env.layers
-app/ios/LayerGL.m             env.layers.gl on OpenGL ES 3 (EAGL)
-app/ios/Command*.m, ios_system  in-process shells and tools (iOS has no fork)
+hosts/ios/LayerPresenter.m      Core Animation presenter for env.layers
+hosts/ios/LayerGL.m             env.layers.gl on OpenGL ES 3 (EAGL)
+hosts/ios/Command*.m, ios_system  in-process shells and tools (iOS has no fork)
 ```
 
 Experiments, macOS 15.2 SDK, `clang -fsyntax-only -target arm64-apple-macos13`:
@@ -169,11 +169,11 @@ app if you like. It does not meet either goal.
 would add a Swift toolchain and bridging to an ObjC/C codebase and gain
 nothing. AppKit's `NSMenu` covers the menu bar.
 
-**Native AppKit host (recommended).** A thin `app/mac/` shell (about 800-1,200
+**Native AppKit host (recommended).** A thin `hosts/mac/` shell (about 800-1,200
 lines of ObjC) around the shared Apple runtime:
 
 ```
-  +-------------------------- app/mac (new, AppKit) ---------------------------+
+  +-------------------------- hosts/mac (new, AppKit) ---------------------------+
   | MacMain.m      NSApplication, NSWindow, menu bar, app delegate             |
   | BerrryMacView  NSView: draws the committed frame, mouse/trackpad/keys,     |
   |                displayLink tick, backingScaleFactor, live resize           |
@@ -181,12 +181,12 @@ lines of ObjC) around the shared Apple runtime:
   |                apps.open, battery, documents import/export (NSOpenPanel)   |
   | LayerGLAngle.m env.layers.gl on ANGLE (M5)                                 |
   +----------------------------------------------------------------------------+
-  | app/ios/Runtime.m        shared as is: JS thread, frame commit, resize,    |
+  | hosts/ios/Runtime.m        shared as is: JS thread, frame commit, resize,    |
   |                          touch/pinch/keys, http, bridge, services          |
-  | app/ios/LayerPresenter.m shared after a 2-line fix (CALayer, not UIView)   |
-  | app/ios/{Contacts,Calendar,Location,PCM,Audio*}  shared with small guards  |
+  | hosts/ios/LayerPresenter.m shared after a 2-line fix (CALayer, not UIView)   |
+  | hosts/ios/{Contacts,Calendar,Location,PCM,Audio*}  shared with small guards  |
   +----------------------------------------------------------------------------+
-  | engine/hosts/pty_posix.c  forkpty term_* hooks, moved out of kindle.c and  |
+  | hosts/pty_posix.c  forkpty term_* hooks, moved out of kindle.c and  |
   |                           shared by Kindle and Mac                         |
   +----------------------------------------------------------------------------+
   | engine/*.c + engine/layers/*  unchanged; no #ifdef                         |
@@ -197,8 +197,8 @@ The platform split inside `Runtime.m` is small: `describe` (capabilities),
 the terminal hooks (ios_system pipes vs forkpty), keepalive, and
 `set_widget_root` (which hardcodes the launcher as the root). Use
 `#if TARGET_OS_OSX` for those few spots. `CLAUDE.md` bans host `#ifdef`s in
-`engine/*.c`, and `app/ios/` is host code, so this is allowed. Do not rename
-`app/ios/` to `app/apple/` in the same change. Move it later if the shared
+`engine/*.c`, and `hosts/ios/` is host code, so this is allowed. Do not rename
+`hosts/ios/` to `app/apple/` in the same change. Move it later if the shared
 part keeps growing.
 
 ### Topics
@@ -510,7 +510,7 @@ xcrun stapler staple Orrery.app      # then ship a .dmg (hdiutil) or re-zip
 - One-time setup, outside this repo: a Developer ID Application cert and
   `notarytool store-credentials`. I did not check whether a Developer ID
   certificate exists on this Mac, since that would mean reading the keychain
-  under `~`. The team id is `$APPLE_TEAM` (tools/devices.env), the same one `app/ios/project.yml` signs with.
+  under `~`. The team id is `$APPLE_TEAM` (tools/devices.env), the same one `hosts/ios/project.yml` signs with.
 - The full DIY OS app ships this way too. Real shell and agents rule out the
   App Store for it.
 
@@ -580,7 +580,7 @@ M0  Unbreak the Apple runtime on the Mac                          ~0.5 day
     Proves: Runtime.m is Apple-portable; the iOS app sweep runs on the Mac again.
 
 M1  Berrry in a Mac window                                          2-3 days
-    app/mac/project.yml (xcodegen, macOS 14), MacMain.m, BerrryMacView:
+    hosts/mac/project.yml (xcodegen, macOS 14), MacMain.m, BerrryMacView:
     CGImage draw, displayLink tick, mouse -> touch, keys, resize, Retina,
     menu bar skeleton. Layers composite in software (no presenter).
     describe: mac identity + honest caps. Widgets from Resources or a checkout.
@@ -916,21 +916,21 @@ Web packager.
 ## Files this design touches (when implemented)
 
 ```
-new     app/mac/{MacMain.m, BerrryMacView.m, MacServices.m, AppleHostStubs.m,
+new     hosts/mac/{MacMain.m, BerrryMacView.m, MacServices.m, AppleHostStubs.m,
                  build-engine.sh}                                   (M1, built)
-new     app/mac/{LayerGLAngle.m, devid.entitlements, store.entitlements} (later)
-new     engine/hosts/pty_posix.c        (forkpty hooks out of kindle.c)
+new     hosts/mac/{LayerGLAngle.m, devid.entitlements, store.entitlements} (later)
+new     hosts/pty_posix.c        (forkpty hooks out of kindle.c)
 new     tools/export/{app-closure.mjs, render-icon.sh}
 new     scripts/export-mac-app.sh, scripts/build-mac.sh
-edit    app/ios/LayerPresenter.{h,m}    (CALayer, not UIView)
-edit    app/ios/Runtime.m               (M1: BERRRY_MAC describe/caps/gestures, no term;
+edit    hosts/ios/LayerPresenter.{h,m}    (CALayer, not UIView)
+edit    hosts/ios/Runtime.m               (M1: BERRRY_MAC describe/caps/gestures, no term;
                                          berrry_set_widget_root. Later: root spec param)
-edit    app/ios/{PCMPlayer,AudioCapture,AudioPlayer,LocationProvider,CalendarProvider}.m (guards)
+edit    hosts/ios/{PCMPlayer,AudioCapture,AudioPlayer,LocationProvider,CalendarProvider}.m (guards)
 edit    engine/layers/gles/layer_gles.h (ANGLE header path)
 edit    lib/_runtime.js                 (scroll -> drag, later 'wheel'; right-click hold)
 edit    lib/_stdlib.js                  (drawHeader: hide Back when standalone at root)
 edit    engine/env.c                    (mac identity key; nav depth to JS)
-edit    tools/kindle/berrry-js-runner   (--resolve-spec)
+edit    hosts/kindle/berrry-js-runner   (--resolve-spec)
 edit    NOTICE.md                       (ANGLE)
 agent   lib/_agents.js (mac descriptor), lib/_files.js (new, pickFolder),
         apps/system/terminal@full (native-shell branch, termExecute for claude/codex),

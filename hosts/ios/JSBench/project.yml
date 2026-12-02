@@ -1,0 +1,67 @@
+# JS engine benchmark: system JavaScriptCore.framework vs the QuickJS the Berrry
+# iOS app embeds. Standalone so it builds without the app's command frameworks.
+# QuickJS is compiled from the same pinned sources with the same defines/flags as
+# hosts/ios/project.yml; optimization follows the configuration (Debug = -O0, which
+# is what scripts/build-ios.sh ships; Release = -Os), or GCC_OPTIMIZATION_LEVEL=N
+# on the xcodebuild command line.
+#   bash tools/ios/stage-js-bench.sh && xcodegen generate --spec hosts/ios/JSBench/project.yml
+name: JSBench
+options:
+  deploymentTarget:
+    iOS: '16.0'
+settings:
+  base:
+    # $APPLE_TEAM from tools/devices.env (tools/ios/js-bench-ios.sh loads it).
+    DEVELOPMENT_TEAM: ${APPLE_TEAM}
+    CODE_SIGN_STYLE: Automatic
+    TARGETED_DEVICE_FAMILY: '1,2'
+    CLANG_ENABLE_OBJC_ARC: YES
+    CURRENT_PROJECT_VERSION: '1'
+    MARKETING_VERSION: '1.0'
+targets:
+  JSBenchHost:
+    type: application
+    platform: iOS
+    sources: [Host]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.berrry.jsbench
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+  JSEngineBenchTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+      - jsbench.c
+      - jsbench.h
+      - path: ../../../build/jsbench-quickjs
+        includes: [quickjs.c, libregexp.c, libunicode.c, cutils.c, dtoa.c]
+      - path: ../../../build/ios-jsbench-fixtures
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/JSBenchHost.app/JSBenchHost
+        BUNDLE_LOADER: $(TEST_HOST)
+        PRODUCT_BUNDLE_IDENTIFIER: com.berrry.jsbench.tests
+        GENERATE_INFOPLIST_FILE: YES
+        HEADER_SEARCH_PATHS: ['$(SRCROOT)/../../../build/jsbench-quickjs']
+        GCC_PREPROCESSOR_DEFINITIONS:
+          - $(inherited)
+          - _GNU_SOURCE
+          - CONFIG_VERSION=\"2026-06-04\"
+          - JSBENCH_OPT=\"$(GCC_OPTIMIZATION_LEVEL)\"
+        OTHER_CFLAGS: ['-fwrapv', '-Wno-everything']
+    dependencies:
+      - target: JSBenchHost
+      - sdk: JavaScriptCore.framework
+schemes:
+  JSBench:
+    build:
+      targets:
+        JSBenchHost: all
+        JSEngineBenchTests: [test]
+    test:
+      config: Debug
+      targets: [JSEngineBenchTests]

@@ -163,7 +163,7 @@ static int load_ttf_face(TtfFont *font, const char *path) {
     return 1;
 }
 
-/* Symbol-fallback chain, used by every host (it replaced the deleted app/jni/font.c's).
+/* Symbol-fallback chain, used by every host (it replaced the deleted hosts/android/jni/font.c's).
  * Reads one font path per line from <fonts>/fallback.conf ('#' comments, blank
  * lines ignored; relative names resolve against the fonts dir), else uses the
  * bundled defaults. Built once and shared by every loaded face. */

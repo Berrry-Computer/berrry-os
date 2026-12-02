@@ -15,8 +15,8 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 
-JNI="$PROJECT_DIR/app/jni"
-SYSROOT="$PROJECT_DIR/app/sysroot"
+JNI="$PROJECT_DIR/hosts/android/jni"
+SYSROOT="$PROJECT_DIR/hosts/android/sysroot"
 DATA_DIR="/data/data/com.vibe.os/files"
 OUT="$DATA_DIR/lib"
 OBJ_DIR="$DATA_DIR/obj"
@@ -37,15 +37,15 @@ mkdir -p "$OUT" "$OBJ_DIR"
 # QuickJS, and the Android host.
 ENGINE="$PROJECT_DIR/engine"
 QJS_VERSION="2026-06-04"
-QJS_DIR="$PROJECT_DIR/tools/kindle/artifacts/quickjs-$QJS_VERSION"
+QJS_DIR="$PROJECT_DIR/hosts/kindle/artifacts/quickjs-$QJS_VERSION"
 if [ ! -d "$QJS_DIR" ]; then
     mkdir -p "$(dirname "$QJS_DIR")"
     curl -fL "https://bellard.org/quickjs/quickjs-$QJS_VERSION.tar.xz" \
         -o "$QJS_DIR.tar.xz"
     tar -xf "$QJS_DIR.tar.xz" -C "$(dirname "$QJS_DIR")"
 fi
-sh "$PROJECT_DIR/tools/kindle/patch-quickjs.sh" "$QJS_DIR"
-# engine/input.c and app/jni/input.c share a basename: name objects by path.
+sh "$PROJECT_DIR/hosts/kindle/patch-quickjs.sh" "$QJS_DIR"
+# engine/input.c and hosts/android/jni/input.c share a basename: name objects by path.
 obj_name() { local p="${1#$PROJECT_DIR/}"; p="${p%.c}"; printf "%s.o" "${p//\//_}"; }
 SRC_FILES="
 $ENGINE/util.c $ENGINE/modules.c $ENGINE/raster.c $ENGINE/canvas.c $ENGINE/canvas_ext.c

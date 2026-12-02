@@ -6,8 +6,8 @@
 //
 // URL space (everything read-only except nothing: the web host keeps writes
 // in memory, so this server never writes):
-//   /                      web/index.html
-//   /web/...               web/ (the host: web/host/*.js, web/conform/...)
+//   /                      hosts/web/index.html
+//   /hosts/web/...         hosts/web/ (the host: hosts/web/host/*.js, hosts/web/conform/...)
 //   /m/...                 the module root (vibe/android/eink/minimal_phone)
 //   /fonts/...             testbed/fonts (the faces the host runner uses)
 //   /tools/conform/...     tools/conform (determinism prelude, cases)
@@ -60,8 +60,8 @@ function moduleFile(rel) {
 }
 
 function mapUrl(pathname) {
-  if (pathname === '/' || pathname === '/index.html') return path.join(ROOT, 'web/index.html');
-  if (pathname.startsWith('/web/')) return inside(path.join(ROOT, 'web'), pathname.slice(5));
+  if (pathname === '/' || pathname === '/index.html') return path.join(ROOT, 'hosts/web/index.html');
+  if (pathname.startsWith('/hosts/web/')) return inside(path.join(ROOT, 'hosts/web'), pathname.slice(11));
   if (pathname.startsWith('/m/')) return moduleFile(pathname.slice(3));
   if (pathname.startsWith('/fonts/')) return inside(path.join(ROOT, 'testbed/fonts'), pathname.slice(7));
   if (pathname.startsWith('/tools/conform/')) return inside(path.join(ROOT, 'tools/conform'), pathname.slice(15));

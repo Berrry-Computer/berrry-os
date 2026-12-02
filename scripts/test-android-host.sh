@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-android-host.sh -- run the QuickJS Android host (app/jni/host_android.c)
+# test-android-host.sh -- run the QuickJS Android host (hosts/android/jni/host_android.c)
 # on this Mac under ASan + UBSan, against the real engine and widget tree.
 # No device, no NDK toolchain: only the NDK's keycodes header is borrowed.
 # Stand-ins and the checks: tools/android-host-harness/harness.c.
@@ -17,14 +17,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 H="$ROOT/tools/android-host-harness"
 QJS_VERSION=2026-06-04
-QJS="$ROOT/tools/kindle/artifacts/quickjs-$QJS_VERSION"
+QJS="$ROOT/hosts/kindle/artifacts/quickjs-$QJS_VERSION"
 SDK="${SDK:-${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}}"
 NDK="${NDK:-$SDK/ndk/${NDK_VERSION:-28.0.13004108}}"
 KEYCODES=$(ls "$NDK"/toolchains/llvm/prebuilt/*/sysroot/usr/include/android/keycodes.h 2>/dev/null | head -1)
 JAVA_HOME="${JAVA_HOME:-$(/usr/libexec/java_home 2>/dev/null || true)}"
 
-[ -f "$QJS/quickjs.c" ] || make -C "$ROOT" "tools/kindle/artifacts/quickjs-$QJS_VERSION/quickjs.c" >/dev/null
-sh "$ROOT/tools/kindle/patch-quickjs.sh" "$QJS"
+[ -f "$QJS/quickjs.c" ] || make -C "$ROOT" "hosts/kindle/artifacts/quickjs-$QJS_VERSION/quickjs.c" >/dev/null
+sh "$ROOT/hosts/kindle/patch-quickjs.sh" "$QJS"
 [ -n "$KEYCODES" ] || { echo "need the NDK (android/keycodes.h); set NDK=..." >&2; exit 2; }
 [ -f "$JAVA_HOME/include/jni.h" ] || { echo "need a JDK for jni.h; set JAVA_HOME=..." >&2; exit 2; }
 JNI_MD=$(dirname "$(ls "$JAVA_HOME"/include/*/jni_md.h | head -1)")
@@ -58,9 +58,9 @@ SRC="$E/util.c $E/modules.c $E/raster.c $E/canvas.c $E/canvas_ext.c $E/terminal.
      $E/widgets.c $E/state.c $E/runtime.c $E/bridge_net.c $E/bcp.c $E/boot.c $E/layers_env.c $E/layers/layer_model.c
      $E/layers/layer_cpu.c $E/layers/layer_scene.c $E/layers/layer_gpu_none.c $E/shape.c $E/bidi.c $E/midi.c $E/services.c $E/trace.c
      $QJS/quickjs.c $QJS/libregexp.c $QJS/libunicode.c $QJS/cutils.c $QJS/dtoa.c
-     $ROOT/app/jni/host_android.c $ROOT/app/jni/host_android_keys.c $ROOT/app/jni/host_android_boot.c
-     $ROOT/app/jni/paths.c $ROOT/app/jni/input.c
-     $ROOT/app/jni/kvcache.c $ROOT/app/jni/pty_android.c
+     $ROOT/hosts/android/jni/host_android.c $ROOT/hosts/android/jni/host_android_keys.c $ROOT/hosts/android/jni/host_android_boot.c
+     $ROOT/hosts/android/jni/paths.c $ROOT/hosts/android/jni/input.c
+     $ROOT/hosts/android/jni/kvcache.c $ROOT/hosts/android/jni/pty_android.c
      $H/harness.c $H/harness_ime.c"
 BIN="$WORK/android-host-harness"
 # Text shaping: HarfBuzz (one C++ unit), built without sanitizers
@@ -82,7 +82,7 @@ cc -std=gnu11 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined \
    -DCONFIG_VERSION="\"$QJS_VERSION\"" -DVIBE_ROOT="\"$VROOT\"" -DVIBE_PRIVATE_DIR="\"$PRIV\"" \
    -DAPP_PRIVATE_DIR="\"$WORK/private\"" -DBCP_SOCKET_NAME="\"bcp.sock\"" -DPTY_PREFIX="\"$WORK/usr\"" -DPTY_SYSTEM_SH="\"/bin/sh\"" \
    -DNDK_KEYCODES_H="\"$KEYCODES\"" -DBERRRY_GIT_SHA="\"$(sh "$ROOT/scripts/git-sha.sh" "$ROOT")\"" \
-   -I"$H/stubs" -I"$E" -I"$E/layers" -I"$QJS" -I"$ROOT/app/jni" \
+   -I"$H/stubs" -I"$E" -I"$E/layers" -I"$QJS" -I"$ROOT/hosts/android/jni" \
    -I"$V/harfbuzz/src" \
    -I"$JAVA_HOME/include" -I"$JNI_MD" \
    $SRC $TEXT_OBJS -lm -o "$BIN"

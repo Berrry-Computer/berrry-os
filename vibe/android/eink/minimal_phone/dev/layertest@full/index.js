@@ -1,7 +1,7 @@
 // Layer test -- a fixture for the retained-layer engine on every host.
 //
 // Two retained cards and one painted texture, moved by taps. Host-side gates
-// (tools/kindle/layer-test.sh) render it through the QuickJS runner and check:
+// (hosts/kindle/layer-test.sh) render it through the QuickJS runner and check:
 //   - the layers are on screen (pixels under each card)
 //   - a tap on a card is routed through the layer hit test
 //   - stepping with taps lands in exactly the frame a fresh render at that

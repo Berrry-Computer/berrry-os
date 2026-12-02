@@ -1,6 +1,6 @@
 #!/bin/sh
 # Scripted event test for app.wine@full on the Mac host runner built with the
-# guest (BERRRY_WINE=1 tools/kindle/build-berrry-js-runner.sh host). Runs
+# guest (BERRRY_WINE=1 hosts/kindle/build-berrry-js-runner.sh host). Runs
 # dev/winetest@full, which plays taps, drags, holds and keys through the app
 # against Notepad, Minesweeper, Solitaire, SkiFree, then launches and closes
 # every staged program, then opens every catalog program
@@ -31,7 +31,7 @@ SF=""
 # The JS heap of the iOS and Android hosts (the runner's default is 16 MB,
 # less than one catalog program's data files).
 BERRRY_JS_MEMORY_MB="${BERRRY_JS_MEMORY_MB:-256}" \
-"${WINE_RUNNER:-$ROOT/tools/kindle/artifacts/berrry-js-runner-host-wine}" \
+"${WINE_RUNNER:-$ROOT/hosts/kindle/artifacts/berrry-js-runner-host-wine}" \
   --stdlib "$ROOT/vibe/android/eink/minimal_phone/lib/_stdlib.js" \
   --module-root "$ROOT/vibe/android/eink/minimal_phone" \
   --font "$ROOT/testbed/fonts/Inter-Regular.ttf" \

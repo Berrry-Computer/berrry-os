@@ -34,7 +34,7 @@
 
 #include "berrry_vfs_libc.h"
 
-extern int pthread_fchdir_np(int fd); // Darwin SPI, as in app/ios/ThreadDirectory.h
+extern int pthread_fchdir_np(int fd); // Darwin SPI, as in hosts/ios/ThreadDirectory.h
 
 typedef struct BerrryRgJob {
     int input, output, error;            // the job's streams (borrowed)

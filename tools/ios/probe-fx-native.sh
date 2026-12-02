@@ -3,10 +3,10 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FX_REV=1a070af32cdfaf8cd0da6de3dc7f053302828b17
-FX_SOURCE="$ROOT/tools/kindle/artifacts/fx-src"
-FX_ZIG="$ROOT/tools/kindle/artifacts/zig-aarch64-macos-0.17.0/zig"
+FX_SOURCE="$ROOT/hosts/kindle/artifacts/fx-src"
+FX_ZIG="$ROOT/hosts/kindle/artifacts/zig-aarch64-macos-0.17.0/zig"
 if [[ ! -x "$FX_ZIG" || ! -d "$FX_SOURCE" ]]; then
-  echo 'First fetch the pinned Fx source and Zig with tools/kindle/build-fx-armv7.sh fetch.' >&2
+  echo 'First fetch the pinned Fx source and Zig with hosts/kindle/build-fx-armv7.sh fetch.' >&2
   exit 1
 fi
 [[ "$(git -C "$FX_SOURCE" rev-parse HEAD)" == "$FX_REV" ]]

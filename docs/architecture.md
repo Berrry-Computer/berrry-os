@@ -38,7 +38,7 @@ C on Android and why: [native-vs-js-split.md](native-vs-js-split.md).
   +--------------------------------------------------------------------+
 
   Android used to implement layers 1-2 on its own JavaScriptCore stack
-  (app/jni/main.c, jsc_bridge.c, renderer.c); that stack was deleted in
+  (hosts/android/jni/main.c, jsc_bridge.c, renderer.c); that stack was deleted in
   October 2026 and Android is now one more host of engine/.
 ```
 
@@ -58,9 +58,9 @@ a gesture means, is a candidate to move up to layer 3.
 
 ## Engine and host
 
-The engine lives at `engine/` in the repo root, not under `tools/kindle/` or
-`app/ios/`, because all of those are hosts of it: the Kindle build script, the
-iOS Xcode project and `app/jni/Android.mk` each compile the same `engine/*.c`
+The engine lives at `engine/` in the repo root, not under `hosts/kindle/` or
+`hosts/ios/`, because all of those are hosts of it: the Kindle build script, the
+iOS Xcode project and `hosts/android/jni/Android.mk` each compile the same `engine/*.c`
 and add their own host file. Nothing in `engine/*.c` knows which device it runs on; there is no
 `BERRRY_IOS` or Kindle ifdef in the engine core.
 
@@ -92,7 +92,7 @@ and add their own host file. Nothing in `engine/*.c` knows which device it runs 
                       layer surface on raster.c, per-frame capture/advance,
                       host or CPU compositing, stats()
     layers/           retained-layer core (Android adds its GLES
-                      compositor, app/jni/layer_gpu.c): layer_model.c (scene, clock,
+                      compositor, hosts/android/jni/layer_gpu.c): layer_model.c (scene, clock,
                       hit test, damage, cadence), layer_cpu.c (software
                       compositor), layer_gpu_none.c (no-GPU stub),
                       layer_scene.c (scene-as-data for host compositors),
@@ -102,22 +102,22 @@ and add their own host file. Nothing in `engine/*.c` knows which device it runs 
     hosts/
       kindle.c        Kindle host + macOS host-smoke build + main()
 
-  app/ios/Runtime.m   iOS host: fills BerrryHost from UIKit/ObjC services
-  app/jni/host_android.c
+  hosts/ios/Runtime.m   iOS host: fills BerrryHost from UIKit/ObjC services
+  hosts/android/jni/host_android.c
                       Android host (make ndk): BerrryHost +
                       the VibeAPI loop, env.web/clipboard/cache, services,
                       file triggers, hot reload (see "The Android host")
-  app/jni/host_android_keys.c, jni_bridge_qjs.c, pty_android.c
+  hosts/android/jni/host_android_keys.c, jni_bridge_qjs.c, pty_android.c
                       keys + IME through input.c, env.jni on QuickJS, the
                       Android PTY spawn
-  app/ios/Main.m      UIKit view, touch + keyboard translation
-  app/ios/LayerPresenter.m
+  hosts/ios/Main.m      UIKit view, touch + keyboard translation
+  hosts/ios/LayerPresenter.m
                       Core Animation presenter for env.layers
-  tools/kindle/build-berrry-js-runner.sh
-                      builds engine/*.c + engine/hosts/kindle.c into
+  hosts/kindle/build-berrry-js-runner.sh
+                      builds engine/*.c + hosts/kindle/kindle.c into
                       berrry-js-runner (ARMv7 static) and
                       berrry-js-runner-host (macOS/Linux smoke)
-  app/ios/project.yml lists engine/ (hosts/ excluded) at -O2
+  hosts/ios/project.yml lists engine/ (hosts/ excluded) at -O2
 ```
 
 `Runner` (in `engine.h`) is still one struct for engine and host state. A few
@@ -185,7 +185,7 @@ with the QuickJS interrupt. Details: [threading.md](threading.md).
 Android: `layer_cadence` comes from `android_layer_cadence()`, which probes
 the panel once (Minimal refresh-service permission file, `/system/app/MiniEink`,
 manufacturer/brand/model/device props naming minimal/onyx/boox): INK on the
-Minimal Phone, VSYNC on the A142, whatever the screen size. The GLES worker (`app/jni/layer_gpu.c`, carried over
+Minimal Phone, VSYNC on the A142, whatever the screen size. The GLES worker (`hosts/android/jni/layer_gpu.c`, carried over
 from the old JSC runtime) composites on its own thread: `BerrryHost.layers_native`
 says so per frame, and the engine then skips its own capture and composite and
 `present` hands the frame to `layer_engine_gpu_capture_and_present`. When GL
@@ -289,7 +289,7 @@ Rules:
   parent's matrix moves the child with no repaint and taps still route to the
   child. A clip lives in its own layer's space and moves with its matrix: a
   scrolling viewport is a still, clipped outer group with a moving inner one
-  (`dev/layerparent@full`, checked by `tools/kindle/layer-test.sh`). A freed
+  (`dev/layerparent@full`, checked by `hosts/kindle/layer-test.sh`). A freed
   parent drops its children back to top level.
 - The terminal is a tree (`apps/system/terminal@full`): a card per non-blank
   row inside a clipped `view` group and a `body` group that a scroll drag
@@ -319,7 +319,7 @@ Rules:
   `render()` and asks for one more frame (`env.timeout(1)`) when the header
   it built is stale; `app.structure` takes the pager as a `ui.widget`, and
   the pager itself asks for the frame when its title changes while retained.
-- Check: `tools/kindle/retained-diff.sh <app dir>` renders HEAD and the
+- Check: `hosts/kindle/retained-diff.sh <app dir>` renders HEAD and the
   working tree at 600x800, 1084x2412 and 1236x1648 on INK and VSYNC; a port
   is pixel-identical (`STATE=` seeds both, extra args drive input).
 
@@ -385,7 +385,7 @@ optional; NULL means the documented default.
   bridge_wake()             - (polls wake fd) berrry_tick       next tick drains it
 ```
 
-Android (`app/jni/host_android.c`) sets: `present` (ANativeWindow blit or the
+Android (`hosts/android/jni/host_android.c`) sets: `present` (ANativeWindow blit or the
 GL worker), `frame_begin`/`frame_end`, `battery_percent`, `describe` (only
 `system.hardwareKeyboard`), `install_env`, `raster_color` 1, `env_layers` 1,
 `layer_cadence` (e-ink probe), `layers_native`, `keyboard_inset` (the IME inset, never
@@ -596,7 +596,7 @@ covered screen's timer is parked, not run.
 ## The Android host (step 6)
 
 `make ndk` builds `libvibe.so` from `engine/*.c`, QuickJS (fetched once into
-`tools/kindle/artifacts/`) and the Android host. There is no `ENGINE=`
+`hosts/kindle/artifacts/`) and the Android host. There is no `ENGINE=`
 switch any more: the JavaScriptCore build (`main.c`, `jsc_bridge.c`,
 `renderer.c`, ...) was deleted, and APKs no longer ship `libjsc.so` or
 `libc++_shared.so` (`APP_STL := none`). The library exports the same symbols
@@ -606,7 +606,7 @@ APK, `make loader-push-so`, `make apk` and the Java side did not change.
 Objects go to `build/obj-quickjs`, not `build/obj`, so a tree with leftover
 JSC objects never ships a stale link.
 
-What stays host-side, in `app/jni`:
+What stays host-side, in `hosts/android/jni`:
 
 ```
   host_android.c       BerrryHost; the VibeAPI loop (startup/tick/render/
@@ -673,12 +673,12 @@ Keyboard focus, bubbling and claims come from the same `lib/_runtime.js`
 the JSC runtime already ran.
 
 Offscreen renders use the same engine code `libvibe.so` runs:
-`berrry-js-runner-host` on the Mac (`tools/kindle/render-app-host.sh`, any
+`berrry-js-runner-host` on the Mac (`hosts/kindle/render-app-host.sh`, any
 geometry via `BERRRY_RENDER_W/H`, fixture-backed `env.jni` through `--fakes`)
 and `vibe-testbed` on the phone (`scripts/build-testbed.sh` compiles the same
 runner with the bootstrap clang, sandboxed state in `vibe/state-testbed`, PNG
 via `--out-png`; or cross-build it with
-`sh tools/kindle/build-berrry-js-runner.sh android`). The in-app
+`sh hosts/kindle/build-berrry-js-runner.sh android`). The in-app
 `testbed.json` trigger and the `_tb*` primitives live in `host_android.c`.
 
 Tests without a device: `bash scripts/test-android-host.sh` builds
@@ -702,7 +702,7 @@ e-ink refresh) the JSC stack was deleted from the tree.
 
 ## Adding a host
 
-1. Write `engine/hosts/<name>.c` (or an ObjC/Swift file in the app, as iOS
+1. Write `hosts/<name>.c` (or an ObjC/Swift file in the app, as iOS
    does) that fills `BerrryHost`, then call `initialize_runner()`,
    `render_frame()` and the input dispatch entry points from its loop.
 2. Start with only `display_open` = NULL (RAM buffer) and read `r->base` after
@@ -720,8 +720,8 @@ host decision.
 
 ```
   1  split the Kindle runner into engine core + hosts            DONE
-     tools/kindle/berrry-js-runner.c (11,960 lines) -> engine/*.c +
-     engine/hosts/kindle.c; iOS uses the host table instead of
+     hosts/kindle/berrry-js-runner.c (11,960 lines) -> engine/*.c +
+     hosts/kindle/kindle.c; iOS uses the host table instead of
      #include-ing the runner. No behavior change: Kindle renders are
      byte-identical at 1236x1648 and 600x800, the iOS host sweep is
      byte-identical across ~80 apps.
@@ -729,8 +729,8 @@ host decision.
      lib/_runtime.js, one file in both engines (QuickJS and Android
      JSC), owns gesture recognition, keyboard focus, event addressing
      + bubbling, the onInput return contract and default Back. Gone
-     from C: the classifiers in app/jni/input.c, engine/hosts/kindle.c
-     and app/ios/Runtime.m; focus/bubble/claim/consume state in
+     from C: the classifiers in hosts/android/jni/input.c, hosts/kindle/kindle.c
+     and hosts/ios/Runtime.m; focus/bubble/claim/consume state in
      jsc_bridge.c, main.c, engine/input.c and widgets.c. C keeps raw
      capture, the zone table + lookup, the nav stack, widget calls.
      2b: nav policy (depth cap, request order, Back at the root),
@@ -741,7 +741,7 @@ host decision.
      jsc_bridge.c, its LRU scan and 2000ms flush rule; widgets.c's
      drop-oldest overflow, lastNavigation/lastBack, destroy-on-every-
      switch and _embeddedInited; runtime.c's per-frame save rule.
-     Tests: node tools/test-kernel-policy.js, tools/kindle/nav-policy-
+     Tests: node tools/test-kernel-policy.js, hosts/kindle/nav-policy-
      test.sh (QuickJS, dev/navtest@full fixture).
   3  env.jni out of widgets                                      DONE
      every JNI call moved into a layer-4 provider; widgets call the
@@ -781,10 +781,10 @@ host decision.
      BerrryHost.layers_present -> one CALayer per layer (contents
      re-uploaded only on texture change), CPU fallback for frames CA
      cannot express (page swipe, perspective). Tests:
-     scripts/test-layer-model.sh (C), tools/kindle/layer-test.sh
+     scripts/test-layer-model.sh (C), hosts/kindle/layer-test.sh
      (QuickJS binding + frame loop, via dev/layertest@full).
   6  Android on QuickJS                                    DONE (switch)
-     app/jni/host_android.c is one more host of engine/, built with
+     hosts/android/jni/host_android.c is one more host of engine/, built with
      make ndk (the default since October 2026; the JSC stack,
      main.c + jsc_bridge.c, was deleted after the MP01 pass). env.jni ported to
      QuickJS (jni_bridge_qjs.c), PTY spawn shared (pty_android.c).

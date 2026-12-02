@@ -1,7 +1,7 @@
 #!/data/data/com.vibe.os/files/usr/bin/bash
 # Wrapper for Vercel Fx (aarch64-linux-musl build) on the Android phones.
 # Installed to $PREFIX/bin/fx by scripts/install-fx.sh. The binary is built on
-# a dev machine with `tools/kindle/build-fx-armv7.sh build-android`, which
+# a dev machine with `hosts/kindle/build-fx-armv7.sh build-android`, which
 # patches Zig's std http client to honor HTTPS_PROXY (Fx never reads it).
 #   1. no /etc/resolv.conf + musl sockets not fwmark-tagged -> tunnel through
 #      the bionic-node CONNECT proxy codex already uses (vibe/codex/codex-proxy.js).

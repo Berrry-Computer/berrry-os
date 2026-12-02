@@ -1,0 +1,413 @@
+name: Berrry
+options:
+  deploymentTarget:
+    iOS: '16.0'
+settings:
+  base:
+    PRODUCT_BUNDLE_IDENTIFIER: com.berrry.os
+    # Signing team = $APPLE_TEAM, from tools/devices.env (scripts/build-ios.sh
+    # loads it) or the environment; XcodeGen expands it at generate time. Unset
+    # is fine for simulator builds (CODE_SIGN_IDENTITY=-).
+    DEVELOPMENT_TEAM: ${APPLE_TEAM}
+    CODE_SIGN_STYLE: Automatic
+    TARGETED_DEVICE_FAMILY: '1,2'
+    CLANG_ENABLE_OBJC_ARC: YES
+    CURRENT_PROJECT_VERSION: '1'  # build-ios.sh passes the commit count
+    # QuickJS goes on the quote-only path (-iquote): it ships a VERSION file,
+    # which a case-insensitive disk hands to libc++'s #include <version> in
+    # any C++ unit (HarfBuzz) when the dir is a plain -I.
+    USER_HEADER_SEARCH_PATHS:
+      - $(SRCROOT)/../../hosts/kindle/artifacts/quickjs-2026-06-04
+    HEADER_SEARCH_PATHS:
+      - $(SRCROOT)/../../engine
+      - $(SRCROOT)/../android/jni
+      - $(SRCROOT)/../../engine/vendor/harfbuzz/src
+    GCC_PREPROCESSOR_DEFINITIONS:
+      - $(inherited)
+      - _GNU_SOURCE
+      - CONFIG_VERSION=\"2026-06-04\"
+      # Claude Code host (hosts/ios/ClaudeHost, CommandClaude). Set to 0 for a
+      # build without it; its sources then compile to nothing.
+      - BERRRY_CLAUDE_HOST=1
+      # App shader layers use OpenGL ES (LayerGL.m, engine/layers/gles/).
+      - GLES_SILENCE_DEPRECATION=1
+      - COREVIDEO_SILENCE_GL_DEPRECATION=1
+    OTHER_CFLAGS: ['-fwrapv']
+    # Bind the app's libc calls to libSystem before ios_system's replacements.
+    # Command frameworks themselves link ios_system first for job-local stdio.
+    # BERRRY_WINE_LDFLAGS: empty unless scripts/build-ios.sh runs with
+    # BERRRY_WINE=1, then -force_load of the prebuilt guest library
+    # (tools/wine/build-wine-ios.sh, docs/berrry-wine.md).
+    OTHER_LDFLAGS: ['$(inherited)', '-lSystem', '$(BERRRY_WINE_LDFLAGS)']
+    BERRRY_WINE_LDFLAGS: ''
+  configs:
+    Debug:
+      GCC_PREPROCESSOR_DEFINITIONS:
+        - $(inherited)
+        - _GNU_SOURCE
+        - DEBUG=1
+        - CONFIG_VERSION=\"2026-06-04\"
+        - BERRRY_CLAUDE_HOST=1
+        - GLES_SILENCE_DEPRECATION=1
+        - COREVIDEO_SILENCE_GL_DEPRECATION=1
+targets:
+  Berrry:
+    type: application
+    platform: iOS
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    sources:
+      - Main.m
+      # App icon, launch background and launch logo (UILaunchScreen below).
+      - Assets.xcassets
+      - MapTestFixture.h
+      - MapTestFixture.m
+      # The widget engine (engine/*.c), its iOS host (Runtime.m) and QuickJS
+      # build at -O2 even in Debug: at -O0 QuickJS is 2.4-5.4x slower on the
+      # iPad (tools/ios/js-bench-ios.sh). hosts/ is other hosts' code;
+      # engine/layers/ is the layer engine Android shares (its tests are a
+      # host-side harness, scripts/test-layer-model.sh).
+      - path: Runtime.m
+        compilerFlags: -O2
+      # Boot guard + built-in rescue policy (docs/security-modes.md, "iOS").
+      - RescueHost.h
+      - RescueHost.m
+      - path: LayerPresenter.m
+        compilerFlags: -O2
+      - LayerPresenter.h
+      # env.layers.gl: ES3 on its own thread; runs engine/layers/gles/.
+      - path: LayerGL.m
+        compilerFlags: -O2
+      - LayerGL.h
+      - path: ../../engine
+        # wine/: the wasm2c guest glue, linked only by BERRRY_WINE host builds
+        # (docs/berrry-wine.md). rescue/: the rescue JS source, compiled in
+        # as engine/rescue_js.h (scripts/gen-rescue.sh).
+        excludes: ["hosts/**", "layers/tests/**", "rescue/**", "tests/**", "vendor/**", "wine/**", "claude_host/main_posix.c"]
+        compilerFlags: -O2
+      # The Kindle host's scripted runner as a function (BERRRY_RUNNER_LIBRARY)
+      # behind the `vibe-testbed` command (CommandTestbed.m).
+      - path: ../../hosts/kindle/kindle.c
+        compilerFlags: -O2 -DBERRRY_RUNNER_LIBRARY
+      # Text shaping (engine/shape.c): HarfBuzz as one amalgamated unit with
+      # its lean config (vendor/harfbuzz/config-override.h). Same flags as
+      # hosts/kindle/build-berrry-js-runner.sh. Bidi is engine/bidi.c.
+      - path: ../../engine/vendor/harfbuzz/src
+        includes: [harfbuzz.cc]
+        compilerFlags: -O2 -w -DHAVE_CONFIG_OVERRIDE_H -I$(SRCROOT)/../../engine/vendor/harfbuzz -fno-exceptions -fno-rtti -fno-threadsafe-statics
+      - Runtime.h
+      - AgentSettings.h
+      - AgentSettings.m
+      - NativeServices.h
+      - NativeServices.m
+      - CommandJS.h
+      - CommandJS.m
+      - CommandWasi.h
+      - CommandWasi.m
+      - CommandFx.h
+      - CommandFx.m
+      - CommandCodex.h
+      - CommandCodex.m
+      - CommandRipgrep.h
+      - CommandRipgrep.m
+      - CommandGh.h
+      - CommandGh.m
+      - CommandTestbed.h
+      - CommandTestbed.m
+      - CommandNode.h
+      - CommandNode.m
+      - CommandMixed.h
+      - CommandMixed.m
+      - CommandShell.h
+      - CommandShell.m
+      - CommandJob.h
+      - CommandJob.m
+      # Virtual paths for commands and agents (tools/ios/vfs): the core is
+      # exported so each tool image's libc shim finds it with dlsym.
+      - VirtualPaths.h
+      - VirtualPaths.m
+      - ../../tools/ios/vfs/berrry_vfs.h
+      - ../../tools/ios/vfs/berrry_vfs.c
+      # The stand-ins under prefixed names, for the Claude host's opt-in
+      # (berrry_vfs_redirect.h): the app itself keeps libSystem's calls.
+      - ../../tools/ios/vfs/berrry_vfs_redirect.h
+      - ../../tools/ios/vfs/berrry_vfs_libc.h
+      - path: ../../tools/ios/vfs/berrry_vfs_libc.c
+        compilerFlags: -DBERRRY_VFS_PREFIX
+      - AudioCapture.h
+      - AudioCapture.m
+      - PCMPlayer.h
+      - PCMPlayer.m
+      - KeyboardInput.h
+      - KeyboardInput.m
+      - HapticController.h
+      - HapticController.m
+      - AlarmProvider.h
+      - AlarmProvider.m
+      - AudioPlayer.h
+      - AudioPlayer.m
+      - LocationProvider.h
+      - LocationProvider.m
+      - LightController.h
+      - LightController.m
+      - NetworkStatus.h
+      - NetworkStatus.m
+      - ContactsProvider.h
+      - ContactsProvider.m
+      - CalendarProvider.h
+      - CalendarProvider.m
+      - CameraController.h
+      - CameraController.m
+      - CommandProcess.h
+      - CommandProcess.m
+      - CommandTLS.h
+      - CommandTLS.m
+      - CommandDNS.h
+      - CommandDNS.c
+      - CommandIO.h
+      - CommandIO.c
+      - ThreadDirectory.h
+      - TerminalSession.h
+      - TerminalSession.m
+      - CommandClaude.h
+      - CommandClaude.m
+      - ClaudeHost/ClaudeHost.h
+      - ClaudeHost/ClaudeHost.m
+      - path: ../../build/ios-resources/claude-host
+        type: folder
+        buildPhase: resources
+      - path: ../../build/ios-resources/commands
+        buildPhase: resources
+      # WASI tools (tools/ios/build-wasi-tools.sh) + packages.json for `pkg`.
+      - path: ../../build/ios-resources/wasi-bin
+        type: folder
+        buildPhase: resources
+      - path: ../../hosts/kindle/artifacts/quickjs-2026-06-04
+        includes: [quickjs.c, libregexp.c, libunicode.c, cutils.c, dtoa.c]
+        compilerFlags: -O2
+      - path: ../../build/ios-resources/widgets
+        type: folder
+        buildPhase: resources
+      - path: ../../build/ios-resources/fonts
+        type: folder
+        buildPhase: resources
+      # LICENSE + NOTICE.md (scripts/build-ios.sh).
+      - path: ../../build/ios-resources/legal
+        type: folder
+        buildPhase: resources
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Berrry
+        CFBundleShortVersionString: '0.1.0'
+        CFBundleVersion: '$(CURRENT_PROJECT_VERSION)'
+        # Opaque white with the berry, matching the first frame; the system
+        # default follows dark mode and would flash black before a white canvas.
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+          UIImageName: LaunchLogo
+          UIImageRespectsSafeAreaInsets: true
+        UIRequiresFullScreen: false
+        # 120Hz on ProMotion iPhones (iPads allow it without this).
+        CADisableMinimumFrameDurationOnPhone: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UIFileSharingEnabled: true
+        NSLocalNetworkUsageDescription: Berrry accepts commands from your own computer on the local network only when you turn on its developer bridge.
+        NSLocationWhenInUseUsageDescription: Berrry uses your location for local weather and location-aware apps while you use them.
+        NSMicrophoneUsageDescription: Berrry uses the microphone to record audio and tune instruments when you open those tools.
+        NSCameraUsageDescription: Berrry uses the camera to take photos and control the flashlight when you choose those actions.
+        NSContactsUsageDescription: Berrry reads your contacts and saves changes you make in the Contacts app.
+        NSCalendarsUsageDescription: Berrry reads your calendars and saves event changes you make in the Calendar app.
+        NSCalendarsFullAccessUsageDescription: Berrry reads your calendars and saves event changes you make in the Calendar app.
+        # Probed by canOpenURL: tel/sms handoff plus the app drawer catalog
+        # (BerrryAppCatalog in NativeServices.m). iOS allows at most 50.
+        LSApplicationQueriesSchemes: [tel, sms, itms-apps, ibooks, calshow, facetime, shareddocuments, message, maps, music, mobilenotes, photos-redirect, podcasts, x-apple-reminderkit, shortcuts, shoebox, googlechrome, discord, firefox, googlegmail, comgooglemaps, instagram, kindle, fb-messenger, nflx, notion, obsidian, sgnl, slack, spotify, tg, uber, waze, whatsapp, twitter, youtube, zoomus]
+        CFBundleURLTypes:
+          - CFBundleURLName: com.berrry.os.app-link
+            CFBundleURLSchemes: [berrry]
+        UIBackgroundModes: [audio]
+        LSSupportsOpeningDocumentsInPlace: true
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+    dependencies:
+      # FxEmbedded2..4: copies so up to four fx run at once (CommandFx.m).
+      - framework: ../../build/ios-fx-products/Debug-$(PLATFORM_NAME)/FxEmbedded.framework
+        embed: true
+        link: false
+      - framework: ../../build/ios-fx-products/Debug-$(PLATFORM_NAME)/FxEmbedded2.framework
+        embed: true
+        link: false
+      - framework: ../../build/ios-fx-products/Debug-$(PLATFORM_NAME)/FxEmbedded3.framework
+        embed: true
+        link: false
+      - framework: ../../build/ios-fx-products/Debug-$(PLATFORM_NAME)/FxEmbedded4.framework
+        embed: true
+        link: false
+      # Optional embedded OpenAI Codex CLI (tools/ios/build-codex-framework.sh).
+      # Delete this entry to ship without Codex; `codex` then reports it is not bundled.
+      - framework: ../../build/ios-codex-products/Debug-$(PLATFORM_NAME)/CodexEmbedded.framework
+        embed: true
+        link: false
+      # Optional native ripgrep (tools/ios/build-ripgrep-framework.sh). Delete
+      # this entry to ship without it; `rg` is then the wasm3 build.
+      - framework: ../../build/ios-rg-products/Debug-$(PLATFORM_NAME)/RipgrepEmbedded.framework
+        embed: true
+        link: false
+      # Optional GitHub CLI `gh` (tools/ios/build-gh-framework.sh). Delete this
+      # entry and build with BERRRY_GH=0 to ship without it.
+      - framework: ../../build/ios-gh-products/Debug-$(PLATFORM_NAME)/GhEmbedded.framework
+        embed: true
+        link: false
+      # Optional lg2 / `git` (tools/ios/build-lg2-framework.sh). Delete this
+      # entry and build with BERRRY_LG2=0 to ship without it.
+      - framework: ../../build/ios-lg2-products/Debug-$(PLATFORM_NAME)/lg2.framework
+        embed: true
+        link: false
+      - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/ios_system.framework
+        embed: true
+      - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/files.framework
+        embed: true
+        link: false
+      - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/shell.framework
+        embed: true
+        link: false
+      - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/text.framework
+        embed: true
+        link: false
+      - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/awk.framework
+        embed: true
+        link: false
+      - sdk: Security.framework
+      - sdk: OpenGLES.framework
+      - sdk: CoreVideo.framework
+      - sdk: QuartzCore.framework
+      - sdk: AVFoundation.framework
+      - sdk: CoreHaptics.framework
+      - sdk: Contacts.framework
+      - sdk: EventKit.framework
+      - sdk: UserNotifications.framework
+      - sdk: MediaPlayer.framework
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: CFNetwork.framework
+      - sdk: WebKit.framework
+      - sdk: UIKit.framework
+      - sdk: Foundation.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreLocation.framework
+      - sdk: Network.framework
+      - sdk: MessageUI.framework
+      - sdk: GameController.framework
+      - sdk: JavaScriptCore.framework
+      - sdk: libz.tbd
+      - sdk: libsqlite3.tbd
+      - sdk: libcompression.tbd
+  BerrryNativeTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [NativeTests]
+    settings:
+      base:
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Berrry.app/Berrry
+        BUNDLE_LOADER: $(TEST_HOST)
+        PRODUCT_BUNDLE_IDENTIFIER: com.berrry.os.nativetests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: Berrry
+      - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/ios_system.framework
+        embed: false
+      - sdk: UIKit.framework
+      - sdk: WebKit.framework
+      - sdk: libsqlite3.tbd
+  BerrryUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.berrry.os.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        # The UI-test runner is its own process: it must not link the wine
+        # guest that a BERRRY_WINE=1 build passes to every target.
+        OTHER_LDFLAGS: ['-lSystem']
+    dependencies:
+      - target: Berrry
+  FxProbeTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - FxProbeTests
+      - path: NativeTests/Fixtures
+        buildPhase: resources
+    settings:
+      base:
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Berrry.app/Berrry
+        BUNDLE_LOADER: $(TEST_HOST)
+        PRODUCT_BUNDLE_IDENTIFIER: com.berrry.os.fxprobetests
+        GENERATE_INFOPLIST_FILE: YES
+        LD_RUNPATH_SEARCH_PATHS: ['$(inherited)', '@loader_path/Frameworks']
+    dependencies:
+      - target: Berrry
+      - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/ios_system.framework
+        embed: false
+  DashProbeTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - DashProbeTests
+      - path: NativeTests/Fixtures
+        buildPhase: resources
+    settings:
+      base:
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Berrry.app/Berrry
+        BUNDLE_LOADER: $(TEST_HOST)
+        PRODUCT_BUNDLE_IDENTIFIER: com.berrry.os.dashprobetests
+        GENERATE_INFOPLIST_FILE: YES
+        LD_RUNPATH_SEARCH_PATHS: ['$(inherited)', '@loader_path/Frameworks']
+    dependencies:
+      - target: Berrry
+      - framework: ../../build/ios-dash-products/Debug-$(PLATFORM_NAME)/dash.framework
+        embed: true
+        link: false
+      - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/ios_system.framework
+        embed: false
+schemes:
+  BerrryRuntime:
+    build:
+      targets:
+        Berrry: all
+        BerrryNativeTests: [test]
+        DashProbeTests: [test]
+        FxProbeTests: [test]
+    test:
+      targets: [BerrryNativeTests, DashProbeTests, FxProbeTests]
+  BerrryDash:
+    build:
+      targets:
+        Berrry: all
+        DashProbeTests: [test]
+    test:
+      targets: [DashProbeTests]
+  BerrryNative:
+    build:
+      targets:
+        Berrry: all
+        BerrryNativeTests: [test]
+    test:
+      targets: [BerrryNativeTests]
+  BerrryFx:
+    build:
+      targets:
+        Berrry: all
+        FxProbeTests: [test]
+    test:
+      targets: [FxProbeTests]
+  Berrry:
+    build:
+      targets:
+        Berrry: all
+        BerrryUITests: [test]
+        BerrryNativeTests: [test]
+    test:
+      targets: [BerrryUITests, BerrryNativeTests]

@@ -1,10 +1,10 @@
 # Claude Code on bare-metal Berrry OS
 
 Claude Code (the interactive CLI) runs on the bare-metal x86 kernel
-(`engine/hosts/baremetal`, i586, QuickJS, lwIP + NE2000, TLS 1.3 from
+(`hosts/baremetal`, i586, QuickJS, lwIP + NE2000, TLS 1.3 from
 `std.crypto.tls`) inside the framebuffer terminal widget (`app.terminal@full`).
 There is no Node, no Bun, no processes and no PTY: the same JS layer the iOS
-host uses (`app/ios/ClaudeHost/js`, the Bun shim) runs on a portable C `__host`
+host uses (`hosts/ios/ClaudeHost/js`, the Bun shim) runs on a portable C `__host`
 (`engine/claude_host`), and the kernel fills that host's `ClaudePlatform`
 table.
 

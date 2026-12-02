@@ -50,7 +50,7 @@ function findDir(base, name, depth) {
   return null;
 }
 
-// Same rules as tools/kindle/render-app-host.sh: app.* under apps/ (then
+// Same rules as hosts/kindle/render-app-host.sh: app.* under apps/ (then
 // dev/), other entities by their name under widgets/ controls/ dev/.
 export function resolveSpec(spec) {
   const bare = spec.replace(/\(.*$/, '');
@@ -73,7 +73,7 @@ export function capsFile(t, caseDir, work) {
   const caps = t.caps === undefined ? DEFAULTS.caps : t.caps;
   if (caps === 'host' || caps === null) return null;
   if (typeof caps === 'string') {
-    const p = join(ROOT, 'web/conform/caps', caps + '.json');
+    const p = join(ROOT, 'hosts/web/conform/caps', caps + '.json');
     if (!existsSync(p)) throw new Error(`no caps profile ${p}`);
     return p;
   }

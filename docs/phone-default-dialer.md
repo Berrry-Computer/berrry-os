@@ -5,7 +5,7 @@ show in Berrry's own in-call screen instead of the system phone app.
 
 ## Pieces
 
-- `app/java/com/vibe/os/VibeInCallService.java` — the `InCallService` Telecom
+- `hosts/android/java/com/vibe/os/VibeInCallService.java` — the `InCallService` Telecom
   binds for every call. Keeps the `Call` objects, exposes `stateJson()` and
   static controls (`answer`, `hangup`, `mute`, `speaker`, `dtmf`), and on
   `onCallAdded` starts the activity with `navigate=app.incall@full()` plus a

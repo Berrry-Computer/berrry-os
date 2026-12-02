@@ -1,11 +1,11 @@
-/* harness.c -- runs app/jni/host_android.c (the QuickJS Android host) on a
+/* harness.c -- runs hosts/android/jni/host_android.c (the QuickJS Android host) on a
  * Mac, against the real engine, QuickJS, input.c, kvcache.c and
  * pty_android.c. The Android-only modules (env.jni's JNI bridge, the WebView
  * overlay, net.c's curl/JNI transport, inotify) are stood in for below; the
  * NDK headers by ./stubs. Built and run by scripts/test-android-host.sh,
  * under ASan + UBSan.
  *
- * It drives the VibeAPI the way app/jni/loader.c does -- startup, events,
+ * It drives the VibeAPI the way hosts/android/jni/loader.c does -- startup, events,
  * tick, render, the .so-swap shutdown(1)/startup(1) and the final
  * shutdown(0) -- and checks what a device check would: the window gets
  * pixels, a tap navigates and Back pops, a hardware key and an IME commit
@@ -159,7 +159,7 @@ jobject jni_bridge_get_activity(void) { return NULL; }
 /* ---- webview.c ---- */
 void webview_init(struct android_app *a) { (void)a; }
 void webview_destroy(void) {}
-/* app/jni/gl_worker_egl.c: no EGL on the Mac. A post runs inline with no
+/* hosts/android/jni/gl_worker_egl.c: no EGL on the Mac. A post runs inline with no
  * context, so a GPU program's first SYNC kick answers 0 (software paths). */
 void gl_worker_egl_post(void (*fn)(void *), void *arg) { fn(arg); }
 void gl_worker_egl_stop(void) {}

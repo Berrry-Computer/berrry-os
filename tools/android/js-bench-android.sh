@@ -1,5 +1,5 @@
 #!/bin/bash
-# Android run of the JS engine benchmark (app/ios/JSBench, same sources and
+# Android run of the JS engine benchmark (hosts/ios/JSBench, same sources and
 # workloads as the iPad/Mac runs) for architecture step 6 ("Android on QuickJS?").
 #   tools/android/js-bench-android.sh [serial] [runs]   (serial default: $A142_SERIAL, tools/devices.env)
 # Builds one aarch64 CLI (NDK clang, API 28) that links the libjsc.so the APK
@@ -22,7 +22,7 @@ RUNS="${2:-5}"
 NDK="${ANDROID_NDK:-$HOME/Library/Android/sdk/ndk/28.0.13004108}"
 TC="$(echo "$NDK"/toolchains/llvm/prebuilt/*)"
 CC="$TC/bin/aarch64-linux-android28-clang"
-Q="$ROOT/tools/kindle/artifacts/quickjs-2026-06-04"
+Q="$ROOT/hosts/kindle/artifacts/quickjs-2026-06-04"
 [[ -f "$Q/quickjs.c" ]] || Q="${QUICKJS_DIR:?set QUICKJS_DIR to the quickjs-2026-06-04 tree}"
 JSC="$ROOT/third_party/jsc"
 [[ -f "$JSC/lib/arm64-v8a/libjsc.so" ]] || { echo "missing $JSC/lib/arm64-v8a/libjsc.so (scripts/setup-jsc.sh; a worktree symlinks third_party)"; exit 1; }
@@ -32,7 +32,7 @@ FX="$(bash "$ROOT/tools/ios/stage-js-bench.sh" "$OUT/fixtures" | head -1)"
 if [[ -z "${SKIP_BUILD:-}" ]]; then
   for O in O2 Os; do
     "$CC" -$O -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION=\"2026-06-04\" -I"$Q" -I"$JSC/include" -w \
-      "$ROOT/app/ios/JSBench/jsbench.c" "$ROOT/app/ios/JSBench/mac_main.c" \
+      "$ROOT/hosts/ios/JSBench/jsbench.c" "$ROOT/hosts/ios/JSBench/mac_main.c" \
       "$Q/quickjs.c" "$Q/libregexp.c" "$Q/libunicode.c" "$Q/cutils.c" "$Q/dtoa.c" \
       -L"$JSC/lib/arm64-v8a" -ljsc -lm -o "$OUT/jsbench-$O"
   done

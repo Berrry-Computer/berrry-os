@@ -2,7 +2,7 @@
 // (touch: reload _inline_widgets.js — url _rows=full modal chip)
 
 // Canonical engine root on the device filesystem: the active root of
-// app/jni/paths.h. Dev mode (and every host that does not say otherwise) is
+// hosts/android/jni/paths.h. Dev mode (and every host that does not say otherwise) is
 // /sdcard/berry-os/vibe; Android Normal mode is the app-private copy, which the
 // host publishes as __berrryVibeRoot (docs/security-modes.md). Use for absolute
 // paths (env.fs uses VIBE_ROOT/data/ implicitly; this constant is for code

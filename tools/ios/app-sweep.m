@@ -1,6 +1,6 @@
 #import <Foundation/Foundation.h>
 #include "quickjs.h"
-#include "../../app/ios/Runtime.m"
+#include "../../hosts/ios/Runtime.m"
 
 /* Opens one app spec in the real iOS runtime on the Mac host and writes the
  * settled frame as a PGM. Native services are stubbed: synchronous calls return

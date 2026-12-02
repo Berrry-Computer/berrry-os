@@ -3,7 +3,7 @@
 Status: W0's C side is built (November 2026): the engine switches
 (`engine/trace.c`), the host runner's `--timeline`/`--caps`, `run-c.sh`,
 `diff.mjs`, `dev/apidump@full`, `docs/api/manifest.json`. The formats are
-pinned in [web/conform/README.md](../web/conform/README.md); where this doc
+pinned in [hosts/web/conform/README.md](../hosts/web/conform/README.md); where this doc
 and that file differ, the README wins. Companion to
 [web-berrry-os.md](web-berrry-os.md).
 
@@ -155,7 +155,7 @@ finds but the dump does not is a member installed only under a host hook
 (`env.touches`, `env.termExecute`, `env.keepalive`); the manifest records
 it with the hook that installs it.
 
-### `web/conform/not-on-web.json`
+### `hosts/web/conform/not-on-web.json`
 
 Every manifest path the web host does not implement, with the capability
 that says so:
@@ -206,7 +206,7 @@ A trace is only comparable if the inputs are equal. The timeline fixes:
 
 One source file, `tools/conform/determinism_prelude.js`, implements the
 clock and random overrides. The engine embeds it (generated header, the
-same way `app/testbed/fake_jni_prelude.h` is embedded) and installs it when
+same way `testbed/fake_jni_prelude.h` is embedded) and installs it when
 `BERRRY_CONFORM=1`; the web host imports the same file. Host-neutral, so no
 `#ifdef` in engine/.
 
@@ -226,7 +226,7 @@ with `tap`/`tapAt`/`swipe`/`key`/`drag`/`gesture`) [verified, header of
 that widget]:
 
 ```
-  web/conform/cases/weather-tap-day.timeline.json
+  hosts/web/conform/cases/weather-tap-day.timeline.json
   {
     "v": 1,
     "spec": "app.weather@full",
@@ -256,7 +256,7 @@ flags (`--state`, `--params`, `--cache-shared`, `--data-root`, `--fakes`,
 `--hit`, `--hit-seq`, `--tap`, `--swipe`, `--drag`, `--drag-steps`,
 `--hold`, `--press`, `--after-ms`, `--step-ms`, `--settle-ms`,
 `--dump-zones`, `--w/--h/--dpi/--scale`, `--out-png`) [verified, option
-list in `engine/hosts/kindle.c`]. Built: the setup fields (geometry,
+list in `hosts/kindle/kindle.c`]. Built: the setup fields (geometry,
 caps, state, params, fixture, cacheShared, seed, clock.start) become those
 flags and env vars in `run-c.sh`, and the events are played by one
 `--timeline file.json` flag in the host runner on the virtual clock
@@ -264,14 +264,14 @@ flags and env vars in `run-c.sh`, and the events are played by one
 the one-input-per-run flags). Added in implementation: `tapAt: [x,y]`,
 `settleMax`, `widget` (a directory instead of a spec), `caps` as a profile
 name, an inline object or `"host"`, and per-event marks in every stream
-(`{"f":N,"mark":"e<i>"}`). Exact play order: web/conform/README.md, "How a
+(`{"f":N,"mark":"e<i>"}`). Exact play order: hosts/web/conform/README.md, "How a
 run is played".
 
 ## The two runners
 
 ### C: `tools/conform/run-c.sh <case|dir> --out out/c`
 
-Builds `tools/kindle/artifacts/berrry-js-runner-host` if any engine source
+Builds `hosts/kindle/artifacts/berrry-js-runner-host` if any engine source
 is newer (and regenerates `engine/conform_js.h` if stale), then per case
 runs `dev/apidump@full` at the case's geometry/caps (api.json) and the
 timeline with
@@ -314,7 +314,7 @@ and that a perturbation of each tier fails at that tier.
 ### Web: `tools/conform/run-web.mjs <case|dir> --out out/web`
 
 Node 24, no dependencies. It starts the installed Chrome headless with
-remote debugging, opens `web/conform/runner.html` from a tiny local static
+remote debugging, opens `hosts/web/conform/runner.html` from a tiny local static
 server, and talks the DevTools protocol over node's built-in `WebSocket`.
 The page loads the web host plus the same `determinism_prelude.js`, wraps
 ctx/env with the same trampoline shape in JS, runs the timeline, and
@@ -349,7 +349,7 @@ Playwright is optional, only for Firefox/WebKit reports.
 Per case and tier: pass, or the first divergence with 5 lines of context
 from both sides. Writes `build/conform/report.html` with a contact sheet
 (C | web | diff heatmap) per case and the tier table. Applies
-`web/conform/known-diffs.json`:
+`hosts/web/conform/known-diffs.json`:
 
 ```
   [{"case": "app.orrery@full/*", "tier": "pixels",
@@ -408,7 +408,7 @@ fuzzes the C model with random ops and checks damage-limited == full
 redraw [verified, CLAUDE.md]. Add `--emit-ops file` to
 `engine/layers/tests/layer_model_test.c` so it writes its op sequence and
 the scene after each op. `tools/conform/layer-fuzz.mjs` replays the ops on
-`web/host/layers.js` in node (the model has no DOM) and compares scenes
+`hosts/web/host/layers.js` in node (the model has no DOM) and compares scenes
 after every op. 10k ops per run, seeds from the CLI. This is the test that
 decides whether the JS model is viable (web-berrry-os.md, section 1).
 
@@ -424,7 +424,7 @@ Every portable app x 3 geometries x 2 cadences:
               from the launcher's s.apps + requires, not a hand list;
               games one level deeper (apps/games/<sub>/<name>@full)
   timeline    per app: open, settle, then the app's own
-              web/conform/cases/<app>.timeline.json if present (taps
+              hosts/web/conform/cases/<app>.timeline.json if present (taps
               that reach its main screens), else a generic one: open,
               tap each of the first 3 zones, Back, settle
 ```
@@ -441,7 +441,7 @@ so `--full` is a few minutes [inferred]. Two sizes of run:
 Goldens and git: conformance stores none (the C side is regenerated per
 run). Outputs go to `build/conform/` (gitignored). The only committed
 artifacts are text: `docs/api/manifest.json` (a few hundred lines),
-timelines (`web/conform/cases/`), fixtures, `not-on-web.json`,
+timelines (`hosts/web/conform/cases/`), fixtures, `not-on-web.json`,
 `known-diffs.json`. For "did the C
 engine itself change?" a run can be compared with the previous run's
 `build/conform/out/c` (`diff.mjs --against build/conform/prev/c`); keep the
@@ -453,8 +453,8 @@ last one locally, or as a CI artifact, never in git.
    `tools/conform/check-api-touch.sh` (pre-commit and CI): if the staged
    diff adds or removes a `JS_SetPropertyStr`/`JS_NewCFunction*` name in
    `engine/*.c`, or an `env.<name> =` install in `lib/_stdlib.js` /
-   `lib/_runtime.js`, then the commit must also touch `web/host/` or
-   `web/conform/not-on-web.json`, and `docs/api/manifest.json`. Otherwise
+   `lib/_runtime.js`, then the commit must also touch `hosts/web/host/` or
+   `hosts/web/conform/not-on-web.json`, and `docs/api/manifest.json`. Otherwise
    it fails with the list of names.
 2. **The manifest is the API's single source of truth.** Regenerated by
    `api-manifest.sh --update`, checked stale in CI. CLAUDE.md's ctx/env
@@ -469,8 +469,8 @@ last one locally, or as a CI artifact, never in git.
    bug the comparison found) goes in its own commit, and the Android/iOS
    hosts get the same fix by construction.
 6. **CLAUDE.md gets one line** next to "Adding a ctx or env method in
-   engine/ adds it on every host": "...and must be added to web/host or to
-   web/conform/not-on-web.json with its capability; run
+   engine/ adds it on every host": "...and must be added to hosts/web/host or to
+   hosts/web/conform/not-on-web.json with its capability; run
    `scripts/test-web-conformance.sh --quick`."
 
 ## CI wiring
@@ -490,7 +490,7 @@ The repo has no CI and no git hooks today (no `.github/workflows`, no
         runs --full before tagging (next to its other prechecks)
   .github/workflows/web-conformance.yml   (when the repo gets CI)
         macos runner; build the host runner with
-        tools/kindle/build-berrry-js-runner.sh host; --full on PRs that
+        hosts/kindle/build-berrry-js-runner.sh host; --full on PRs that
         touch engine/, lib/, web/, apps/; upload build/conform/ as an
         artifact; Chrome is on GitHub's macOS images [inferred]
 ```

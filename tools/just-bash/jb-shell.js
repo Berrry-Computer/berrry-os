@@ -1,7 +1,7 @@
 'use strict';
 // just-bash as the user's shell, on the real filesystem. Shared by bin/bash
 // (a desktop `bash` stand-in under node) and the iOS Claude host, which runs
-// `bash`/`sh` spawns in-process through it (app/ios/ClaudeHost/js/node.js).
+// `bash`/`sh` spawns in-process through it (hosts/ios/ClaudeHost/js/node.js).
 // Commands just-bash lacks run as host processes through child_process.spawn
 // (node: real processes; the iOS host: BerrryProcessAPI).
 //

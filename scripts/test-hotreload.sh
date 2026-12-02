@@ -7,7 +7,7 @@
 # stayed invisible with no error. Also guards the watch-slot leak that the fix
 # for that introduced (deleted dirs left stale WatchEntry rows).
 #
-# Compiles app/jni/hotreload.c against a harness and runs it on the device
+# Compiles hosts/android/jni/hotreload.c against a harness and runs it on the device
 # against real inotify — it needs a Linux kernel, so it cannot run on macOS.
 # It does NOT touch the installed app: the binary runs from /data/local/tmp
 # with its own scratch directory.
@@ -18,13 +18,13 @@
 set -e
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SRC="$ROOT/app/jni/hotreload.c"
-TEST="$ROOT/app/jni/tests/hotreload_test.c"
+SRC="$ROOT/hosts/android/jni/hotreload.c"
+TEST="$ROOT/hosts/android/jni/tests/hotreload_test.c"
 SCRATCH="/data/local/tmp/hrtest-$$"
 
 if [ "$1" = "--on-device" ]; then
     BIN="/data/local/tmp/hotreload_test"
-    cc -I"$ROOT/app/jni" -Wall -o "$BIN" "$TEST" "$SRC" -llog
+    cc -I"$ROOT/hosts/android/jni" -Wall -o "$BIN" "$TEST" "$SRC" -llog
     exec "$BIN" "$SCRATCH"
 fi
 
@@ -42,7 +42,7 @@ OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 
 echo "-> building aarch64 test binary"
-"$CC" -I"$ROOT/app/jni" -Wall -o "$OUT/hotreload_test" "$TEST" "$SRC" -llog
+"$CC" -I"$ROOT/hosts/android/jni" -Wall -o "$OUT/hotreload_test" "$TEST" "$SRC" -llog
 
 echo "-> pushing to device"
 adb push -q "$OUT/hotreload_test" /data/local/tmp/ >/dev/null

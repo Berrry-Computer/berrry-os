@@ -7,7 +7,7 @@ Native canvas-based widget OS for the Minimal Phone (600x800 e-ink, QWERTY keybo
 ```
 NativeActivity (C)
   └── ANativeWindow → direct pixel buffer (600x800)
-  └── QuickJS (shared engine/*.c, hosted by app/jni/host_android.c)
+  └── QuickJS (shared engine/*.c, hosted by hosts/android/jni/host_android.c)
   └── AInputQueue → keyboard + touch events
   └── stb_truetype → font rendering
   └── inotify → hot reload on file changes

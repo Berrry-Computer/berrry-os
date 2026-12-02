@@ -2,7 +2,7 @@
 
 Release check (2026-10-16): npm `@openai/codex/latest` reports **0.163.0**.
 The official Android-compatible aarch64-musl platform archive is staged at
-`tools/kindle/artifacts/codex-0.163.0-android/package.tgz`; its SHA-512 matches
+`hosts/kindle/artifacts/codex-0.163.0-android/package.tgz`; its SHA-512 matches
 npm's integrity metadata. `scripts/install-codex.sh` already resolves latest
 by default, and accepts `0.163.0` explicitly. No Android device was connected,
 so installation and execution remain unverified. This does not update the
@@ -71,7 +71,7 @@ login. Codex's `reqwest` honors the proxy env vars for both `https://` and the
 
 The proxy has no authentication, so it is locked down: it refuses to listen
 anywhere but loopback (`127.0.0.1`/`::1`; the one exception is
-`tools/kindle/usbnet-proxy.sh`, which binds the Mac's USBNet address and opts
+`hosts/kindle/usbnet-proxy.sh`, which binds the Mac's USBNet address and opts
 in with `CODEX_PROXY_ALLOW_USBNET=1`), tunnels `CONNECT` only to port 443, and
 answers plain-HTTP proxy requests with 405. A tool that needs `http://` or
 another port through it will not work.

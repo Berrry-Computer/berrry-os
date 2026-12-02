@@ -118,7 +118,7 @@ Host hook kinds, for porting:
   the two modes.
 - UI tests read route/zones from the snapshot (`berrry_route()`), so they
   poll as before; a published snapshot is at most one job behind.
-- Engine tests (`scripts/test-layer-model.sh`, `tools/kindle/layer-test.sh`)
+- Engine tests (`scripts/test-layer-model.sh`, `hosts/kindle/layer-test.sh`)
   run single-threaded: the lock is a no-op unless
   `berrry_layers_set_locking(1)` (Android: lock only) or
   `berrry_layers_set_threaded(1)` (iOS: lock + deferred present) was called.
@@ -228,7 +228,7 @@ the batch and passed on rerun, in both modes.
 
 ## Android
 
-`app/jni/host_android.c`. The NativeActivity glue thread is the "main" side
+`hosts/android/jni/host_android.c`. The NativeActivity glue thread is the "main" side
 here: Android's UI thread blocks in the glue's lifecycle callbacks until the
 glue thread gets back to `ALooper_pollOnce`, so a JS render on the glue
 thread is an ANR. With the JS thread the glue thread only polls the looper,
@@ -287,7 +287,7 @@ recreates without the flood took 48–75 ms. All restarted cleanly with no ANR. 
 
 ## Kindle and the engine runner
 
-`engine/hosts/kindle.c` (the Kindle binary, `berrry-js-runner-host` on the
+`hosts/kindle/kindle.c` (the Kindle binary, `berrry-js-runner-host` on the
 Mac, `vibe-testbed`). `main()` only starts `runner_main()` on an 8MB thread
 and keeps SIGTERM/SIGINT (blocked, `sigwait`). The runner thread owns
 everything else: in interactive mode (the KUAL service) its one `poll()` loop

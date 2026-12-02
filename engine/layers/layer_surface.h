@@ -1,13 +1,13 @@
 /* engine/layers/layer_surface.h -- what the layer engine needs from its host.
  *
  * The layer engine (layer_model.c, layer_cpu.c, layer_gpu_none.c here, plus
- * Android's app/jni/layer_gpu.c) is shared C that every engine host
+ * Android's hosts/android/jni/layer_gpu.c) is shared C that every engine host
  * compiles. It draws card textures
  * and composites into a plain RGBA32 FrameBuffer, and rasterizes labels with a
  * FontRenderer it never looks inside. Each side supplies the functions below:
  *
  *   engine    engine/layers_env.c over the engine's raster and TTF fonts
- *             (every host, Android included; Android adds app/jni/layer_gpu.c)
+ *             (every host, Android included; Android adds hosts/android/jni/layer_gpu.c)
  *   test      engine/layers/tests/layer_model_test.c (stubs)
  *
  * Pixels are 0xAABBGGRR words (bytes R,G,B,A in memory), the Android

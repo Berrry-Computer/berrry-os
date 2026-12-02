@@ -37,7 +37,7 @@ execFileSync('xcrun', ['simctl', 'pbcopy', simulator],
 const output = openSync(log, 'w');
 try {
   execFileSync('xcodebuild', [
-    '-project', 'app/ios/Berrry.xcodeproj', '-scheme', 'Berrry',
+    '-project', 'hosts/ios/Berrry.xcodeproj', '-scheme', 'Berrry',
     '-configuration', 'Debug', '-sdk', 'iphonesimulator',
     '-destination', 'platform=iOS Simulator,id=' + simulator,
     '-derivedDataPath', 'build/ios', '-resultBundlePath', result,

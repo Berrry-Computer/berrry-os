@@ -35,7 +35,7 @@ int berrry_fx_main(int argc, char **argv, char **envp);
 void berrry_fx_cancel_ask(void);
 struct BerrryProcessAPI;
 // Copy callbacks between serialized invocations, with no outstanding children.
-// Defined by app/ios/CommandProcess.h. NULL restores the unadapted I/O backend.
+// Defined by hosts/ios/CommandProcess.h. NULL restores the unadapted I/O backend.
 void berrry_fx_set_process_api(const struct BerrryProcessAPI *api);
 struct BerrryProcess;
 // Optional pipeline callback; configure alongside process callbacks, before

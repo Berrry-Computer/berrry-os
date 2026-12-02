@@ -1,6 +1,6 @@
 /* Claude host on QuickJS: the `__host` native binding surface of
- * app/ios/ClaudeHost/ClaudeHost.m, in portable C, so the same JS layer
- * (app/ios/ClaudeHost/js/*.js + vibe/claude-node/bun-shim.js) runs Claude
+ * hosts/ios/ClaudeHost/ClaudeHost.m, in portable C, so the same JS layer
+ * (hosts/ios/ClaudeHost/js/*.js + vibe/claude-node/bun-shim.js) runs Claude
  * Code's bundle on any host that can fill a ClaudePlatform.
  *
  * Single-threaded. The host owns one QuickJS runtime and an event queue; the
@@ -10,7 +10,7 @@
  * library (open/read/stat/...): POSIX on the Mac, libc.zig on bare metal.
  *
  * Backends: platform_posix.c (macOS/Linux) and the bare-metal kernel
- * (engine/hosts/baremetal/src/claude_platform.zig). docs/baremetal-claude.md.
+ * (hosts/baremetal/src/claude_platform.zig). docs/baremetal-claude.md.
  */
 #ifndef CLAUDE_HOST_H
 #define CLAUDE_HOST_H

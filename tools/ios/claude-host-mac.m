@@ -1,4 +1,4 @@
-// macOS harness for the iOS Claude host (app/ios/ClaudeHost): same host code,
+// macOS harness for the iOS Claude host (hosts/ios/ClaudeHost): same host code,
 // system JavaScriptCore, real child processes via posix_spawn instead of the
 // app's command registry. Fast loop for engine/API work before the simulator.
 //

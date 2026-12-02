@@ -6,15 +6,15 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out=${1:-$root/build/ios-app-sweep}; shift || true
-qjs=$root/tools/kindle/artifacts/quickjs-2026-06-04
+qjs=$root/hosts/kindle/artifacts/quickjs-2026-06-04
 bin=$root/build/ios-app-sweep-bin
 mkdir -p "$out"
-# The engine as one library (app/mac/build-engine.sh, shared with the Mac
+# The engine as one library (hosts/mac/build-engine.sh, shared with the Mac
 # host); the UIKit/AV/GLES parts Runtime.m calls are stubbed (AppleHostStubs.m).
-engine=$(bash "$root/app/mac/build-engine.sh")
+engine=$(bash "$root/hosts/mac/build-engine.sh")
 xcrun clang -fobjc-arc -fblocks -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION='"2026-06-04"' \
-  -target arm64-apple-macos14 -iquote "$qjs" -I"$root/engine" -I"$root/app/jni" \
-  "$root/tools/ios/app-sweep.m" "$root/app/mac/AppleHostStubs.m" "$root/app/ios/RescueHost.m" "$engine" \
+  -target arm64-apple-macos14 -iquote "$qjs" -I"$root/engine" -I"$root/hosts/android/jni" \
+  "$root/tools/ios/app-sweep.m" "$root/hosts/mac/AppleHostStubs.m" "$root/hosts/ios/RescueHost.m" "$engine" \
   -framework Foundation -o "$bin"
 
 apps=$root/vibe/android/eink/minimal_phone/apps

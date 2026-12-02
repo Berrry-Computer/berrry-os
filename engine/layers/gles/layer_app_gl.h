@@ -1,7 +1,7 @@
 /* App shader layers (env.layers.gl): the executor that replays the command
  * stream engine/layers_env.c records into GL surfaces. Shared by every host
- * with a GLES 3 context: Android's compositor worker (app/jni/layer_gpu.c)
- * and the iOS GL thread (app/ios/LayerGL.m). Each host owns its context and
+ * with a GLES 3 context: Android's compositor worker (hosts/android/jni/layer_gpu.c)
+ * and the iOS GL thread (hosts/ios/LayerGL.m). Each host owns its context and
  * how a surface reaches the screen; this file owns what the stream means.
  *
  * Call with the host's GL context current on the calling thread and the

@@ -8,7 +8,7 @@
 #    wine-assembly checkout, WA_SRC, default build/wa-src): records, per-op
 #    counts, draws, vertices, presents and the FNV-1a hash.
 # 2. GL executor (macOS: an offscreen CGL 3.3 core context,
-#    engine/hosts/gl_worker_cgl.c): the same dump replays with no error, and
+#    hosts/kindle/gl_worker_cgl.c): the same dump replays with no error, and
 #    when DUMP-ref.png exists (upstream's --png of the same run) the last
 #    PRESENT (or, for a D3DIM program, the last READBACK, cropped from the
 #    ref at its rect) is within RMSE_MAX (default 0.02) of it.
@@ -28,7 +28,7 @@ cc -std=c11 -O2 -Wall -I"$GPS" "$ROOT/tools/wine/gps-replay.c" "$GPS/gps_exec.c"
 HAVE_GL=0
 if [ "$(uname -s)" = Darwin ]; then
   cc -std=c11 -O2 -Wall -Wno-deprecated-declarations -DGPS_REPLAY_GL -I"$GPS" "$ROOT/tools/wine/gps-replay.c" \
-    "$GPS/gps_exec.c" "$GPS/gps_gles.c" "$GPS/gps_ir_glsl.c" "$ROOT/engine/hosts/gl_worker_cgl.c" \
+    "$GPS/gps_exec.c" "$GPS/gps_gles.c" "$GPS/gps_ir_glsl.c" "$ROOT/hosts/kindle/gl_worker_cgl.c" \
     -framework OpenGL -o "$OUT/gps-replay-gl" 2>"$OUT/cc-gl.log" && HAVE_GL=1
 fi
 [ $# -gt 0 ] || set -- "$ROOT"/build/gps-dumps/*.gpsd

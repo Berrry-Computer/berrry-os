@@ -2,7 +2,7 @@
 // Unit test of the kernel's step-2b policy (lib/_runtime.js (d)-(f)) with no
 // engine at all: navigation queue + cap, instance registry + LRU victim,
 // screen-leave, env.close, and the state-save debounce. The engines' own
-// application of it is covered by tools/kindle/nav-policy-test.sh (QuickJS)
+// application of it is covered by hosts/kindle/nav-policy-test.sh (QuickJS)
 // and the device checklist (Android).
 //   node tools/test-kernel-policy.js
 'use strict';

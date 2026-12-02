@@ -1,6 +1,6 @@
 # Berrry OS on the web (design)
 
-Status: W1 built (November 2026). `web/host/` (engine.js, ctx.js, modules.js, vfs.js, fonts.js, boot.js) + `web/index.html` + `tools/web/serve.mjs` + `tools/conform/run-web.mjs` render clock, canvas, calculator, notes and the home launcher in headless Chrome with no JS errors. Deviation: ctx draws into a JS framebuffer (raster.c port), text via Canvas2D coverage masks, one putImageData per frame. Not yet: `env.layers` (caps report `layers: false`, so the stdlib takes the immediate-mode path and T0-T3 diverge from C), image decode, `env.http`, PTY, MIDI. Conformance vs run-c.sh on clock + canvas-*: T4 state, T5 errors, T6 pixels pass (canvas-4-text reports 1.1% text-AA drift).
+Status: W1 built (November 2026). `hosts/web/host/` (engine.js, ctx.js, modules.js, vfs.js, fonts.js, boot.js) + `hosts/web/index.html` + `tools/web/serve.mjs` + `tools/conform/run-web.mjs` render clock, canvas, calculator, notes and the home launcher in headless Chrome with no JS errors. Deviation: ctx draws into a JS framebuffer (raster.c port), text via Canvas2D coverage masks, one putImageData per frame. Not yet: `env.layers` (caps report `layers: false`, so the stdlib takes the immediate-mode path and T0-T3 diverge from C), image decode, `env.http`, PTY, MIDI. Conformance vs run-c.sh on clock + canvas-*: T4 state, T5 errors, T6 pixels pass (canvas-4-text reports 1.1% text-AA drift).
 
 Goal: a URL that shows a live, interactive Berrry app (`app.orrery@full`,
 `app.lantern@full`, `app.weather@full`) in a browser. Uses: sharing a
@@ -114,7 +114,7 @@ The C engine policy that is not in `_runtime.js` has to exist in JS. From
 `engine/` [verified line counts]:
 
 ```
-  web/host/ module     ports                                C lines
+  hosts/web/host/ module     ports                                C lines
   -------------------  -----------------------------------  -------
   modules.js           spec <-> path, name fixups, CommonJS   781
                        wrapper, require() rules, stdlib
@@ -214,7 +214,7 @@ card an OffscreenCanvas, the main thread only moving elements
 ### Later: exact mode (wasm)
 
 The full engine (engine/*.c + QuickJS + HarfBuzz) built with emscripten, as
-one more `BerrryHost` (`engine/hosts/web.c`, shaped like the iOS tick API),
+one more `BerrryHost` (`hosts/web.c`, shaped like the iOS tick API),
 drawing `r->base` into a canvas. Pixel-identical to the device by
 construction. Estimate: 1.3-1.8 MB wasm raw, ~0.5-0.7 MB brotli (the same
 sources as the macOS host runner are 1.84 MB, 662 KB brotli) [verified
@@ -428,11 +428,11 @@ for mailing; a single app without CJK is ~1-2 MB [inferred].
 
 - `--state f.json`: the instance's state, as the host runner's `--state`
   (and no stale route file, the `--no-restore` gotcha).
-- `--fixture name`: a dir under `tools/kindle/fixtures/` (food, recipes,
+- `--fixture name`: a dir under `hosts/kindle/fixtures/` (food, recipes,
   roadtrip, schedule, sfevents today [verified]) becomes `data/`. Same flag
   and dirs as `render-app-host.sh --fixture`.
 - `--fakes fx.json`: the testbed provider fakes. The engine loads them as a
-  JS prelude (`app/testbed/fake_jni_prelude.h`, per CLAUDE.md); the web
+  JS prelude (`testbed/fake_jni_prelude.h`, per CLAUDE.md); the web
   host loads the same prelude source [inferred, not traced].
 - HTTP fixtures, new: `fixtures/<name>/http/<host>/<path>.json`, answered
   before `fetch`. The host runner reads the same files, which also makes
@@ -559,7 +559,7 @@ lands already checked against the C engine.
       dev/apidump@full, docs/api/manifest.json, timeline format,
       tools/conform/run-c.sh + run-web.mjs + diff.mjs,
       BERRRY_TRACE_CALLS in the engine, the determinism prelude.
-      web/host renders app.clock@full one frame.
+      hosts/web/host renders app.clock@full one frame.
       Proves: the loop runs end to end; the API gap is a list, not a guess.
   W1  ctx + text                                              ~4 days
       all 52 ctx functions, size rule, fallback faces, ellipsis,

@@ -3,7 +3,7 @@
  * wa.h (build/wine/wine_bind.c).
  *
  * Only linked into hosts built with the wine guest (BERRRY_WINE=1 in
- * tools/kindle/build-berrry-js-runner.sh); every other build leaves
+ * hosts/kindle/build-berrry-js-runner.sh); every other build leaves
  * engine/wine/ out, so env.wine is absent and app.wine draws "unavailable".
  */
 #ifndef BERRRY_WINE_BIND_H

@@ -1,0 +1,48 @@
+QuickJS 2026-06-04: relational operators on doubles under an x87 that
+mis-flags unordered compares. DOSBox-X 2026.01 (dynamic and normal core)
+reports fucom against a NaN as "greater" (C3=C2=C0=0), so `undefined < 0`,
+`NaN > 0`, `NaN <= 0` ... are all true and Claude Code's Buffer bounds checks
+throw. Compiled in only with -DCONFIG_X87_NAN_SAFE (the bare-metal kernel,
+hosts/baremetal/build.zig); every other build is unchanged.
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -15463,7 +15463,21 @@
+         abort();
+     }
+     return res;
++}
++
++#ifdef CONFIG_X87_NAN_SAFE
++/* NaN by its bits, behind an empty asm so the optimizer cannot see that
++   the test is redundant with the IEEE compare after it and drop it. */
++static inline BOOL x87_isnan(double d)
++{
++    uint32_t lo, hi;
++    memcpy(&lo, &d, 4);
++    memcpy(&hi, (const char *)&d + 4, 4);
++    __asm__("" : "+r"(lo), "+r"(hi));
++    hi &= 0x7fffffff;
++    return hi > 0x7ff00000 || (hi == 0x7ff00000 && lo != 0);
+ }
++#endif
+ 
+ static no_inline int js_relational_slow(JSContext *ctx, JSValue *sp,
+                                         OPCodeEnum op)
+@@ -15562,6 +15576,16 @@
+             double d1, d2;
+ 
+         float64_compare:
++#ifdef CONFIG_X87_NAN_SAFE
++            /* An x87 that flags an unordered fucom as "greater" (DOSBox-X
++               2026.01) makes every ordered compare with a NaN true. Only a
++               float64 can be NaN; test its bits before it reaches the FPU. */
++            if ((tag1 == JS_TAG_FLOAT64 && x87_isnan(JS_VALUE_GET_FLOAT64(op1))) ||
++                (tag2 == JS_TAG_FLOAT64 && x87_isnan(JS_VALUE_GET_FLOAT64(op2)))) {
++                res = FALSE;
++                goto done;
++            }
++#endif
+             /* can use floating point comparison */
+             if (tag1 == JS_TAG_FLOAT64) {
+                 d1 = JS_VALUE_GET_FLOAT64(op1);

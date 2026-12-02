@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 W="$ROOT/vibe/android/eink/minimal_phone"
 OUT="${1:-$ROOT/build/ios-jsbench-fixtures}"
 mkdir -p "$OUT"
-cp "$ROOT/app/ios/JSBench/workloads.js"                            "$OUT/workloads.js"
+cp "$ROOT/hosts/ios/JSBench/workloads.js"                            "$OUT/workloads.js"
 cp "$W/lib/_stdlib.js"                                              "$OUT/_stdlib.js"
 cp "$W/lib/_android.js"                                             "$OUT/_android.js"
 cp "$W/lib/_jobs.js"                                                "$OUT/_jobs.js"
@@ -18,7 +18,7 @@ cp "$W/apps/system/home_launcher@full+scroll__columns~int/index.js" "$OUT/home_l
 cp "$W/apps/productivity/calendar@full/index.js"                    "$OUT/calendar_app.js"
 echo "$OUT"
 # QuickJS sources for the iOS JSBench project: same pinned tree the app compiles
-# (tools/kindle/artifacts is not in git; a worktree sets QUICKJS_DIR).
-Q="$ROOT/tools/kindle/artifacts/quickjs-2026-06-04"
+# (hosts/kindle/artifacts is not in git; a worktree sets QUICKJS_DIR).
+Q="$ROOT/hosts/kindle/artifacts/quickjs-2026-06-04"
 [[ -f "$Q/quickjs.c" ]] || Q="${QUICKJS_DIR:?set QUICKJS_DIR to the quickjs-2026-06-04 tree}"
 ln -sfn "$Q" "$ROOT/build/jsbench-quickjs"

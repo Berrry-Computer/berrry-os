@@ -9,7 +9,7 @@
 #   <outdir>/<name>.log    JS/native errors logged while it was foreground
 #   <outdir>/index.tsv     name<TAB>spec<TAB>label<TAB>errcount
 #
-# `--es navigate <spec>` is routed by apply_launch_intent() in app/jni/host_android.c and works
+# `--es navigate <spec>` is routed by apply_launch_intent() in hosts/android/jni/host_android.c and works
 # on a live app via onNewIntent, so there is no force-stop between apps.
 set -e
 cd "$(dirname "$0")/.."

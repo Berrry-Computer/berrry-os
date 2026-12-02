@@ -17,7 +17,7 @@
 //            (PCM 16-bit mono) / MediaPlayer, all through env.jni. The code is
 //            what app.recorder and app.tuner used to carry, moved unchanged.
 //   iOS      env.microphone.{start,stop,status,samples,files} and env.audio for
-//            clip playback (app/ios/AudioCapture.m, AudioPlayer.m).
+//            clip playback (hosts/ios/AudioCapture.m, AudioPlayer.m).
 //   Kindle   none: available() is false; widgets draw drawUnavailable().
 
 function nativeMic(env) { return !!(env && env.microphone && env.microphone.start); }

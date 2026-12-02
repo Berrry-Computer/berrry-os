@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build tools/ios/wasix/netprobe.c, the WASIX socket test program used by
-# app/ios/NativeTests/WasixSocketTests.m, with pinned wasi-sdk clang and a
+# hosts/ios/NativeTests/WasixSocketTests.m, with pinned wasi-sdk clang and a
 # pinned wasix-libc sysroot (Wasmer's documented C toolchain for WASIX).
 #
 #   bash tools/ios/build-wasix-netprobe.sh      -> build/wasix/netprobe.wasm

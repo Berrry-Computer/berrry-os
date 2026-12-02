@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // tools/conform/run-web.mjs -- run conformance timelines (or plain specs) on
 // the web host in headless Chrome, writing the same out-dir files as run-c.sh
-// (docs/web-conformance.md; formats in web/conform/README.md).
+// (docs/web-conformance.md; formats in hosts/web/conform/README.md).
 //
 //   node tools/conform/run-web.mjs [<case.timeline.json|dir>...] [--out DIR]
 //        [--spec SPEC --w N --h N --dpi N --color 0|1 --shot out.png]
 //        [--chrome PATH] [--profile DIR] [--keep]
 //
-//   cases   default web/conform/cases; out default build/conform/out/web
+//   cases   default hosts/web/conform/cases; out default build/conform/out/web
 //   DIR/<case>/ api.json calls.jsonl zones.json scene.json state.json
 //               errors.json log.txt frame.png frames/eNNN.png
 //   --spec  instead of cases: render one spec interactively-booted (no
@@ -48,7 +48,7 @@ for (let i = 0; i < argv.length; i++) {
 }
 
 function timelineFiles(list) {
-  if (!list.length) list = [join(ROOT, 'web/conform/cases')];
+  if (!list.length) list = [join(ROOT, 'hosts/web/conform/cases')];
   const out = [];
   for (const c of list) {
     if (existsSync(c) && statSync(c).isDirectory()) {
@@ -164,7 +164,7 @@ async function runCase(page, base, file) {
   if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   const rel = '/' + relative(ROOT, file).split('/').map(encodeURIComponent).join('/');
-  if (!rel.startsWith('/web/')) throw new Error(`${name}: timelines must live under web/ to be served`);
+  if (!rel.startsWith('/hosts/web/')) throw new Error(`${name}: timelines must live under hosts/web/ to be served`);
   const qs = 'tl=' + encodeURIComponent(rel) + (opt.extra ? '&' + opt.extra : '');
   // Tier 0: dev/apidump@full at the case's geometry and caps.
   const tl = JSON.parse(await (await fetch(base + rel)).text());

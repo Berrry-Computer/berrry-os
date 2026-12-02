@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // tools/conform/diff.mjs -- compare two conformance out dirs tier by tier
-// (docs/web-conformance.md; formats in web/conform/README.md).
+// (docs/web-conformance.md; formats in hosts/web/conform/README.md).
 //
 //   node tools/conform/diff.mjs <A> <B> [--html report.html] [--known file]
 //        [--not-on-web file] [--case glob] [--gate-pixels] [--quiet]
@@ -8,7 +8,7 @@
 //   A, B   out dirs holding <case>/ subdirs (out/c, out/web, a previous run)
 //   tiers  T0 api  T1 calls  T2 zones  T3 scene  T4 state  T5 errors gate;
 //          T6 pixels reports (gates only with --gate-pixels)
-//   known  web/conform/known-diffs.json: [{case, tier, why, until}]; a
+//   known  hosts/web/conform/known-diffs.json: [{case, tier, why, until}]; a
 //          matching failure is "known", an entry past `until` fails the run
 //
 // Normalization happens here and nowhere else: floats to 1e-3, -0 to 0,
@@ -28,8 +28,8 @@ const CONTEXT = 5;
 
 // ---- args ----------------------------------------------------------------
 const argv = process.argv.slice(2);
-const opt = { html: null, known: join(ROOT, 'web/conform/known-diffs.json'),
-              notOnWeb: join(ROOT, 'web/conform/not-on-web.json'), caseGlob: null,
+const opt = { html: null, known: join(ROOT, 'hosts/web/conform/known-diffs.json'),
+              notOnWeb: join(ROOT, 'hosts/web/conform/not-on-web.json'), caseGlob: null,
               gatePixels: false, quiet: false, today: new Date().toISOString().slice(0, 10) };
 const dirs = [];
 for (let i = 0; i < argv.length; i++) {

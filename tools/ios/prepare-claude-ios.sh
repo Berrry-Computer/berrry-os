@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prepare the latest Claude Code for the iOS Claude host (app/ios/ClaudeHost)
+# Prepare the latest Claude Code for the iOS Claude host (hosts/ios/ClaudeHost)
 # on the Mac, and print the command that uploads it to the iPad.
 #
 # 2.1.28x+ ships as a Bun standalone ESM code-split bundle (~2500 modules).

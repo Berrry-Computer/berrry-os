@@ -2,7 +2,7 @@
 # Build and run the layer engine's portable half on the host (macOS or Linux):
 # engine/layers/{layer_model,layer_cpu,layer_gpu_none,layer_scene}.c, no
 # Android headers.
-# The same files are compiled into Android (app/jni/Android.mk) and the
+# The same files are compiled into Android (hosts/android/jni/Android.mk) and the
 # QuickJS engine (Kindle, iOS). Checks declare / animate / hit-test /
 # liveness / page swipe on the software path, the INK cadence, and the
 # damage-limited composite == full redraw fuzz, and that the external

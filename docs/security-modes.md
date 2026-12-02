@@ -37,7 +37,7 @@ loader .so       staged /sdcard .so is copied     ignored; the private copy load
 
 Kindle has no mode hook: `berrry_host_dev_mode()` answers 1 there, so it
 behaves as Dev, as it always did. iOS answers 1 from its own hook
-(`irh_dev_mode` in `app/ios/RescueHost.m`) and has no Normal mode, by design:
+(`irh_dev_mode` in `hosts/ios/RescueHost.m`) and has no Normal mode, by design:
 the code tree already lives in the app's private container, so threat 1 (a
 world-writable tree) does not apply, and the only other writer is the user
 through Files/Finder. See "iOS" below.
@@ -48,7 +48,7 @@ through Files/Finder. See "iOS" below.
 `berrry_mode_read`/`berrry_mode_write`). It never lives on shared storage,
 because a mode file another app could write would undo the point of Normal mode.
 
-On startup, `hab_startup` in `app/jni/host_android_boot.c` handles a missing
+On startup, `hab_startup` in `hosts/android/jni/host_android_boot.c` handles a missing
 mode file:
 
 - **Existing install** (no mode file, but `/sdcard/berry-os/vibe/android/eink/minimal_phone/lib/_stdlib.js`
@@ -65,7 +65,7 @@ JS reads the mode as `env.system.devMode`. The stdlib has `devMode(env)` and
 
 ## The active root
 
-`app/jni/paths.h` decides the paths at run time. `vibe_paths_init(dev)` picks
+`hosts/android/jni/paths.h` decides the paths at run time. `vibe_paths_init(dev)` picks
 the home, and `vibe_home()`, `vibe_root()`, `PLATFORM_DIR`, `STATE_DIR`,
 `DATA_DIR` and `FONTS_DIR` all follow it. `VIBE_ROOT` stays the Dev literal,
 used only for the legacy trigger files and the existing-install check.
@@ -187,7 +187,7 @@ ignores taps.
 
 ## iOS
 
-`app/ios/RescueHost.{h,m}` is the iOS policy (the counterpart of
+`hosts/ios/RescueHost.{h,m}` is the iOS policy (the counterpart of
 `host_android_boot.c`); `Runtime.m` calls it at fixed points on the JS thread
 and replaces the JS context itself (`restart_context`: save state, stop
 services, free the context, pick the root again, boot).
@@ -254,13 +254,13 @@ engine/boot.{h,c}                mode file, boot guard, git HEAD, copy/untar, en
 engine/rescue/rescue.js          the rescue + chooser app (ES5, ctx only)
 engine/rescue_js.h               generated: rescue.js + the _runtime.js snapshot
 scripts/gen-rescue.sh            regenerates it
-app/jni/paths.{h,c}              the active root
-app/jni/host_android_boot.{h,c}  Android policy: startup, guard, actions, payload
-app/jni/host_android.c           wiring (setup_paths, host_restart, gates)
-app/jni/loader.c                 Normal: no /sdcard .so staging
-engine/hosts/kindle.c            --rescue / --rescue-info for renders
-app/ios/RescueHost.{h,m}         iOS policy: guard, background rule, actions
-app/ios/Runtime.m                iOS wiring (berrry://rescue, restart_context)
+hosts/android/jni/paths.{h,c}              the active root
+hosts/android/jni/host_android_boot.{h,c}  Android policy: startup, guard, actions, payload
+hosts/android/jni/host_android.c           wiring (setup_paths, host_restart, gates)
+hosts/android/jni/loader.c                 Normal: no /sdcard .so staging
+hosts/kindle/kindle.c            --rescue / --rescue-info for renders
+hosts/ios/RescueHost.{h,m}         iOS policy: guard, background rule, actions
+hosts/ios/Runtime.m                iOS wiring (berrry://rescue, restart_context)
 ```
 
 Tests: `bash scripts/test-android-host.sh` runs the usual boot, then one cold

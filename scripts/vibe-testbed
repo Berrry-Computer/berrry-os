@@ -7,7 +7,7 @@
 #
 # SPEC is a widget spec (app.clock@full, app.weather@full(), display.clock@small)
 # or a path to an index.js. It runs the shared engine runner (engine/*.c +
-# engine/hosts/kindle.c on QuickJS) in its own process with a SANDBOXED state
+# hosts/kindle/kindle.c on QuickJS) in its own process with a SANDBOXED state
 # dir, so the live app's screen and saved state are never touched.
 #
 #   --out F.png    PNG to write (default <vibe>/testbed-output.png)
@@ -23,9 +23,9 @@
 # 2 usage / unresolved spec.
 #
 # This one file is the CLI everywhere: on the Mac it runs from the repo
-# (scripts/vibe-testbed, host runner in tools/kindle/artifacts/); on Android
+# (scripts/vibe-testbed, host runner in hosts/kindle/artifacts/); on Android
 # scripts/build-testbed.sh installs it as $PREFIX/bin/vibe-testbed and on the
-# Kindle tools/kindle/build-berrry-os-extension.sh as bin/vibe-testbed, each
+# Kindle hosts/kindle/build-berrry-os-extension.sh as bin/vibe-testbed, each
 # with a VT_* header naming that host's runner and directories.
 
 set -u
@@ -34,16 +34,16 @@ if [ -z "${VT_JS_ROOT:-}" ]; then
     # Mac / Linux dev checkout: everything relative to the repo.
     VT_REPO="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
     VT_JS_ROOT="$VT_REPO/vibe/android/eink/minimal_phone"
-    VT_RUNNER="${VT_RUNNER:-$VT_REPO/tools/kindle/artifacts/berrry-js-runner-host}"
+    VT_RUNNER="${VT_RUNNER:-$VT_REPO/hosts/kindle/artifacts/berrry-js-runner-host}"
     VT_DATA="${VT_DATA:-$VT_REPO/vibe/data}"
     VT_SANDBOX="${VT_SANDBOX:-$VT_REPO/vibe/state-testbed}"
     VT_OUT="${VT_OUT:-$VT_REPO/vibe/testbed-output.png}"
     VT_FONTS="${VT_FONTS:-$VT_REPO/testbed/fonts}"
     # (Re)build the host runner when it is missing or older than the engine.
-    if [ ! -x "$VT_RUNNER" ] || [ -n "$(find "$VT_REPO/engine" "$VT_REPO/app/testbed/fake_jni_prelude.h" \
+    if [ ! -x "$VT_RUNNER" ] || [ -n "$(find "$VT_REPO/engine" "$VT_REPO/testbed/fake_jni_prelude.h" \
             -name '*.[ch]' -newer "$VT_RUNNER" 2>/dev/null | head -1)" ]; then
-        echo "vibe-testbed: building host runner (tools/kindle/build-berrry-js-runner.sh host)..." >&2
-        "$VT_REPO/tools/kindle/build-berrry-js-runner.sh" host >/dev/null || {
+        echo "vibe-testbed: building host runner (hosts/kindle/build-berrry-js-runner.sh host)..." >&2
+        "$VT_REPO/hosts/kindle/build-berrry-js-runner.sh" host >/dev/null || {
             echo "vibe-testbed: host runner build failed" >&2; exit 1; }
     fi
 fi

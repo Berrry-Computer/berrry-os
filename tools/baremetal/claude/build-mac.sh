@@ -5,13 +5,13 @@
 #   QJS=/path/to/quickjs-2026-06-04 sh .../build-mac.sh
 set -e
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
-QJS=${QJS:-$ROOT/tools/kindle/artifacts/quickjs-2026-06-04}
+QJS=${QJS:-$ROOT/hosts/kindle/artifacts/quickjs-2026-06-04}
 if [ ! -f "$QJS/quickjs.c" ]; then
   # a worktree shares the main checkout's fetched artifacts
   MAIN=$(cd "$ROOT" && git rev-parse --path-format=absolute --git-common-dir)/..
-  QJS=$MAIN/tools/kindle/artifacts/quickjs-2026-06-04
+  QJS=$MAIN/hosts/kindle/artifacts/quickjs-2026-06-04
 fi
-[ -f "$QJS/quickjs.c" ] || { echo "QuickJS 2026-06-04 not found: run tools/kindle/build-berrry-js-runner.sh once, or set QJS" >&2; exit 1; }
+[ -f "$QJS/quickjs.c" ] || { echo "QuickJS 2026-06-04 not found: run hosts/kindle/build-berrry-js-runner.sh once, or set QJS" >&2; exit 1; }
 OUT=$ROOT/build/claude-qjs
 mkdir -p "$OUT"
 H=$ROOT/engine/claude_host

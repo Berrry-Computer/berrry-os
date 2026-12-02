@@ -2,8 +2,8 @@
 
 Shared by the Mac exporter (`docs/mac-berrry-os.md` §3, §6) and the Web
 packager (`docs/web-berrry-os.md` §3). Node 24, no npm packages. The renders
-use the Mac host runner (`tools/kindle/artifacts/berrry-js-runner-host`,
-built on first use by `tools/kindle/build-berrry-js-runner.sh host`;
+use the Mac host runner (`hosts/kindle/artifacts/berrry-js-runner-host`,
+built on first use by `hosts/kindle/build-berrry-js-runner.sh host`;
 `BERRRY_RUNNER` picks another build). Temp dirs go to `$BERRRY_EXPORT_TMP`
 (default the OS temp dir).
 

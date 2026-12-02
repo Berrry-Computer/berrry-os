@@ -31,13 +31,13 @@
 // skipped, so 'track', or a host env.pcm that sets `mixes` (bare metal)).
 //
 // Backends:
-//   iOS      env.pcm.{start,write,status,stop} (app/ios/PCMPlayer.m)
-//   Android  the same env.pcm (app/jni/pcm_android.c, AAudio); with `mix`, or
+//   iOS      env.pcm.{start,write,status,stop} (hosts/ios/PCMPlayer.m)
+//   Android  the same env.pcm (hosts/android/jni/pcm_android.c, AAudio); with `mix`, or
 //            a host without it, one reused MODE_STREAM AudioTrack on
 //            STREAM_MUSIC through env.jni (Creating a fresh AudioTrack per
 //            sound leaks them: AudioFlinger caps live tracks (~32), then
 //            every new track is born silent.)
-//   bare x86 env.pcm on the kernel mixer (engine/hosts/baremetal/src/pcm_js.zig);
+//   bare x86 env.pcm on the kernel mixer (hosts/baremetal/src/pcm_js.zig);
 //            `mixes` is true there, so `mix` streams use it too
 //   Kindle   none: kind() is null.
 

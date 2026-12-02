@@ -12,7 +12,7 @@ full-tree `render()` on every frame.
 ## Today
 
 Three pieces, in the runtime (the QuickJS engine in `engine/`; Android's
-since-deleted JavaScriptCore runtime, `app/jni/jsc_bridge.c`, had the same
+since-deleted JavaScriptCore runtime, `hosts/android/jni/jsc_bridge.c`, had the same
 shape, and the line references to it below are historical).
 
 **Hit zones.** A widget calls `env.hitZone(x, y, w, h, id)` while drawing.
@@ -328,7 +328,7 @@ fields: two siblings may register the same stdlib id, so an id-only comparison
 would still commit to the wrong instance. If either field changed, `cancel`
 is delivered to the original owner and the replacement receives nothing.
 
-Gate: `tools/kindle/owner-lock-test.sh` renders two children with the same
+Gate: `hosts/kindle/owner-lock-test.sh` renders two children with the same
 `_page_next` id, swaps their positions between DOWN and UP, and requires one
 cancel at the original owner, no delivery to the replacement, and zero fires.
 
@@ -939,7 +939,7 @@ Two invariants to hold across all of it:
                     run 2: interactive_cancel was=btn:a now=btn:b
                     run 3: interactive_cancel was=btn:b now=btn:a
 
-                  Harness: tools/kindle/kindle-cancel-test.sh. Two
+                  Harness: hosts/kindle/kindle-cancel-test.sh. Two
                   things had to be right, and both were invisible from
                   the runner side:
                     - the kernel drops ABS values that repeat, so a
@@ -984,7 +984,7 @@ Two invariants to hold across all of it:
                   and survive -- then re-run.
 
                   INLINE WIDGETS: NOW EXERCISED, AND THEY WERE
-                  BROKEN. tools/kindle/inline-widget-test.sh drives
+                  BROKEN. hosts/kindle/inline-widget-test.sh drives
                   the composed path off-device -- real PTY, real tap,
                   reply read back as PTY input -- for both the box and
                   the url form. 10 assertions; 7 of them failed before
@@ -993,7 +993,7 @@ Two invariants to hold across all of it:
 
                   ON HARDWARE 2026-08-12, Kindle PW5 over usbnet,
                   arm runner built from that same commit. Repeatable:
-                  tools/kindle/kindle-dispatch-gate.sh, 18 assertions,
+                  hosts/kindle/kindle-dispatch-gate.sh, 18 assertions,
                   all green (13 at first; the modal row was added with
                   --cache-shared and re-run on the same device).
 
@@ -1135,7 +1135,7 @@ needs all of them:
                   half -- a modal child with no PTY tab replies into
                   '_result:<token>' and focus lives in '_inlineFocus',
                   neither of which appears in a state file.
-                  Gate: tools/kindle/modal-host-test.sh
+                  Gate: hosts/kindle/modal-host-test.sh
 
   --batch-hit     deliver ids through the BATCH dispatch path, the
                   one a real finger takes. Everything else injects
@@ -1143,7 +1143,7 @@ needs all of them:
                   Back survived on hardware with every host gate
                   green. Comma-separated ids arrive in ONE batch, the
                   way a burst of taps does from the panel.
-                  Gate rows: tools/kindle/back-claim-test.sh
+                  Gate rows: hosts/kindle/back-claim-test.sh
 ```
 
 ## Bubbling: how it actually works
@@ -1257,7 +1257,7 @@ The general shape of the mistake is worth naming, because step 3.5 is the same
 one from the runtime side: *a return value that answers only "did you handle
 it" cannot also schedule the frame that does the handling.*
 
-Gate: `tools/kindle/subview-back-audit.sh` drives each widget the way a user
+Gate: `hosts/kindle/subview-back-audit.sh` drives each widget the way a user
 does -- open the sub-view with a real tap or keystroke, then press Escape -- and
 requires all three of: sub-view closed, `handled=1` in the dispatch trace, and
 zero pops. Plus a control row (plain Escape with nothing open must still pop),
@@ -1278,7 +1278,7 @@ one device pass over Back is not the same as running them.
 
 The Kindle/host runner (`engine/`) now takes `--fakes fx.json` -- the same
 fixture format and the same prelude the old JSC offscreen testbed used
-(`app/testbed/fake_jni_prelude.h`, now included by the engine itself; the
+(`testbed/fake_jni_prelude.h`, now included by the engine itself; the
 on-device `vibe-testbed` is this same runner), plus a headless `env.web` with a real tab model, because the tab
 overview is one of the sub-views under test. Three things had to change before
 any of it ran:
@@ -1381,7 +1381,7 @@ What JS sees is one call, and it is about drawing, not routing:
 A widget handed a key event may assume the key was meant for it. Hosts hand out
 default focus with `env.render(spec, {focus: true})` and do nothing else.
 
-Gate: `tools/kindle/focus-test.sh` (plus the modal half in
+Gate: `hosts/kindle/focus-test.sh` (plus the modal half in
 `modal-host-test.sh` and the composed path in `inline-widget-test.sh`).
 
 ### Back / Escape: opt-out, not opt-in
@@ -1524,7 +1524,7 @@ Step 2 is what makes it safe: nothing has to land atomically.
 Everything above that *decides* -- what a finger stream means, who a key is
 for, whether a return value claims, whether an unclaimed Back pops -- used to
 be written twice in C (`engine/input.c` + `engine/widgets.c` for QuickJS,
-`app/jni/jsc_bridge.c` + `input.c` + `main.c` for Android) and three times for
+`hosts/android/jni/jsc_bridge.c` + `input.c` + `main.c` for Android) and three times for
 gestures (Android `input.c`, the Kindle evdev loop, iOS `berrry_touch`). It is
 one ES5 file now, `vibe/android/eink/minimal_phone/lib/_runtime.js`, evaluated
 by the engine on every host right after `_stdlib.js` (and by Android's JSC

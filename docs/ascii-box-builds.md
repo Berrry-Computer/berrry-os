@@ -221,7 +221,7 @@ git archive --format=tar HEAD | ssh "user@$BOX_HOST" \
 
 No JS engine prebuilt is needed any more: the APK runs the shared QuickJS
 engine, and `make ndk` fetches the pinned QuickJS tarball into
-`tools/kindle/artifacts/` on first build (the box needs `curl`). The old
+`hosts/kindle/artifacts/` on first build (the box needs `curl`). The old
 `scripts/setup-jsc.sh` / `libjsc.so` step is gone from APK builds.
 
 ### 5. Persistence — stop between builds, keep a saved snapshot
@@ -489,7 +489,7 @@ Update flow inside the service:
 
 Why a marker file instead of calling the install intent directly from the
 service: services run inside the JS bridge thread; firing an intent needs the
-NativeActivity's main thread (see `app/jni/host_android.c`). Mirrors the pattern used by
+NativeActivity's main thread (see `hosts/android/jni/host_android.c`). Mirrors the pattern used by
 `testbed.json` and `claude-query.json`.
 
 ### Silent install? Probably not
@@ -535,7 +535,7 @@ enough for hundreds of builds.
   inferred from the doc index. Verify against `box-v1.yaml` once we have an
   account.
 - The phone-side install intent path needs a small JNI hook
-  (see `app/jni/host_android.c`); not landed yet. Tracked separately.
+  (see `hosts/android/jni/host_android.c`); not landed yet. Tracked separately.
 - Boxes are x86_64. Vibe's runtime target is arm64-v8a; NDK cross-compiles
   fine, but our build script must not accidentally `apt install` a host
   toolchain that overrides the NDK's clang. The bootstrap script keeps the

@@ -20,7 +20,7 @@
 #ifdef GPS_REPLAY_GL
 #include "gps_gles.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
-#include "../../app/jni/stb_image_write.h"
+#include "../../hosts/android/jni/stb_image_write.h"
 int gps_replay_gl_context(void); /* gl_worker_cgl.c: make a context current here */
 
 typedef struct {

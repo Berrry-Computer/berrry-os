@@ -1,5 +1,5 @@
 /* App shader layers: replay the env.layers.gl command stream into GL
- * surfaces (see layer_app_gl.h). Moved out of app/jni/layer_gpu.c so the iOS
+ * surfaces (see layer_app_gl.h). Moved out of hosts/android/jni/layer_gpu.c so the iOS
  * GL thread runs the same executor as Android's compositor worker. */
 #include "layer_app_gl.h"
 #include "layer_gles.h"

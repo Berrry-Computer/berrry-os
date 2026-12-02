@@ -1,6 +1,6 @@
 #!/bin/bash
 # The GitHub CLI (gh, Go) as GhEmbedded.framework for the iOS app: `gh` runs as
-# an in-process ios_system command (app/ios/CommandGh.m). gh's source (pinned
+# an in-process ios_system command (hosts/ios/CommandGh.m). gh's source (pinned
 # in fetch-gh.sh) plus tools/ios/gh-embedded/main.go is built with
 # -buildmode=c-archive, then linked into a dylib together with
 # tools/ios/gh-embedded/gh-embedded.c (entry point, terminal ioctls, exit) and

@@ -53,7 +53,7 @@ function platformOf(env) {
 
 // descriptor(env, 'claude') -> { sessionsDir, cwd }
 // On iOS both live under the HOME commands get (env.system.homeDirectory):
-// Codex's CODEX_HOME defaults to $HOME/.codex (app/ios/CommandCodex.m).
+// Codex's CODEX_HOME defaults to $HOME/.codex (hosts/ios/CommandCodex.m).
 var IOS_SESSIONS = { codex: '/.codex/sessions', fx: '/.fx/sessions' };
 
 function descriptor(env, provider) {

@@ -88,7 +88,7 @@ Options:
                  NAME_UDID (ipad -> IPAD_UDID) --ios with that udid; kindle
                  is --host KINDLE_USBNET_KINDLE_IP (the Kindle's
                  data/bridge.conf must name port=8765; the token is read once
-                 over ssh, tools/kindle/ssh-kindle-usbnet.sh). --adb with no
+                 over ssh, hosts/kindle/ssh-kindle-usbnet.sh). --adb with no
                  device chosen and two or more attached lists them and stops.
   --wait SEC     How long to keep retrying while the app is not answering yet
                  (default 10; 0 = fail at once). Covers a phone the app is
@@ -1062,7 +1062,7 @@ async function openBcpOnce(args) {
     if (!tok || !tok.token) {
       if (args.kindle) {
         throw new UsageExit(`no bridge token for the Kindle at ${hostname}: could not read ` +
-          `/mnt/us/extensions/berrry-os/data/bridge.json over tools/kindle/ssh-kindle-usbnet.sh ` +
+          `/mnt/us/extensions/berrry-os/data/bridge.json over hosts/kindle/ssh-kindle-usbnet.sh ` +
           `(Kindle asleep? data/bridge.conf without port=8765?); or pass --token / --token-file`, 1);
       }
       throw new UsageExit(`no bridge token for ${hostname}: pass --token / --token-file, or --ios / --adb ` +

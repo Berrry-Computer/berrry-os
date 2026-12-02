@@ -1,0 +1,403 @@
+#!/bin/sh
+# Kindle-side Alpine chroot wrapper for the Berrry OS Terminal.
+
+set -eu
+
+ROOT="${BERRRY_OS_ROOT:-/mnt/us/extensions/berrry-os}"
+IMG="${BERRRY_ALPINE_IMG:-$ROOT/alpine/alpine.img}"
+# /mnt/us is Amazon's FUSE view (fsp) of the vfat partition at /mnt/base-us.
+# A loop device over the FUSE path deadlocked once RAM and zram were full: the
+# kernel's writeback waited on fsp, fsp waited for memory, and the chroot (and
+# then reboot's unmount) hung for good. Open the same file through vfat.
+case "$IMG" in
+  /mnt/us/*) [ -f "/mnt/base-us/${IMG#/mnt/us/}" ] && IMG="/mnt/base-us/${IMG#/mnt/us/}" ;;
+esac
+MNT="${BERRRY_ALPINE_MNT:-/var/tmp/berrry-alpine-root}"
+WORKSPACE_SRC="${BERRRY_ALPINE_WORKSPACE:-$ROOT}"
+WORKSPACE_DST="$MNT/workspace"
+KINDLE_STORAGE_SRC="${BERRRY_ALPINE_KINDLE_STORAGE:-/mnt/us}"
+KINDLE_STORAGE_DST="$MNT/kindle"
+
+die() {
+  echo "berrry-alpine-shell: $*" >&2
+  exit 1
+}
+
+is_mounted() {
+  awk -v m="$1" '$2 == m { found = 1 } END { exit found ? 0 : 1 }' /proc/mounts
+}
+
+mount_source() {
+  awk -v m="$1" '$2 == m { print $1; exit }' /proc/mounts
+}
+
+source_is_mounted() {
+  awk -v s="$1" '$1 == s { found = 1 } END { exit found ? 0 : 1 }' /proc/mounts
+}
+
+need_tool() {
+  command -v "$1" >/dev/null 2>&1 || die "missing required tool: $1"
+}
+
+is_uint() {
+  case "$1" in
+    ""|*[!0123456789]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+loop_for_image() {
+  losetup -a 2>/dev/null | awk -v img="$IMG" 'index($0, img) { sub(/:.*/, "", $1); print $1; exit }'
+}
+
+free_loop_device() {
+  loop="$(losetup -f)"
+  if [ -e "$loop" ]; then
+    echo "$loop"
+    return 0
+  fi
+
+  base="$(basename "$loop")"
+  case "$base" in
+    loop[0123456789]*)
+      alt="/dev/loop/${base#loop}"
+      if [ -e "$alt" ]; then
+        echo "$alt"
+        return 0
+      fi
+      ;;
+  esac
+
+  echo "$loop"
+}
+
+bind_mount() {
+  src="$1"
+  dst="$2"
+  if is_mounted "$dst"; then
+    return 0
+  fi
+  [ -e "$src" ] || die "missing bind source: $src"
+  mkdir -p "$dst"
+  mount --bind "$src" "$dst" 2>/dev/null || mount -o bind "$src" "$dst"
+}
+
+mount_root() {
+  [ -f "$IMG" ] || die "missing Alpine image: $IMG"
+  mkdir -p "$MNT"
+
+  if is_mounted "$MNT"; then
+    return 0
+  fi
+
+  if mount -o loop -t ext4 "$IMG" "$MNT"; then
+    return 0
+  fi
+
+  loop="$(loop_for_image)"
+  attached=0
+  if [ -z "$loop" ]; then
+    loop="$(free_loop_device)"
+    losetup "$loop" "$IMG"
+    attached=1
+  fi
+
+  if ! mount -t ext4 "$loop" "$MNT"; then
+    if [ "$attached" -eq 1 ]; then
+      losetup -d "$loop" >/dev/null 2>&1 || true
+    fi
+    die "failed to mount $IMG on $MNT"
+  fi
+}
+
+mount_runtime() {
+  mount_root
+
+  mkdir -p \
+    "$MNT/proc" \
+    "$MNT/sys" \
+    "$MNT/dev" \
+    "$MNT/dev/pts" \
+    "$WORKSPACE_DST" \
+    "$KINDLE_STORAGE_DST"
+
+  if ! is_mounted "$MNT/proc"; then
+    mount -t proc proc "$MNT/proc"
+  fi
+  if ! is_mounted "$MNT/sys"; then
+    mount -t sysfs sysfs "$MNT/sys"
+  fi
+
+  bind_mount /dev "$MNT/dev"
+  if [ -d /dev/pts ]; then
+    bind_mount /dev/pts "$MNT/dev/pts"
+  elif ! is_mounted "$MNT/dev/pts"; then
+    mount -t devpts devpts "$MNT/dev/pts"
+  fi
+  bind_mount "$WORKSPACE_SRC" "$WORKSPACE_DST"
+  bind_mount "$KINDLE_STORAGE_SRC" "$KINDLE_STORAGE_DST"
+
+  # wifid rewrites /var/run/resolv.conf on every network join; a copy made
+  # once goes stale (and DNS fails) as soon as the Kindle changes networks.
+  if [ -s /etc/resolv.conf ]; then
+    cat /etc/resolv.conf > "$MNT/etc/resolv.conf" 2>/dev/null || true
+  fi
+}
+
+unmount_one() {
+  mp="$1"
+  if is_mounted "$mp"; then
+    umount "$mp" || die "failed to unmount $mp"
+  fi
+}
+
+unmount_all() {
+  root_src=""
+  if is_mounted "$MNT"; then
+    root_src="$(mount_source "$MNT")"
+  fi
+
+  unmount_one "$KINDLE_STORAGE_DST"
+  unmount_one "$WORKSPACE_DST"
+  unmount_one "$MNT/dev/pts"
+  unmount_one "$MNT/dev"
+  unmount_one "$MNT/sys"
+  unmount_one "$MNT/proc"
+  unmount_one "$MNT"
+
+  if [ -n "$root_src" ]; then
+    case "$root_src" in
+      /dev/loop*)
+        losetup -d "$root_src" >/dev/null 2>&1 || true
+        ;;
+    esac
+  fi
+
+  loop="$(loop_for_image)"
+  if [ -n "$loop" ] && ! source_is_mounted "$loop"; then
+    losetup -d "$loop" >/dev/null 2>&1 || true
+  fi
+}
+
+image_size_mb() {
+  [ -f "$IMG" ] || die "missing Alpine image: $IMG"
+  bytes="$(ls -ln "$IMG" | awk '{ print $5; exit }')"
+  case "$bytes" in
+    ""|*[!0123456789]*) die "could not read image size for $IMG" ;;
+  esac
+  awk -v b="$bytes" 'BEGIN { printf "%d", int((b + 1048575) / 1048576) }'
+}
+
+grow_image() {
+  target_mb="$1"
+  [ -f "$IMG" ] || die "missing Alpine image: $IMG"
+  is_uint "$target_mb" || die "invalid grow target: $target_mb"
+
+  if is_mounted "$MNT"; then
+    die "Alpine is mounted at $MNT; stop Berrry Terminal and unmount before growing"
+  fi
+
+  loop="$(loop_for_image)"
+  if [ -n "$loop" ]; then
+    if source_is_mounted "$loop"; then
+      die "Alpine loop device is still mounted: $loop"
+    fi
+    losetup -d "$loop" >/dev/null 2>&1 || die "failed to detach stale loop device $loop"
+  fi
+
+  current_mb="$(image_size_mb)"
+  if [ "$target_mb" -le "$current_mb" ]; then
+    echo "image already ${current_mb} MB; grow target ${target_mb} MB needs no change"
+    status
+    return 0
+  fi
+
+  need_tool resize2fs
+  need_tool e2fsck
+
+  avail_kb="$(df -k /mnt/us | awk 'NR == 2 { print $4 }')"
+  case "$avail_kb" in
+    ""|*[!0123456789]*) die "could not read free space on /mnt/us" ;;
+  esac
+  delta_mb=$(( target_mb - current_mb ))
+  required_kb=$(( (delta_mb + 64) * 1024 ))
+  if [ "$avail_kb" -lt "$required_kb" ]; then
+    die "need about $(( delta_mb + 64 )) MB free on /mnt/us; df reports $(( avail_kb / 1024 )) MB"
+  fi
+
+  echo "growing $IMG from ${current_mb} MB to ${target_mb} MB"
+  if command -v truncate >/dev/null 2>&1; then
+    truncate -s "${target_mb}M" "$IMG"
+  else
+    dd if=/dev/zero of="$IMG" bs=1048576 seek="$target_mb" count=0
+  fi
+  e2fsck -fy "$IMG"
+  resize2fs "$IMG"
+  status
+}
+
+status() {
+  echo "Berrry Alpine"
+  echo "root=$ROOT"
+  echo "image=$IMG"
+  echo "mount=$MNT"
+  echo "workspace=$WORKSPACE_SRC -> /workspace"
+  echo "kindle_storage=$KINDLE_STORAGE_SRC -> /kindle"
+  if [ -f "$IMG" ]; then
+    ls -lh "$IMG" 2>/dev/null || ls -l "$IMG"
+  else
+    echo "image=missing"
+  fi
+  if is_mounted "$MNT"; then
+    echo "rootfs=mounted source=$(mount_source "$MNT")"
+  else
+    echo "rootfs=not-mounted"
+  fi
+  for mp in "$MNT/proc" "$MNT/sys" "$MNT/dev" "$MNT/dev/pts" "$WORKSPACE_DST" "$KINDLE_STORAGE_DST"; do
+    if is_mounted "$mp"; then
+      echo "mounted $mp"
+    fi
+  done
+}
+
+enter_shell() {
+  mount_runtime
+  [ -x "$MNT/bin/sh" ] || die "Alpine rootfs is not extracted at $MNT"
+
+  term="${TERM:-xterm-256color}"
+  path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+  if [ -x "$MNT/bin/bash" ]; then
+    chroot "$MNT" /usr/bin/env -i \
+      HOME=/root USER=root LOGNAME=root TERM="$term" PATH="$path" BERRRY_OS=kindle-alpine \
+      /bin/bash -lc 'cd /workspace && exec /bin/bash -l'
+  else
+    chroot "$MNT" /usr/bin/env -i \
+      HOME=/root USER=root LOGNAME=root TERM="$term" PATH="$path" BERRRY_OS=kindle-alpine \
+      /bin/sh -lc 'cd /workspace && exec /bin/sh'
+  fi
+}
+
+enter_codex() {
+  mount_runtime
+  [ -x "$MNT/bin/sh" ] || die "Alpine rootfs is not extracted at $MNT"
+  [ -x "$MNT/usr/local/bin/codex" ] || die "Codex is not installed in Alpine at /usr/local/bin/codex"
+
+  term="${TERM:-xterm-256color}"
+  path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  codex_model="${BERRRY_CODEX_MODEL:-gpt-5.5}"
+
+  chroot "$MNT" /usr/bin/env -i \
+    HOME=/root USER=root LOGNAME=root TERM="$term" PATH="$path" \
+    BERRRY_OS=kindle-alpine CODEX_HOME=/root/.codex BERRRY_CODEX_MODEL="$codex_model" \
+    NO_COLOR=1 CLICOLOR=0 CLICOLOR_FORCE=0 \
+    /bin/sh -lc '
+      cd /workspace || exit 1
+      printf "\033c\033[2J\033[H"
+      printf "Berrry Codex on Kindle\n"
+      printf "cwd=%s\n\n" "$(pwd)"
+      # Kindle ships only codex, not codex-code-mode-host; default to a direct-tools model.
+      # Its kernel also cannot create the user namespaces needed by the Codex Linux sandbox.
+      exec /usr/local/bin/codex \
+        -c "model=$BERRRY_CODEX_MODEL" \
+        -c "approval_policy=\"never\"" \
+        -c "sandbox_mode=\"danger-full-access\"" \
+        -c features.code_mode=false \
+        -c features.code_mode_host=false \
+        -c features.code_mode_only=false \
+        "$@"
+    ' sh "$@"
+}
+
+enter_claude() {
+  mount_runtime
+  [ -x "$MNT/bin/sh" ] || die "Alpine rootfs is not extracted at $MNT"
+  [ -x "$MNT/usr/local/bin/claude" ] || \
+    die "Claude Code is not installed in Alpine at /usr/local/bin/claude (run hosts/kindle/install-claude-code-usbnet.sh)"
+
+  term="${TERM:-xterm-256color}"
+  path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+  chroot "$MNT" /usr/bin/env -i \
+    HOME=/root USER=root LOGNAME=root TERM="$term" PATH="$path" \
+    BERRRY_OS=kindle-alpine \
+    NO_COLOR=1 CLICOLOR=0 CLICOLOR_FORCE=0 \
+    /bin/sh -lc '
+      cd /workspace || exit 1
+      printf "\033c\033[2J\033[H"
+      printf "Berrry Claude Code on Kindle\n"
+      printf "cwd=%s\n" "$(pwd)"
+      # ~10s startup: 22MB of JS parsed by armv7 node. Say so, or it looks hung.
+      printf "starting (about 10s on this device)...\n\n"
+      exec /usr/local/bin/claude "$@"
+    ' sh "$@"
+}
+
+enter_fx() {
+  mount_runtime
+  [ -x "$MNT/bin/sh" ] || die "Alpine rootfs is not extracted at $MNT"
+  cached_fx="$ROOT/cache/fx-armv7"
+  installed_fx="$MNT/usr/local/bin/fx"
+  if [ -s "$cached_fx" ] && { [ ! -x "$installed_fx" ] || ! cmp -s "$cached_fx" "$installed_fx"; }; then
+    mkdir -p "$MNT/usr/local/bin" "$MNT/root/.fx"
+    cp "$cached_fx" "$installed_fx.tmp"
+    chmod 0755 "$installed_fx.tmp"
+    mv "$installed_fx.tmp" "$installed_fx"
+  fi
+  [ -x "$MNT/usr/local/bin/fx" ] || \
+    die "Fx is not installed in Alpine at /usr/local/bin/fx (run hosts/kindle/install-fx-usbnet.sh)"
+  mkdir -p "$MNT/root/.fx"
+  chmod 0700 "$MNT/root/.fx"
+
+  term="${TERM:-xterm-256color}"
+  path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+  chroot "$MNT" /usr/bin/env -i \
+    HOME=/root USER=root LOGNAME=root TERM="$term" PATH="$path" \
+    BERRRY_OS=kindle-alpine FX_AUTO_UPGRADE=0 \
+    NO_COLOR=1 CLICOLOR=0 CLICOLOR_FORCE=0 \
+    /bin/sh -lc '
+      cd /workspace || exit 1
+      printf "\033c\033[2J\033[H"
+      printf "Berrry Fx on Kindle\n"
+      printf "cwd=%s\n\n" "$(pwd)"
+      exec /usr/local/bin/fx "$@"
+    ' sh "$@"
+}
+
+case "${1:-shell}" in
+  shell)
+    enter_shell
+    ;;
+  codex)
+    shift
+    enter_codex "$@"
+    ;;
+  claude)
+    shift
+    enter_claude "$@"
+    ;;
+  fx)
+    shift
+    enter_fx "$@"
+    ;;
+  --mount|mount)
+    mount_runtime
+    ;;
+  --unmount|unmount)
+    unmount_all
+    ;;
+  --status|status)
+    status
+    ;;
+  grow)
+    shift
+    grow_image "${1:-${ALPINE_IMAGE_SIZE_MB:-}}"
+    ;;
+  --help|-h|help)
+    echo "usage: berrry-alpine-shell [shell|codex [args...]|claude [args...]|fx [args...]|mount|unmount|status|grow TARGET_MB]"
+    ;;
+  *)
+    die "unknown command: $1"
+    ;;
+esac

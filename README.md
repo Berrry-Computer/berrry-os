@@ -156,10 +156,10 @@ widget offscreen to a PGM — real widget JS, real renderer, no device.
 
 ```sh
 git clone https://github.com/Berrry-Computer/berrry-os.git && cd berrry-os
-sh tools/kindle/build-berrry-js-runner.sh host     # needs cc + curl (fetches QuickJS)
+sh hosts/kindle/build-berrry-js-runner.sh host     # needs cc + curl (fetches QuickJS)
 
 P=vibe/android/eink/minimal_phone
-./tools/kindle/artifacts/berrry-js-runner-host \
+./hosts/kindle/artifacts/berrry-js-runner-host \
   --stdlib $P/lib/_stdlib.js --module-root $P --data-root vibe/data \
   --w 600 --h 800 --out-pgm chess.pgm \
   $P/apps/games/board/chess@full/index.js
@@ -221,14 +221,14 @@ Requires a jailbroken device (SpringBreak) with KUAL and USBNetLite. The repo
 drives the community tooling; it does not bundle it.
 
 ```sh
-tools/kindle/prepare-springbreak.sh        # stage jailbreak + hello-world
-tools/kindle/prepare-community-tools.sh    # KUAL/PEKI, MRPI, KTerm, USBNetLite
-tools/kindle/build-berrry-js-runner.sh     # QuickJS + renderer -> ARM binary
-tools/kindle/install-berrry-os-usbnet.sh   # install the extension over USBNet
+hosts/kindle/prepare-springbreak.sh        # stage jailbreak + hello-world
+hosts/kindle/prepare-community-tools.sh    # KUAL/PEKI, MRPI, KTerm, USBNetLite
+hosts/kindle/build-berrry-js-runner.sh     # QuickJS + renderer -> ARM binary
+hosts/kindle/install-berrry-os-usbnet.sh   # install the extension over USBNet
 ```
 
 `build-berrry-js-runner.sh host` renders on your Mac/Linux box instead, for
-smoke tests. Start with [`tools/kindle/README.md`](tools/kindle/README.md).
+smoke tests. Start with [`hosts/kindle/README.md`](hosts/kindle/README.md).
 
 ## Writing a widget
 
@@ -410,11 +410,11 @@ running Berrry OS as a device you have handed the keys to.
 
 ```
 engine/             shared C engine (QuickJS): raster, env/ctx, layers, hosts
-app/jni/            Android host: host_android.c, JNI bridge, input, PTY
-app/java/           the few Java shims Android forces (WebView, camera, SMS)
-app/ios/            iOS host (Runtime.m) and its native tests
-app/mac/            Mac app shell around the iOS runtime
-engine/hosts/baremetal/  bare-metal x86 kernel (Zig) hosting the engine
+hosts/android/jni/            Android host: host_android.c, JNI bridge, input, PTY
+hosts/android/java/           the few Java shims Android forces (WebView, camera, SMS)
+hosts/ios/            iOS host (Runtime.m) and its native tests
+hosts/mac/            Mac app shell around the iOS runtime
+hosts/baremetal/  bare-metal x86 kernel (Zig) hosting the engine
 engine/wine/        Berrry Wine glue: wasm2c guest, threads, GPU path
 web/                web host (the widget contract in browser JS)
 vibe/android/eink/minimal_phone/
@@ -423,7 +423,7 @@ vibe/android/eink/minimal_phone/
   lib/_stdlib.js    auto-loaded standard library
   services/         background services (agent bridge)
   data/providers/   location, contacts, sms, calendar providers
-tools/kindle/       Kindle port: QuickJS runner, installers, host smokes
+hosts/kindle/       Kindle port: QuickJS runner, installers, host smokes
 testbed/            offscreen render harness + fonts
 scripts/            build, deploy, debug, data tooling
 docs/               design notes and porting logs
@@ -437,7 +437,7 @@ widgets, Kindle capability parity, and Linux build fixes for the `Makefile`.
 There is no test suite, but there are a handful of scripted regression
 tests, all listed in [`CLAUDE.md`](CLAUDE.md): `bash scripts/test-android-host.sh`
 (the Android host on your Mac under ASan + UBSan, with stand-ins for JNI),
-`bash scripts/test-layer-model.sh` and `bash tools/kindle/layer-test.sh` (the
+`bash scripts/test-layer-model.sh` and `bash hosts/kindle/layer-test.sh` (the
 layer compositor), `bash scripts/test-gestures.sh` (one finger, one page turn)
 and `bash scripts/test-hotreload.sh` (needs a Linux kernel). Before sending a
 widget, run `bash tools/lint-render-input.sh`. Everything else is manual:
@@ -453,7 +453,7 @@ can't be changed without breaking installed devices:
 | You'll see | Where | Why it stays |
 | --- | --- | --- |
 | `com.vibe.os` | Android package, `/data/data/…` | Renaming orphans app data on every device |
-| `/sdcard/berry-os` | on-device repo + `VIBE_ROOT` | Hardcoded in `app/jni/paths.h`; a rename needs a migration |
+| `/sdcard/berry-os` | on-device repo + `VIBE_ROOT` | Hardcoded in `hosts/android/jni/paths.h`; a rename needs a migration |
 | `vibe/` | widget tree, scripts, `vibe-data`, `vibe-testbed` | Path-level churn across the whole tree |
 | `vibe://` | terminal widget DSL | Compat alias; **`berrry://` is the preferred scheme** |
 

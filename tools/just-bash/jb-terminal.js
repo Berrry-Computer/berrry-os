@@ -1,6 +1,6 @@
 'use strict';
 // The iOS terminal's shell (BERRRY_TERMINAL_SHELL=just-bash): one JS context
-// for every tab, run by the app's node host (app/ios/CommandShell.m), with a
+// for every tab, run by the app's node host (hosts/ios/CommandShell.m), with a
 // persistent just-bash per tab. Line editing, history and the prompt stay in
 // TerminalSession; this runs the lines.
 //

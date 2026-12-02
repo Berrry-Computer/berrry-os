@@ -120,7 +120,7 @@ group(rest, slice);
 // Header: everything before the first chunk, fixed-width offsets so the
 // header length is known before they are filled in.
 const version = (src.slice(0, 200).match(/version=(\S+)/) || [])[1] || 'unknown';
-// Starts with the flat bundle's marker, so app/ios/ClaudeHost/js/bootstrap.js
+// Starts with the flat bundle's marker, so hosts/ios/ClaudeHost/js/bootstrap.js
 // takes its H.compileFile path unchanged; format= tells the host the rest.
 const head0 = `// berrry-claude-ios-flat 1 version=${version} format=qjs-chunks chunks=${chunks.length} limit=${LIMIT}\n`;
 const namesLine = '#names ' + [...topNames].join(',') + '\n';

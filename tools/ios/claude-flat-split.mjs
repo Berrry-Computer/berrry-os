@@ -6,7 +6,7 @@
 // skills, templates, READMEs) moves to <out>.bunfs.json. The bundle keeps
 // {root, version} and a `files` getter that reads and parses the side file on
 // first use, synchronously, then replaces itself with the value, so
-// app/ios/ClaudeHost/js/bootstrap.js serves /$bunfs/root exactly as before.
+// hosts/ios/ClaudeHost/js/bootstrap.js serves /$bunfs/root exactly as before.
 //
 // splitCold: the body is one CommonJS function whose ~64k top-level
 // statements are function declarations and Bun's lazy ESM chunks

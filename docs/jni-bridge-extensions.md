@@ -10,7 +10,7 @@ APIs that today can only be polled or are entirely inaccessible from JS.
 
 ## Current bridge, in one paragraph
 
-`env.jni` (now `app/jni/jni_bridge_qjs.c` on QuickJS; this doc was written
+`env.jni` (now `hosts/android/jni/jni_bridge_qjs.c` on QuickJS; this doc was written
 against the deleted JavaScriptCore `jni_bridge.c` / `jsc_bridge.c`, and the
 JSC-specific details below are historical)
 exposes `findClass`, `newObject`, `call`, `callStatic`, `getField`,
@@ -285,7 +285,7 @@ A handful of Android callbacks are abstract classes. We ship one-line Java
 subclasses that forward into our `JsProxyHandler`:
 
 ```java
-// app/java/com/vibe/os/shims/JsCameraStateCallback.java
+// hosts/android/java/com/vibe/os/shims/JsCameraStateCallback.java
 public class JsCameraStateCallback extends CameraDevice.StateCallback {
     private final JsProxyHandler h;
     public JsCameraStateCallback(JsProxyHandler h) { this.h = h; }
@@ -439,10 +439,10 @@ These do not block camera and aren't worth fixing in this round.
 10. JS: rewrite apps/media/camera@full/ using the above.
 
 Estimated diff:
-  app/jni/jni_bridge.c       +400
-  app/jni/renderer.c          +80
-  app/jni/jsc_bridge.c        +20
-  app/java/com/vibe/os/        +180 (handler + 4 shims)
+  hosts/android/jni/jni_bridge.c       +400
+  hosts/android/jni/renderer.c          +80
+  hosts/android/jni/jsc_bridge.c        +20
+  hosts/android/java/com/vibe/os/        +180 (handler + 4 shims)
   vibe/.../apps/media/camera   +350 (rewrite)
                                 ~1030 lines
 ```
@@ -477,7 +477,7 @@ Q5. Front camera mirror: native (in blitLuma via negative srcW
 
 ## See also
 
-- `app/jni/jni_bridge_qjs.c` — current implementation (QuickJS port of the
+- `hosts/android/jni/jni_bridge_qjs.c` — current implementation (QuickJS port of the
   old `jni_bridge.c`).
 - `vibe/android/eink/minimal_phone/lib/_android.js` — existing usage
   patterns we'd preserve.

@@ -8,17 +8,17 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const qjs = join(root, 'tools/kindle/artifacts/quickjs-2026-06-04');
+const qjs = join(root, 'hosts/kindle/artifacts/quickjs-2026-06-04');
 const out = join(root, 'build/ios-http-smoke');
-// The engine as one library (app/mac/build-engine.sh, shared with the Mac
+// The engine as one library (hosts/mac/build-engine.sh, shared with the Mac
 // host); the UIKit/AV/GLES parts Runtime.m calls are stubbed (AppleHostStubs.m).
-const engine = execFileSync('bash', [join(root, 'app/mac/build-engine.sh')],
+const engine = execFileSync('bash', [join(root, 'hosts/mac/build-engine.sh')],
   { stdio: ['ignore', 'pipe', 'inherit'] }).toString().trim();
 execFileSync('xcrun', ['clang', '-fobjc-arc', '-fblocks', '-fwrapv', '-D_GNU_SOURCE',
   '-DCONFIG_VERSION="2026-06-04"', '-target', 'arm64-apple-macos14', '-iquote', qjs,
-  '-I' + join(root, 'engine'), '-I' + join(root, 'app/jni'),
-  join(root, 'tools/ios/http-smoke.m'), join(root, 'app/mac/AppleHostStubs.m'),
-  join(root, 'app/ios/RescueHost.m'), engine,
+  '-I' + join(root, 'engine'), '-I' + join(root, 'hosts/android/jni'),
+  join(root, 'tools/ios/http-smoke.m'), join(root, 'hosts/mac/AppleHostStubs.m'),
+  join(root, 'hosts/ios/RescueHost.m'), engine,
   '-framework', 'Foundation', '-o', out], { stdio: 'inherit' });
 
 // Echo the POST body and the test header back as JSON.
