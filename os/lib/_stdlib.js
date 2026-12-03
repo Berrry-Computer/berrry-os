@@ -3770,6 +3770,9 @@ function layersAnimate(env) {
   return !isEinkSlow(env);
 }
 
+// How far a released page drag must have gone to turn the page.
+function _swipeFar(env) { return Math.max(72, Math.round((env.w || 600) * 0.16)); }
+
 function pageSwipeInput(env, opts) {
   var L = env && env.layers;
   if (!L || typeof L.swipe !== 'function' || typeof L.swipeReveal !== 'function' ||
@@ -3798,12 +3801,15 @@ function pageSwipeInput(env, opts) {
     }
     // Release (a dragend or the fling), a cancel, or a new finger whose
     // predecessor never reported its end: settle the slide one way or back.
+    // An armed swipe was settled by the engine on the finger's own UP (or is
+    // now): its answer stands, whatever these older events say.
+    var native = typeof L.swipeResult === 'function' ? L.swipeResult() : 0;
     var same = g.dir > 0 ? g.dx < 0 : g.dx > 0;
     var fling = sameFinger && sw.active &&
                 (g.dir > 0 ? sw.dir === 'left' : sw.dir === 'right');
-    var far = Math.abs(g.dx) >= Math.max(72, Math.round((env.w || 600) * 0.16));
-    var commit = !cancel && same && (far || fling);
-    L.swipeEnd(commit ? g.dir : 0);
+    var far = Math.abs(g.dx) >= _swipeFar(env);
+    var commit = native ? native === 2 : !cancel && same && (far || fling);
+    if (!native) L.swipeEnd(commit ? g.dir : 0);
     if (!commit) s[key] = g.from;
     env.cache(gkey, null);
     if (sameFinger) spendGesture(env);
@@ -3834,6 +3840,10 @@ function pageSwipeInput(env, opts) {
   if (!L.swipe(dx, y, h)) return null;
   var revealed = L.swipeReveal(step, opts.layerKey ? opts.layerKey(to) : undefined);
   if (!revealed) { L.swipeEnd(0); return null; }
+  // From here the engine moves the page from the finger's own samples and
+  // settles it on the UP, so a busy JS thread freezes neither (an engine
+  // without swipeArm, or a finger already lifted, keeps the JS path below).
+  if (typeof L.swipeArm === 'function') L.swipeArm(step, drag.startX || 0, drag.startY || 0, _swipeFar(env));
   env.cache(gkey, { gid: touch.gestureId || 0, from: from, to: to, dir: step,
                     dx: dx, y: y, h: h });
   s[key] = to;

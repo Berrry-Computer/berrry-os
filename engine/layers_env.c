@@ -1183,8 +1183,15 @@ LAYERS_FN(js_layers_swipe) {
         prev_ms = frame_now;
         prev_dx = dx;
     }
+    layers_lock();
     int locked = lock_outside_frame(e);
-    return swipe_result(e, locked, layer_engine_swipe(e, dx, y, h, sample_ms, prev_dx, prev_ms), ctx);
+    /* The engine is moving this page from the finger's own samples: JS's are
+     * older, so they only say "still dragging". */
+    int ok = layer_engine_swipe_tracking(e) ||
+             layer_engine_swipe(e, dx, y, h, sample_ms, prev_dx, prev_ms);
+    if (locked) layer_engine_app_unlock(e);
+    layers_unlock();
+    return JS_NewBool(ctx, ok);
 }
 
 /* swipeReveal(dir[, pageKey]) -> 0 failed, 1 revealed (render the neighbor
@@ -1230,6 +1237,37 @@ LAYERS_FN(js_layers_swipe_end) {
     int dir = clamp_dir(arg_num(ctx, argc, argv, 0, 0));
     int locked = lock_outside_frame(e);
     return swipe_result(e, locked, layer_engine_swipe_end(e, dir, monotonic_ms()), ctx);
+}
+
+/* swipeArm(dir, startX, startY, farPx) -> bool: after a reveal, let the engine
+ * move the page from the host's touch samples and settle it on the finger's
+ * UP (layer_engine_swipe_arm). startX/Y: where the drag began, widget-local. */
+LAYERS_FN(js_layers_swipe_arm) {
+    LAYERS_ENGINE();
+    if (!e || argc < 3) return JS_NewBool(ctx, 0);
+    int dir = clamp_dir(arg_num(ctx, argc, argv, 0, 0));
+    int x = (int)arg_num(ctx, argc, argv, 1, 0) + r->draw_offset_x;
+    int y = (int)arg_num(ctx, argc, argv, 2, 0) + r->draw_offset_y;
+    int far = (int)arg_num(ctx, argc, argv, 3, 0);
+    layers_lock();
+    int locked = lock_outside_frame(e);
+    int ok = layer_engine_swipe_arm(e, dir, x, y, far);
+    if (locked) layer_engine_app_unlock(e);
+    layers_unlock();
+    return JS_NewBool(ctx, ok);
+}
+
+/* swipeResult() -> 0 not tracked natively (call swipeEnd), 1 the engine
+ * cancelled it, 2 it committed the page. */
+LAYERS_FN(js_layers_swipe_result_fn) {
+    LAYERS_ENGINE();
+    if (!e) return JS_NewInt32(ctx, 0);
+    layers_lock();
+    int locked = lock_outside_frame(e);
+    int result = layer_engine_swipe_result(e, monotonic_ms());
+    if (locked) layer_engine_app_unlock(e);
+    layers_unlock();
+    return JS_NewInt32(ctx, result);
 }
 
 LAYERS_FN(js_layers_swipe_header) {
@@ -1403,6 +1441,8 @@ void install_env_layers(JSContext *ctx, Runner *r, JSValue env) {
     put_fn(ctx, layers, "swipe", js_layers_swipe, 6);
     put_fn(ctx, layers, "swipeReveal", js_layers_swipe_reveal, 1);
     put_fn(ctx, layers, "swipeEnd", js_layers_swipe_end, 1);
+    put_fn(ctx, layers, "swipeArm", js_layers_swipe_arm, 4);
+    put_fn(ctx, layers, "swipeResult", js_layers_swipe_result_fn, 0);
     put_fn(ctx, layers, "swipeHeader", js_layers_swipe_header, 4);
     put_fn(ctx, layers, "swipeMove", js_layers_swipe_move, 9);
     put_fn(ctx, layers, "discard", js_layers_discard, 1);
@@ -1661,6 +1701,12 @@ int berrry_layers_wait_ms(Runner *r) {
     int ms = wait_ms_held(r);
     layers_unlock();
     return ms;
+}
+
+/* Any thread, never blocks on the engine: the host's input thread posts each
+ * primary-finger touch before it queues it for JS. */
+void berrry_layers_touch(int phase, int x, int y) {
+    layer_touch_post(phase, x, y, monotonic_ms());
 }
 
 int berrry_layers_frame(Runner *r) {

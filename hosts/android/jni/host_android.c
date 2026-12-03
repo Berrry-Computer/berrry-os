@@ -2907,6 +2907,7 @@ static double g_pinch_d0 = 1, g_pinch_scale = 1;
 static int g_pinch_x, g_pinch_y;
 
 static void post_pinch(int phase) {
+    if (phase == 0) berrry_layers_touch(3, g_pinch_x, g_pinch_y);  /* a second finger ends a page drag */
     if (g_threaded) {
         q_touch_ex(4 + phase, g_pinch_x, g_pinch_y, g_pinch_scale);
     } else {
@@ -3051,6 +3052,9 @@ static int32_t handle_input_inner(struct android_app *app, AInputEvent *event) {
                     action == AMOTION_EVENT_ACTION_UP ? 2 :
                     action == AMOTION_EVENT_ACTION_CANCEL ? 3 : -1;
         if (phase < 0) return 1;
+        /* Before JS hears of it: an armed page swipe follows these samples on
+         * the GL thread and settles on the UP without waiting for JS. */
+        berrry_layers_touch(phase, x, y);
         if (g_threaded) {
             q_touch(phase, x, y);
         } else {

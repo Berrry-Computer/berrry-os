@@ -443,6 +443,60 @@ static void zero_layer_swipe(int cadence) {
     free(fb.pixels);
 }
 
+/* ---- native tracking: the finger moves the page while JS is busy ----
+ * After the reveal, JS arms the swipe and says nothing more: the host's touch
+ * samples alone must move the page on the frame clock, and the finger's UP
+ * must settle it (commit past far_px, cancel short of it) with no swipe()
+ * or swipe_end() from JS. JS reads the answer afterwards. */
+static void native_swipe(void) {
+    FrameBuffer fb;
+    memset(&fb, 0, sizeof(fb));
+    fb.w = W; fb.h = H;
+    fb.pixels = (uint32_t*)calloc(W * H, sizeof(uint32_t));
+    LayerEngine* e = layer_engine_create(&fb, NULL);
+    layer_engine_set_cadence(e, LAYER_CADENCE_VSYNC);
+    render_page(e, &fb, PAGE_A, 1000);
+
+    layer_touch_post(0, 80, 50, 1000);
+    layer_touch_post(1, 68, 50, 1008);
+    layer_engine_swipe(e, -12, 0, H, 1008, -12, 1008);
+    layer_engine_swipe_reveal(e, 1);
+    render_page(e, &fb, PAGE_B, 1010);
+    check("native: arm refuses another finger's start", !layer_engine_swipe_arm(e, 1, 10, 10, 30));
+    check("native: arm takes the finger that is down", layer_engine_swipe_arm(e, 1, 80, 50, 30));
+    /* JS is busy from here on: only the host posts. */
+    layer_touch_post(1, 40, 50, 1030);
+    layer_engine_animate_and_composite(e, 1032);
+    check("native: the page follows a sample JS never saw",
+          px(&fb, 5, 5) == PAGE_A && px(&fb, W - 30, 5) == PAGE_B && px(&fb, W - 50, 5) == PAGE_A);
+    check("native: JS's stale samples are ignored", layer_engine_swipe_tracking(e));
+    layer_touch_post(2, 20, 50, 1050);
+    int frames = 0;
+    for (int64_t t = 1052; t <= 1600 && layer_engine_needs_frame(e); t += 16, frames++)
+        layer_engine_animate_and_composite(e, t);
+    check("native: the UP settles it with no swipe_end from JS",
+          !layer_engine_settling(e) && px(&fb, 5, 5) == PAGE_B && frames >= 5);
+    check("native: JS reads a commit", layer_engine_swipe_result(e, 1700) == 2);
+    check("native: and then nothing more", layer_engine_swipe_result(e, 1700) == 0 &&
+          !layer_engine_swipe_tracking(e));
+
+    /* Short and slow: the engine cancels; JS learns it from the result. */
+    render_page(e, &fb, PAGE_B, 3000);
+    layer_touch_post(0, 50, 50, 3000);
+    layer_touch_post(1, 38, 50, 3200);
+    layer_engine_swipe(e, -12, 0, H, 3200, -12, 3200);
+    layer_engine_swipe_reveal(e, 1);
+    render_page(e, &fb, PAGE_A, 3202);
+    check("native: second finger arms", layer_engine_swipe_arm(e, 1, 50, 50, 30));
+    layer_touch_post(1, 45, 50, 3300);
+    layer_touch_post(2, 45, 50, 3400);
+    /* JS got to the release first: it settles from the same mailbox. */
+    check("native: a short slow drag is cancelled", layer_engine_swipe_result(e, 3402) == 1);
+    check("native: a lifted finger can't be armed", !layer_engine_swipe_arm(e, 1, 50, 50, 30));
+    layer_engine_destroy(e);
+    free(fb.pixels);
+}
+
 /* ---- external presenter scene (layer_scene.c) ----
  * A host compositor (iOS Core Animation) draws layer_engine_scene() items
  * over the layer-free base. Blend those items here the way such a host would
@@ -1001,6 +1055,7 @@ int main(void) {
     texture_free_reuse();
     zero_layer_swipe(LAYER_CADENCE_VSYNC);
     zero_layer_swipe(LAYER_CADENCE_INK);
+    native_swipe();
     scene_equivalence();
     rotated_texture_equivalence();
     parent_across_owners();

@@ -1300,6 +1300,11 @@ void layers_shutdown(Runner *r);
  * host's own compositor showed the change). */
 int berrry_layers_wait_ms(Runner *r);
 int berrry_layers_frame(Runner *r);
+/* The host's input thread, for every primary-finger touch (0 down, 1 move,
+ * 2 up, 3 cancel; a second finger is a cancel), before it queues the touch
+ * for JS: an armed page swipe follows these samples on the frame clock and
+ * settles on the UP without JS (env.layers.swipeArm). Never blocks. */
+void berrry_layers_touch(int phase, int x, int y);
 /* Threaded hosts (JS on its own thread, docs/threading.md): set before the
  * first env.layers call. The JS thread then never presents; the host's display
  * thread calls berrry_layers_host_frame() each vsync to advance the clock and

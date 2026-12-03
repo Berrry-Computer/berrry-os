@@ -891,11 +891,12 @@ thread). Three things do not:
   frames wait for JS to see 10 px even when JS is idle.
 2 pinch/pan is fed by JS: map (mapPinch, map@full/index.js:72),
   gallery viewer, orrery call ui.to(body, ..., 0) per sample.
-3 iOS and the Mac step the scene on the JS thread's tick
-  (berrry_layers_frame in tick_impl, Runtime.m:710). LayerPresenter
-  turns CA actions off and sets positions per frame, so a busy JS
-  thread stops tweens, nav slides and settles there too. Only the
-  Android GLES worker animates while JS is busy.
+3 The Mac and the software paths step the scene on the JS thread's
+  tick (berrry_layers_frame in tick_impl, Runtime.m:710), so a busy JS
+  thread stops tweens, nav slides and settles there. iOS with the Core
+  Animation presenter does not: its display link already steps the
+  engine on main (berrry_layers_host_frame, layers_env.c, try-lock),
+  like Android's GLES worker; what it lacked was the finger (1, 2).
 ```
 
 ### Trackers: JS declares, native moves
@@ -966,11 +967,10 @@ view    content is anchored in world coordinates: JS publishes a texture
 
 ```
 Android  GLES render thread (AChoreographer)        built
-iOS      CADisplayLink on main steps the engine      today: the JS tick
-         (C only, try-lock, as the display tick
-         already does for present); later, optional:
-         tweens/nav as CABasicAnimation so the
-         render server runs them
+iOS      CADisplayLink on main steps the engine      built (CA presenter;
+         (berrry_layers_host_frame, try-lock);        software path: JS tick)
+         later, optional: tweens/nav as
+         CABasicAnimation so the render server runs them
 Mac      CVDisplayLink, same as iOS, CPU compositor  today: the JS tick
 Kindle   INK: one frame per gesture                  nothing to stream
 ```
@@ -1003,8 +1003,22 @@ env.layers.swipe/to      stay for custom gestures (present_lab, portal,
                          storm, wine's mouse)
 ```
 
-Order: page tracker + host tap on Android + stall test, then the iOS
-display link, then scroll, then view, then the Mac. Size: trackers, ring and
+Order: page tracker + host tap on Android and iOS + stall test, then
+scroll, then view, then the Mac.
+
+Status (December 2026): the page tracker is built. Hosts post every
+primary-finger touch to a mailbox (`berrry_layers_touch` ->
+`layer_touch_post`, its own mutex, never the engine lock) before queueing
+it for JS: Android's glue thread, iOS's main thread; a second finger posts
+a cancel. `pageSwipeInput` arms the engine after the reveal
+(`env.layers.swipeArm(dir, startX, startY, farPx)`, refused for another
+finger or a lifted one); from then the frame clock (`advance_swipe`)
+moves the page to the latest sample and, on the UP, settles it with the
+kernel's rule (far, or 70 px in 300 ms, or 0.5 px/ms that way), cancelling
+when no snapshot is ready. JS's own `swipe()` calls are ignored while
+armed; on release it reads `swipeResult()` (2 committed, 1 cancelled,
+0 not armed -> the old `swipeEnd` path) and renders the page the engine
+chose. Test: `native_swipe` in `engine/layers/tests/layer_model_test.c`. Size: trackers, ring and
 release ~400 LOC C; host taps ~40 LOC each; kernel/stdlib ~150 LOC JS; scroll
 tiles ~300 LOC C + ~150 LOC JS; view mode ~250 LOC C + ~100 LOC JS; iOS
 display link ~80 LOC; stall tests ~150 LOC.

@@ -181,6 +181,20 @@ int layer_engine_swipe_reveal_composited(LayerEngine* engine, int direction);
 typedef int (*LayerGLRead)(int surface, uint32_t serial, uint32_t* dst, int w, int h);
 int layer_engine_bake_cards(LayerEngine* engine, LayerGLRead gl_read);
 int layer_engine_swipe_end(LayerEngine* engine, int direction, int64_t now_ms);
+/* Native tracking ("Never block on JS", docs/gpu-layer-engine.md). The host
+ * posts every touch from its input thread (phase 0 down, 1 move, 2 up,
+ * 3 cancel; a second finger is a cancel) into one process-wide mailbox; it
+ * never waits on the engine. arm() hands the live swipe to it: from then on
+ * each frame moves the page to the finger's latest sample (its capture
+ * time), and the finger's UP settles it, committing `direction` when the drag
+ * went that way past far_px or was a fling. arm() only takes the finger that
+ * went down at (start_x, start_y) and is still down. result(): 0 not native,
+ * 1 cancelled, 2 committed; reading it ends the gesture for JS. */
+void layer_touch_post(int phase, int x, int y, int64_t ms);
+int layer_engine_swipe_arm(LayerEngine* engine, int direction,
+                           int start_x, int start_y, int far_px);
+int layer_engine_swipe_tracking(LayerEngine* engine);
+int layer_engine_swipe_result(LayerEngine* engine, int64_t now_ms);
 int layer_engine_swipe_header(LayerEngine* engine, const char* owner,
                               const char* from_key, const char* to_key,
                               int direction, float lift);

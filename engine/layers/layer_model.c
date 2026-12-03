@@ -1204,6 +1204,8 @@ void layer_engine_clear_owner(LayerEngine* e, const char* owner) {
     e->swipe_anim.active = 0;
     e->swipe_dragging = 0;
     e->swipe_commit_pending = 0;
+    e->swipe_native = 0;
+    e->swipe_native_result = 0;
     e->swipe_base_ready = 0;
     e->swipe_transition_active = 0;
     e->swipe_snapshot_valid = 0;
@@ -1550,6 +1552,111 @@ void layer_engine_render_when_idle(LayerEngine* e) {
 
 static void advance_swipe_inner(LayerEngine* e, int64_t now_ms);
 
+/* ---- Native tracking: the finger moves the page, not JS ------------------
+ * The host's input thread posts every touch here and never waits: a small
+ * lock of its own, never the engine's. The frame clock (Android's GL thread,
+ * iOS's display link, a CPU host's tick) reads it under the engine lock. */
+typedef struct {
+    int gesture;                /* bumped by every DOWN */
+    int down_x, down_y, x, y;
+    int up;                     /* 0 down, 1 lifted, 2 cancelled */
+    int64_t down_ms, ms;
+} TouchBox;
+static TouchBox g_touch;
+static pthread_mutex_t g_touch_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+void layer_touch_post(int phase, int x, int y, int64_t ms) {
+    pthread_mutex_lock(&g_touch_mutex);
+    if (phase == 0) {
+        g_touch.gesture++;
+        g_touch.down_x = x; g_touch.down_y = y;
+        g_touch.down_ms = ms;
+        g_touch.up = 0;
+    }
+    /* Nothing after a cancel counts: a pinch's fingers lifting later. */
+    if (phase == 0 || !g_touch.up) {
+        if (phase <= 2) { g_touch.x = x; g_touch.y = y; g_touch.ms = ms; }
+        if (phase == 2) g_touch.up = 1;
+        else if (phase == 3) g_touch.up = 2;
+    }
+    pthread_mutex_unlock(&g_touch_mutex);
+}
+
+static TouchBox touch_snapshot(void) {
+    pthread_mutex_lock(&g_touch_mutex);
+    TouchBox t = g_touch;
+    pthread_mutex_unlock(&g_touch_mutex);
+    return t;
+}
+
+/* Move the armed page to the finger's latest sample; on its UP, settle. */
+static void swipe_native_step(LayerEngine* e, int64_t now_ms) {
+    if (!e->swipe_native) return;
+    TouchBox t = touch_snapshot();
+    int lost = t.gesture != e->swipe_native_gesture || !e->swipe_dragging;
+    float dx = (float)(t.x - t.down_x), dy = (float)(t.y - t.down_y);
+    if (!lost && t.ms != e->swipe_native_ms) {
+        e->swipe_native_ms = t.ms;
+        layer_engine_swipe(e, dx, e->swipe_y, e->swipe_h, t.ms, dx, t.ms);
+    }
+    if (!lost && !t.up) return;
+    e->swipe_native = 0;
+    int dir = e->swipe_native_dir;
+    int same = dir > 0 ? dx < 0 : dx > 0;
+    int far = fabsf(dx) >= (float)e->swipe_native_far;
+    /* The kernel's swipe (lib/_runtime.js swipeMin 70, flingMs 300), or the
+     * finger still moving that way when it lifted. */
+    int quick = t.ms - t.down_ms < 300 && fabsf(dx) >= 70.0f && fabsf(dx) > fabsf(dy);
+    int flung = dir > 0 ? e->swipe_velocity_x < -0.5f : e->swipe_velocity_x > 0.5f;
+    int commit = !lost && t.up == 1 && same && (far || quick || flung);
+    /* A settle that commits needs the reveal's snapshot; this may be the GL
+     * thread, which cannot wait for a new one. */
+    if (commit && !e->swipe_snapshot_valid) commit = 0;
+    e->swipe_native_result = commit ? 2 : 1;
+    layer_engine_swipe_end(e, commit ? dir : 0, now_ms);
+}
+
+int layer_engine_swipe_arm(LayerEngine* e, int direction, int start_x, int start_y, int far_px) {
+    if (!e || !direction || !e->swipe_dragging || layer_ink(e)) return 0;
+    TouchBox t = touch_snapshot();
+    /* Only the finger this drag started with, while it is still down; a JS
+     * thread that got here after the UP keeps the release itself. */
+    if (!t.gesture || t.up || abs(t.down_x - start_x) > 4 || abs(t.down_y - start_y) > 4)
+        return 0;
+    e->swipe_native = 1;
+    e->swipe_native_gesture = t.gesture;
+    e->swipe_native_dir = direction < 0 ? -1 : 1;
+    e->swipe_native_far = far_px > 0 ? far_px : 72;
+    e->swipe_native_result = 0;
+    e->swipe_native_ms = 0;
+    e->dirty = 1;
+    return 1;
+}
+
+/* JS's own swipe() samples are stale while the engine tracks the finger, and
+ * after a native settle the same finger's queued moves must not start a new
+ * drag before JS has read the result. */
+int layer_engine_swipe_tracking(LayerEngine* e) {
+    if (!e) return 0;
+    if (e->swipe_native) return 1;
+    return e->swipe_native_result && touch_snapshot().gesture == e->swipe_native_gesture;
+}
+
+int layer_engine_swipe_result(LayerEngine* e, int64_t now_ms) {
+    if (!e) return 0;
+    /* JS reached the release before the frame clock did: settle now, from the
+     * same mailbox the host posted the UP to before it queued it for JS. */
+    swipe_native_step(e, now_ms);
+    if (e->swipe_native) {
+        e->swipe_native = 0;
+        e->swipe_native_result = 1;
+        layer_engine_swipe_end(e, 0, now_ms);
+    }
+    int result = e->swipe_native_result;
+    e->swipe_native_result = 0;
+    return result;
+}
+
 void advance_swipe(LayerEngine* e, int64_t now_ms) {
     advance_swipe_inner(e, now_ms);
     if (e->render_when_idle && !settling_now(e)) {
@@ -1559,6 +1666,7 @@ void advance_swipe(LayerEngine* e, int64_t now_ms) {
 }
 
 static void advance_swipe_inner(LayerEngine* e, int64_t now_ms) {
+    swipe_native_step(e, now_ms);
     if (e->swipe_dragging && layer_ink(e)) {
         /* E-ink can't show a page following the finger: every intermediate
          * position is a smeared refresh. The page stays put and snaps on
@@ -1799,6 +1907,7 @@ int layer_engine_swipe_move(LayerEngine* e, const char* owner, const char* key,
 
 int layer_engine_swipe_end(LayerEngine* e, int direction, int64_t now_ms) {
     if (!e) return 0;
+    e->swipe_native = 0;   /* whoever ends it, the engine stops tracking */
     if (direction && !e->swipe_snapshot_valid) {
         int captured = e->gpu_ready ? request_gpu_swipe_capture(e)
                                     : cpu_capture_swipe_snapshot(e);

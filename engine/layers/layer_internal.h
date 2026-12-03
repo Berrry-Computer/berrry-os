@@ -341,6 +341,17 @@ struct LayerEngine {
     uint32_t base_version;
     SwipeLink swipe_links[MAX_SWIPE_LINKS];
     int swipe_link_count;
+    /* Native tracking (layer_engine_swipe_arm): the finger's own samples
+     * move the page and its UP settles it, read from the host's touch
+     * mailbox on the frame clock, so a busy JS thread neither freezes the
+     * page nor holds the release. result: 0 none, 1 cancelled, 2 committed,
+     * kept until JS reads it (swipeResult) for that finger. */
+    int swipe_native;
+    int swipe_native_gesture;
+    int swipe_native_dir;
+    int swipe_native_far;
+    int swipe_native_result;
+    int64_t swipe_native_ms;
     pthread_mutex_t mutex;
     pthread_cond_t render_cond;
     int mutex_initialized;
