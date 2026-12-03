@@ -10,7 +10,10 @@ The GLES worker is its own thread, driven by AChoreographer: it drains
 patches, advances animations and draws on each vsync while something
 moves, with the JS thread asleep (`render_thread_main`/`render_frame` in
 `hosts/android/jni/layer_gpu.c`). iOS presents through Core Animation, Kindle and the Mac composite
-on the CPU; there C steps the scene without calling JS.
+on the CPU; there C steps the scene without calling JS, but on the JS
+thread's tick, so a busy JS thread stalls motion on those hosts. Paging
+and pinch are fed by JS per touch sample on every host. Both gaps and the
+fix: "Never block on JS" below.
 
 Status: the usable non-Vulkan engine is implemented (August 2026): 16,384 slots, the
 24-field SoA MODEL/PRESENT schema, a 65,536-entry no-copy JS patch ring,
@@ -866,6 +869,145 @@ re-declares every card at its new center and then calls `to()` to travel there,
 so the first `to()` takes ownership for good and the declaration stops seeding.
 The rule in one line: **card() declares content; whoever moves a layer keeps
 it.**
+
+## Never block on JS: gesture trackers (design, December 2026)
+
+Status: design, nothing built. Rule: **JS runs at the edges of a motion
+(declare, arm, result), never per frame and never per touch sample.** Tweens
+already follow it on Android (`to()`, patches, settles run on the render
+thread). Three things do not:
+
+```
+1 finger-follow is fed by JS
+  finger -> host input thread -> q_touch ring (host_android.c:2017,
+  busy JS collapses moves) -> JS thread: _runtime.js drag (10px slop,
+  axis) -> widget onInput -> pageSwipeInput (_stdlib.js:3773)
+  -> L.swipe(dx, y, h) -> layer_engine_swipe(sample_ms = now)
+  The render thread projects the last sample at most 12 ms
+  (layer_model.c advance_swipe_inner), then the page stops. JS busy
+  200 ms = page frozen under the finger 200 ms, then a jump. The
+  finger's capture time is dropped (swipe() gets no timestamps, so
+  layers_env.c:1176 stamps the time JS got there), and the first
+  frames wait for JS to see 10 px even when JS is idle.
+2 pinch/pan is fed by JS: map (mapPinch, map@full/index.js:72),
+  gallery viewer, orrery call ui.to(body, ..., 0) per sample.
+3 iOS and the Mac step the scene on the JS thread's tick
+  (berrry_layers_frame in tick_impl, Runtime.m:710). LayerPresenter
+  turns CA actions off and sets positions per frame, so a busy JS
+  thread stops tweens, nav slides and settles there too. Only the
+  Android GLES worker animates while JS is busy.
+```
+
+### Trackers: JS declares, native moves
+
+A tracker is a declaration, made at render/layout time like a hit zone,
+that lets the engine move a layer with the finger by itself:
+
+```
+mode    declared by                     moves             release
+page    ui.pageList / pageList          x of the page     native picks the page:
+        {band y,h, pages n-1,n,n+1      pair, clipped     > 1/3 width or
+         as prefetched layer keys}                        velocity > v0
+scroll  ui.scroll / scrollList          y offset of a     fling with decay,
+        {viewport, content h,           tiled content     rubber band at
+         tile keys, bounds}             layer             the bounds
+view    ui.view / env.layers.track      scale + pan of    snap scale ('none',
+        {key, viewport, scale           a body layer      'pow2', [list]),
+         {min,max,snap}, pan bounds,    (1 finger pan,    fling pan, rubber
+         doubleTap [scales]}            2 finger zoom)    band, double tap
+```
+
+Flow:
+
+```
+render/layout (JS)      declares trackers with the layers it already
+                        declares; the engine keeps them like hit zones
+DOWN    host input thread: berrry_layers_touch(phase, x, y, id, t_capture)
+        -> lock-free sample ring (same pattern as the patch ring).
+        Engine hit-tests trackers against PRESENT, in z order.
+        Events still go to JS as today.
+MOVE    engine decides slop and axis (thresholds pushed from the
+        kernel's configure(), one table). Past the slop and on its axis
+        the tracker claims the finger; JS events then carry
+        {tracked: key} and the kernel makes no tap, swipe or page turn
+        from them. A finger that moves less than the slop is never
+        claimed, so a tap on a button inside a pager still reaches JS.
+        A second finger turns a view pan into a zoom about the midpoint.
+VSYNC   render clock: latest sample (real capture time) + lead.
+        INK: nothing moves while a finger is down; one frame at release.
+UP      engine settles (page / fling / snap) on its own clock, then
+        posts one event: {kind:'track', key, page} |
+        {kind:'scroll', key, offset} | {kind:'view', key, scale, tx, ty}.
+        JS updates env.state and renders once after the settle
+        (whenIdle).
+```
+
+### Content ahead of the finger
+
+Motion never waits for content; content may arrive late.
+
+```
+page    neighbours are prefetched layers (env.layer prefetch:true, the
+        revealed===2 path today). Missing: the engine slides a blank
+        paper card and posts 'need page n'.
+scroll  content in tiles of about one viewport. When the offset comes
+        within one tile of an unrendered one: 'need tile k'; a blank card
+        until it lands.
+view    content is anchored in world coordinates: JS publishes a texture
+        plus the world rect it covers, the engine draws it as
+        world rect x live view transform. JS may publish any time
+        (sharper map tiles mid-pinch, a full-res gallery crop after
+        release) and never touches the transform, so there is no
+        "redraw and reset the transform in the same frame" step (the
+        map's moveBody + _holdUntil + timeout(170) dance goes away).
+```
+
+### Every host steps the scene off the JS thread
+
+```
+Android  GLES render thread (AChoreographer)        built
+iOS      CADisplayLink on main steps the engine      today: the JS tick
+         (C only, try-lock, as the display tick
+         already does for present); later, optional:
+         tweens/nav as CABasicAnimation so the
+         render server runs them
+Mac      CVDisplayLink, same as iOS, CPU compositor  today: the JS tick
+Kindle   INK: one frame per gesture                  nothing to stream
+```
+
+Locks: the stepping thread must never wait on JS. Declarations and tracker
+updates go through the ring; the JS thread must not hold the layers lock
+across a long software composite (the 50 ms `compose_damage` hold found on
+iOS, `docs/threading.md`).
+
+### Proof: the stall test
+
+A probe (`dev/jsbusy@full` style) spins JS for 500 ms while a drag, a fling,
+a pinch and a Back slide are injected (`tools/android/touch.mjs` on the
+A142, XCUITest press-and-drag on the iPad, the harness on the Mac). Pass:
+at VSYNC at least 25 frames in those 500 ms, and the tracked layer within
+one frame of the injected finger. Run per host in CI-style scripts next to
+`scripts/test-gestures.sh`.
+
+### What changes for apps
+
+```
+pageList / ui.pageList   no API change: declares a page tracker inside;
+                         pageListInput keeps its return shape and reads
+                         the tracker result instead of calling swipe()
+scrollList               keeps working row-stepped; ui.scroll and
+                         scrollList({native:true}) opt in, default later
+map, gallery, orrery     replace hand-written pinch/drag code with a
+                         view tracker (~150 LOC of gesture code removed)
+env.layers.swipe/to      stay for custom gestures (present_lab, portal,
+                         storm, wine's mouse)
+```
+
+Order: page tracker + host tap on Android + stall test, then the iOS
+display link, then scroll, then view, then the Mac. Size: trackers, ring and
+release ~400 LOC C; host taps ~40 LOC each; kernel/stdlib ~150 LOC JS; scroll
+tiles ~300 LOC C + ~150 LOC JS; view mode ~250 LOC C + ~100 LOC JS; iOS
+display link ~80 LOC; stall tests ~150 LOC.
 
 ## Overflow policy (defensive, ~never hit)
 
