@@ -156,6 +156,35 @@ function forgetTab(env, tab) {
   env.cacheShared('sessionTabs', st);
 }
 
+// A slot represents one agent session; replace both sides when binding.
+function bindTab(env, tab, provider, sessionId) {
+  forgetTab(env, tab);
+  var st = env.cacheShared('sessionTabs') || {};
+  st[provider + ':' + sessionId] = tab;
+  env.cacheShared('sessionTabs', st);
+}
+
+// agy stores one SQLite file per conversation. History supplies readable titles.
+function antigravitySessions(env) {
+  var root = sessionsDir(env, 'antigravity');
+  if (!root || !env.fs || !env.fs.readDirStat) return [];
+  var titles = {}, out = [];
+  var history = env.fs.readTail ? env.fs.readTail(root + '/../history.jsonl', 262144) : null;
+  (history || '').split('\n').forEach(function(line) {
+    try {
+      var h = JSON.parse(line);
+      if (h.conversationId && typeof h.display === 'string' && !titles[h.conversationId])
+        titles[h.conversationId] = h.display.split('\n')[0].slice(0, 80);
+    } catch (_) {}
+  });
+  (env.fs.readDirStat(root) || []).forEach(function(e) {
+    var m = /^([0-9a-f-]{36})\.db$/.exec(e.name);
+    if (!e.isDir && m) out.push({provider: 'antigravity', id: m[1],
+      title: titles[m[1]] || 'Antigravity ' + m[1].slice(0, 8), mtime: e.mtime || 0});
+  });
+  return out;
+}
+
 // ---- "waiting for you" detection (issue #3; lib/_termbell.js) --------------
 //
 // Preferred: the CLI rings the terminal itself. A plain BEL or an OSC 9
@@ -236,6 +265,8 @@ module.exports = {
   descriptor: descriptor,
   sessionsDir: sessionsDir,
   agentCwd: agentCwd,
+  bindTab: bindTab,
+  antigravitySessions: antigravitySessions,
   tabSessions: tabSessions,
   forgetTab: forgetTab
 };

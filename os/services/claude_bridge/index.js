@@ -50,7 +50,7 @@ var providers = {
 // Methods the bridge answers itself (a host may answer more before it gets
 // here: Android's testbed.render, engine/bcp.c's auth).
 var BUILTINS = ['hello', 'subscribe', 'unsubscribe', 'bridge.info', 'terminal.dump',
-                'terminal.handoff', 'terminal.open', 'terminal.list', 'terminal.close'];
+                'terminal.handoff', 'terminal.open', 'terminal.list', 'terminal.bind', 'terminal.close'];
 
 // No local cache — require() at the bridge level already memoizes, and
 // when a provider file hot-reloads its module cache entry is dropped so
@@ -311,6 +311,15 @@ function bcp(env, r) {
         return ok({ opened: true });
       case 'terminal.list':
         return ok(terminalList(env));
+      case 'terminal.bind': {
+        var tab = tabParam(p);
+        if (!env.termAlive(tab)) throw failWith('not_found', 'no live terminal tab ' + tab);
+        if (!HANDOFF_PROVIDERS[p.provider] || p.provider === 'shell' ||
+            typeof p.sessionId !== 'string' || !p.sessionId || !SESSION_ID.test(p.sessionId))
+          throw failWith('invalid_params', 'provider and nonempty sessionId required');
+        AGENTS.bindTab(env, tab, p.provider, p.sessionId);
+        return ok({ tab: tab, provider: p.provider, sessionId: p.sessionId });
+      }
       case 'terminal.close':
         return ok(terminalClose(env, p));
     }

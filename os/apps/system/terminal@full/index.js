@@ -2,6 +2,7 @@
 // SYM key = modifier for terminal shortcuts
 
 var AGENTS = require('_agents');
+var CODEX_TITLES = require('_codex_titles');
 var intents = require('./_intents.js');
 var inlineW = require('./_inline_widgets.js');
 var jobs = require('./_jobs.js');
@@ -248,7 +249,7 @@ var KINDLE_SH = '/bin/sh';
 var AGENT_HANDOFF = '.agent-handoff.json';
 var AGENT_RUNNER_STATUS = 'agent-track/terminal-runner.json';
 var RESUME_SETTLE_MS = 250;  // wait for shell prompt before typing
-var AGENT_DETECT_MS = 60000;
+var AGENT_DETECT_MS = 600000;
 var AGENT_DETECT_SCAN_MS = 1500;
 var AGENT_STATUS_WRITE_MS = 2500;
 // Re-publish each live agent tab's job at least this often. service.jobs drops
@@ -475,11 +476,15 @@ function handleAgentHandoff(env, s, frame) {
             }
             setActiveTab(s, slot);
             tab = slot;
+            for (var oldKey in sessionTabs) if (sessionTabs[oldKey] === slot) delete sessionTabs[oldKey];
             sessionTabs[tabKey] = slot;  // record now so re-taps teleport
-            if ((agentHandoff.provider || 'claude') === 'codex' && agentHandoff.action === 'new') {
+            if ((agentHandoff.provider === 'codex' || agentHandoff.provider === 'antigravity') && agentHandoff.action === 'new') {
                 var detectSince = agentHandoff.ts || Date.now();
-                s.pendingAgentDetect = {
-                    provider: 'codex',
+                if (!s.pendingAgentDetects) s.pendingAgentDetects = {};
+                s.pendingAgentDetects[slot] = {
+                    provider: agentHandoff.provider,
+                    prompt: agentHandoff.prompt || '',
+                    known: agentSessionCandidates(env, agentHandoff.provider, detectSince).map(function(it) { return it.id; }),
                     tab: slot,
                     tempKey: tabKey,
                     since: detectSince,
@@ -613,9 +618,9 @@ function codexSessionCandidateDirs(env, sinceMs) {
     return dirs;
 }
 
-function findNewCodexSession(env, sinceMs) {
-    if (!env.fs || !env.fs.readDirStat) return null;
-    var best = null;
+function codexSessionCandidates(env, sinceMs) {
+    if (!env.fs || !env.fs.readDirStat) return [];
+    var candidates = [];
     var minTs = (sinceMs || 0) - 60000;
     var dirs = codexSessionCandidateDirs(env, sinceMs);
     for (var di = 0; di < dirs.length; di++) {
@@ -625,44 +630,51 @@ function findNewCodexSession(env, sinceMs) {
             if (files[fi].isDir) continue;
             var parsed = parseCodexRolloutName(files[fi].name);
             if (!parsed || parsed.ts < minTs) continue;
-            if (!best || parsed.ts > best.ts) {
-                best = { id: parsed.id, ts: parsed.ts, path: ddir + '/' + files[fi].name };
-            }
+            candidates.push({ id: parsed.id, ts: parsed.ts, path: ddir + '/' + files[fi].name });
         }
     }
-    return best;
+    return candidates;
+}
+
+function agentSessionCandidates(env, provider, since) {
+    return provider === 'antigravity' ? AGENTS.antigravitySessions(env) : codexSessionCandidates(env, since);
 }
 
 function resolvePendingAgentSession(env, s, frame) {
-    var p = s.pendingAgentDetect;
-    if (!p || p.provider !== 'codex') return;
+    var pending = s.pendingAgentDetects || {};
+    // The old singleton detector could bind another tab's newest file.
+    s.pendingAgentDetect = null;
     var now = Date.now();
-    if (p.tab == null || !frameTermAlive(frame, env, p.tab)) {
-        s.pendingAgentDetect = null;
-        return;
+    for (var slot in pending) {
+        var p = pending[slot];
+        var map = env.cacheShared('sessionTabs') || {};
+        if (!frameTermAlive(frame, env, p.tab) || now >= p.until || map[p.tempKey] !== p.tab) {
+            delete pending[slot]; continue;
+        }
+        if (now < p.nextScanAt) continue;
+        p.nextScanAt = now + AGENT_DETECT_SCAN_MS;
+        var candidates = agentSessionCandidates(env, p.provider, p.since).filter(function(it) {
+            if ((p.known || []).indexOf(it.id) >= 0 || map[p.provider + ':' + it.id] != null) return false;
+            if (p.provider === 'codex' && p.prompt) {
+                var title = CODEX_TITLES.title(env, it.path, it.ts, null);
+                var prompt = p.prompt.split('\n')[0].trim();
+                if (prompt.length > 80) prompt = prompt.slice(0, 77) + '...';
+                return title.found && title.title === prompt;
+            }
+            return true;
+        });
+        // Never guess between multiple new conversations.
+        if (candidates.length !== 1) continue;
+        var competing = Object.keys(pending).some(function(k) {
+            return k !== slot && pending[k].provider === p.provider &&
+                (p.provider === 'antigravity' || !p.prompt || !pending[k].prompt || pending[k].prompt === p.prompt);
+        });
+        if (competing) continue;
+        AGENTS.bindTab(env, p.tab, p.provider, candidates[0].id);
+        delete pending[slot];
     }
-    if (now >= (p.until || 0)) {
-        s.pendingAgentDetect = null;
-        return;
-    }
-    if (p.nextScanAt && now < p.nextScanAt) {
-        env.timer(Math.min(1000, Math.max(100, p.nextScanAt - now)));
-        return;
-    }
-    p.nextScanAt = now + AGENT_DETECT_SCAN_MS;
-
-    var found = findNewCodexSession(env, p.since || now);
-    if (found) {
-        var sessionTabs = env.cacheShared('sessionTabs') || {};
-        if (p.tempKey) delete sessionTabs[p.tempKey];
-        sessionTabs['codex:' + found.id] = p.tab;
-        env.cacheShared('sessionTabs', sessionTabs);
-        s.pendingAgentDetect = null;
-        env.log('codex session detected id=' + found.id + ' tab=' + p.tab);
-        return;
-    }
-
-    env.timer(AGENT_DETECT_SCAN_MS);
+    s.pendingAgentDetects = pending;
+    if (Object.keys(pending).length) env.timer(AGENT_DETECT_SCAN_MS);
 }
 
 function normalizeHandoff(h) {

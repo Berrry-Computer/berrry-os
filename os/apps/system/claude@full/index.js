@@ -269,7 +269,7 @@ module.exports = {
   _sessions: function(env) {
     var now = Date.now();
     if (_listCache && now - _listCache.at < SESSIONS_TTL_MS) return _listCache.list;
-    var sessions = this._claudeSessions(env).concat(this._codexSessions(env), this._fxSessions(env));
+    var sessions = this._claudeSessions(env).concat(this._codexSessions(env), this._fxSessions(env), AGENTS.antigravitySessions(env));
     sessions.sort(function(a, b) { return b.mtime - a.mtime; });
     for (var i = 0; i < sessions.length; i++) {
       var it = sessions[i];
