@@ -306,8 +306,12 @@ static int upload_base(LayerEngine* e) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    /* The copy taken at present: JS may be drawing the next frame into
+     * fb->pixels right now (a render does not hold the lock throughout). */
+    const uint32_t* src = e->base_valid && e->base && e->base_w == e->fb->w &&
+                          e->base_h == e->fb->h ? e->base : e->fb->pixels;
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, e->fb->w, e->fb->h, 0,
-                 GL_RGBA, GL_UNSIGNED_BYTE, e->fb->pixels);
+                 GL_RGBA, GL_UNSIGNED_BYTE, src);
     e->gpu_base_w = e->fb->w; e->gpu_base_h = e->fb->h;
     return glGetError() == GL_NO_ERROR;
 }
@@ -803,7 +807,8 @@ static void render_frame(long frame_time_nanos, void* data) {
          * Not under INK: a free-running scene is a panel that never settles. */
         if (layer_app_gl_replay(e, now_ms, NULL)) e->dirty = e->gl_frame_ran = 1;
     }
-    if (!skip && e->gpu_base_pending) {
+    int fresh_base = !skip && e->gpu_base_pending;
+    if (fresh_base) {
         if (!upload_base(e)) {
             e->gpu_ready = 0;
             e->render_thread_running = 0;
@@ -819,7 +824,11 @@ static void render_frame(long frame_time_nanos, void* data) {
         e->ink_last_present_ms = now_ms;
         gpu_draw(e, 0);
     } else if (!skip && !hold && e->gpu_ready && e->gpu_base_texture &&
-               (e->dirty || any_active(e))) {
+               (e->in_render ? fresh_base || any_active(e) : e->dirty || any_active(e))) {
+        /* Mid-render, only a finished frame (the base presented before this
+         * render began) or what moves by itself (a swipe under the finger, a
+         * tween) is drawn; the rest of a half-declared scene waits for
+         * end_render. */
         /* No pending app change means this frame exists purely to advance
          * animation in C -- the case the engine is for. */
         if (!e->dirty) e->animate_frames++;
@@ -1023,6 +1032,10 @@ int layer_engine_gpu_present_base(LayerEngine* e) {
     layer_engine_app_lock(e);
     int ok = e->gpu_ready;
     if (ok) {
+        if (ensure_base(e)) {
+            memcpy(e->base, e->fb->pixels, (size_t)e->fb->w * e->fb->h * sizeof(uint32_t));
+            e->base_valid = 1;
+        }
         e->gpu_base_pending = 1;
         e->gpu_present_base_pending = 1;
     }

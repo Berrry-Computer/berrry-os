@@ -576,6 +576,11 @@ static void release_layer_slot(LayerEngine* e, int slot) {
     if (e->map_tombstones > LAYER_MAP_CAP / 4) layer_map_rebuild(e);
 }
 
+/* A JS render no longer holds the lock from begin to end: the frame clock
+ * (Android's GL thread) must keep a finger-driven swipe and the animations
+ * moving while JS runs a slow render. Each env.layers call locks for itself;
+ * these two lock for the bookkeeping at either end. While in_render the clock
+ * draws only what moves on its own (layer_gpu.c), not a half-declared scene. */
 void layer_engine_begin_render(LayerEngine* e) {
     if (!e) return;
     layer_engine_app_lock(e);
@@ -590,10 +595,12 @@ void layer_engine_begin_render(LayerEngine* e) {
     e->generation++;
     if (e->generation <= 0) e->generation = 1;
     e->in_render = 1;
+    layer_engine_app_unlock(e);
 }
 
 void layer_engine_end_render(LayerEngine* e) {
     if (!e) return;
+    layer_engine_app_lock(e);
     for (int i = e->count - 1; i >= 0; i--) {
         int slot = e->active_slots[i];
         if (e->layers[slot].seen_generation == e->generation) continue;

@@ -76,6 +76,21 @@ static void layers_unlock(void) {
 
 int berrry_layers_held(void) { return g_layers_held > 0; }
 
+/* The engine's own lock (e->mutex), which Android's GL thread takes for each
+ * frame: every env.layers call holds it for that call only, never across a
+ * JS render or a JS callback, so the frame clock waits at most one call. The
+ * depth keeps it taken once per thread: request_gpu_swipe_capture waits on a
+ * condition with it, which must release it fully. */
+static __thread int g_app_depth;
+
+static void app_enter(LayerEngine *e) {
+    if (e && g_app_depth++ == 0) layer_engine_app_lock(e);
+}
+
+static void app_leave(LayerEngine *e) {
+    if (e && --g_app_depth == 0) layer_engine_app_unlock(e);
+}
+
 void berrry_layers_set_locking(int on) {
     pthread_once(&g_layers_mutex_once, layers_mutex_init);
     g_layers_locked = on != 0;
@@ -575,6 +590,17 @@ static void page_keep_zones(Runner *r, PageLayer *p, int from) {
 }
 
 /* env.layer(key, rect, version, fn, opts) -> true when fn ran. */
+/* Settling right now? Then ask for a render once it has landed. */
+static int settling_locked(LayerEngine *e) {
+    layers_lock();
+    app_enter(e);
+    int settling = layer_engine_settling(e);
+    if (settling) layer_engine_render_when_idle(e);
+    app_leave(e);
+    layers_unlock();
+    return settling;
+}
+
 static JSValue js_env_layer(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     Runner *r = runner(ctx);
     if (argc < 4 || !JS_IsFunction(ctx, argv[3])) return JS_NewBool(ctx, 0);
@@ -617,9 +643,9 @@ static JSValue js_env_layer(JSContext *ctx, JSValueConst this_val, int argc, JSV
         JSValue result = JS_NewBool(ctx, 0);
         if (fresh) {
             p->used = ++r->page_store->clock;
-        } else if (r->layers && layer_engine_settling(r->layers)) {
-            /* Not on a gesture's frames: draw it once the page has landed. */
-            layer_engine_render_when_idle(r->layers);
+        } else if (r->layers && settling_locked(r->layers)) {
+            /* Not on a gesture's frames: draw it once the page has landed
+             * (settling_locked asked for that render). */
         } else {
             uint32_t *under = (uint32_t *)malloc((size_t)w * h * sizeof(uint32_t));
             p = under ? page_slot(r, owner, key, w, h) : NULL;
@@ -865,9 +891,13 @@ LAYERS_FN(js_layers_paint) {
     e = r->layers;   /* a reload inside fn can have replaced the engine */
     /* A prior id that was freed (freeTexture) paints a new texture: the
      * caller keeps the returned id either way. */
+    layers_lock();
+    app_enter(e);
     int id = !e ? 0 : prior_id && layer_engine_texture_valid(e, prior_id)
            ? layer_engine_texture_update_rgba(e, prior_id, w, h, temp.pixels, (size_t)w * h * 4)
            : layer_engine_texture_rgba(e, w, h, temp.pixels, (size_t)w * h * 4);
+    app_leave(e);
+    layers_unlock();
     layers_unlock();
     free(temp.pixels);
     if (JS_IsException(ret)) return ret;   /* the callback's throw, like Android */
@@ -1154,15 +1184,15 @@ LAYERS_FN(js_layers_present) {
 /* Outside a JS render (onInput) the engine is not locked, while Android's GL
  * worker reads the swipe state every frame and swipeReveal waits on its
  * condition variable, which needs the mutex held. Inside a render
- * begin_render already holds it (not recursive). */
+ * The render no longer holds it from begin to end: every call locks. */
 static int lock_outside_frame(LayerEngine *e) {
-    if (!e || g_layers_in_frame) return 0;
-    layer_engine_app_lock(e);
+    if (!e) return 0;
+    app_enter(e);
     return 1;
 }
 
 static JSValue swipe_result(LayerEngine *e, int locked, int ok, JSContext *ctx) {
-    if (locked) layer_engine_app_unlock(e);
+    if (locked) app_leave(e);
     return JS_NewBool(ctx, ok);
 }
 
@@ -1189,7 +1219,7 @@ LAYERS_FN(js_layers_swipe) {
      * older, so they only say "still dragging". */
     int ok = layer_engine_swipe_tracking(e) ||
              layer_engine_swipe(e, dx, y, h, sample_ms, prev_dx, prev_ms);
-    if (locked) layer_engine_app_unlock(e);
+    if (locked) app_leave(e);
     layers_unlock();
     return JS_NewBool(ctx, ok);
 }
@@ -1226,7 +1256,7 @@ LAYERS_FN(js_layers_swipe_reveal) {
         if (layer_engine_bake_cards(e, berrry_engine_host()->app_gl_read)) ok = layer_engine_swipe_reveal_composited(e, dir);
     }
     if (!ok) ok = layer_engine_swipe_reveal(e, dir);
-    if (locked) layer_engine_app_unlock(e);
+    if (locked) app_leave(e);
     layers_unlock();
     return JS_NewInt32(ctx, ok);
 }
@@ -1252,7 +1282,7 @@ LAYERS_FN(js_layers_swipe_arm) {
     layers_lock();
     int locked = lock_outside_frame(e);
     int ok = layer_engine_swipe_arm(e, dir, x, y, far);
-    if (locked) layer_engine_app_unlock(e);
+    if (locked) app_leave(e);
     layers_unlock();
     return JS_NewBool(ctx, ok);
 }
@@ -1265,7 +1295,7 @@ LAYERS_FN(js_layers_swipe_result_fn) {
     layers_lock();
     int locked = lock_outside_frame(e);
     int result = layer_engine_swipe_result(e, monotonic_ms());
-    if (locked) layer_engine_app_unlock(e);
+    if (locked) app_leave(e);
     layers_unlock();
     return JS_NewInt32(ctx, result);
 }
@@ -1279,7 +1309,7 @@ LAYERS_FN(js_layers_swipe_header) {
     int locked = lock_outside_frame(e);
     int ok = from_key && to_key
            ? layer_engine_swipe_header(e, layer_owner(r), from_key, to_key, direction, lift) : 0;
-    if (locked) layer_engine_app_unlock(e);
+    if (locked) app_leave(e);
     free(from_key);
     free(to_key);
     return JS_NewBool(ctx, ok);
@@ -1301,7 +1331,7 @@ LAYERS_FN(js_layers_swipe_move) {
     int ok = key ? layer_engine_swipe_move(e, layer_owner(r), key, from_cx, from_cy,
                                            to_cx, to_cy, from_op, to_op,
                                            from_scale, to_scale) : 0;
-    if (locked) layer_engine_app_unlock(e);
+    if (locked) app_leave(e);
     free(key);
     return JS_NewBool(ctx, ok);
 }
@@ -1407,13 +1437,18 @@ static JSValue layers_locked_call(JSContext *ctx, JSValueConst this_val, int arg
     JS_ToInt64(ctx, &p, data[0]);
     JSCFunction *fn = (JSCFunction *)(intptr_t)p;
     layers_lock();
+    /* An engine the call itself creates is not shared yet. */
+    LayerEngine *e = g_layers_runner ? g_layers_runner->layers : NULL;
+    app_enter(e);
     JSValue ret = fn(ctx, this_val, argc, argv);
+    app_leave(e);
     layers_unlock();
     return ret;
 }
 
 static void put_fn(JSContext *ctx, JSValue obj, const char *name, JSCFunction *fn, int len) {
-    if (!g_layers_locked || fn == js_layers_paint) {
+    /* paint() runs a JS callback: it locks around its engine calls itself. */
+    if (fn == js_layers_paint) {
         JS_SetPropertyStr(ctx, obj, name, JS_NewCFunction(ctx, fn, name, len));
         return;
     }
@@ -1588,7 +1623,7 @@ static void nav_transition_held(Runner *r, int direction) {
             layer_engine_swipe_end(e, 0, now);
     }
     PERF_T1();
-    if (locked) layer_engine_app_unlock(e);
+    if (locked) app_leave(e);
 }
 
 static int wait_ms_held(Runner *r) {
@@ -1727,8 +1762,9 @@ void layers_lift_base_rect(Runner *r, int x, int y, int w, int h) {
         return;
     layers_lock();
     LayerEngine *e = r->layers;
+    app_enter(e);
     /* Nothing retained: the base is the whole frame and already on top. */
-    if (!e || layer_engine_count(e) == 0) { layers_unlock(); return; }
+    if (!e || layer_engine_count(e) == 0) { app_leave(e); layers_unlock(); return; }
     uint32_t *px = (uint32_t *)malloc((size_t)w * h * sizeof(uint32_t));
     if (!px) { layers_unlock(); return; }
     copy_rect_out(r, px, x, y, w, h);
@@ -1750,6 +1786,7 @@ void layers_lift_base_rect(Runner *r, int x, int y, int w, int h) {
     at.mask = at.seed_mask = LAYER_CX | LAYER_CY | LAYER_SCALE | LAYER_ROTATION | LAYER_OPACITY;
     if (tex_id && layer_engine_card(e, "#keyboard", "kbd", &card, &at))
         layer_engine_set_texture(e, "#keyboard", "kbd", tex_id);
+    app_leave(e);
     layers_unlock();
 }
 
