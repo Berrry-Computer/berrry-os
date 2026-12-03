@@ -179,7 +179,7 @@ Edit widget JS files directly on the phone via the terminal app. The on-device g
 
 **Key difference:** On-device, the repo root is `/sdcard/berry-os/` so paths like `os/apps/` resolve correctly. The C app reads from `/sdcard/berry-os/vibe/` (defined in `hosts/android/jni/paths.h` as `VIBE_ROOT`).
 
-**How to check environment:** If `/sdcard/berry-os/vibe/android/` exists and is writable, you're on-device. If not, use the make/adb workflow.
+**How to check environment:** If `/sdcard/berry-os/os/` exists and `$PREFIX` (`/data/data/com.vibe.os/files/usr`) is set, you're on-device. If not, use the make/adb workflow.
 
 **Running Claude Code on-device:** Claude Code ships no Android binary and its npm tarball no longer bundles `cli.js`. The current path, documented in `docs/claude-code-on-device.md`: unpack the JS bundle out of the official `linux-arm64` ELF (`scripts/unpack-claude.js`) and run it under bionic Node with a pure-JS `Bun.*` shim (`agents/claude-node/{cli.js,launch.cjs,bun-shim.js}`; the `claude()` function in `/sdcard/berry-os/.bashrc` wires it up). Bionic Node gets per-UID `SO_MARK` socket tagging, so network works — unlike the older raw-ELF-under-glibc path (still in the doc as an offline-only fallback). The shell you land in is `/data/data/com.vibe.os/files/usr/bin/bash` — native Android with a Termux-style prefix at `/data/data/com.vibe.os/files/usr/`. `$HOME` is aliased to `/sdcard/berry-os/`; the real bionic home (writable, supports `0600` for ssh keys) is `/data/data/com.vibe.os/files/home/`. Git uses `~/.ssh/id_ed25519` there.
 

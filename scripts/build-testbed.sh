@@ -65,7 +65,7 @@ sh "$PROJECT_DIR/hosts/kindle/patch-quickjs.sh" "$QJS_DIR"
 
 # Same source list as hosts/kindle/build-berrry-js-runner.sh.
 SRC="
-$ENGINE/hosts/kindle.c
+$PROJECT_DIR/hosts/kindle/kindle.c
 $ENGINE/util.c $ENGINE/modules.c $ENGINE/raster.c $ENGINE/canvas.c $ENGINE/canvas_ext.c
 $ENGINE/terminal.c $ENGINE/input.c $ENGINE/env.c $ENGINE/fs.c
 $ENGINE/widgets.c $ENGINE/state.c $ENGINE/runtime.c $ENGINE/bridge_net.c $ENGINE/bcp.c $ENGINE/boot.c $ENGINE/layers_env.c
