@@ -339,8 +339,11 @@ var __runtime = (function () {
   //             holdMs. Drift that briefly crossed dragStart and settled back
   //             is still a tap -- fat fingers on e-ink do that constantly.
   //   dragend   anything else that moved: the end of a drag.
+  // id starts somewhere new in every context: marks keyed by it in env.cache
+  // (spendGesture) survive a hot reload, and a counter restarting at 1 would
+  // find the next finger already spent.
   var G = { down: false, x0: 0, y0: 0, t0: 0, hit: '', drag: false,
-            held: false, rx: 0, ry: 0, x: 0, y: 0, id: 0 };
+            held: false, rx: 0, ry: 0, x: 0, y: 0, id: (Date.now() % 1000000) * 1000 };
   var DIRS = ['left', 'right', 'up', 'down'];
 
   function swipeDir(dx, dy) {
