@@ -146,7 +146,8 @@ void jni_bridge_show_keyboard(const char *mode) { (void)mode; g_kbd_shown++; }
 void jni_bridge_hide_keyboard(void) {}
 void jni_bridge_rearm_keyboard(void) {}
 int jni_bridge_keyboard_inset(void) { return 0; }
-int jni_bridge_has_hardware_keyboard(void) { return 1; }
+/* HARNESS_HWKBD=0: a touch-only phone (the A142), no hardware keys. */
+int jni_bridge_has_hardware_keyboard(void) { return !getenv("HARNESS_HWKBD") || atoi(getenv("HARNESS_HWKBD")); }
 const char* jni_bridge_app_version(long long* code) { if (code) *code = 42; return "harness"; }
 void jni_bridge_screen_geometry(void *out) { memset(out, 0, sizeof(int) * 12); }
 int jni_bridge_pump(void) { return 0; }
@@ -709,6 +710,21 @@ static int count_entries(const char *dir) {
  * VIBE_PRIVATE_DIR (mode file, boot guard, a Normal-mode root), checks for
  * the D1 boot path (docs/security-modes.md), then exit. */
 static int boot_phase(const char *phase) {
+    if (!strcmp(phase, "idle")) {
+        /* The launcher on its dashboard (page 0), no deeper route. */
+        DIR *sd = opendir(VIBE_ROOT "/state");
+        struct dirent *de;
+        char path[1024];
+        while (sd && (de = readdir(sd))) {
+            size_t l = strlen(de->d_name);
+            if (l > 12 && !strcmp(de->d_name + l - 12, ".routes.json")) {
+                snprintf(path, sizeof(path), "%s/state/%s", VIBE_ROOT, de->d_name);
+                unlink(path);
+            }
+        }
+        if (sd) closedir(sd);
+        spit(VIBE_ROOT "/state/app.home.launcher@full+scroll(columns~int).json", "{\"page\":0}");
+    }
     int dev_state0 = count_entries(VIBE_ROOT "/state");
     api = vibe_get_api();
     static char fake_config;
@@ -778,6 +794,29 @@ static int boot_phase(const char *phase) {
         CHECK(g_win.presents > p0 && d == 1 && strstr(top, "launcher"),
               "reset: restarted into the code tree (depth %d %s)", d, top);
         save_window("12-after-reset.png");
+    } else if (!strcmp(phase, "idle")) {
+        /* Home at rest costs no frames. A finger drag turns the dashboard
+         * to page -1 (the agent panel), as a user gets there; once the page
+         * has settled, nothing but the timers a page really needs (a minute
+         * clock, a 2 Hz caret) may repaint. */
+        int y = g_win.h / 2, x0 = g_win.w / 5;
+        motion(AMOTION_EVENT_ACTION_DOWN, x0, y);
+        for (int i = 1; i <= 10; i++) {
+            usleep(16000);
+            motion(AMOTION_EVENT_ACTION_MOVE, x0 + i * g_win.w / 16, y);
+        }
+        motion(AMOTION_EVENT_ACTION_UP, x0 + 10 * g_win.w / 16, y);
+        run_for(1500);
+        int p0 = g_win.presents;
+        long long t0 = now_ms();
+        run_for(4000);
+        double fps = (g_win.presents - p0) * 1000.0 / (double)(now_ms() - t0);
+        save_window("13-idle.png");
+        int d = route_depth(top, sizeof(top));
+        char *ls = slurp(VIBE_ROOT "/state/app.home.launcher@full+scroll(columns~int).json");
+        CHECK(d == 1 && ls && strstr(ls, "\"page\": -1"), "idle home: swiped to the agent panel (%s, depth %d)", top, d);
+        free(ls);
+        CHECK(fps <= 2.5, "idle home: %.1f presents/s over 4 s at rest", fps);
     } else if (!strcmp(phase, "healthy")) {
         int sha_ok = strlen(bi.last_good) == 40 && strspn(bi.last_good, "0123456789abcdef") == 40;
         CHECK(log_has("Healthy start") && bi.starts == 0 && sha_ok,

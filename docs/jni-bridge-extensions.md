@@ -175,6 +175,12 @@ Invocation timing: the Java InvocationHandler returns IMMEDIATELY (without
 waiting for JS) so it does not block the camera/Bluetooth/etc. thread. The JS
 callback fires on the next `jni_bridge_pump` tick — typically <16 ms.
 
+Every pumped callback (async result or proxy invocation) repaints the
+foreground app, unless it returns `false`: a listener that fires on its own
+(a sensor, a location fix that changed nothing on screen) returns `false`, or
+an idle screen renders once per event (`lib/_shake.js` at ~16 Hz cost ~30
+full renders a second on the A142's home screen).
+
 ### `env.jni.callSync(handle, name, sig, args) -> value`
 
 Synchronous variant of `env.jni.call`. Same arg conventions; blocks the JS

@@ -1310,15 +1310,19 @@ static void log_js_exception(JSContext* ctx, const char* prefix) {
  * callee may release the very slot that owns it (e.g. a proxy callback that
  * calls env.jni.release() on its own handle). A thrown exception is logged
  * under `prefix` and cleared. */
-static void js_call_cb(JSContext* ctx, JSValueConst fn, int argc,
-                       JSValueConst* argv, const char* prefix) {
+static int js_call_cb(JSContext* ctx, JSValueConst fn, int argc,
+                      JSValueConst* argv, const char* prefix) {
     JSValue f = JS_DupValue(ctx, fn);
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue ret = JS_Call(ctx, f, global, argc, argv);
     if (JS_IsException(ret)) log_js_exception(ctx, prefix);
+    /* A callback that returns false changed nothing on screen (a sensor
+     * sample below the threshold): it asks the pump for no repaint. */
+    int repaint = !(JS_IsBool(ret) && !JS_ToBool(ctx, ret));
     JS_FreeValue(ctx, ret);
     JS_FreeValue(ctx, global);
     JS_FreeValue(ctx, f);
+    return repaint;
 }
 
 /* Throw `new Error(msg)` (JSObjectMakeError equivalent) and return
@@ -2861,10 +2865,9 @@ static int drain_proxy_queue(void) {
             snprintf(prefix, sizeof prefix, "proxy %s callback exception",
                      inv.method ? inv.method : "?");
             JSValueConst cargs[2] = { mval, arr };
-            js_call_cb(ctx, cb->fn, 2, cargs, prefix);
+            if (js_call_cb(ctx, cb->fn, 2, cargs, prefix)) dispatched++;
             JS_FreeValue(ctx, mval);
             JS_FreeValue(ctx, arr);
-            dispatched++;
             /* Strings/method freed below. Object grefs already transferred. */
             for (int i = 0; i < inv.arg_count; i++) {
                 ProxyArg* pa = &inv.args[i];
@@ -3517,6 +3520,7 @@ int jni_bridge_pump(void) {
     pthread_mutex_unlock(&g_mutex);
 
     JSContext* ctx = g_ctx;
+    int repaint = 0;
 
     for (int i = 0; i < count; i++) {
         PendingResult* r = &batch[i];
@@ -3597,7 +3601,7 @@ int jni_bridge_pump(void) {
         }
 
         JSValueConst call_args[2] = { err_val, result_val };
-        js_call_cb(ctx, r->callback->fn, 2, call_args, "JNI callback error");
+        if (js_call_cb(ctx, r->callback->fn, 2, call_args, "JNI callback error")) repaint++;
         JS_FreeValue(ctx, err_val);
         JS_FreeValue(ctx, result_val);
 
@@ -3606,7 +3610,7 @@ int jni_bridge_pump(void) {
     }
 
     free(batch);
-    return count + proxy_dispatched;
+    return repaint + proxy_dispatched;
 }
 
 /* ---- Sync C helpers for the host ---- */

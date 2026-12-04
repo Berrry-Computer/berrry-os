@@ -2769,6 +2769,11 @@ static void *js_thread_main(void *arg) {
         process_keys();
         want = js_tick();
         if (want) js_render();
+        /* Poll again at once only for a render JS still owes. A software
+         * layer animation (no JS) waits out its 60Hz slot like idle does:
+         * looping straight back here spun the thread at 100% until it
+         * settled. */
+        want = want && engine.pending_render;
     }
     if (g_exit_skip_js) {
         /* Activity exit: Android's UI thread waits in onDestroy until

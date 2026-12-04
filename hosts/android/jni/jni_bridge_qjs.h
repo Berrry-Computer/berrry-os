@@ -59,8 +59,9 @@ const char* jni_bridge_app_version(long long* code);
 void jni_bridge_screen_geometry(JNIScreenGeometry* out);
 
 /* Dispatch completed async JNI results and proxy invocations on the JS
- * thread. Called from main loop. Returns count. Does not run the QuickJS job
- * queue: the host drains pending jobs (Promise reactions) afterwards. */
+ * thread. Called from main loop. Returns how many want a repaint (every
+ * callback that did not return false). Does not run the QuickJS job queue:
+ * the host drains pending jobs (Promise reactions) afterwards. */
 int jni_bridge_pump(void);
 
 /* Register env.jni.* on `env` (not consumed). Called when the host builds a

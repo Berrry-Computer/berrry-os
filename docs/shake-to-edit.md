@@ -29,6 +29,8 @@ trips, so:
   handle is fetched once and pinned
 - every event handle is `release()`d in the callback, or the handle table fills
 - `SENSOR_DELAY_UI` (~16 Hz): enough for a shake, few enough round trips
+- every sensor callback returns `false`, so the pump that delivers it does
+  not repaint the app on screen (it did: two renders per sample)
 
 Detection: `g = sqrt(x²+y²+z²) / 9.81`. A spike is `g > 2.2`; a shake is 3
 spikes within 800 ms. After a shake, 3 s cooldown. Numbers are tuned on the

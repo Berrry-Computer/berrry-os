@@ -14,7 +14,10 @@
 //   iOS, Kindle  none: available() is false.
 //
 // Proxy callbacks run with no particular widget active: never call
-// env.timer/env.timeout from cb (docs/shake-to-edit.md).
+// env.timer/env.timeout from cb (docs/shake-to-edit.md). Every sensor
+// callback returns false: a sample is not a screen change, and a pumped JNI
+// callback repaints the foreground app unless it says so (~16 Hz, twice per
+// sample, was a full render ~30 times a second on an idle home screen).
 
 var SENSOR_ACCELEROMETER = 1;
 var SENSOR_DELAY_UI = 2;      // ~16 Hz
@@ -104,6 +107,7 @@ function start(env, cb) {
       [s.values], function(err, str) {
         s.busy = false;
         if (!err && !s.stopped) onValues(str);
+        return false;
       });
   }
 
@@ -111,18 +115,20 @@ function start(env, cb) {
     var ev = args && args[0];
     if (method !== 'onSensorChanged' || s.stopped || s.busy) {
       if (ev) env.jni.release(ev);
-      return;
+      return false;
     }
-    if (s.values) { env.jni.release(ev); readValues(); return; }
+    if (s.values) { env.jni.release(ev); readValues(); return false; }
     s.busy = true;
     env.jni.getField(ev, 'values', '[F', function(err, arr) {
       env.jni.release(ev);
       s.busy = false;
-      if (err || !arr || s.stopped) return;
+      if (err || !arr || s.stopped) return false;
       s.values = env.jni.pin(arr);
       keep(env, s);
       readValues();
+      return false;
     });
+    return false;
   }
 
   s.listener = env.jni.createProxy('android/hardware/SensorEventListener', onEvent);

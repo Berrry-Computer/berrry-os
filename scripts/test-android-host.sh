@@ -109,6 +109,8 @@ rc=$?
 #              over the broken tree (moved aside) and restarts into it
 #   healthy    BERRRY_BOOT_HEALTHY_MS after a clean load -> guard reset,
 #              last-good commit recorded (the checkout's HEAD)
+#   idle       home swiped to page -1 on a touch-only phone, then at rest:
+#              (almost) no frames
 NHOME="$PRIV/berry-os"
 mkdir -p "$NHOME/vibe/state" "$NHOME/vibe/data"
 echo '{"onboarded":true}' > "$NHOME/vibe/data/settings.json"
@@ -139,6 +141,7 @@ BERRRY_PAYLOAD_TAR="$WORK/payload.tar" phase reset
 echo dev > "$PRIV/mode"
 rm -f "${PRIV:?}/boot-guard"
 phase healthy 400
+HARNESS_HWKBD=0 phase idle
 set -e
 if grep -qE "JS on the main thread|JS under (the layers|a host) lock|terminal work on the main thread" "$WORK/stderr.txt" "$WORK/logcat.txt" 2>/dev/null; then
   echo "FAIL  JS ran on main or under the layers lock:"
