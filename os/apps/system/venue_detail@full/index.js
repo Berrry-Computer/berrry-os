@@ -3,12 +3,23 @@
 // cacheShared('_venueModal') and navigates to modal_host, which draws the Back +
 // title chrome and renders this widget embedded below it.
 //
-//   params: name, label, lat, lon, src, dist_km  (all passed as strings)
+//   params: name, label, lat, lon, src, url, website, dist_km (strings)
 //
 // "Show on map" publishes cacheShared('_venueGoto', {lat, lon}) and emits an
 // embed result so modal_host pops back to the map, which then recenters.
 // "Directions" publishes '_mapDirections' the same way: the map opens its
 // route Overview on the venue.
+
+var intents = require('../../../lib/_intents.js');
+
+function webLink(value) {
+  var url = String(value || '').trim();
+  return /^https?:\/\/[^\s/]+(?:[/?#][^\s]*)?$/i.test(url) ? url : '';
+}
+
+function placeLinks(p) {
+  return { website: webLink(p.website) || webLink(p.url), source: webLink(p.src) };
+}
 
 function wrapLines(ctx, text, maxW) {
   var words = (text || '').split(/\s+/);
@@ -43,6 +54,10 @@ module.exports = {
     return eachInputEvent(env, events, function(env) {
       if (handleBack(env)) return true;
       var hit = (env.input || {}).hit;
+      if (hit === 'vd_website' || hit === 'vd_source') {
+        var links = placeLinks(env.params || {});
+        return intents.openLink(env, hit === 'vd_website' ? links.website : links.source);
+      }
       if (hit !== 'vd_center' && hit !== 'vd_dir') return false;
       var g = env.cache('vdGoto');
       if (!g || !env.cacheShared) return false;
@@ -58,6 +73,8 @@ module.exports = {
 function venueTree(env) {
   var p = env.params || {};
   var W = env.w, H = env.h;
+  var links = placeLinks(p);
+  var canLink = intents.canOpenLink(env);
 
   // Drive the modal header title (falls back to the spec name otherwise).
   if (env.cacheShared) env.cacheShared('_modalHdr', { title: p.name || 'Venue' });
@@ -70,6 +87,7 @@ function venueTree(env) {
   return ui.zstack({ key: 'venue' }, [ui.canvas({
     key: 'body', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
     deps: [W, H, p.name || '', p.label || '', p.lat || '', p.lon || '', p.src || '',
+           links.website, canLink,
            p.dist_km == null ? '' : String(p.dist_km), (env.input || {}).pressed || null],
     transition: _UI_CUT,
     draw: function (ctx) {
@@ -106,7 +124,19 @@ function venueTree(env) {
       ctx.setFont(FONT.small);
       var smH = Math.ceil(FONT.small * 1.16);
       if (!isNaN(lat) && !isNaN(lon)) { ctx.fillText(lat.toFixed(4) + ', ' + lon.toFixed(4), x, y); y += smH; }
-      if (p.src) { ctx.fillText(truncateText(ctx, p.src, maxW), x, y); y += smH; }
+      var linkH = uiTouchSize(env, 56, { min: 56, max: 96 });
+      if (links.website && canLink) {
+        drawButton(ctx, env, 'Website', x, y + GAP, maxW, linkH, 'vd_website', { size: FONT.body });
+        y += linkH + GAP;
+      }
+      if (links.source && canLink && links.source !== links.website) {
+        drawButton(ctx, env, truncateText(ctx, links.source, maxW - 2 * PAD), x, y + GAP,
+                   maxW, linkH, 'vd_source', { size: FONT.small });
+        y += linkH + GAP;
+      } else if (p.src && (!canLink || links.source !== links.website)) {
+        ctx.setFont(FONT.small);
+        ctx.fillText(truncateText(ctx, p.src, maxW), x, y); y += smH;
+      }
 
       // "Show on map" -> recenter the map + pop the modal.
       if (!isNaN(lat) && !isNaN(lon)) {

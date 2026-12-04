@@ -129,8 +129,10 @@ function placeKey(e) {
 
 function expand(cache, date, dow, includeNonMusic = false) {
   const out = [];
+  // A dated lineup replaces the weekly fallback for that same set.
+  const dated = (cache.dated || []).filter((d) => d.date === date);
   for (const w of cache.weekly || [])
-    if ((w.days || []).includes(dow) && (includeNonMusic || isMusic(w.act, w.cat)))
+    if ((w.days || []).includes(dow) && !dated.some((d) => d.start != null && w.start != null && d.start === w.start) && (includeNonMusic || isMusic(w.act, w.cat)))
       out.push(Object.fromEntries(["act", "genre", "start", "end", "doors", "price", "age", "desc", "note", "url", "cat"].filter((k) => k in w).map((k) => [k, w[k]])));
   for (const d of cache.dated || [])
     if (d.date === date && (includeNonMusic || isMusic(d.act, d.cat))) { const { date: _, ...rest } = d; out.push(rest); }

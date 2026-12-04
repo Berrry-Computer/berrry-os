@@ -1410,7 +1410,9 @@ function openVenueModal(env, pin) {
     label: String(pin.label || ''),
     lat: String(pin.lat),
     lon: String(pin.lon),
-    src: String(pin.src || '')
+    src: String(pin.src || ''),
+    url: String(pin.url || ''),
+    website: String(pin.website || '')
   };
   if (typeof pin.dist_km === 'number') params.dist_km = String(pin.dist_km);
   env.cacheShared('_venueModal', { spec: 'app.venue_detail@full', params: params });

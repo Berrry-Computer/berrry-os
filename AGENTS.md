@@ -2,6 +2,10 @@
 
 Read `CLAUDE.md` first. It is the main project instruction file and the source of truth for repository conventions, workflows, and current design notes.
 
+## Local recommendations and live music
+
+User preference: present local recommendations in the existing full-screen widget, with a short prose answer and a terminal modal launcher. For live music, use the existing venue-fetch / build-schedule-day workflow in `data/source-registry/README.md`: fill venue data, inspect REGRESSED results, check aggregator leads, then build with `--write`. Fix missing or incorrect venue registry entries/handlers and rebuild; do not hand-patch schedule summaries. Use `app.schedule@full` with `combo=` (not `slug=`). Follow `docs/data-organization.md` for location, local date, captures, provenance, and verification. This preference applies to brief queries such as "live music today" too.
+
 ## Running inside Berrry on an iPad or iPhone
 
 If `pwd` is under `/private/var/mobile/Containers/` you are an agent running inside the Berrry iOS app, in its checkout `Documents/berry-os`. iOS has no child processes: every command runs in-process, and most of CLAUDE.md's device workflow (adb, make, the testbed, `vibe-data`) does not apply.
