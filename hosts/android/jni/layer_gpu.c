@@ -769,8 +769,29 @@ static int frame_probe_enabled(void) {
     return cached;
 }
 
+/* Parking (2026-12-03): a frame callback every vsync cost the A142 ~100
+ * wakeups and ~4% of a core with nothing changing. render_frame posts the
+ * next one only while layer_engine_wants_frames (or a touch came in);
+ * otherwise the thread parks in ALooper_pollOnce until another thread's
+ * unlock leaves work (frame_kick, lock held) or a touch arrives
+ * (touch_kick), and render_thread_main posts a frame again. */
+static void frame_kick(LayerEngine* e) {
+    if (pthread_equal(pthread_self(), e->render_thread)) return;
+    if (e->render_looper) ALooper_wake(e->render_looper);
+}
+
+/* g_touch_mutex held (layer_touch_post / layer_touch_set_kick), which also
+ * keeps the thread from clearing the hook under us. */
+static void touch_kick(void* arg) {
+    LayerEngine* e = (LayerEngine*)arg;
+    __atomic_store_n(&e->touch_kicked, 1, __ATOMIC_RELEASE);
+    ALooper* looper = __atomic_load_n(&e->render_looper, __ATOMIC_ACQUIRE);
+    if (looper) ALooper_wake(looper);
+}
+
 static void render_frame(long frame_time_nanos, void* data) {
     LayerEngine* e = (LayerEngine*)data;
+    __atomic_store_n(&e->touch_kicked, 0, __ATOMIC_RELEASE);
     int probe = frame_probe_enabled();
     int64_t t_enter = probe ? probe_us() : 0;
     layer_engine_app_lock(e);
@@ -896,11 +917,13 @@ static void render_frame(long frame_time_nanos, void* data) {
     int running = e->render_thread_running;
     int wake = e->repaint_requested;
     AChoreographer* choreographer = e->choreographer;
+    int more = layer_engine_wants_frames(e) || __atomic_load_n(&e->touch_kicked, __ATOMIC_ACQUIRE);
+    if (running && !more) e->frame_parked = 1;
     layer_engine_app_unlock(e);
     /* A settle or commit that needs JS: an idle JS thread sleeps up to
      * 100 ms (js_idle_wait_ms), so end that sleep now. */
     if (wake) android_wake_js();
-    if (running && choreographer)
+    if (running && more && choreographer)
         AChoreographer_postFrameCallback(choreographer, render_frame, e);
 }
 
@@ -913,17 +936,29 @@ static void* render_thread_main(void* data) {
     e->choreographer = choreographer;
     e->render_init_ok = choreographer && gpu_attach_current(e, e->requested_window);
     e->render_init_done = 1;
+    e->frame_parked = 0;
+    e->frame_kick = frame_kick;
     pthread_cond_broadcast(&e->render_cond);
     int running = e->render_thread_running && e->render_init_ok;
     layer_engine_app_unlock(e);
-    if (running) AChoreographer_postFrameCallback(choreographer, render_frame, e);
+    if (running) {
+        layer_touch_set_kick(touch_kick, e);
+        AChoreographer_postFrameCallback(choreographer, render_frame, e);
+    }
     while (running) {
         ALooper_pollOnce(-1, NULL, NULL, NULL);
         layer_engine_app_lock(e);
         running = e->render_thread_running;
+        int post = running && e->frame_parked &&
+                   (layer_engine_wants_frames(e) || __atomic_load_n(&e->touch_kicked, __ATOMIC_ACQUIRE));
+        if (post) e->frame_parked = 0;
         layer_engine_app_unlock(e);
+        if (post) AChoreographer_postFrameCallback(choreographer, render_frame, e);
     }
+    layer_touch_set_kick(NULL, NULL);
     layer_engine_app_lock(e);
+    e->frame_kick = NULL;
+    e->frame_parked = 0;
     gpu_detach_current(e);
     e->render_looper = NULL;
     e->choreographer = NULL;

@@ -3254,6 +3254,15 @@ static VibeAPI g_api = {
     .shutdown = a_shutdown,
 };
 
+/* The loader's glue loop timeout when idle (loader.c, dlsym'd). Threaded,
+ * tick() does nothing and every source the glue thread serves (input,
+ * lifecycle, the shake sensor queue) wakes its looper, so it can sleep;
+ * 250 ms bounds the loader's .so swap check. Same as android_main below. */
+__attribute__((visibility("default"), used))
+int vibe_glue_wait_ms(void) {
+    return g_threaded ? 250 : 16;
+}
+
 __attribute__((visibility("default"), used))
 VibeAPI *vibe_get_api(void) {
     return &g_api;
@@ -3272,7 +3281,7 @@ void android_main(struct android_app *app) {
         struct android_poll_source *source;
         /* Threaded, a_tick has nothing to do: wake for events only (250 ms
          * cap). The loader's loop (loader.c) still polls at 16 ms. */
-        while (ALooper_pollOnce(want ? 0 : g_threaded ? 250 : 16, NULL, &events, (void **)&source) >= 0) {
+        while (ALooper_pollOnce(want ? 0 : vibe_glue_wait_ms(), NULL, &events, (void **)&source) >= 0) {
             if (source) source->process(app, source);
             if (app->destroyRequested) { b->running = 0; break; }
         }

@@ -106,10 +106,15 @@ static void copy_staging_if_newer(void) {
 typedef struct {
     void* handle;
     VibeAPI* api;
+    /* How long the glue loop may wait for an event when nothing needs a
+     * render. A .so whose JS runs on its own thread does no work in tick(),
+     * so it can let the loop sleep (250 ms: ~4 wakeups a second instead of
+     * ~60). Older .so files do not export it and keep the 16 ms poll. */
+    int (*glue_wait_ms)(void);
 } LoadedSO;
 
 static LoadedSO load_real_so(void) {
-    LoadedSO result = {NULL, NULL};
+    LoadedSO result = {NULL, NULL, NULL};
 
     copy_staging_if_newer();
 
@@ -149,6 +154,7 @@ static LoadedSO load_real_so(void) {
         return result;
     }
 
+    result.glue_wait_ms = (int (*)(void))dlsym(result.handle, "vibe_glue_wait_ms");
     LOGI("Loaded real .so, API ready");
     return result;
 }
@@ -302,7 +308,8 @@ void android_main(struct android_app* app) {
 
         /* Process events first (matches android_main ordering).
          * APP_CMD_INIT_WINDOW sets window_ready during event processing. */
-        while (ALooper_pollOnce(needs_render ? 0 : 16, NULL, &events, (void**)&source) >= 0) {
+        int idle_ms = so.glue_wait_ms ? so.glue_wait_ms() : 16;
+        while (ALooper_pollOnce(needs_render ? 0 : idle_ms, NULL, &events, (void**)&source) >= 0) {
             if (source) {
                 source->process(app, source);
             }

@@ -519,7 +519,9 @@ void layer_engine_app_lock(LayerEngine* e) {
 }
 
 void layer_engine_app_unlock(LayerEngine* e) {
-    if (e && e->mutex_initialized) pthread_mutex_unlock(&e->mutex);
+    if (!e || !e->mutex_initialized) return;
+    if (e->frame_parked && e->frame_kick && layer_engine_wants_frames(e)) e->frame_kick(e);
+    pthread_mutex_unlock(&e->mutex);
 }
 
 static void release_layer_slot(LayerEngine* e, int slot) {
@@ -1253,6 +1255,13 @@ int layer_engine_needs_frame(const LayerEngine* e) {
     return e && (e->dirty || any_active(e));
 }
 
+int layer_engine_wants_frames(const LayerEngine* e) {
+    return e && (e->dirty || any_active(e) || e->gpu_base_pending || e->gpu_present_base_pending ||
+                 e->gpu_capture_swipe_pending || e->gpu_delete_count > 0 || e->gl_dirty ||
+                 e->gl_repeat_enabled || e->swipe_dragging || e->swipe_transition_active ||
+                 e->swipe_native_pre || e->swipe_orphan_ms || e->swipe_commit_pending);
+}
+
 uint32_t layer_engine_base_version(const LayerEngine* e) {
     return e ? e->base_version : 0;
 }
@@ -1576,6 +1585,15 @@ typedef struct {
 } TouchBox;
 static TouchBox g_touch;
 static pthread_mutex_t g_touch_mutex = PTHREAD_MUTEX_INITIALIZER;
+static void (*g_touch_kick)(void*);
+static void* g_touch_kick_arg;
+
+void layer_touch_set_kick(void (*kick)(void* arg), void* arg) {
+    pthread_mutex_lock(&g_touch_mutex);
+    g_touch_kick = kick;
+    g_touch_kick_arg = arg;
+    pthread_mutex_unlock(&g_touch_mutex);
+}
 
 void layer_touch_post(int phase, int x, int y, int64_t ms) {
     pthread_mutex_lock(&g_touch_mutex);
@@ -1591,6 +1609,7 @@ void layer_touch_post(int phase, int x, int y, int64_t ms) {
         if (phase == 2) g_touch.up = 1;
         else if (phase == 3) g_touch.up = 2;
     }
+    if (g_touch_kick) g_touch_kick(g_touch_kick_arg);
     pthread_mutex_unlock(&g_touch_mutex);
 }
 

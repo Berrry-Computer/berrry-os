@@ -253,9 +253,17 @@ queues input, owns the window, and answers lifecycle commands.
   results, http results, IME keys, a GL repaint request) and
   `berrry_bridge_wake` (BCP). Idle, that is ~10 wakeups a second instead of
   ~84 (MP01: ~800 us each). The legacy trigger files are checked once a
-  second each (a `/sdcard` stat is ~1.5 ms on the MP01). Threaded, the
-  direct build's glue loop waits up to 250 ms for an event instead of 16 ms;
-  the loader's loop (`loader.c`, in the APK) still polls at 16 ms.
+  second each (a `/sdcard` stat is ~1.5 ms on the MP01). Threaded, the glue
+  loop waits up to 250 ms for an event instead of 16 ms: `vibe_glue_wait_ms()`,
+  which the loader (`loader.c`, in the APK) `dlsym`s; a loader older than
+  APK 1798 does not look for it and keeps polling at 16 ms.
+- **GL idle:** the GLES worker posts its next Choreographer callback only
+  while `layer_engine_wants_frames` (upload, animation, swipe, app GL) or a
+  touch came in, and otherwise parks in `ALooper_pollOnce`. An unlock that
+  leaves work (`LayerEngine.frame_kick`, from `layer_engine_app_unlock`) or
+  a touch (`layer_touch_set_kick`) wakes it. A142, 20-40 s after a swipe:
+  app 8.0% -> 2.9% of a core, the worker off the list (was ~100 wakeups/s,
+  every vsync).
 - **Locks:** engine layers lock, then `g_win_mutex` (present, attach, drop).
   `g_link_mutex` for the launch-intent/deep-link/alarm hand-off.
 - **Saves:** PAUSE and SAVE_STATE both queue a save and return; the glue

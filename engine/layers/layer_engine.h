@@ -129,6 +129,10 @@ void layer_engine_clear_owner(LayerEngine* engine, const char* owner);
 int layer_engine_discard_prefix(LayerEngine* engine, const char* owner,
                                 const char* prefix);
 int layer_engine_needs_frame(const LayerEngine* engine);
+/* A frame clock has something to do: a JS frame or patch to upload, an
+ * animation, a swipe in flight, app GL. Lock held. A clock that parks when
+ * this is 0 is woken through LayerEngine.frame_kick and layer_touch_kick. */
+int layer_engine_wants_frames(const LayerEngine* engine);
 /* Bumped whenever the layer-free base copy changes (capture, a cached reveal). */
 uint32_t layer_engine_base_version(const LayerEngine* engine);
 /* A scene item with this slot shows the base's own band (framebuffer rows
@@ -191,6 +195,9 @@ int layer_engine_swipe_end(LayerEngine* engine, int direction, int64_t now_ms);
  * went down at (start_x, start_y) and is still down. result(): 0 not native,
  * 1 cancelled, 2 committed; reading it ends the gesture for JS. */
 void layer_touch_post(int phase, int x, int y, int64_t ms);
+/* Called after every layer_touch_post (any thread, no engine lock): a parked
+ * frame clock must run once to see the finger (layer_engine_swipe_poll). */
+void layer_touch_set_kick(void (*kick)(void* arg), void* arg);
 int layer_engine_swipe_arm(LayerEngine* engine, int direction,
                            int start_x, int start_y, int far_px);
 int layer_engine_swipe_tracking(LayerEngine* engine);

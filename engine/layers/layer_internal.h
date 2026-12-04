@@ -373,6 +373,13 @@ struct LayerEngine {
     int render_init_ok;
     struct ALooper* render_looper;
     struct AChoreographer* choreographer;
+    /* A host frame clock that parks when nothing changes (Android GL: no
+     * frame callback posted). frame_kick runs from layer_engine_app_unlock,
+     * lock held, when another thread left work while it was parked
+     * (layer_engine_wants_frames); touch_kick from layer_touch_post. */
+    int frame_parked;
+    int touch_kicked;        /* atomic: a touch arrived since the frame began */
+    void (*frame_kick)(struct LayerEngine* e);
     struct ANativeWindow* requested_window;
     int gpu_base_pending;
     /* Shadow of the GL scissor state. This file is the only writer inside a
