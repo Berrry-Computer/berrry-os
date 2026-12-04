@@ -606,6 +606,7 @@ void layer_engine_end_render(LayerEngine* e) {
         if (e->layers[slot].seen_generation == e->generation) continue;
         release_layer_slot(e, slot);
     }
+    if (e->swipe_band_h && e->swipe_band_generation != e->generation) e->swipe_band_h = 0;
     e->in_render = 0;
     /* A page swipe is a scene of its own: with no layers it still needs base
      * kept and composed until it settles. */
@@ -1213,6 +1214,10 @@ void layer_engine_clear_owner(LayerEngine* e, const char* owner) {
     e->swipe_commit_pending = 0;
     e->swipe_native = 0;
     e->swipe_native_result = 0;
+    e->swipe_native_pre = 0;
+    e->swipe_native_dropped = 0;
+    e->swipe_orphan_ms = 0;
+    e->swipe_band_h = 0;
     e->swipe_base_ready = 0;
     e->swipe_transition_active = 0;
     e->swipe_snapshot_valid = 0;
@@ -1616,6 +1621,23 @@ static void swipe_native_step(LayerEngine* e, int64_t now_ms) {
     int quick = t.ms - t.down_ms < 300 && fabsf(dx) >= 70.0f && fabsf(dx) > fabsf(dy);
     int flung = dir > 0 ? e->swipe_velocity_x < -0.5f : e->swipe_velocity_x > 0.5f;
     int commit = !lost && t.up == 1 && same && (far || quick || flung);
+    if (e->swipe_native_pre) {
+        /* Started by swipe_native_start and lifted before JS armed it: there
+         * is no neighbour to settle onto yet. A release that pages leaves the
+         * page where the finger let go for JS to reveal and settle (its
+         * queued events still hold this drag); one that does not settles back
+         * now, and JS's late samples of it are ignored. */
+        e->swipe_native = 0;
+        e->swipe_native_pre = 0;
+        if (commit) {
+            e->swipe_velocity_x = 0;
+            e->swipe_orphan_ms = now_ms > 0 ? now_ms : 1;
+        } else {
+            layer_engine_swipe_end(e, 0, now_ms);
+            e->swipe_native_dropped = 1;
+        }
+        return;
+    }
     /* A settle that commits needs the reveal's snapshot; this may be the GL
      * thread, which cannot wait for a new one. */
     if (commit && !e->swipe_snapshot_valid) commit = 0;
@@ -1636,6 +1658,9 @@ int layer_engine_swipe_arm(LayerEngine* e, int direction, int start_x, int start
     e->swipe_native_far = far_px > 0 ? far_px : 72;
     e->swipe_native_result = 0;
     e->swipe_native_ms = 0;
+    e->swipe_native_pre = 0;
+    e->swipe_native_dropped = 0;
+    e->swipe_orphan_ms = 0;
     e->dirty = 1;
     return 1;
 }
@@ -1646,7 +1671,74 @@ int layer_engine_swipe_arm(LayerEngine* e, int direction, int start_x, int start
 int layer_engine_swipe_tracking(LayerEngine* e) {
     if (!e) return 0;
     if (e->swipe_native) return 1;
-    return e->swipe_native_result && touch_snapshot().gesture == e->swipe_native_gesture;
+    if (touch_snapshot().gesture != e->swipe_native_gesture) return 0;
+    return e->swipe_native_result || e->swipe_orphan_ms || e->swipe_native_dropped;
+}
+
+void layer_engine_swipe_band(LayerEngine* e, int y, int h, int dirs, int far_px) {
+    if (!e || !e->fb) return;
+    if (y < 0) { h += y; y = 0; }
+    if (y + h > e->fb->h) h = e->fb->h - y;
+    e->swipe_band_y = y;
+    e->swipe_band_h = h > 0 ? h : 0;
+    e->swipe_band_dirs = dirs;
+    e->swipe_band_far = far_px > 0 ? far_px : 72;
+    e->swipe_band_generation = e->generation;
+}
+
+/* A finger that landed in the declared band and moves sideways past the same
+ * slop as pageSwipeInput starts the drag here, on the frame clock: a JS
+ * thread busy in a render or a long batch no longer holds the page still
+ * until it gets to the event. JS joins it with swipeReveal + swipeArm. */
+static void swipe_native_start(LayerEngine* e) {
+    if (!e->swipe_band_h || e->swipe_native || e->swipe_dragging || e->swipe_anim.active ||
+        e->swipe_commit_pending || e->swipe_transition_active || layer_ink(e))
+        return;
+    /* Mid-render the framebuffer is half drawn: only a clock that slides its
+     * own copy of the presented frame (GL's base texture) may start then. */
+    if (e->in_render && !e->gpu_ready) return;
+    TouchBox t = touch_snapshot();
+    if (!t.gesture || t.up || t.gesture == e->swipe_band_seen) return;
+    if (t.down_y < e->swipe_band_y || t.down_y >= e->swipe_band_y + e->swipe_band_h) {
+        e->swipe_band_seen = t.gesture;
+        return;
+    }
+    float dx = (float)(t.x - t.down_x), dy = (float)(t.y - t.down_y);
+    if (!(fabsf(dx) > 10.0f && fabsf(dx) > fabsf(dy) * 1.15f)) return;
+    e->swipe_band_seen = t.gesture;
+    int dir = dx < 0 ? 1 : -1;
+    if (!(e->swipe_band_dirs & (dir > 0 ? 1 : 2))) return;
+    /* The clocks step a swipe only over a kept base (layer_engine_advance,
+     * the CPU composite), and a layer-free page drops it at end_render. Out
+     * of a render the framebuffer is that finished page: keep it. GL slides
+     * its own base texture. */
+    if (!e->gpu_ready && !e->base_valid) {
+        if (!ensure_base(e)) return;
+        memcpy(e->base, e->fb->pixels, (size_t)e->fb->w * e->fb->h * sizeof(uint32_t));
+        e->base_valid = 1;
+        e->base_version++;
+    }
+    if (!layer_engine_swipe(e, dx, e->swipe_band_y, e->swipe_band_h, t.ms, dx, t.ms)) return;
+    e->swipe_native = 1;
+    e->swipe_native_pre = 1;
+    e->swipe_native_dropped = 0;
+    e->swipe_orphan_ms = 0;
+    e->swipe_native_gesture = t.gesture;
+    e->swipe_native_dir = dir;
+    e->swipe_native_far = e->swipe_band_far;
+    e->swipe_native_result = 0;
+    e->swipe_native_ms = t.ms;
+}
+
+int layer_engine_swipe_poll(LayerEngine* e, int64_t now_ms) {
+    if (!e) return 0;
+    /* A page left by the finger for JS that never came to it (a widget that
+     * declined the drag): put it back rather than hold it forever. */
+    if (e->swipe_orphan_ms && !e->swipe_commit_pending && !e->swipe_transition_active &&
+        now_ms - e->swipe_orphan_ms > 1500)
+        layer_engine_swipe_end(e, 0, now_ms);
+    swipe_native_start(e);
+    return e->swipe_dragging;
 }
 
 int layer_engine_swipe_result(LayerEngine* e, int64_t now_ms) {
@@ -1915,6 +2007,8 @@ int layer_engine_swipe_move(LayerEngine* e, const char* owner, const char* key,
 int layer_engine_swipe_end(LayerEngine* e, int direction, int64_t now_ms) {
     if (!e) return 0;
     e->swipe_native = 0;   /* whoever ends it, the engine stops tracking */
+    e->swipe_native_pre = 0;
+    e->swipe_orphan_ms = 0;
     if (direction && !e->swipe_snapshot_valid) {
         int captured = e->gpu_ready ? request_gpu_swipe_capture(e)
                                     : cpu_capture_swipe_snapshot(e);

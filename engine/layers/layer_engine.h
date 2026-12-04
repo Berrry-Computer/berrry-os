@@ -194,6 +194,13 @@ void layer_touch_post(int phase, int x, int y, int64_t ms);
 int layer_engine_swipe_arm(LayerEngine* engine, int direction,
                            int start_x, int start_y, int far_px);
 int layer_engine_swipe_tracking(LayerEngine* engine);
+/* The pager band this frame draws (fb rows y..y+h), dirs bit 1 = a next page
+ * (finger moving left), bit 2 = a previous one, far = the commit distance.
+ * Lapses at the end of a render that does not declare it again. */
+void layer_engine_swipe_band(LayerEngine* engine, int y, int h, int dirs, int far_px);
+/* The frame clock, each tick before deciding to draw: may start a drag in the
+ * band (and gives up on a page JS never claimed). Returns swipe dragging. */
+int layer_engine_swipe_poll(LayerEngine* engine, int64_t now_ms);
 int layer_engine_swipe_result(LayerEngine* engine, int64_t now_ms);
 int layer_engine_swipe_header(LayerEngine* engine, const char* owner,
                               const char* from_key, const char* to_key,

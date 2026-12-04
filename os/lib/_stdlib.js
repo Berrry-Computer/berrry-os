@@ -3773,6 +3773,18 @@ function layersAnimate(env) {
 // How far a released page drag must have gone to turn the page.
 function _swipeFar(env) { return Math.max(72, Math.round((env.w || 600) * 0.16)); }
 
+// Tell the engine where the live page band is, so a finger moving sideways
+// in it starts the slide on the frame clock even while this JS thread is busy
+// (pageSwipeInput then joins that drag). Same conditions as pageSwipeInput:
+// LCD, full width, an input path that takes live drags, and a page that way.
+function _pageListBand(env, key, y, h, page, total, wrap) {
+  var L = env.layers;
+  if (!L || typeof L.swipeBand !== 'function' || !env.cache || !env.cache('_pageListLive:' + key)) return;
+  if (!layersAnimate(env) || (env.screen && env.screen.w && env.w < env.screen.w)) return;
+  var dirs = (wrap || page < total - 1 ? 1 : 0) | (wrap || page > 0 ? 2 : 0);
+  if (total > 1 && dirs) L.swipeBand(y, h, dirs, _swipeFar(env));
+}
+
 function pageSwipeInput(env, opts) {
   var L = env && env.layers;
   if (!L || typeof L.swipe !== 'function' || typeof L.swipeReveal !== 'function' ||
@@ -3883,6 +3895,9 @@ function pageListInput(env, opts) {
   // Live page drag (LCD only). Needs the band pageList drew, so a widget that
   // calls this without drawing a pageList keeps the plain swipe.
   if (meta.y != null && opts.live !== false) {
+    // pageList declares its band to the engine only for a key whose input
+    // goes through here (see _pageListBand).
+    if (env.cache && !env.cache('_pageListLive:' + key)) env.cache('_pageListLive:' + key, true);
     var live = pageSwipeInput(env, { stateKey: key, total: total, wrap: wrap,
                                      y: meta.y, h: meta.h,
                                      layerKey: meta.layer ? function(p) { return _pageListLayerKey(key, p); } : undefined });
@@ -4037,6 +4052,7 @@ function pageList(ctx, env, opts) {
     if (s[key] >= totalPages) s[key] = totalPages - 1;
   }
   var page = s[key];
+  _pageListBand(env, key, areaY, areaH, page, totalPages, wrap);
 
   // Render items for current page
   var drawPage = function(p) {

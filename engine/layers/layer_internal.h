@@ -352,6 +352,17 @@ struct LayerEngine {
     int swipe_native_far;
     int swipe_native_result;
     int64_t swipe_native_ms;
+    /* The pager band JS declared this frame (layer_engine_swipe_band): a
+     * finger that lands in it and moves sideways starts the drag on the frame
+     * clock before JS has seen it. pre: started that way, JS not armed yet.
+     * orphan_ms: lifted before JS armed, the page waits where the finger left
+     * it for JS to reveal the neighbour and settle (or the timeout). */
+    int swipe_band_y, swipe_band_h, swipe_band_dirs, swipe_band_far;
+    int swipe_band_generation;
+    int swipe_band_seen;
+    int swipe_native_pre;
+    int swipe_native_dropped;
+    int64_t swipe_orphan_ms;
     pthread_mutex_t mutex;
     pthread_cond_t render_cond;
     int mutex_initialized;

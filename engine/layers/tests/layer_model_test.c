@@ -497,6 +497,106 @@ static void native_swipe(void) {
     free(fb.pixels);
 }
 
+/* ---- the engine starts the drag: a finger in the declared pager band ----
+ * JS declares the band while it renders; from then on a finger that lands in
+ * it and moves sideways starts the slide on the frame clock (swipe_poll)
+ * before JS has seen a single event. JS joins it (reveal + arm), or the
+ * finger lifts first: a paging release waits for JS, a short one goes back. */
+static void render_band(LayerEngine* e, FrameBuffer* fb, uint32_t c, int dirs, int64_t t) {
+    layer_engine_restore_base(e);
+    layer_engine_begin_render(e);
+    fill_page(fb, c);
+    if (dirs) layer_engine_swipe_band(e, 0, H, dirs, 30);
+    layer_engine_end_render(e);
+    layer_engine_capture_and_composite(e, t);
+}
+static void settle(LayerEngine* e, int64_t from) {
+    for (int64_t t = from; t <= from + 600 && layer_engine_needs_frame(e); t += 16)
+        layer_engine_animate_and_composite(e, t);
+}
+static void band_swipe(void) {
+    FrameBuffer fb;
+    memset(&fb, 0, sizeof(fb));
+    fb.w = W; fb.h = H;
+    fb.pixels = (uint32_t*)calloc(W * H, sizeof(uint32_t));
+    LayerEngine* e = layer_engine_create(&fb, NULL);
+    layer_engine_set_cadence(e, LAYER_CADENCE_VSYNC);
+    render_band(e, &fb, PAGE_A, 3, 1000);
+
+    layer_touch_post(0, 80, 50, 1000);
+    layer_touch_post(1, 75, 50, 1005);
+    layer_engine_swipe_poll(e, 1006);
+    check("band: inside the slop nothing starts", !layer_engine_swipe_tracking(e));
+    layer_touch_post(1, 60, 50, 1010);
+    check("band: sideways past the slop starts with no JS", layer_engine_swipe_poll(e, 1011));
+    check("band: JS's samples are the engine's now", layer_engine_swipe_tracking(e));
+    layer_engine_animate_and_composite(e, 1012);
+    check("band: the page on display slides", px(&fb, 5, 5) == PAGE_A && px(&fb, W - 5, 5) != PAGE_A);
+    /* JS catches up while the finger is down: it joins the same drag. */
+    layer_engine_swipe_reveal(e, 1);
+    render_page(e, &fb, PAGE_B, 1014);
+    check("band: JS arms the engine's drag", layer_engine_swipe_arm(e, 1, 80, 50, 30));
+    layer_touch_post(1, 30, 50, 1030);
+    layer_touch_post(2, 30, 50, 1040);
+    settle(e, 1042);
+    check("band: the UP commits", px(&fb, 5, 5) == PAGE_B && layer_engine_swipe_result(e, 1700) == 2);
+
+    /* Lifted far before JS got there: the page waits for JS's reveal. */
+    render_band(e, &fb, PAGE_A, 3, 5000);
+    layer_touch_post(0, 70, 50, 5000);
+    layer_touch_post(1, 30, 50, 5010);
+    layer_engine_swipe_poll(e, 5011);
+    layer_touch_post(2, 30, 50, 5400);
+    layer_engine_animate_and_composite(e, 5402);
+    layer_engine_animate_and_composite(e, 5500);
+    check("band: a paging release before JS holds the page",
+          layer_engine_needs_frame(e) && layer_engine_swipe_tracking(e) &&
+          px(&fb, 5, 5) == PAGE_A && px(&fb, W - 5, 5) != PAGE_A);
+    check("band: JS can still reveal it", layer_engine_swipe_reveal(e, 1));
+    render_page(e, &fb, PAGE_B, 5600);
+    check("band: and JS has the answer", layer_engine_swipe_result(e, 5601) == 0);
+    layer_engine_swipe_end(e, 1, 5602);
+    settle(e, 5604);
+    check("band: JS's settle commits", px(&fb, 5, 5) == PAGE_B && !layer_engine_swipe_tracking(e));
+
+    /* Lifted short and slow: back at once, and JS's late samples are ignored. */
+    render_band(e, &fb, PAGE_B, 3, 7000);
+    layer_touch_post(0, 70, 50, 7000);
+    layer_touch_post(1, 55, 50, 7010);
+    layer_engine_swipe_poll(e, 7011);
+    layer_touch_post(2, 55, 50, 7400);
+    settle(e, 7402);
+    check("band: a short release goes back", px(&fb, 5, 5) == PAGE_B && px(&fb, W - 5, 5) == PAGE_B);
+    check("band: its late JS samples are ignored", layer_engine_swipe_tracking(e));
+
+    /* Lifted far, and JS never comes: put back after the wait. */
+    render_band(e, &fb, PAGE_B, 3, 9000);
+    layer_touch_post(0, 70, 50, 9000);
+    layer_touch_post(1, 30, 50, 9010);
+    layer_engine_swipe_poll(e, 9011);
+    layer_touch_post(2, 30, 50, 9400);
+    layer_engine_animate_and_composite(e, 9402);
+    layer_engine_swipe_poll(e, 9402 + 1600);
+    settle(e, 9402 + 1602);
+    check("band: an unclaimed page goes back", px(&fb, 5, 5) == PAGE_B && px(&fb, W - 5, 5) == PAGE_B &&
+          !layer_engine_needs_frame(e));
+
+    /* No next page that way, or no band this frame: nothing starts. */
+    render_band(e, &fb, PAGE_B, 2, 11000);
+    layer_touch_post(0, 70, 50, 11000);
+    layer_touch_post(1, 30, 50, 11010);
+    check("band: no page that way", !layer_engine_swipe_poll(e, 11011));
+    layer_touch_post(2, 30, 50, 11020);
+    render_band(e, &fb, PAGE_B, 3, 12000);
+    render_band(e, &fb, PAGE_B, 0, 12010);
+    layer_touch_post(0, 70, 50, 12020);
+    layer_touch_post(1, 30, 50, 12030);
+    check("band: lapses when a frame does not declare it", !layer_engine_swipe_poll(e, 12031));
+    layer_touch_post(2, 30, 50, 12040);
+    layer_engine_destroy(e);
+    free(fb.pixels);
+}
+
 /* ---- external presenter scene (layer_scene.c) ----
  * A host compositor (iOS Core Animation) draws layer_engine_scene() items
  * over the layer-free base. Blend those items here the way such a host would
@@ -1056,6 +1156,7 @@ int main(void) {
     zero_layer_swipe(LAYER_CADENCE_VSYNC);
     zero_layer_swipe(LAYER_CADENCE_INK);
     native_swipe();
+    band_swipe();
     scene_equivalence();
     rotated_texture_equivalence();
     parent_across_owners();

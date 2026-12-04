@@ -807,6 +807,9 @@ static void render_frame(long frame_time_nanos, void* data) {
          * Not under INK: a free-running scene is a panel that never settles. */
         if (layer_app_gl_replay(e, now_ms, NULL)) e->dirty = e->gl_frame_ran = 1;
     }
+    /* A finger moving sideways in a pager band starts its drag here, even
+     * mid-render: the slide uses the base texture, not the framebuffer. */
+    if (!skip) layer_engine_swipe_poll(e, now_ms);
     int fresh_base = !skip && e->gpu_base_pending;
     if (fresh_base) {
         if (!upload_base(e)) {

@@ -1287,6 +1287,25 @@ LAYERS_FN(js_layers_swipe_arm) {
     return JS_NewBool(ctx, ok);
 }
 
+/* swipeBand(y, h, dirs, farPx): the pager band this frame draws, widget-local
+ * (full width only). dirs bit 1 = a next page, bit 2 = a previous one. A
+ * finger that moves sideways in it starts the drag on the frame clock before
+ * JS sees the event (layer_engine_swipe_band); declare it every frame. */
+LAYERS_FN(js_layers_swipe_band) {
+    LAYERS_ENGINE();
+    if (!e || argc < 2) return JS_UNDEFINED;
+    int y = (int)arg_num(ctx, argc, argv, 0, 0) + r->draw_offset_y;
+    int h = (int)arg_num(ctx, argc, argv, 1, 0);
+    int dirs = (int)arg_num(ctx, argc, argv, 2, 3);
+    int far = (int)arg_num(ctx, argc, argv, 3, 0);
+    layers_lock();
+    int locked = lock_outside_frame(e);
+    layer_engine_swipe_band(e, y, h, dirs, far);
+    if (locked) app_leave(e);
+    layers_unlock();
+    return JS_UNDEFINED;
+}
+
 /* swipeResult() -> 0 not tracked natively (call swipeEnd), 1 the engine
  * cancelled it, 2 it committed the page. */
 LAYERS_FN(js_layers_swipe_result_fn) {
@@ -1478,6 +1497,7 @@ void install_env_layers(JSContext *ctx, Runner *r, JSValue env) {
     put_fn(ctx, layers, "swipeEnd", js_layers_swipe_end, 1);
     put_fn(ctx, layers, "swipeArm", js_layers_swipe_arm, 4);
     put_fn(ctx, layers, "swipeResult", js_layers_swipe_result_fn, 0);
+    put_fn(ctx, layers, "swipeBand", js_layers_swipe_band, 4);
     put_fn(ctx, layers, "swipeHeader", js_layers_swipe_header, 4);
     put_fn(ctx, layers, "swipeMove", js_layers_swipe_move, 9);
     put_fn(ctx, layers, "discard", js_layers_discard, 1);
@@ -1835,6 +1855,9 @@ int berrry_layers_host_frame(Runner *r, int (*present)(const LayerSceneItem *ite
         shown = 1;
     }
     LayerEngine *e = r->layers;
+    /* The display link watches the touch mailbox for a drag in a pager band
+     * (layer_engine_swipe_poll), so it starts without the JS thread. */
+    if (e && r->layers_external) layer_engine_swipe_poll(e, monotonic_ms());
     if (e && r->layers_external && !g_software_pending &&
         (g_scene_pending || layer_engine_needs_frame(e))) {
         if (animating) *animating = 1;
