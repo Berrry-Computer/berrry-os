@@ -243,6 +243,19 @@ queues input, owns the window, and answers lifecycle commands.
 - **Queue:** `q_post(Q_WINDOW|Q_RESUME|Q_REPAINT|Q_PAUSE|Q_SAVE)` plus a 256-slot
   touch ring (`q_touch`, consecutive moves collapse); touches carry their
   capture time so gesture timing is the finger's, not the JS thread's.
+- **Idle sleep:** with nothing queued the JS thread sleeps until the next env
+  timer, timeout, service tick or software layer frame, at most 100 ms
+  (`js_idle_wait_ms`). For 1 s after input, terminal output or a screen
+  change it polls every 16 ms instead, so the polled sources (PTY output,
+  inotify, the legacy trigger files) stay prompt; a render alone does not
+  count, or a 1 s `env.timer` would keep it at 60 Hz. Other threads end the
+  sleep: the glue's `q_post`/`q_touch`, `android_wake_js` (JNI and proxy
+  results, http results, IME keys, a GL repaint request) and
+  `berrry_bridge_wake` (BCP). Idle, that is ~10 wakeups a second instead of
+  ~84 (MP01: ~800 us each). The legacy trigger files are checked once a
+  second each (a `/sdcard` stat is ~1.5 ms on the MP01). Threaded, the
+  direct build's glue loop waits up to 250 ms for an event instead of 16 ms;
+  the loader's loop (`loader.c`, in the APK) still polls at 16 ms.
 - **Locks:** engine layers lock, then `g_win_mutex` (present, attach, drop).
   `g_link_mutex` for the launch-intent/deep-link/alarm hand-off.
 - **Saves:** PAUSE and SAVE_STATE both queue a save and return; the glue

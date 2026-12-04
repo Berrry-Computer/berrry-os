@@ -12,13 +12,21 @@ Shake the phone in any app and an agent session opens on that app's source.
 
 | Piece | Where | Notes |
 | --- | --- | --- |
-| Sensor | `lib/_shake.js` | `SensorManager.registerListener` with a `SensorEventListener` built by `env.jni.createProxy` (an interface, so `java.lang.reflect.Proxy` covers it, no shim class) |
-| Detector | `lib/_shake.js` | magnitude of `values[0..2]` minus gravity; N spikes over a threshold within a window = shake |
+| Sensor + detector | `env.motion.shake` (host) | Android: `hosts/android/jni/shake_android.c`, an NDK sensor queue on the glue looper doing the spike math in C; one `__bus` `"shake"` per shake, nothing per sample, off while the app is paused |
+| Fallback | `lib/_shake.js` | an older `.so` without `env.motion`: `SensorManager.registerListener` with a `SensorEventListener` built by `env.jni.createProxy`, detector in JS |
 | Service | `services/shake/index.js` | headless, owns the listener, decides what to edit, writes the handoff |
 | Launch | existing | same handoff `app.claude` writes (`_launchSession`), consumed by `app.terminal` |
 
 ## Reading the sensor
 
+`lib/_shake.js` calls `env.motion.shake({g, count, windowMs, cooldownMs})`
+when the host has it (`BerrryHost.shake_config`) and listens on `__bus`
+`"shake"`; `env.motion.shake(null)` turns it off. The JS listener below was
+the cost of an idle A142 after the repaint fix: two JNI callbacks and a JS
+thread wakeup per sample, ~34 a second. iOS could map the same API to its
+shake event; the Kindle has no `env.motion`.
+
+The fallback (a `.so` without `env.motion`):
 `onSensorChanged(SensorEvent)` arrives through the proxy queue as
 `fn('onSensorChanged', [eventHandle])`. Reading `event.values` costs JNI round
 trips, so:
@@ -34,7 +42,9 @@ trips, so:
 
 Detection: `g = sqrt(x²+y²+z²) / 9.81`. A spike is `g > 2.2`; a shake is 3
 spikes within 800 ms. After a shake, 3 s cooldown. Numbers are tuned on the
-MP01 and kept as constants at the top of `lib/_shake.js`.
+MP01 and kept as constants at the top of `lib/_shake.js`, which hands them to
+the native detector (it times spikes by sensor timestamp, so a batched FIFO
+delivery still counts the window right).
 
 ## What gets edited
 

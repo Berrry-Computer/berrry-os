@@ -26,6 +26,10 @@ typedef struct {
     int alt_latched, sym_latched, ctrl_latched, command_latched;
 } HakKey;
 
+/* host_android.c, any thread: new work for the JS thread (a JNI or network
+ * result, a proxy call, an IME key, a layer repaint) ends its idle sleep. */
+void android_wake_js(void);
+
 /* host_android_keys.c */
 void hak_attach(void);                 /* hand the InputState to the IME bridge */
 void hak_detach(void);

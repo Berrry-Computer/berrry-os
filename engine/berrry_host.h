@@ -304,6 +304,14 @@ typedef struct BerrryHost {
      * capabilities.bgAgent / bgDownload / bgTimer. NULL: env.keepalive is
      * undefined (Android keeps its own JNI path in lib/_android.js). */
     void (*keepalive)(int foreground, int wake, const char *status);
+    /* Shake detection (env.motion.shake, lib/_shake.js). on = 0 turns it
+     * off. Otherwise the host watches its accelerometer and, when `count`
+     * readings of at least `g` (|a| / 9.81) land within `window_ms` and
+     * `cooldown_ms` has passed since the last shake, emits __bus "shake"
+     * ({g}) on the JS thread; JS sees nothing per sample. Off while the app
+     * is in the background. Returns 1 when there is a sensor. NULL:
+     * env.motion is undefined (lib/_shake.js falls back to env.jni). */
+    int (*shake_config)(int on, double g, int count, int window_ms, int cooldown_ms);
     /* A JS exception report: one call for the message, one for the stack
      * when there is one (several lines), no trailing newline. NULL: stderr. A headless runner
      * inside another process sends it to its own command's stderr. */

@@ -12,6 +12,9 @@
 #include <android/log.h>
 #include <stdarg.h>
 
+/* host_android.c: end the JS thread's idle sleep (host_android.h). */
+void android_wake_js(void);
+
 /* layer_surface.h: the shared layer engine logs here. */
 void layer_log(char level, const char* fmt, ...) {
     va_list ap;
@@ -891,8 +894,12 @@ static void render_frame(long frame_time_nanos, void* data) {
         }
     }
     int running = e->render_thread_running;
+    int wake = e->repaint_requested;
     AChoreographer* choreographer = e->choreographer;
     layer_engine_app_unlock(e);
+    /* A settle or commit that needs JS: an idle JS thread sleeps up to
+     * 100 ms (js_idle_wait_ms), so end that sleep now. */
+    if (wake) android_wake_js();
     if (running && choreographer)
         AChoreographer_postFrameCallback(choreographer, render_frame, e);
 }

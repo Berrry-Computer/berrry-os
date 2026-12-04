@@ -7,6 +7,9 @@
 #include <string.h>
 #include <unistd.h>
 
+/* host_android.c: end the JS thread's idle sleep (host_android.h). */
+void android_wake_js(void);
+
 #define TAG "VibeNet"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
@@ -59,6 +62,7 @@ static void push_result(NetResponse resp, net_callback_t cb, void *userdata) {
         free(resp.error);
     }
     pthread_mutex_unlock(&g_mutex);
+    android_wake_js();
 }
 
 /* A pending Java exception: log it, clear it (a JNI call with one pending is

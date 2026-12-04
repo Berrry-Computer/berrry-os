@@ -7,7 +7,11 @@
 //   Shake.sourceDir(env, spec)    widget directory for a spec, or null
 //
 // Backends:
-//   Android  SensorManager + a SensorEventListener built by env.jni.createProxy.
+//   env.motion  the host's native detector (Android: shake_android.c, an NDK
+//            sensor queue doing the spike math in C). JS hears one __bus
+//            "shake" per shake and nothing per sample.
+//   Android, older .so  SensorManager + a SensorEventListener built by
+//            env.jni.createProxy.
 //            Android reuses one SensorEvent (and its values float[]) per sensor
 //            queue, so the array handle is fetched once, pinned, and each
 //            event costs one Arrays.toString round trip.
@@ -27,7 +31,27 @@ var SPIKES = 3;               // spikes in WINDOW_MS = a shake
 var WINDOW_MS = 800;
 var COOLDOWN_MS = 3000;
 
-function available(env) { return hasJni(env); }
+function available(env) { return !!(env.motion && env.motion.shake) || hasJni(env); }
+
+// The native detector: same thresholds, no per-sample JS. null when the host
+// has none or reports no sensor (the JNI listener is tried then).
+function startNative(env, cb) {
+  if (!(env.motion && env.motion.shake)) return null;
+  var s = { native: true, stopped: false, fn: null };
+  s.fn = function(data) {
+    if (s.stopped) return false;
+    env.log('shake: ' + (data && data.g ? data.g + 'g' : 'detected'));
+    try { cb(); } catch (e) { env.log('shake: cb threw ' + e); }
+    return false;
+  };
+  if (!env.motion.shake({ g: SPIKE_G, count: SPIKES, windowMs: WINDOW_MS, cooldownMs: COOLDOWN_MS })) {
+    env.log('shake: no native accelerometer');
+    return null;
+  }
+  __bus.on('shake', s.fn);
+  env.log('shake: native detector on');
+  return s;
+}
 
 // Pinned handle ids live in cacheShared so they outlive a hot reload: the
 // release callback queued by stop() dies with the old JS context, and every
@@ -80,7 +104,11 @@ function reapLeftovers(env) {
 
 function start(env, cb) {
   if (!available(env)) return null;
-  reapLeftovers(env);
+  // A JNI listener an older context left (e.g. before a .so with env.motion).
+  if (hasJni(env)) reapLeftovers(env);
+  var n = startNative(env, cb);
+  if (n) return n;
+  if (!hasJni(env)) return null;
   var s = { sm: 0, sensor: 0, listener: 0, values: 0, busy: false,
             spikes: [], last: 0, stopped: false };
 
@@ -158,6 +186,11 @@ function start(env, cb) {
 function stop(env, s) {
   if (!s || s.stopped) return;
   s.stopped = true;
+  if (s.native) {
+    __bus.off('shake', s.fn);
+    env.motion.shake(null);
+    return;
+  }
   keep(env, null);
   reap(env, s);
 }

@@ -31,6 +31,9 @@
 #include <string.h>
 #include <pthread.h>
 
+/* host_android.c: end the JS thread's idle sleep (host_android.h). */
+void android_wake_js(void);
+
 #define TAG "VibeJNI"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
@@ -242,6 +245,7 @@ static void push_result(PendingResult r) {
     }
     g_pending[g_pending_count++] = r;
     pthread_mutex_unlock(&g_mutex);
+    android_wake_js();
 }
 
 /* ---- Handle operations (thread-safe via global refs) ---- */
@@ -2770,6 +2774,7 @@ static void JNICALL native_on_proxy_invoke(JNIEnv* env, jclass cls,
     g_proxy_q_tail = (g_proxy_q_tail + 1) % MAX_PROXY_INVOCATIONS;
     g_proxy_q_count++;
     pthread_mutex_unlock(&g_mutex);
+    android_wake_js();
 }
 
 static void register_proxy_natives(JNIEnv* env) {
@@ -2915,6 +2920,11 @@ static int g_keyboard_show_latched = 0;
  * and the field stays empty while the IME looks like it is working. The main
  * loop drains this and runs the same dispatch a hardware key would. */
 static int g_ime_pulse = 0;
+/* The IME wrote: pulse, and end the JS thread's idle sleep. */
+static void ime_pulse(void) {
+    __atomic_store_n(&g_ime_pulse, 1, __ATOMIC_RELEASE);
+    android_wake_js();
+}
 static pthread_mutex_t g_input_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 void jni_bridge_set_input(InputState* input, int* needs_render) {
@@ -2971,7 +2981,7 @@ static void JNICALL ime_on_commit(JNIEnv* env, jclass cls, jstring text) {
         pthread_mutex_unlock(&g_input_mutex);
         /* Publish only after the input is complete. The main loop exchanges
          * this flag without taking g_input_mutex and may run immediately. */
-        __atomic_store_n(&g_ime_pulse, 1, __ATOMIC_RELEASE);
+        ime_pulse();
         (*env)->ReleaseStringUTFChars(env, text, utf);
     }
 }
@@ -3002,7 +3012,7 @@ static void JNICALL ime_on_backspace(JNIEnv* env, jclass cls, jint count) {
     g_ime_input->key_code = 67;  /* AKEYCODE_DEL */
     if (g_ime_needs_render) *g_ime_needs_render = 1;
     pthread_mutex_unlock(&g_input_mutex);
-    __atomic_store_n(&g_ime_pulse, 1, __ATOMIC_RELEASE);
+    ime_pulse();
 }
 
 static void JNICALL ime_on_key(JNIEnv* env, jclass cls, jint keycode) {
@@ -3019,7 +3029,7 @@ static void JNICALL ime_on_key(JNIEnv* env, jclass cls, jint keycode) {
         if (g_ime_needs_render) *g_ime_needs_render = 1;
     }
     pthread_mutex_unlock(&g_input_mutex);
-    if (name) __atomic_store_n(&g_ime_pulse, 1, __ATOMIC_RELEASE);
+    if (name) ime_pulse();
 }
 
 static void JNICALL on_keyboard_inset(JNIEnv* env, jclass cls, jint inset) {
@@ -3095,7 +3105,7 @@ static void JNICALL on_hardware_key(JNIEnv* env, jclass cls, jint keycode,
     /* Same pulse the IME commit path raises: without it the key only sets
      * needs_render, the render resets the input, and a widget that types in
      * onInput() never sees hardware keys while the soft keyboard is up. */
-    __atomic_store_n(&g_ime_pulse, 1, __ATOMIC_RELEASE);
+    ime_pulse();
     if (g_ime_needs_render) *g_ime_needs_render = 1;
     pthread_mutex_unlock(&g_input_mutex);
 }

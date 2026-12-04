@@ -11,6 +11,7 @@ static JSValue js_env_show_keyboard(JSContext *ctx, JSValueConst this_val, int a
 static JSValue js_env_hide_keyboard(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static JSValue js_env_false(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static JSValue js_env_keepalive(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_env_motion_shake(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static JSValue js_env_clipboard_set(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static JSValue js_env_clipboard_get(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static void install_fake_env_prop(JSContext *ctx, JSValue env,
@@ -616,6 +617,11 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_FreeValue(ctx, fake_jni);
     if (host->keepalive)
         JS_SetPropertyStr(ctx, env, "keepalive", JS_NewCFunction(ctx, js_env_keepalive, "keepalive", 3));
+    if (host->shake_config) {
+        JSValue motion = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, motion, "shake", JS_NewCFunction(ctx, js_env_motion_shake, "shake", 1));
+        JS_SetPropertyStr(ctx, env, "motion", motion);
+    }
     if (host->install_env) host->install_env(ctx, env);
     return env;
 }
@@ -631,4 +637,25 @@ static JSValue js_env_keepalive(JSContext *ctx, JSValueConst this_val, int argc,
     host->keepalive(fg, wake, status ? status : "");
     if (status) JS_FreeCString(ctx, status);
     return JS_UNDEFINED;
+}
+
+static double motion_opt(JSContext *ctx, JSValueConst cfg, const char *key, double dflt) {
+    JSValue v = JS_GetPropertyStr(ctx, cfg, key);
+    double d = dflt;
+    if (JS_IsNumber(v)) JS_ToFloat64(ctx, &d, v);
+    JS_FreeValue(ctx, v);
+    return d;
+}
+
+/* env.motion.shake({g, count, windowMs, cooldownMs}) -> bool (a sensor is
+ * there); env.motion.shake(null) turns it off. Each shake is __bus "shake". */
+static JSValue js_env_motion_shake(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    const BerrryHost *host = berrry_engine_host();
+    if (!host->shake_config) return JS_FALSE;
+    if (argc < 1 || !JS_IsObject(argv[0])) return JS_NewBool(ctx, host->shake_config(0, 0, 0, 0, 0));
+    JSValueConst c = argv[0];
+    return JS_NewBool(ctx, host->shake_config(1, motion_opt(ctx, c, "g", 2.2), (int)motion_opt(ctx, c, "count", 3),
+                                              (int)motion_opt(ctx, c, "windowMs", 800),
+                                              (int)motion_opt(ctx, c, "cooldownMs", 3000)));
 }

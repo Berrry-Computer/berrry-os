@@ -1,0 +1,145 @@
+/* shake_android.c -- the native shake detector behind env.motion.shake
+ * (BerrryHost.shake_config; lib/_shake.js, docs/shake-to-edit.md).
+ *
+ * An NDK sensor queue on the glue thread's looper reads the accelerometer
+ * and does the spike math here, so JS gets one __bus "shake" per shake and
+ * nothing per sample. The JS listener it replaces (a SensorEventListener
+ * proxy) cost two JNI callbacks and a JS thread wakeup per sample, ~34 a
+ * second on an idle A142.
+ *
+ * Threads: shake_android_attach/detach and the callback run on the glue
+ * thread; shake_android_config on the JS thread; pause/resume on the glue
+ * thread. One mutex covers the shared state. host_android.c holds weak
+ * no-ops of the four entry points (the Mac harness links no sensor API). */
+#include <android/log.h>
+#include <android/looper.h>
+#include <android/sensor.h>
+#include <math.h>
+#include <pthread.h>
+
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "VibeOS", __VA_ARGS__)
+
+#define SHAKE_PERIOD_US 60000        /* ~16 Hz, what SENSOR_DELAY_UI gave */
+#define SHAKE_BATCH_US 400000        /* with a FIFO: one wakeup per 0.4 s */
+#define SHAKE_MAX_SPIKES 16
+#define LOOPER_ID_SHAKE 7
+
+static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+static ALooper *g_looper;            /* the glue thread's */
+static ASensorEventQueue *g_queue;
+static const ASensor *g_sensor;
+static ASensorManager *g_sm;
+static int g_on, g_enabled, g_paused;
+static double g_g = 2.2;
+static int g_count = 3, g_window_ms = 800, g_cooldown_ms = 3000;
+static long long g_spikes[SHAKE_MAX_SPIKES];
+static int g_nspikes;
+static long long g_last_ms;
+static void (*g_fire)(double g);
+
+/* Enable or disable the sensor to match on && !paused. g_mu held. */
+static void apply_held(void) {
+    int want = g_on && !g_paused && g_queue && g_sensor;
+    if (want == g_enabled) return;
+    if (want) {
+        int batch = ASensor_getFifoMaxEventCount(g_sensor) > 0 ? SHAKE_BATCH_US : 0;
+        if (ASensorEventQueue_registerSensor(g_queue, g_sensor, SHAKE_PERIOD_US, batch) < 0) {
+            LOGI("shake: registerSensor failed");
+            return;
+        }
+        g_nspikes = 0;
+    } else {
+        ASensorEventQueue_disableSensor(g_queue, g_sensor);
+    }
+    g_enabled = want;
+}
+
+static int on_events(int fd, int events, void *data) {
+    (void)fd; (void)events; (void)data;
+    ASensorEvent ev[16];
+    ssize_t n;
+    double fired = 0;
+    pthread_mutex_lock(&g_mu);
+    while (g_queue && (n = ASensorEventQueue_getEvents(g_queue, ev, 16)) > 0) {
+        for (ssize_t i = 0; i < n; i++) {
+            if (ev[i].type != ASENSOR_TYPE_ACCELEROMETER) continue;
+            const float *v = ev[i].acceleration.v;
+            double g = sqrt((double)v[0] * v[0] + (double)v[1] * v[1] + (double)v[2] * v[2]) / 9.81;
+            if (g < g_g) continue;
+            /* Event time, not delivery time: a batch arrives at once. */
+            long long t = ev[i].timestamp / 1000000;
+            int keep = 0;
+            for (int k = 0; k < g_nspikes; k++)
+                if (t - g_spikes[k] <= g_window_ms) g_spikes[keep++] = g_spikes[k];
+            g_nspikes = keep;
+            if (g_nspikes < SHAKE_MAX_SPIKES) g_spikes[g_nspikes++] = t;
+            if (g_nspikes >= g_count && t - g_last_ms > g_cooldown_ms) {
+                g_last_ms = t;
+                g_nspikes = 0;
+                fired = g;
+            }
+        }
+    }
+    void (*fire)(double) = g_fire;
+    pthread_mutex_unlock(&g_mu);
+    if (fired > 0 && fire) fire(fired);
+    return 1;
+}
+
+/* Glue thread, at startup: make the queue on this thread's looper. `fire`
+ * is called on the glue thread for each shake. 1 = an accelerometer. */
+int shake_android_attach(void (*fire)(double g)) {
+    pthread_mutex_lock(&g_mu);
+    g_fire = fire;
+    if (!g_queue) {
+        g_looper = ALooper_forThread();
+        g_sm = ASensorManager_getInstanceForPackage("com.vibe.os");
+        g_sensor = g_sm ? ASensorManager_getDefaultSensor(g_sm, ASENSOR_TYPE_ACCELEROMETER) : NULL;
+        if (g_looper && g_sensor)
+            g_queue = ASensorManager_createEventQueue(g_sm, g_looper, LOOPER_ID_SHAKE, on_events, NULL);
+        g_enabled = 0;
+        apply_held();
+    }
+    int ok = g_queue != NULL;
+    pthread_mutex_unlock(&g_mu);
+    return ok;
+}
+
+/* Glue thread, at shutdown (exit or .so swap): the callback lives in this
+ * .so, so the queue goes with it. */
+void shake_android_detach(void) {
+    pthread_mutex_lock(&g_mu);
+    if (g_queue) {
+        if (g_enabled) ASensorEventQueue_disableSensor(g_queue, g_sensor);
+        ASensorManager_destroyEventQueue(g_sm, g_queue);
+    }
+    g_queue = NULL;
+    g_enabled = 0;
+    g_fire = NULL;
+    pthread_mutex_unlock(&g_mu);
+}
+
+/* JS thread (env.motion.shake). 1 = an accelerometer is there. */
+int shake_android_config(int on, double g, int count, int window_ms, int cooldown_ms) {
+    pthread_mutex_lock(&g_mu);
+    g_on = on;
+    if (on) {
+        g_g = g > 0 ? g : 2.2;
+        g_count = count > 0 ? count : 3;
+        if (g_count > SHAKE_MAX_SPIKES) g_count = SHAKE_MAX_SPIKES;
+        g_window_ms = window_ms > 0 ? window_ms : 800;
+        g_cooldown_ms = cooldown_ms >= 0 ? cooldown_ms : 3000;
+    }
+    apply_held();
+    int ok = g_queue != NULL;
+    pthread_mutex_unlock(&g_mu);
+    return ok;
+}
+
+/* Glue thread: off while the app is in the background. */
+void shake_android_pause(int paused) {
+    pthread_mutex_lock(&g_mu);
+    g_paused = paused;
+    apply_held();
+    pthread_mutex_unlock(&g_mu);
+}

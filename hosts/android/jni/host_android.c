@@ -137,7 +137,7 @@ static pthread_cond_t g_q_cond = PTHREAD_COND_INITIALIZER;     /* work for JS */
 static pthread_cond_t g_done_cond = PTHREAD_COND_INITIALIZER;  /* JS -> glue */
 static pthread_mutex_t g_win_mutex = PTHREAD_MUTEX_INITIALIZER;
 static volatile int g_gl_paused;   /* GL stopped between PAUSE and RESUME */
-enum { Q_WINDOW = 1, Q_RESUME = 2, Q_REPAINT = 4, Q_PAUSE = 8, Q_SAVE = 16 };
+enum { Q_WINDOW = 1, Q_RESUME = 2, Q_REPAINT = 4, Q_PAUSE = 8, Q_SAVE = 16, Q_SHAKE = 32 };
 static unsigned g_q_cmds;            /* under g_q_mutex */
 /* Which of Q_PAUSE / Q_RESUME was posted last (under g_q_mutex). An
  * `am start` on the running activity is onPause -> onNewIntent -> onResume in
@@ -1415,6 +1415,17 @@ __attribute__((weak)) void berrry_wine_install(JSContext *ctx, JSValue env) {
     (void)ctx; (void)env;
 }
 
+/* env.motion.shake (BerrryHost.shake_config): shake_android.c's native
+ * detector. The Mac harness links no sensor API, so these no-ops stand in
+ * and env.motion.shake() reports no sensor. */
+__attribute__((weak)) int shake_android_attach(void (*fire)(double g)) { (void)fire; return 0; }
+__attribute__((weak)) void shake_android_detach(void) {}
+__attribute__((weak)) int shake_android_config(int on, double g, int count, int window_ms, int cooldown_ms) {
+    (void)on; (void)g; (void)count; (void)window_ms; (void)cooldown_ms;
+    return 0;
+}
+__attribute__((weak)) void shake_android_pause(int paused) { (void)paused; }
+
 static void android_install_env(JSContext *ctx, JSValue env) {
     berrry_wine_install(ctx, env);
     jni_bridge_register(ctx, env);
@@ -1692,6 +1703,8 @@ static void bridge_wake_js(void) {
     pthread_mutex_unlock(&g_q_mutex);
 }
 
+void android_wake_js(void) { bridge_wake_js(); }
+
 static const BerrryHost *android_host(void) {
     static BerrryHost host = {
         .name = "android",
@@ -1727,6 +1740,7 @@ static const BerrryHost *android_host(void) {
         .pcm_close = pcm_native_close,
         .pcm_thread_begin = pcm_native_thread_begin,
         .bridge_wake = bridge_wake_js,
+        .shake_config = shake_android_config,
         .bcp_method = android_bcp_method,
         .run_command = pty_android_run,       /* terminal.run, Dev mode only (engine/bcp.c) */
         .dev_mode = hab_dev_mode,             /* host_android_boot.c */
@@ -1987,6 +2001,14 @@ static void dispatch_key(const HakKey *k) {
     engine.pending_render = 1;
 }
 
+/* The JS thread's busy clock (js_idle_wait_ms): input, terminal output or a
+ * screen change in the last JS_BUSY_MS. A render alone does not count, or a
+ * 1 s env.timer would keep the thread polling at 60Hz forever. */
+#define JS_BUSY_MS 1000
+#define JS_IDLE_MAX_MS 100
+static long long g_js_active_at;
+static void js_mark_active(void) { g_js_active_at = monotonic_ms(); }
+
 static void process_keys(void) {
     if (!g_ctx || !g_loaded) {
         HakKey drop;
@@ -1994,7 +2016,7 @@ static void process_keys(void) {
         return;
     }
     HakKey k;
-    for (int guard = 0; guard < 32 && hak_take_key(&k); guard++) dispatch_key(&k);
+    for (int guard = 0; guard < 32 && hak_take_key(&k); guard++) { dispatch_key(&k); js_mark_active(); }
 }
 
 /* ---- glue -> JS thread --------------------------------------------------- */
@@ -2028,6 +2050,19 @@ static void q_touch_ex(int phase, int x, int y, double scale) {
 }
 
 static void q_touch(int phase, int x, int y) { q_touch_ex(phase, x, y, 1); }
+
+/* shake_android.c, glue thread: one shake -> __bus "shake" on the JS thread. */
+static double g_shake_g;
+static void shake_emit(void) {
+    char payload[48];
+    snprintf(payload, sizeof(payload), "{\"g\":%.2f}", g_shake_g);
+    emit_event("shake", payload);
+}
+static void shake_fire(double g) {
+    g_shake_g = g;
+    if (g_threaded) q_post(Q_SHAKE);
+    else shake_emit();
+}
 
 /* ---- launch intents ---------------------------------------------------------- */
 static void apply_launch_intent(struct android_app *app) {
@@ -2167,7 +2202,7 @@ static char *read_small_file(const char *path, size_t cap) {
 static void check_claude_query(void) {
     static long long last;
     long long now = monotonic_ms();
-    if (now - last < 100) return;
+    if (now - last < 1000) return;
     last = now;
     const char *path = VIBE_ROOT "/claude-query.json";
     if (access(path, F_OK) != 0) return;
@@ -2212,7 +2247,7 @@ static void dump_terminal(const BerrryTerminal *t, const char *path) {
 static void check_term_dump(void) {
     static long long last;
     long long now = monotonic_ms();
-    if (now - last < 500) return;
+    if (now - last < 1000) return;
     last = now;
     const char *req = VIBE_ROOT "/term_dump_req";
     if (access(req, F_OK) != 0) return;
@@ -2336,7 +2371,7 @@ static int testbed_run(const char *spec, const char *state_path, const char *sta
 static void check_testbed(void) {
     static long long last;
     long long now = monotonic_ms();
-    if (now - last < 500) return;
+    if (now - last < 1000) return;
     last = now;
     const char *req = VIBE_ROOT "/testbed.json";
     if (access(req, F_OK) != 0) return;
@@ -2538,6 +2573,7 @@ static void a_startup(struct android_app *app, int reload) {
     net_init(app);
     jni_bridge_init(app);
     hak_attach();
+    (void)shake_android_attach(shake_fire);
     webview_init(app);
     webview_set_app(app);
 
@@ -2618,6 +2654,7 @@ static int js_tick(void) {
     if (hak_take_ime_pulse() || hak_take_needs_render()) {
         process_keys();
         engine.pending_render = 1;
+        js_mark_active();
     }
     if (hotreload_check(&g_hr) && changed_is_js()) {
         /* In rescue the code tree is not running: only a rescue that a
@@ -2629,7 +2666,7 @@ static int js_tick(void) {
     hab_tick(monotonic_ms());
     if (!g_ctx || !g_loaded) return 0;
 
-    if (drain_terminal_output(&engine)) engine.pending_render = 1;
+    if (drain_terminal_output(&engine)) { engine.pending_render = 1; js_mark_active(); }
     if (engine.terminals) {
         for (int i = 0; i < MAX_TERMINALS; i++) {
             if (!engine.terminals[i].bell_pending) continue;
@@ -2648,7 +2685,9 @@ static int js_tick(void) {
     drain_jobs(g_ctx);
     /* The old /sdcard trigger files, for one more release and Dev mode only
      * (berrry_legacy_triggers: in Normal any app with storage access could
-     * write them). Rescue answers neither them nor the control protocol. */
+     * write them). Rescue answers neither them nor the control protocol.
+     * Each is checked once a second: a stat on /sdcard (FUSE) costs ~1.5 ms
+     * on the MP01, and the CLI only falls back to them without a socket. */
     if (!options.rescue && berrry_bridge_net_drain(g_ctx, g_env, PLATFORM_DIR) > 0) engine.pending_render = 1;
     if (berrry_legacy_triggers() && !options.rescue) {
         check_claude_query();
@@ -2668,6 +2707,7 @@ static int js_tick(void) {
         webview_hide();
         g_touching = 0;
         engine.pending_render = 1;
+        js_mark_active();
     }
     long long now = monotonic_ms();
     if (g_timeout_at && now >= g_timeout_at) {
@@ -2707,6 +2747,34 @@ static void js_save_all(void) {
     services_save_all(g_ctx);
 }
 
+/* How long the JS thread may sleep with nothing queued. Busy (a render,
+ * touch, key or command in the last second): one 60Hz slot, so the polled
+ * sources (PTY output, inotify, file triggers) stay prompt. Idle: until the
+ * next env timer, timeout, service tick or software layer frame, at most
+ * JS_IDLE_MAX_MS; producers on other threads end it early (android_wake_js:
+ * JNI/proxy/net results, IME keys, GL repaints; the glue's q_post/q_touch;
+ * berrry_bridge_wake for BCP). */
+
+static int js_idle_wait_ms(void) {
+    long long now = monotonic_ms();
+    if (now - g_js_active_at < JS_BUSY_MS) return 16;
+    long long due = now + JS_IDLE_MAX_MS;
+    long long svc = services_next_due_ms();
+    if (svc && svc < due) due = svc;
+    /* Without a window nothing draws, so a due timer or frame stays due:
+     * only services count then, and an overdue one waits a 60Hz slot. */
+    int can_draw = g_blk && g_blk->window_ready && g_app && g_app->window;
+    if (can_draw) {
+        if (g_next_tick && g_next_tick < due) due = g_next_tick;
+        if (g_timeout_at && g_timeout_at < due) due = g_timeout_at;
+        int lw = berrry_layers_wait_ms(&engine);   /* may raise pending_render */
+        if (lw >= 0 && now + lw < due) due = now + lw;
+        if (engine.pending_render) return 0;
+    }
+    if (due > now) return (int)(due - now);
+    return can_draw ? 0 : 16;
+}
+
 static void *js_thread_main(void *arg) {
     (void)arg;
     name_this_thread("berrry.js");
@@ -2721,15 +2789,17 @@ static void *js_thread_main(void *arg) {
     static QTouch touches[QTOUCH_MAX];
     int want = 0;
     for (;;) {
+        int wait = want ? 0 : js_idle_wait_ms();
         berrry_host_lock(&g_q_mutex);
-        if (!want && !g_q_stop && !g_q_cmds && !g_q_touch_n) {
-            /* Nothing due: sleep one 60Hz slot (timers, PTYs, the IME pulse
-             * and file triggers are polled), or until the glue posts. */
+        if (wait > 0 && !g_q_stop && !g_q_cmds && !g_q_touch_n) {
+            /* Nothing due: sleep until something is (js_idle_wait_ms), or
+             * until another thread posts work. */
             g_js_idle = 1;
             pthread_cond_broadcast(&g_done_cond);
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_nsec += 16 * 1000000L;
+            ts.tv_sec += wait / 1000;
+            ts.tv_nsec += (long)(wait % 1000) * 1000000L;
             if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
             pthread_cond_timedwait(&g_q_cond, &g_q_mutex, &ts);
             g_js_idle = 0;
@@ -2756,6 +2826,7 @@ static void *js_thread_main(void *arg) {
         if (cmds & (Q_RESUME | Q_REPAINT)) engine.pending_render = 1;
         if ((cmds & Q_PAUSE) && !pause_first) { emit_event("app_pause", NULL); js_save_all(); }
         if (cmds & Q_SAVE) js_save_all();
+        if (cmds & Q_SHAKE) shake_emit();
         for (int i = 0; i < n; i++) {
             /* Hit zones commit on UP; a hide during the DOWN feedback frame
              * must not suppress the destination's keyboard. */
@@ -2768,6 +2839,7 @@ static void *js_thread_main(void *arg) {
         }
         process_keys();
         want = js_tick();
+        if (n || cmds) js_mark_active();
         if (want) js_render();
         /* Poll again at once only for a render JS still owes. A software
          * layer animation (no JS) waits out its 60Hz slot like idle does:
@@ -2871,6 +2943,7 @@ static void handle_cmd_inner(struct android_app *app, int32_t cmd) {
         /* Before the repaint: a widget that let go of hardware on pause
          * (lib/_camera.js) re-acquires it from that render. */
         if (!g_threaded && cmd == APP_CMD_RESUME) { gl_resume(); emit_event("app_resume", NULL); }
+        if (cmd == APP_CMD_RESUME) shake_android_pause(0);
         if (app->window) {
             berrry_host_lock(&g_win_mutex);
             g_blk->window_ready = 1;
@@ -2880,7 +2953,7 @@ static void handle_cmd_inner(struct android_app *app, int32_t cmd) {
         break;
     case APP_CMD_PAUSE:
     case APP_CMD_SAVE_STATE:
-        if (cmd == APP_CMD_PAUSE) gl_pause();
+        if (cmd == APP_CMD_PAUSE) { gl_pause(); shake_android_pause(1); }
         /* Home / app switch / screen-off: the widget is not destroyed, so
          * tell JS to release what it holds (the camera, docs/camera-todo.md).
          * Nothing subscribes unless a camera session is open. */
@@ -3108,6 +3181,7 @@ static void a_shutdown(struct android_app *app, int preserve) {
     net_destroy();
     jni_bridge_destroy();
     webview_destroy();
+    shake_android_detach();
     hak_detach();
     signal(SIGUSR1, SIG_DFL);
     log_redirect_stop();
@@ -3196,7 +3270,9 @@ void android_main(struct android_app *app) {
     while (b->running) {
         int events;
         struct android_poll_source *source;
-        while (ALooper_pollOnce(want ? 0 : 16, NULL, &events, (void **)&source) >= 0) {
+        /* Threaded, a_tick has nothing to do: wake for events only (250 ms
+         * cap). The loader's loop (loader.c) still polls at 16 ms. */
+        while (ALooper_pollOnce(want ? 0 : g_threaded ? 250 : 16, NULL, &events, (void **)&source) >= 0) {
             if (source) source->process(app, source);
             if (app->destroyRequested) { b->running = 0; break; }
         }
