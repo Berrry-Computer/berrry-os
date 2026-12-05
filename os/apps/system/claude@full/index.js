@@ -447,10 +447,14 @@ module.exports = {
 };
 
 // Press feedback dep: where the finger landed, while it is down inside the
-// rect (pressing() reads the same held-finger state).
+// rect (pressing() reads the same held-finger state), or the zone a still
+// finger holds: Android clears touch.down before a frame, so a held row only
+// shows through pressedId(), the input kernel's finger.
 function _pressSig(env, x, y, w, h) {
   var t = env.input && env.input.touch;
-  return t && pressing(env, x, y, w, h) ? t.downX + ',' + t.downY : null;
+  if (t && pressing(env, x, y, w, h)) return t.downX + ',' + t.downY;
+  var f = typeof __runtime !== 'undefined' && __runtime.finger ? __runtime.finger() : null;
+  return f && f.hit && !f.drag ? 'held:' + f.hit : null;
 }
 
 function agentTree(self, env) {
@@ -647,7 +651,7 @@ function agentTree(self, env) {
         for (var ai = 0; ai < appMatches.length; ai++) {
           var a = appMatches[ai], sx = PAD + ai * slotW;
           var ix = sx + Math.floor((slotW - iconSize) / 2);
-          if (pressing(env, sx, stripY, slotW, stripH - RULE)) {
+          if (pressing(env, sx, stripY, slotW, stripH - RULE) || pressedId(env, a.hit)) {
             var pp = Math.max(2, Math.floor(iconSize / 12));
             ctx.setColor('#d0d0d0'); ctx.fillRect(ix - pp, stripY - pp, iconSize + pp * 2, iconSize + pp * 2);
           }
@@ -680,7 +684,7 @@ function agentTree(self, env) {
           gy += labelH;
           for (var r = 0; r < groups[g].rows.length; r++) {
             var row = groups[g].rows[r];
-            var down = pressing(env, 0, gy, W, resRowH);
+            var down = pressing(env, 0, gy, W, resRowH) || pressedId(env, row.hit);
             if (down) { ctx.fillRect(0, gy, W, resRowH); ctx.setColor(THEME.bg); }
             ctx.setFont(FONT.small);
             var metaW = row.meta ? ctx.measureText(row.meta).width : 0;
@@ -800,10 +804,11 @@ function drawSessionList(ctx, env, o) {
     var it = filtered[vi + scroll];
     var iy = rowsTop + vi * sessionRowH;
     var rowKey = it.provider + ':' + it.id;
-    // pressing() reads the held-finger state (touch.down + local downX/downY),
-    // which survives the input reset before render; env.input.pressed is a
-    // per-event pulse that onInput already consumed, so it would never light.
-    var isPressed = pressing(env, 0, iy, W, sessionRowH);
+    // pressing() reads touch.down + local downX/downY; Android clears those
+    // before a frame, so a finger held still shows through pressedId (the
+    // input kernel's finger). env.input.pressed is a per-event pulse that
+    // onInput already consumed, so it would never light.
+    var isPressed = pressing(env, 0, iy, W, sessionRowH) || pressedId(env, 'sess:' + rowKey);
     var isLive = !!(live && live[rowKey]);
 
     if (isPressed) {
