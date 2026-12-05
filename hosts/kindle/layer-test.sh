@@ -26,7 +26,7 @@
 # scripts/test-layer-model.sh; this checks the QuickJS binding and frame loop.
 set -eu
 cd "$(dirname "$0")/../.."
-R=${BERRRY_RUNNER:-tools/kindle/artifacts/berrry-js-runner-host}
+R=${BERRRY_RUNNER:-hosts/kindle/artifacts/berrry-js-runner-host}
 JS=os
 W=dev/layertest@full/index.js
 T="${BERRRY_LAYER_TEST_DIR:-${TMPDIR:-/tmp}/berrry-layer-test}"
