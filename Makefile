@@ -129,7 +129,7 @@ BERRRY_WINE ?= 0
 
 ndk: $(NDK_DEPS)
 	sh hosts/kindle/patch-quickjs.sh $(QJS_DIR)
-	rm -f $(OUT)/libs/arm64-v8a/libvibe.so $(NDK_OBJ)/local/arm64-v8a/objs/vibe/__/__/engine/boot.o
+	rm -f $(OUT)/libs/arm64-v8a/libvibe.so $(NDK_OBJ)/local/arm64-v8a/objs/vibe/__/__/__/engine/boot.o
 	@if [ "$(BERRRY_WINE)" = "1" ]; then QJS_DIR=$(CURDIR)/$(QJS_DIR) WINE_GEN_ONLY=1 tools/wine/build-wine.sh >/dev/null; fi
 	$(NDK_BUILD) BERRRY_WINE=$(BERRRY_WINE) BERRRY_GIT_SHA=$$(sh scripts/git-sha.sh) \
 		NDK_PROJECT_PATH=$(CURDIR)/hosts/android \
