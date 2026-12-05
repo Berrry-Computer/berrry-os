@@ -1585,6 +1585,8 @@ typedef struct {
 } TouchBox;
 static TouchBox g_touch;
 static pthread_mutex_t g_touch_mutex = PTHREAD_MUTEX_INITIALIZER;
+/* The newest gesture whose UP (or cancel) JS's input pass has finished. */
+static int g_touch_handled;
 static void (*g_touch_kick)(void*);
 static void* g_touch_kick_arg;
 
@@ -1595,7 +1597,7 @@ void layer_touch_set_kick(void (*kick)(void* arg), void* arg) {
     pthread_mutex_unlock(&g_touch_mutex);
 }
 
-void layer_touch_post(int phase, int x, int y, int64_t ms) {
+int layer_touch_post(int phase, int x, int y, int64_t ms) {
     pthread_mutex_lock(&g_touch_mutex);
     if (phase == 0) {
         g_touch.gesture++;
@@ -1610,7 +1612,22 @@ void layer_touch_post(int phase, int x, int y, int64_t ms) {
         else if (phase == 3) g_touch.up = 2;
     }
     if (g_touch_kick) g_touch_kick(g_touch_kick_arg);
+    int gesture = g_touch.gesture;
     pthread_mutex_unlock(&g_touch_mutex);
+    return gesture;
+}
+
+void layer_touch_handled(int gesture) {
+    pthread_mutex_lock(&g_touch_mutex);
+    if (gesture - g_touch_handled > 0) g_touch_handled = gesture;
+    pthread_mutex_unlock(&g_touch_mutex);
+}
+
+static int touch_handled(int gesture) {
+    pthread_mutex_lock(&g_touch_mutex);
+    int done = g_touch_handled - gesture >= 0;
+    pthread_mutex_unlock(&g_touch_mutex);
+    return done;
 }
 
 static TouchBox touch_snapshot(void) {
@@ -1751,12 +1768,13 @@ static void swipe_native_start(LayerEngine* e) {
 
 int layer_engine_swipe_poll(LayerEngine* e, int64_t now_ms) {
     if (!e) return 0;
-    /* A page left by the finger for JS that never came to it (a widget that
-     * declined the drag, or a batch still running): put it back rather than
-     * hold it forever. Dropped like a short release, so a JS that was only
-     * late does not start a second slide from its queued samples. */
+    /* A page left by the finger for JS: held while JS is still busy getting
+     * to the drag (it reveals and settles it when it does), put back once
+     * JS's input pass has finished that finger's UP without taking it (a
+     * widget that declined the drag), or after 10 s (a hung JS thread).
+     * Dropped like a short release, so samples still queued are ignored. */
     if (e->swipe_orphan_ms && !e->swipe_commit_pending && !e->swipe_transition_active &&
-        now_ms - e->swipe_orphan_ms > 1500) {
+        (touch_handled(e->swipe_native_gesture) || now_ms - e->swipe_orphan_ms > 10000)) {
         layer_engine_swipe_end(e, 0, now_ms);
         e->swipe_native_dropped = 1;
     }

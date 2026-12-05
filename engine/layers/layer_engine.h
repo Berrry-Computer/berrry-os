@@ -194,7 +194,11 @@ int layer_engine_swipe_end(LayerEngine* engine, int direction, int64_t now_ms);
  * went that way past far_px or was a fling. arm() only takes the finger that
  * went down at (start_x, start_y) and is still down. result(): 0 not native,
  * 1 cancelled, 2 committed; reading it ends the gesture for JS. */
-void layer_touch_post(int phase, int x, int y, int64_t ms);
+/* Returns the gesture the touch belongs to (it counts DOWNs). */
+int layer_touch_post(int phase, int x, int y, int64_t ms);
+/* JS's input pass finished this gesture's UP or cancel: a page the engine
+ * started for it and JS never took goes back (layer_engine_swipe_poll). */
+void layer_touch_handled(int gesture);
 /* Called after every layer_touch_post (any thread, no engine lock): a parked
  * frame clock must run once to see the finger (layer_engine_swipe_poll). */
 void layer_touch_set_kick(void (*kick)(void* arg), void* arg);

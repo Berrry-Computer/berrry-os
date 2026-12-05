@@ -1772,8 +1772,13 @@ int berrry_layers_wait_ms(Runner *r) {
 
 /* Any thread, never blocks on the engine: the host's input thread posts each
  * primary-finger touch before it queues it for JS. */
-void berrry_layers_touch(int phase, int x, int y) {
-    layer_touch_post(phase, x, y, monotonic_ms());
+int berrry_layers_touch(int phase, int x, int y) {
+    return layer_touch_post(phase, x, y, monotonic_ms());
+}
+
+/* JS thread, after the input pass for that gesture's UP or cancel. */
+void berrry_layers_touch_handled(int gesture) {
+    layer_touch_handled(gesture);
 }
 
 int berrry_layers_frame(Runner *r) {

@@ -1093,8 +1093,11 @@ void berrry_tick(void) {
 void berrry_touch(int phase, int x, int y) {
     /* Main, before JS hears of it: an armed page swipe follows these samples
      * on the display link and settles on the UP without waiting for JS. */
-    berrry_layers_touch(phase, x, y);
-    js_post(^{ publish(touch_impl(phase, x, y)); });
+    int gesture = berrry_layers_touch(phase, x, y);
+    js_post(^{
+        publish(touch_impl(phase, x, y));
+        if (phase >= 2) berrry_layers_touch_handled(gesture);
+    });
 }
 void berrry_pinch(int phase, double scale, int x, int y) {
     if (phase == 0) berrry_layers_touch(3, x, y);   /* a second finger ends a page drag */

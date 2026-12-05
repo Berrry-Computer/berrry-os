@@ -548,15 +548,18 @@ static void band_swipe(void) {
     layer_engine_swipe_poll(e, 5011);
     layer_touch_post(2, 30, 50, 5400);
     layer_engine_animate_and_composite(e, 5402);
-    layer_engine_animate_and_composite(e, 5500);
+    /* However long JS takes to get there (1.5 s here): it has not finished
+     * the UP, so the page is still waiting for it. */
+    layer_engine_swipe_poll(e, 6900);
+    layer_engine_animate_and_composite(e, 6902);
     check("band: a paging release before JS holds the page",
           layer_engine_needs_frame(e) && layer_engine_swipe_tracking(e) &&
           px(&fb, 5, 5) == PAGE_A && px(&fb, W - 5, 5) != PAGE_A);
     check("band: JS can still reveal it", layer_engine_swipe_reveal(e, 1));
-    render_page(e, &fb, PAGE_B, 5600);
-    check("band: and JS has the answer", layer_engine_swipe_result(e, 5601) == 0);
-    layer_engine_swipe_end(e, 1, 5602);
-    settle(e, 5604);
+    render_page(e, &fb, PAGE_B, 6950);
+    check("band: and JS has the answer", layer_engine_swipe_result(e, 6951) == 0);
+    layer_engine_swipe_end(e, 1, 6952);
+    settle(e, 6954);
     check("band: JS's settle commits", px(&fb, 5, 5) == PAGE_B && !layer_engine_swipe_tracking(e));
 
     /* Lifted short and slow: back at once, and JS's late samples are ignored. */
@@ -569,23 +572,25 @@ static void band_swipe(void) {
     check("band: a short release goes back", px(&fb, 5, 5) == PAGE_B && px(&fb, W - 5, 5) == PAGE_B);
     check("band: its late JS samples are ignored", layer_engine_swipe_tracking(e));
 
-    /* Lifted far, and JS never comes: put back after the wait. */
+    /* Lifted far, and JS declines it: back once JS has finished the UP. */
     render_band(e, &fb, PAGE_B, 3, 9000);
     layer_touch_post(0, 70, 50, 9000);
     layer_touch_post(1, 30, 50, 9010);
     layer_engine_swipe_poll(e, 9011);
-    layer_touch_post(2, 30, 50, 9400);
+    int declined = layer_touch_post(2, 30, 50, 9400);
     layer_engine_animate_and_composite(e, 9402);
     layer_engine_swipe_poll(e, 9402 + 1600);
-    settle(e, 9402 + 1602);
+    check("band: still held while JS has not finished the UP",
+          layer_engine_needs_frame(e) && px(&fb, W - 5, 5) != PAGE_B);
+    layer_touch_handled(declined);
+    layer_engine_swipe_poll(e, 9402 + 1700);
+    settle(e, 9402 + 1702);
     check("band: an unclaimed page goes back", px(&fb, 5, 5) == PAGE_B && px(&fb, W - 5, 5) == PAGE_B &&
           !layer_engine_needs_frame(e));
-    /* JS was only late (a long batch), not declining: when it reaches the
-     * queued drag after the wait, its samples must not start a second slide
-     * that pages after the page went back. js_layers_swipe's test first: */
-    check("band: JS late after the wait is ignored",
+    /* Samples of that finger still in some queue start nothing. */
+    check("band: its late samples are ignored too",
           layer_engine_swipe_tracking(e) && !layer_engine_swipe_reveal(e, 1));
-    settle(e, 9402 + 2000);
+    settle(e, 9402 + 2400);
     check("band: and the page stays put", px(&fb, 5, 5) == PAGE_B && px(&fb, W - 5, 5) == PAGE_B);
 
     /* No next page that way, or no band this frame: nothing starts. */
@@ -600,6 +605,20 @@ static void band_swipe(void) {
     layer_touch_post(1, 30, 50, 12030);
     check("band: lapses when a frame does not declare it", !layer_engine_swipe_poll(e, 12031));
     layer_touch_post(2, 30, 50, 12040);
+
+    /* Lifted far, and JS never finishes the UP (hung): back after 10 s. */
+    render_band(e, &fb, PAGE_B, 3, 13000);
+    layer_touch_post(0, 70, 50, 13000);
+    layer_touch_post(1, 30, 50, 13010);
+    layer_engine_swipe_poll(e, 13011);
+    layer_touch_post(2, 30, 50, 13400);
+    layer_engine_animate_and_composite(e, 13402);
+    layer_engine_swipe_poll(e, 13402 + 9000);
+    check("band: a hung JS keeps it 10 s", layer_engine_needs_frame(e));
+    layer_engine_swipe_poll(e, 13402 + 10100);
+    settle(e, 13402 + 10102);
+    check("band: then it goes back", px(&fb, 5, 5) == PAGE_B && px(&fb, W - 5, 5) == PAGE_B &&
+          !layer_engine_needs_frame(e));
     layer_engine_destroy(e);
     free(fb.pixels);
 }

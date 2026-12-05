@@ -149,7 +149,7 @@ static int g_q_resumed_last;
 static int g_q_stop;                 /* glue asks the JS thread to exit */
 static int g_js_idle;                /* JS thread is waiting with nothing due */
 /* phase 0-3: one finger (down/move/up/cancel); 4-7: a pinch's 0-3, with scale. */
-typedef struct { int phase, x, y; long long t; double scale; } QTouch;
+typedef struct { int phase, x, y; long long t; double scale; int gesture; } QTouch;
 #define QTOUCH_MAX 256
 static QTouch g_q_touch[QTOUCH_MAX];
 static int g_q_touch_n;
@@ -2054,9 +2054,9 @@ void android_request_repaint(void) { q_post(Q_REPAINT); }
 /* One touch, stamped now (the gesture kernel times holds and flings from
  * it, not from when a busy JS thread gets to it). Moves still queued behind
  * a busy render collapse into the newest. */
-static void q_touch_ex(int phase, int x, int y, double scale) {
+static void q_touch_ex(int phase, int x, int y, double scale, int gesture) {
     berrry_host_lock(&g_q_mutex);
-    QTouch t = { phase, x, y, monotonic_ms(), scale };
+    QTouch t = { phase, x, y, monotonic_ms(), scale, gesture };
     if ((phase == 1 || phase == 5) && g_q_touch_n && g_q_touch[g_q_touch_n - 1].phase == phase)
         g_q_touch[g_q_touch_n - 1] = t;
     else if (g_q_touch_n < QTOUCH_MAX)
@@ -2067,7 +2067,7 @@ static void q_touch_ex(int phase, int x, int y, double scale) {
     berrry_host_unlock(&g_q_mutex);
 }
 
-static void q_touch(int phase, int x, int y) { q_touch_ex(phase, x, y, 1); }
+static void q_touch(int phase, int x, int y, int gesture) { q_touch_ex(phase, x, y, 1, gesture); }
 
 /* shake_android.c's drain thread: one shake -> __bus "shake" on the JS
  * thread (sync mode: on the glue thread's next tick). */
@@ -2858,6 +2858,7 @@ static void *js_thread_main(void *arg) {
             }
             if (touches[i].phase == 2) jni_bridge_rearm_keyboard();
             touch_event(touches[i].phase, touches[i].x, touches[i].y, touches[i].t);
+            if (touches[i].phase >= 2) berrry_layers_touch_handled(touches[i].gesture);
         }
         process_keys();
         want = js_tick();
@@ -3010,7 +3011,7 @@ static int g_pinch_x, g_pinch_y;
 static void post_pinch(int phase) {
     if (phase == 0) berrry_layers_touch(3, g_pinch_x, g_pinch_y);  /* a second finger ends a page drag */
     if (g_threaded) {
-        q_touch_ex(4 + phase, g_pinch_x, g_pinch_y, g_pinch_scale);
+        q_touch_ex(4 + phase, g_pinch_x, g_pinch_y, g_pinch_scale, 0);
     } else {
         pinch_event(phase, g_pinch_scale, g_pinch_x, g_pinch_y);
     }
@@ -3155,14 +3156,15 @@ static int32_t handle_input_inner(struct android_app *app, AInputEvent *event) {
         if (phase < 0) return 1;
         /* Before JS hears of it: an armed page swipe follows these samples on
          * the GL thread and settles on the UP without waiting for JS. */
-        berrry_layers_touch(phase, x, y);
+        int gesture = berrry_layers_touch(phase, x, y);
         if (g_threaded) {
-            q_touch(phase, x, y);
+            q_touch(phase, x, y, gesture);
         } else {
             /* Hit zones commit on UP; a hide during the DOWN feedback frame
              * must not suppress the destination's keyboard. */
             if (phase == 2) jni_bridge_rearm_keyboard();
             touch_event(phase, x, y, monotonic_ms());
+            if (phase >= 2) berrry_layers_touch_handled(gesture);
         }
         return 1;
     }
