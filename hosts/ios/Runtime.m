@@ -1090,12 +1090,41 @@ void berrry_tick(void) {
         run_tick(0, posted);
     });
 }
+/* A move still waiting for the JS thread: newer moves update it instead of
+ * queueing their own, so a JS thread busy for seconds gets one move, not a
+ * replay of every sample (Android's q_touch_ex does the same). move_lock
+ * guards it: main fills it, the JS thread takes it. */
+typedef struct { int x, y; } MoveSample;
+static pthread_mutex_t move_lock = PTHREAD_MUTEX_INITIALIZER;
+static MoveSample *move_waiting;
 void berrry_touch(int phase, int x, int y) {
     /* Main, before JS hears of it: an armed page swipe follows these samples
      * on the display link and settles on the UP without waiting for JS. */
     int gesture = berrry_layers_touch(phase, x, y);
+    berrry_host_lock(&move_lock);
+    if (phase == 1 && move_waiting) {
+        move_waiting->x = x;
+        move_waiting->y = y;
+        berrry_host_unlock(&move_lock);
+        return;
+    }
+    MoveSample *move = NULL;
+    if (phase == 1) {
+        move = malloc(sizeof(*move));
+        if (move) { move->x = x; move->y = y; }
+    }
+    move_waiting = move;   /* any other phase ends the run of moves */
+    berrry_host_unlock(&move_lock);
     js_post(^{
-        publish(touch_impl(phase, x, y));
+        int mx = x, my = y;
+        if (move) {
+            berrry_host_lock(&move_lock);
+            mx = move->x; my = move->y;
+            if (move_waiting == move) move_waiting = NULL;
+            berrry_host_unlock(&move_lock);
+            free(move);
+        }
+        publish(touch_impl(phase, mx, my));
         if (phase >= 2) berrry_layers_touch_handled(gesture);
     });
 }
