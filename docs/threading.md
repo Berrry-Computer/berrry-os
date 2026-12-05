@@ -44,7 +44,11 @@ as before (A/B switch).
 Each posts one job; the job runs the engine and then `publish()`es. Ticks are
 coalesced (`tick_queued`): a busy JS thread sees one tick, not a backlog.
 Order is preserved (one serial run loop), so a down/move/up sequence arrives
-in order even if JS is behind.
+in order even if JS is behind. Moves are merged the same way: a move still waiting
+for JS takes the newer position instead of queueing its own job
+(`move_waiting` in `berrry_touch`, like Android's `q_touch`), so a JS thread
+stuck seconds per `onInput` gets one move, not a replay of the whole drag.
+`PageSwipeStallTests` checks it on the iPad.
 
 **2. Publish: main reads snapshots only.** After every job the JS thread
 copies what main needs, under `frame_lock`:
