@@ -799,7 +799,7 @@ public class VibeNativeActivity extends NativeActivity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(6), dp(6), dp(6), dp(6));
         row.setFocusable(false);
-        row.setBackgroundColor(Color.rgb(214, 218, 226));
+        row.setBackgroundColor(darkKeyboard() ? Color.rgb(0x1E, 0x20, 0x25) : Color.rgb(214, 218, 226));
 
         /* Same keys, order and labels as the iOS bar (hosts/ios/KeyboardInput.m). */
         addAccessoryText(row, "Esc", "\u001b");
@@ -1043,13 +1043,28 @@ public class VibeNativeActivity extends NativeActivity {
         }
     }
 
+    /* The bar sits on the keyboard, so it wears the keyboard's colors: Gboard
+     * (and most IMEs) follow the system night mode. A switch recreates the
+     * activity (uiMode is not in configChanges), so reading it here is enough.
+     * Dark values sampled from Gboard on the A142. */
+    private boolean darkKeyboard() {
+        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+            == Configuration.UI_MODE_NIGHT_YES;
+    }
+
     private void styleAccessoryButton(TextView button, boolean active) {
+        boolean dark = darkKeyboard();
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(active ? Color.BLACK : Color.WHITE);
         bg.setCornerRadius(dp(6));
-        bg.setStroke(dp(1), Color.rgb(190, 194, 202));
+        if (dark) {
+            bg.setColor(active ? Color.rgb(0xDA, 0xE2, 0xF9) : Color.rgb(0x37, 0x39, 0x3E));
+            button.setTextColor(active ? Color.rgb(0x1E, 0x20, 0x25) : Color.rgb(0xE3, 0xE3, 0xE8));
+        } else {
+            bg.setColor(active ? Color.BLACK : Color.WHITE);
+            bg.setStroke(dp(1), Color.rgb(190, 194, 202));
+            button.setTextColor(active ? Color.WHITE : Color.BLACK);
+        }
         button.setBackground(bg);
-        button.setTextColor(active ? Color.WHITE : Color.BLACK);
     }
 
     private void updateCtrlAccessoryButton() {
