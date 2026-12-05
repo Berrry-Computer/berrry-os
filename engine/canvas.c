@@ -161,6 +161,24 @@ static JSValue js_ctx_fill_rect(JSContext *ctx, JSValueConst this_val, int argc,
     return JS_UNDEFINED;
 }
 
+/* ctx.clearRect: transparent pixels, whatever the alpha and color. On a host
+ * whose window is not opaque they show what lies under it (Android's camera
+ * preview, status().behind); elsewhere they read as black. */
+static JSValue js_ctx_clear_rect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 4) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    int x, y, w, h;
+    rect_arg(ctx, r, argv, &x, &y, &w, &h);
+    double alpha = r->alpha;
+    r->alpha = 1.0;
+    fill_rect(r, x, y, w, h, 0);
+    r->alpha = alpha;
+    return JS_UNDEFINED;
+}
+
 static JSValue js_ctx_fill_round_rect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 5) {
@@ -677,6 +695,7 @@ JSValue make_ctx(JSContext *ctx) {
     JS_SetPropertyStr(ctx, obj, "setColor", JS_NewCFunction(ctx, js_ctx_set_color, "setColor", 1));
     JS_SetPropertyStr(ctx, obj, "setAlpha", JS_NewCFunction(ctx, js_ctx_set_alpha, "setAlpha", 1));
     JS_SetPropertyStr(ctx, obj, "fillRect", JS_NewCFunction(ctx, js_ctx_fill_rect, "fillRect", 4));
+    JS_SetPropertyStr(ctx, obj, "clearRect", JS_NewCFunction(ctx, js_ctx_clear_rect, "clearRect", 4));
     JS_SetPropertyStr(ctx, obj, "fillRoundRect", JS_NewCFunction(ctx, js_ctx_fill_round_rect, "fillRoundRect", 5));
     JS_SetPropertyStr(ctx, obj, "strokeRect", JS_NewCFunction(ctx, js_ctx_stroke_rect, "strokeRect", 4));
     JS_SetPropertyStr(ctx, obj, "setLineWidth", JS_NewCFunction(ctx, js_ctx_set_line_width, "setLineWidth", 1));

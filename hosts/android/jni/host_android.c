@@ -1425,12 +1425,26 @@ __attribute__((weak)) int shake_android_config(int on, double g, int count, int 
     return 0;
 }
 __attribute__((weak)) void shake_android_pause(int paused) { (void)paused; }
+__attribute__((weak)) int camera_android_install(JSContext *ctx, JSValue env) { (void)ctx; (void)env; return 0; }
+__attribute__((weak)) void camera_android_stop(void) {}
+__attribute__((weak)) void camera_android_frame_end(void) {}
+
+/* env.camera (camera_android.c, CameraOverlay.java): a color preview the
+ * host draws, like iOS. Off on e-ink, where lib/_camera.js keeps the luma
+ * path; debug.vibe.native_camera 0|1 overrides (force-stop to apply). */
+static void install_camera(JSContext *ctx, JSValue env) {
+    char v[PROP_VALUE_MAX];
+    int want = android_layer_cadence() == LAYER_CADENCE_VSYNC;
+    if (prop_get("debug.vibe.native_camera", v, sizeof(v)) && (v[0] == '0' || v[0] == '1')) want = v[0] == '1';
+    if (want && camera_android_install(ctx, env)) LOGI("camera: native preview (env.camera)");
+}
 
 static void android_install_env(JSContext *ctx, JSValue env) {
     berrry_wine_install(ctx, env);
     jni_bridge_register(ctx, env);
     pcm_install(ctx, env);
     install_web(ctx, env);
+    install_camera(ctx, env);
     JSValue clip = JS_NewObject(ctx);
     set_fn(ctx, clip, "set", js_host_clipboard_set, 1);
     set_fn(ctx, clip, "get", js_host_clipboard_get, 0);
@@ -2033,6 +2047,8 @@ static void q_post(unsigned cmds) {
     berrry_host_unlock(&g_q_mutex);
 }
 
+void android_request_repaint(void) { q_post(Q_REPAINT); }
+
 /* One touch, stamped now (the gesture kernel times holds and flings from
  * it, not from when a busy JS thread gets to it). Moves still queued behind
  * a busy render collapse into the newest. */
@@ -2539,6 +2555,7 @@ static void host_restart(void) {
     hotreload_init(&g_hr, PLATFORM_DIR);
     jni_bridge_hide_keyboard();
     webview_hide();
+    camera_android_stop();
     g_touching = 0;
     if (start_context() == 0) engine.pending_render = 1;
 }
@@ -2735,6 +2752,7 @@ static void js_render(void) {
         set_env_input(g_ctx, g_env, NULL, 0, 0, 0);
         (void)render_persist_frame_to_state_report(g_ctx, &engine, g_module, g_drawing, g_env,
                                                     &options, g_state_path, 0, g_spec, &g_routes);
+        camera_android_frame_end();
         drain_jobs(g_ctx);
         return;
     }

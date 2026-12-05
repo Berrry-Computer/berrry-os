@@ -72,7 +72,7 @@ LOCAL_SRC_FILES += \
 # layer compositor, WebView overlay, http, PTY spawn, inotify, KV cache.
 LOCAL_SRC_FILES += \
 	host_android.c host_android_keys.c host_android_boot.c paths.c jni_bridge_qjs.c input.c layer_gpu.c \
-	webview.c net.c pcm_android.c pty_android.c hotreload.c kvcache.c gl_worker_egl.c shake_android.c \
+	webview.c net.c pcm_android.c pty_android.c hotreload.c kvcache.c gl_worker_egl.c shake_android.c camera_android.c \
 	../../../engine/layers/gles/layer_app_gl.c
 LOCAL_LDLIBS := -llog -landroid -ljnigraphics -lEGL -lGLESv3 -laaudio -lm
 LOCAL_STATIC_LIBRARIES := android_native_app_glue berrry_text

@@ -183,12 +183,30 @@ public class VibeNativeActivity extends NativeActivity {
         nativeOnNewIntent();
     }
 
+    /* The e-ink probe of android_panel_is_eink (host_android.c), from Java:
+     * the window format is fixed before native code runs. */
+    static boolean looksEink() {
+        String id = (Build.MANUFACTURER + " " + Build.BRAND + " " + Build.MODEL + " " + Build.DEVICE).toLowerCase(java.util.Locale.US);
+        return id.contains("minimal") || id.contains("onyx") || id.contains("boox")
+            || new File("/system/app/MiniEink").exists();
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         configureFullscreenWindow();
         super.onCreate(savedInstanceState);
         configureFullscreenWindow();
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        /* A non-opaque window: pixels the canvas clears (ctx.clearRect) show
+         * the media window under it, where CameraOverlay puts the preview.
+         * Every other pixel is drawn opaque, so nothing else changes. Not on
+         * e-ink, which has no native camera. */
+        if (!looksEink()) {
+            getWindow().setFormat(android.graphics.PixelFormat.TRANSLUCENT);
+            // NativeActivity's taken surface holder resets the format on the
+            // first traversal; set it again once the window is attached.
+            getWindow().getDecorView().post(() -> getWindow().setFormat(android.graphics.PixelFormat.TRANSLUCENT));
+        }
 
         /* A cold-start launch from an alarm PendingIntent must show over the
          * keyguard and wake the screen, or the ring only appears once the user
@@ -256,6 +274,7 @@ public class VibeNativeActivity extends NativeActivity {
     protected void onPause() {
         hideSoftInput();
         WebViewBridge.hide();
+        CameraOverlay.onActivityPause();
         activityResumed = false;
         applyOrientationTracking();
         super.onPause();

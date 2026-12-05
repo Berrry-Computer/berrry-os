@@ -355,6 +355,7 @@ When sending this in a live agent response, omit the code fence and put a blank 
 
 **Shapes:**
 - `ctx.fillRect(x, y, w, h)` — filled rectangle
+- `ctx.clearRect(x, y, w, h)` — transparent pixels (ignores color and alpha). On Android LCD the activity window is translucent and `env.camera` puts its preview *under* the canvas (`status().behind`), so a cleared rect shows the live feed and anything drawn after it floats on top; elsewhere it reads as black
 - `ctx.fillRoundRect(x, y, w, h, r)` — filled rectangle with rounded corners (radius `r`)
 - `ctx.strokeRect(x, y, w, h)` — outline rectangle (uses lineWidth)
 - `ctx.drawLine(x1, y1, x2, y2)` — line (uses lineWidth; thick lines rendered as filled polygon)

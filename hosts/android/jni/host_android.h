@@ -29,6 +29,14 @@ typedef struct {
 /* host_android.c, any thread: new work for the JS thread (a JNI or network
  * result, a proxy call, an IME key, a layer repaint) ends its idle sleep. */
 void android_wake_js(void);
+/* host_android.c, any thread: the screen should be drawn again (a native
+ * service's status changed: camera_android.c). */
+void android_request_repaint(void);
+
+/* camera_android.c (weak no-ops in host_android.c for the Mac harness) */
+int camera_android_install(JSContext *ctx, JSValue env);
+void camera_android_stop(void);
+void camera_android_frame_end(void);
 
 /* host_android_keys.c */
 void hak_attach(void);                 /* hand the InputState to the IME bridge */

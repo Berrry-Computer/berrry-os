@@ -4,6 +4,90 @@ var Cam = require('_camera').native;
 var deadline = 0;
 var qrActionText = '';
 function webQR(text) { return /^https?:\/\/[^\s]+$/i.test(text || ''); }
+// A pill over the live feed: opaque ink with paper text, readable on any
+// image (an outline would vanish into it).
+function pill(ctx, env, label, x, y, w, h, id, on) {
+  var down = pressing(env, x, y, w, h) || pressedId(env, id);
+  var inv = on ? !down : down;
+  ctx.setAntialias(true);
+  ctx.setColor(inv ? '#FFFFFF' : '#000000');
+  ctx.fillRoundRect(x, y, w, h, Math.floor(h / 2));
+  ctx.setAntialias(false);
+  ctx.setColor(inv ? '#000000' : '#FFFFFF');
+  var m = ctx.measureText(label);
+  ctx.fillText(label, x + (w - m.width) / 2, y + (h - m.height) / 2, w - 8);
+  env.hitZone(x, y, w, h, id);
+}
+
+function renderContent(ctx, env, s, status, W, H) {
+  var ready = status.state === 'ready';
+  ctx.clear('#000000');
+  setAppTask(env, 'Camera');
+  // The whole screen is the preview (center-cropped to it).
+  Cam.setRect(env, 0, 0, W, H);
+  if (ready) {
+    ctx.clearRect(0, 0, W, H);
+    env.hitZone(0, 0, W, H, 'focus_preview');
+  } else {
+    ctx.setColor('#FFFFFF'); ctx.setFont(FONT.body);
+    centerText(ctx, status.state === 'permission' ? 'Camera permission requested' : 'Starting camera...', Math.floor(H / 2), W);
+  }
+  if (deadline && !ready) deadline = 0;
+  if (deadline && Date.now() >= deadline) { deadline = 0; Cam.capture(env, !!s.bw); }
+  qrActionText = status.qr || '';
+  // At least 7 mm (uiMinTouchPx); the shutter 1.4x the 9 mm comfortable size.
+  var h = Math.max(uiMinTouchPx(env), uiTouchSize(env, 64, {min:64,max:88}));
+  var top = uiHeaderTopInset(env) + GAP;
+  // Top: Back, Flash.
+  ctx.setFont(FONT.body);
+  var bw = Math.max(buttonWidth(ctx, '‹ Back') + PAD, h * 2);
+  pill(ctx, env, '‹ Back', PAD, top, bw, h, 'back_btn');
+  var fw = Math.max(buttonWidth(ctx, 'Flash on') + PAD, h * 2);
+  pill(ctx, env, s.flash ? 'Flash on' : 'Flash', W - PAD - fw, top, fw, h, 'torch', s.flash);
+  // Bottom: Gallery | shutter | Flip, toggles above, a notice above those.
+  var shutterD = Math.max(Math.round(h * 1.5), Math.round(uiComfortTouchPx(env) * 1.4));
+  var shutterTop = H - PAD * 2 - shutterD, cy = shutterTop + shutterD / 2;
+  var sideW = Math.min(uiTouchSize(env, 150, {min:110,max:240}), (W - shutterD - PAD * 4) / 2);
+  var sideY = Math.round(cy - h / 2);
+  pill(ctx, env, status.path ? 'Saved ›' : 'Gallery', PAD, sideY, sideW, h, 'open_gallery');
+  pill(ctx, env, 'Flip', W - PAD - sideW, sideY, sideW, h, 'flip');
+  var cx = W / 2, r = shutterD / 2;
+  var down = pressing(env, cx - r, shutterTop, shutterD, shutterD) || pressedId(env, 'shutter');
+  ctx.setAntialias(true);
+  ctx.setColor('#FFFFFF');
+  ctx.setLineWidth(uiLine(env, 4));
+  ctx.drawCircle(cx, cy, r - 2);
+  if (ready && !status.capturing && !down) ctx.fillCircle(cx, cy, r - uiLine(env, 4) - 6);
+  if (deadline || status.capturing) {
+    ctx.setColor('#000000');
+    ctx.fillCircle(cx, cy, r - uiLine(env, 4) - 6);
+    ctx.setColor('#FFFFFF'); ctx.setFont(FONT.title, 'bold');
+    var t = deadline ? String(Math.ceil((deadline - Date.now()) / 1000)) : '…';
+    var tm = ctx.measureText(t);
+    ctx.fillText(t, cx - tm.width / 2, cy - tm.height / 2);
+  }
+  ctx.setAntialias(false);
+  env.hitZone(Math.round(cx - r), shutterTop, shutterD, shutterD, 'shutter');
+  ctx.setFont(FONT.small);
+  var tgY = shutterTop - GAP * 2 - h, tw = (W - PAD * 2 - GAP * 3) / 4;
+  var evText = s.ev ? (s.ev > 0 ? '+' : '') + s.ev.toFixed(1) : '';
+  pill(ctx, env, s.timerSec ? s.timerSec + 's' : 'Timer', PAD, tgY, tw, h, 'timer', !!s.timerSec);
+  pill(ctx, env, s.bw ? 'B&W' : 'Color', PAD + (tw + GAP), tgY, tw, h, 'bw', s.bw);
+  pill(ctx, env, s.ev < 0 ? 'EV ' + evText : 'EV -', PAD + 2 * (tw + GAP), tgY, tw, h, 'evdn', s.ev < 0);
+  pill(ctx, env, s.ev > 0 ? 'EV ' + evText : 'EV +', PAD + 3 * (tw + GAP), tgY, tw, h, 'evup', s.ev > 0);
+  var noteY = tgY - GAP - h;
+  if (qrActionText) {
+    var canOpen = webQR(qrActionText) && !!env.openUrl;
+    var qw = canOpen ? (W - PAD * 2 - GAP) / 2 : W - PAD * 2;
+    pill(ctx, env, truncateText(ctx, 'Copy: ' + qrActionText, qw - PAD), PAD, noteY, qw, h, 'qr_copy');
+    if (canOpen) pill(ctx, env, 'Open QR link', PAD + qw + GAP, noteY, qw, h, 'qr_open');
+  } else if (status.error) {
+    var ew = Math.min(W - PAD * 2, buttonWidth(ctx, status.error) + PAD * 2);
+    pill(ctx, env, status.error, (W - ew) / 2, noteY, ew, h, 'cam_note');
+  }
+  if (deadline) env.timer(100); else env.cancelTimers();
+}
+
 module.exports = {
   init: function(env) {
     initState(env, {timerSec:0, bw:false, ev:0, flash:false});
@@ -43,6 +127,10 @@ module.exports = {
   render: function(ctx, env) {
     var s = env.state, status = Cam.status(env), W = env.w, H = env.h;
     if (status.state === 'idle') Cam.start(env);
+    // A preview under the canvas: the content style (docs/design-system.md,
+    // "App styles"), the feed edge to edge with the controls over it.
+    if (status.behind && !((status.state === 'error' || status.state === 'interrupted') && !status.qr))
+      return renderContent(ctx, env, s, status, W, H);
     ctx.clear('#FFFFFF'); ctx.setColor('#000000');
     var y = drawHeader(ctx, env, 'Camera');
     // A camera that failed (no device, denied, interrupted) gets one message
@@ -67,45 +155,68 @@ module.exports = {
       drawButton(ctx, env, 'Gallery', Math.floor((W - gW) / 2), ey + GAP * 2, gW, gH, 'open_gallery');
       return;
     }
+    // The preview is a host window over the canvas: nothing can be drawn on
+    // it, so it runs edge to edge between the header and one control bar.
     var buttonH = uiTouchSize(env, 64, {min:64,max:90});
-    var bottom = H - PAD, shutterY = bottom - buttonH;
-    var settingsY = shutterY - buttonH - GAP, actionsY = settingsY - buttonH - GAP;
+    var smallH = uiTouchSize(env, 56, {min:56,max:80});
+    var shutterD = Math.round(buttonH * 1.3);
+    var bottom = H - PAD, shutterTop = bottom - shutterD, cy = shutterTop + shutterD / 2;
+    var settingsY = shutterTop - GAP * 2 - smallH;
     qrActionText = status.qr || '';
-    var qrY = actionsY - buttonH - GAP;
-    var previewBottom = qrActionText ? qrY : actionsY;
-    var previewH = Math.max(1, previewBottom - y - FONT.small - GAP * 3);
-    Cam.setRect(env, PAD, y, W - PAD * 2, previewH);
-    if (status.state === 'ready') env.hitZone(PAD, y, W - PAD * 2, previewH, 'focus_preview');
+    var qrY = settingsY - buttonH - GAP;
+    var previewBottom = (qrActionText ? qrY : settingsY) - GAP;
+    var previewH = Math.max(1, previewBottom - y);
+    Cam.setRect(env, 0, y, W, previewH);
+    if (status.state === 'ready') env.hitZone(0, y, W, previewH, 'focus_preview');
     else {
       ctx.setFont(FONT.body);
       centerText(ctx, status.state === 'permission' ? 'Camera permission requested' : 'Starting camera...', y + GAP * 2, W);
     }
     if (deadline && status.state !== 'ready') deadline = 0;
     if (deadline && Date.now() >= deadline) { deadline = 0; Cam.capture(env, !!s.bw); }
-    ctx.setFont(FONT.small);
-    var text = deadline ? 'Photo in ' + Math.ceil((deadline - Date.now()) / 1000) + 's' :
-      status.error || (status.path ? 'Photo saved' : 'Tap preview to focus');
-    if (qrActionText) text = truncateText(ctx, qrActionText, W - PAD * 2);
-    centerText(ctx, text, previewBottom - FONT.small - GAP, W);
     if (qrActionText) {
       var canOpen = webQR(qrActionText) && !!env.openUrl;
       var qrWidth = canOpen ? (W - PAD * 2 - GAP) / 2 : W - PAD * 2;
-      drawButton(ctx, env, 'Copy QR text', PAD, qrY, qrWidth, buttonH, 'qr_copy');
+      ctx.setFont(FONT.small);
+      drawButton(ctx, env, truncateText(ctx, 'Copy: ' + qrActionText, qrWidth - GAP * 2), PAD, qrY, qrWidth, buttonH, 'qr_copy');
       if (canOpen) drawButton(ctx, env, 'Open QR link', PAD + qrWidth + GAP, qrY, qrWidth, buttonH, 'qr_open');
     }
-    ctx.setFont(FONT.body);
-    var width = (W - PAD * 2 - GAP * 2) / 3;
-    drawButton(ctx, env, 'Flip', PAD, actionsY, width, buttonH, 'flip');
-    drawButton(ctx, env, s.flash ? 'Flash on' : 'Flash off', PAD + width + GAP, actionsY, width, buttonH, 'torch');
-    drawButton(ctx, env, 'Gallery', PAD + (width + GAP) * 2, actionsY, width, buttonH, 'open_gallery');
-    var small = (W - PAD * 2 - GAP * 3) / 4;
+    // Settings: one row of toggles; an active one is filled.
     ctx.setFont(FONT.small);
-    drawButton(ctx, env, 'EV -', PAD, settingsY, small, buttonH, 'evdn');
-    drawButton(ctx, env, s.timerSec ? s.timerSec + 's timer' : 'No timer', PAD + small + GAP, settingsY, small, buttonH, 'timer');
-    drawButton(ctx, env, s.bw ? 'B&W photo' : 'Color photo', PAD + 2*(small+GAP), settingsY, small, buttonH, 'bw');
-    drawButton(ctx, env, 'EV +', PAD + 3*(small+GAP), settingsY, small, buttonH, 'evup');
+    var sw = (W - PAD * 2 - GAP * 4) / 5;
+    var evText = s.ev ? (s.ev > 0 ? '+' : '') + s.ev.toFixed(1) : '';
+    var settings = [
+      [s.flash ? 'Flash on' : 'Flash', 'torch', s.flash],
+      [s.timerSec ? s.timerSec + 's' : 'Timer', 'timer', !!s.timerSec],
+      [s.bw ? 'B&W' : 'Color', 'bw', s.bw],
+      [s.ev < 0 ? 'EV ' + evText : 'EV -', 'evdn', s.ev < 0],
+      [s.ev > 0 ? 'EV ' + evText : 'EV +', 'evup', s.ev > 0]
+    ];
+    for (var i = 0; i < settings.length; i++)
+      drawButton(ctx, env, settings[i][0], PAD + i * (sw + GAP), settingsY, sw, smallH, settings[i][1], {on: settings[i][2]});
+    // Gallery | shutter | Flip. The gallery label doubles as the save notice.
     ctx.setFont(FONT.body);
-    drawButton(ctx, env, deadline ? 'Cancel timer' : status.capturing ? 'Saving...' : 'Take photo', PAD, shutterY, W-PAD*2, buttonH, 'shutter', {filled:status.state==='ready', size: FONT.body});
+    var sideW = Math.min(uiTouchSize(env, 160, {min:120,max:260}), (W - shutterD - PAD * 4) / 2);
+    var sideY = Math.round(cy - buttonH / 2);
+    var galleryLabel = status.error ? 'Error' : status.path ? 'Saved ›' : 'Gallery';
+    drawButton(ctx, env, galleryLabel, PAD, sideY, sideW, buttonH, 'open_gallery');
+    drawButton(ctx, env, 'Flip', W - PAD - sideW, sideY, sideW, buttonH, 'flip');
+    var cx = W / 2, r = shutterD / 2, sx = Math.round(cx - r);
+    var ready = status.state === 'ready' && !status.capturing;
+    var down = pressing(env, sx, shutterTop, shutterD, shutterD) || pressedId(env, 'shutter');
+    ctx.setColor('#000000');
+    ctx.setAntialias(true);
+    ctx.setLineWidth(uiLine(env, 3));
+    ctx.drawCircle(cx, cy, r - 2);
+    if (ready && !down) ctx.fillCircle(cx, cy, r - uiLine(env, 3) - 6);
+    if (deadline || status.capturing) {
+      ctx.setFont(FONT.body, 'bold');
+      var t = deadline ? String(Math.ceil((deadline - Date.now()) / 1000)) : '…';
+      var m = ctx.measureText(t);
+      ctx.fillText(t, cx - m.width / 2, cy - FONT.body / 2);
+    }
+    ctx.setAntialias(false);
+    env.hitZone(sx, shutterTop, shutterD, shutterD, 'shutter');
     if (deadline) env.timer(100); else env.cancelTimers();
   }
 };

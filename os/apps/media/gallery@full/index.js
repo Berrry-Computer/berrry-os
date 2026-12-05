@@ -10,7 +10,9 @@ var _scanDirs = [VIBE_DATA + '/photos'];
 // The scan list used to be Android-only, so the Kindle found nothing at all.
 // Kindle userstore is /mnt/us; screenshots land in its root.
 function scanDirsFor(env) {
-  if (env.camera && env.camera.directory) return [env.camera.directory()];
+  // iOS keeps photos in one sandboxed directory; an Android host's camera
+  // writes DCIM/Camera, already first in the list below.
+  if (env.camera && env.camera.directory && env.capabilities) return [env.camera.directory()];
   if (isKindle(env)) {
     return ['/mnt/us/pictures', '/mnt/us/photos', '/mnt/us/screenshots', '/mnt/us',
             VIBE_DATA + '/photos'];
