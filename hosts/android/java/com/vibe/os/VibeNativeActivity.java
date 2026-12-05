@@ -256,6 +256,7 @@ public class VibeNativeActivity extends NativeActivity {
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                 updateScreenGeometry(insets);
+                statusBarWithKeyboard(insets);
                 updateAccessoryInset();
                 return insets;
             }
@@ -901,7 +902,12 @@ public class VibeNativeActivity extends NativeActivity {
             int vis = room ? View.VISIBLE : View.GONE;
             if (b.getVisibility() != vis) { b.setVisibility(vis); changed = true; }
         }
-        if (changed) row.requestLayout();
+        /* Called from the row's layout listener: a requestLayout during
+         * layout can be dropped, leaving ⋯ and ⌨⌄ where the first pass put
+         * them, off the right edge. Ask once the pass is over. */
+        if (changed) row.post(new Runnable() {
+            @Override public void run() { row.requestLayout(); }
+        });
     }
 
     private static int accessoryWidth(View child, int spec) {
@@ -1111,6 +1117,23 @@ public class VibeNativeActivity extends NativeActivity {
             keyboardAccessoryPopup.dismiss();
         }
         nativeOnKeyboardInset(0);
+    }
+
+    /* Gboard's window covers the whole screen and paints its own light
+     * status-bar color into the top inset (the cutout row) whenever our
+     * hidden status bar leaves that row bare: a #F0F0F7 strip over the app
+     * while the keyboard is up. Showing the (transparent) status bar while a
+     * keyboard is up covers that row the way every other app has it.
+     * It reads the bar's real state from the insets every time: the
+     * fullscreen re-apply on focus and resume hides the bar behind our back. */
+    private void statusBarWithKeyboard(WindowInsets insets) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
+        boolean keyboardUp = insets.isVisible(WindowInsets.Type.ime());
+        if (keyboardUp == insets.isVisible(WindowInsets.Type.statusBars())) return;
+        WindowInsetsController c = getWindow().getDecorView().getWindowInsetsController();
+        if (c == null) return;
+        if (keyboardUp) c.show(WindowInsets.Type.statusBars());
+        else c.hide(WindowInsets.Type.statusBars());
     }
 
     private void updateAccessoryInset() {
