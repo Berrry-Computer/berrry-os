@@ -111,7 +111,7 @@ module.exports = {
   layout: function (env) { return uiTreeMode(env) ? eventTree(env) : null; },
 
   render: function (ctx, env) {
-    ctx.clear('#ffffff');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, eventTree(env));
   },
 
@@ -194,9 +194,9 @@ function eventTree(env) {
       key: 'empty', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
       deps: [W, H, top, (env.input || {}).pressed || null], transition: _UI_CUT,
       draw: function (ctx) {
-        ctx.setColor('#ffffff');
+        ctx.setColor(THEME.bg);
         ctx.fillRect(0, 0, W, H);
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         drawEmptyState(ctx, env, top, {
           title: 'No event selected',
           body: 'Open Schedule or Bay Events and tap an event to see its details here.'
@@ -222,13 +222,13 @@ function eventTree(env) {
     deps: [W, H, top, JSON.stringify(d), clockUses24h(env), (env.input || {}).pressed || null],
     transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#ffffff');   // opaque card: text antialiases onto white
+      ctx.setColor(THEME.bg);   // opaque card: text antialiases onto white
       ctx.fillRect(0, 0, W, H);
       var y = top;
       var x = PAD, w = W - 2 * PAD;
 
       // Act (large)
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.title, 'bold');
       y = wrap(ctx, act, x, y, w, FONT.title, 2) + GAP;
 
@@ -292,13 +292,13 @@ function eventTree(env) {
       // wrapped to width and clipped so it never collides with the buttons.
       if (d.desc) {
         y += GAP;
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         y = drawRule(ctx, env, y) + GAP * 2;
         ctx.setFont(FONT.small);
         wrapClip(ctx, d.desc, x, y, w, FONT.small + 4, by - GAP);
       }
 
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       drawButton(ctx, env, 'Directions', x, by, w, bh, 'ev_dir', { filled: true, size: FONT.body });
       var cy = by + bh + gap;
       drawButton(ctx, env, 'Add to calendar', x, cy, w, bh, 'ev_cal', { size: FONT.body });

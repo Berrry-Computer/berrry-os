@@ -10,7 +10,7 @@ module.exports = function(ctx, env) {
     var ax = cx + (t % 2) / 2, ay = cy + (t % 2) / 2;   // where a t-wide line is centred
     var N = 96;
 
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setLineWidth(t);
 
     // Globe rim: outer circle out, inner circle back (even-odd leaves a ring).

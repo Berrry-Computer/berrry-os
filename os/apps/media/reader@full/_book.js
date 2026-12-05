@@ -255,10 +255,10 @@ function bookTree(env) {
       deps: [s.bkPath, s.bkVer, (s.bkContent || '').length, fontSize, textW, lineH,
              linesPerPage, p, totalPages, W, y, textAreaH],
       draw: function(ctx) {
-        ctx.setColor('#FFFFFF');
+        ctx.setColor(THEME.bg);
         ctx.fillRect(0, y, W, textAreaH);
         ctx.setFont(fontSize);
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         var end = Math.min((p + 1) * linesPerPage, lines.length);
         var ty = y + GAP;
         for (var i = p * linesPerPage; i < end; i++) {

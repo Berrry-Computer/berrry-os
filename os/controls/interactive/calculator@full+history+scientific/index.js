@@ -65,8 +65,8 @@ module.exports = {
     var H = env.h;
     var s = env.state;
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     var y = drawHeader(ctx, env, 'Calculator');
     var total = H - PAD - y;

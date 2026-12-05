@@ -101,7 +101,7 @@ module.exports = {
   layout(env) { return uiTreeMode(env) ? phoneTree(env) : null; },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, phoneTree(env));
   },
 
@@ -140,7 +140,7 @@ function phoneTree(env) {
   var tabH = uiPx(env, 44), tabY = y, sel = s.mode === 'dialer' ? 0 : 1;
   kids.push(card('tabs', PAD, tabY, W - PAD * 2, tabH,
     [sel, W, tabY, tabH, env.input.pressed], function(ctx) {  // lint-render-input: allow
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       drawSegmented(ctx, env, ['Dialer', 'Recent'], PAD, tabY, W - PAD * 2, tabH,
                     sel, ['tab_dialer', 'tab_recent']);
     }));
@@ -197,7 +197,7 @@ function contactNodes(env, W, H, y) {
   var callY = H - PAD - keyH, padKeyY = callY - GAP - keyH;
   var infoH = padKeyY - GAP * 2 - y;
   var info = card('who', 0, y, W, infoH, [c.name, c.number, W, y, infoH], function(ctx) {
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     var lines = [];
     if (c.name && c.name !== c.number) lines.push({ t: c.name, f: FONT.hero, b: 'bold' });
     lines.push({ t: c.number, f: lines.length ? FONT.heading : FONT.hero, b: lines.length ? undefined : 'bold' });
@@ -265,7 +265,7 @@ function dialerNodes(env, s, W, H, y) {
   // display's rule on its baseline so an empty number is not just a void.
   var numDisplay = s.number || '';
   var number = card('number', 0, numTop, W, numH, [numDisplay, W, numTop, numH], function(ctx) {
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     if (numDisplay) {
       var numFont = FONT.jumbo;
       ctx.setFont(numFont, 'bold');
@@ -282,7 +282,7 @@ function dialerNodes(env, s, W, H, y) {
 
   var keypad = card('keypad', 0, padY, W, H - padY,
     [W, H, padY, cellW, keyH, hasHint, env.input.pressed], function(ctx) {  // lint-render-input: allow
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setFont(FONT.small);
     var subH = textHeight(ctx);
     ctx.setFont(FONT.key);
@@ -338,7 +338,7 @@ function recentNodes(env, s, W, H, y) {
     var msg = _loadingLog ? 'Loading call log...' : 'No recent calls';
     if (_loadingLog) env.timer(300);
     return [card('msg', 0, y, W, H - y, [msg, W, y], function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body);
       centerText(ctx, msg, y + 40, W);
     })];
@@ -360,7 +360,7 @@ function recentNodes(env, s, W, H, y) {
       var entry = _callLog[i];
       var hitId = 'log_' + i;
       var pressed = env.input.pressed === hitId;  // lint-render-input: allow
-      if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
+      if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor(THEME.bg); }
 
       var missed = entry.type === calllog.TYPE_MISSED;
       var typeStr = entry.type === calllog.TYPE_INCOMING ? 'Incoming'
@@ -381,7 +381,7 @@ function recentNodes(env, s, W, H, y) {
       ctx.setFont(FONT.small);
       ctx.fillText(typeStr, ix, top + nameLH + GAP);
 
-      if (pressed) ctx.setColor('#000000');
+      if (pressed) ctx.setColor(THEME.ink);
       ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
       env.hitZone(ix, iy, iw, rowH, hitId);
     }

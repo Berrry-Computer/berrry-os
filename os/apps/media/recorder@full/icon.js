@@ -3,16 +3,16 @@ module.exports = function(ctx, env) {
   var cx = w / 2, cy = h / 2;
   var S = Math.min(w, h);
   var t = Math.max(2, Math.floor(S / 22));
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
   // Mic capsule outline.
   var mw = S * 0.32, mh = S * 0.48;
   var mx = cx - mw / 2, my = cy - S * 0.38;
   if (ctx.fillRoundRect) {
     ctx.fillRoundRect(mx, my, mw, mh, mw / 2);
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
     ctx.fillRoundRect(mx + t, my + t, mw - t * 2, mh - t * 2, Math.max(1, mw / 2 - t));
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
   } else {
     ctx.fillRect(mx, my, mw, mh);
   }

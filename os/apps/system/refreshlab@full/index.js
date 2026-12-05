@@ -48,7 +48,7 @@ module.exports = {
   },
 
   render: function (ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!hasJni(env)) {
       drawUnavailable(ctx, env, 'Refresh Lab', 'It tests the Android e-ink refresh modes.');
       return;
@@ -74,7 +74,7 @@ function labTree(env) {
 }
 
 function drawLab(ctx, env, W, H, y, frame, now) {
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 
   // --- 1. Sweeping vertical line (ghosting trail) ---
   var sweepTop = y + GAP;
@@ -115,7 +115,7 @@ function drawLab(ctx, env, W, H, y, frame, now) {
     var on = ((c % 2) === 0) ? inv : !inv;
     if (on) ctx.fillRect(margin + c * cell, chkY, cell, cell);
   }
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.small);
   ctx.fillText('Checker toggles each frame', margin, chkY + cell + 2);
 
@@ -123,7 +123,7 @@ function drawLab(ctx, env, W, H, y, frame, now) {
   var btnH = Math.max(56, uiPx(env, 64));   // natural size on tall screens
   var btnY = H - btnH - PAD;
   ctx.setFont(FONT.small);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   centerText(ctx, "Set the mode in QuickSettings: Berry can't (SELinux-gated)",
     btnY - FONT.small - GAP, W);
   drawButton(ctx, env, 'Open refresh settings',

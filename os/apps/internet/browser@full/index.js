@@ -127,7 +127,7 @@ function syncOverlay(env, s, chrome) {
 }
 
 function drawHeader(ctx, env, s, chrome) {
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     var top = chrome.topInset;
     env.hitZone(0, top, chrome.backW, chrome.headerH, 'back_btn');
     var iconSz = uiIconSize(env, 44, { min: 34, max: 58 });
@@ -175,7 +175,7 @@ function drawHeader(ctx, env, s, chrome) {
 
 function drawStartPage(ctx, env, s, chrome) {
     ctx.clip(0, chrome.contentY, env.w, chrome.contentH);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setFont(FONT.title, 'bold');
     centerText(ctx, 'Browser', chrome.contentY + Math.max(GAP * 2, Math.floor(chrome.contentH * 0.08)), env.w);
 
@@ -193,7 +193,7 @@ function drawStartPage(ctx, env, s, chrome) {
 
 function drawLoadingHint(ctx, env, chrome) {
     ctx.clip(0, chrome.contentY, env.w, chrome.contentH);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setFont(FONT.body);
     centerText(ctx, 'Loading...', chrome.contentY + Math.floor(chrome.contentH / 2), env.w);
     ctx.unclip();
@@ -238,7 +238,7 @@ function syncChromeTouchRects(env, chrome, enabled) {
 }
 
 function drawFooter(ctx, env, s, chrome, loading) {
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillRect(0, chrome.footerY, env.w, RULE);
     if (!s.url) return;
 
@@ -270,9 +270,9 @@ function drawFooter(ctx, env, s, chrome, loading) {
 }
 
 function drawTabsOverview(ctx, env, s, chrome, tabs) {
-    ctx.setColor('#ffffff');
+    ctx.setColor(THEME.bg);
     ctx.fillRect(0, 0, env.w, env.h);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
 
     var iconSz = uiIconSize(env, 44, { min: 34, max: 58 });
     var top = chrome.topInset;
@@ -377,7 +377,7 @@ function browserTree(env, f) {
             key: key, x: 0, y: y, w: W, h: Math.max(1, h), origin: 'widget', zones: true,
             deps: [W, H, y, h, pr].concat(deps), transition: _UI_CUT,
             draw: function (ctx) {
-                ctx.setColor('#ffffff'); ctx.fillRect(0, y, W, h);   // opaque card
+                ctx.setColor(THEME.bg); ctx.fillRect(0, y, W, h);   // opaque card
                 draw(ctx);
             }
         }).enter({ opacity: 1, scale: 1 });
@@ -580,7 +580,7 @@ render(ctx, env) {
             'The browser needs the Android WebView, which this device does not provide.');
         return;
     }
-    ctx.clear('#ffffff');
+    ctx.clear(THEME.bg);
     if (uiTreeMode(env)) return;
     uiPaintTree(ctx, env, browserTree(env, browserTick(env)));
 },

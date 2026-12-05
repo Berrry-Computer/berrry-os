@@ -6,7 +6,7 @@ module.exports = function(ctx, env) {
   var s = Math.min(w, h);
   var t = Math.max(2, Math.floor(s / 25));
   var cx = Math.floor(w / 2), cy = Math.floor(h / 2), r = Math.round(s * 0.3);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   function pt(a, rr) { return [cx + Math.cos(a) * rr, cy + Math.sin(a) * rr]; }
   // A smooth band from a0 to a1 (clockwise); a1 is straight up or down.
   // dir is +1 for a head pointing right (top), -1 for left (bottom).

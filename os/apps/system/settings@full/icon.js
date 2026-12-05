@@ -12,7 +12,7 @@ module.exports = function(ctx, env) {
   var rHole = Math.round(s * 0.12);    // outer edge of the hub ring
   var tw = Math.round(s * 0.11);       // tooth width (straight sides)
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 
   function ring(ro, ri) {
     var N = 96, pts = [], i, a;

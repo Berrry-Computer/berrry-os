@@ -214,7 +214,7 @@ function gridModel(env) {
 
 function dayDraw(env, label) {
   return function(c, e, it) {
-    c.clear('#FFFFFF');
+    c.clear(THEME.bg);
     sectionLabel(c, env, label, Math.floor(GAP / 2), { x: 0, w: it.w });
   };
 }
@@ -257,7 +257,7 @@ function gridTree(env, G) {
         key: 'press', x: pressedAt.x, y: pressedAt.y, w: G.cellW, h: G.cellH, z: 5,
         deps: [G.cellW, G.cellH, lw],
         draw: function(c, e, it) {
-          c.setColor('#000000');
+          c.setColor(THEME.ink);
           c.setLineWidth(lw);
           c.strokeRect(1, 1, it.w - 2, it.h - 2);
           c.setLineWidth(1);
@@ -275,8 +275,8 @@ function gridTree(env, G) {
 // pageListInput reads).
 
 function gridRender(ctx, env, G, painted) {
-  ctx.clear('#FFFFFF');
-  ctx.setColor('#000000');
+  ctx.clear(THEME.bg);
+  ctx.setColor(THEME.ink);
   if (!painted) chrome.paintTree(ctx, env, gridTree(env, G));
   var y = G.top, caps = G.caps;
 

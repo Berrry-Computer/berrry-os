@@ -399,12 +399,12 @@ function drawLine(ctx, env, s, w, h, top) {
   ctx.setLineJoin('round'); ctx.setLineCap('round');
   var cut = _snap ? _snap.seg + 1 : 0;
   // Thick enough to read over a dense downtown basemap.
-  ctx.setColor('#FFFFFF'); ctx.setLineWidth(16); ctx.strokePolyline(pts, false);
+  ctx.setColor(THEME.bg); ctx.setLineWidth(16); ctx.strokePolyline(pts, false);
   if (cut > 0) {
     ctx.setColor('#9A9A9A'); ctx.setLineWidth(8);
     ctx.strokePolyline(pts.subarray(0, Math.min(n, cut + 1) * 2), false);
   }
-  ctx.setColor('#000000'); ctx.setLineWidth(10);
+  ctx.setColor(THEME.ink); ctx.setLineWidth(10);
   var ahead = pts.subarray(Math.max(0, cut - 1) * 2);
   if (_snap && cut > 0) {
     ahead = new Float32Array(ahead);
@@ -428,9 +428,9 @@ function drawLine(ctx, env, s, w, h, top) {
     drawYou(ctx, y0p[0], y0p[1], Math.atan2(y1p[1] - y0p[1], y1p[0] - y0p[0]));
   } else if (d.phase === 'overview') {
     var x0 = pts[0], y0 = pts[1];
-    ctx.setColor('#000000'); ctx.fillCircle(x0, y0, 11);
-    ctx.setColor('#FFFFFF'); ctx.fillCircle(x0, y0, 7);
-    ctx.setColor('#000000'); ctx.fillCircle(x0, y0, 4);
+    ctx.setColor(THEME.ink); ctx.fillCircle(x0, y0, 11);
+    ctx.setColor(THEME.bg); ctx.fillCircle(x0, y0, 7);
+    ctx.setColor(THEME.ink); ctx.fillCircle(x0, y0, 4);
   }
   ctx.restore();
 }
@@ -439,8 +439,8 @@ function drawLine(ctx, env, s, w, h, top) {
 function drawYou(ctx, x, y, th) {
   var s = 16;
   function pt(r, a) { return [x + Math.cos(th + a) * r, y + Math.sin(th + a) * r]; }
-  ctx.setColor('#FFFFFF'); ctx.fillCircle(x, y, s + 5);
-  ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.drawCircle(x, y, s + 5); ctx.setLineWidth(1);
+  ctx.setColor(THEME.bg); ctx.fillCircle(x, y, s + 5);
+  ctx.setColor(THEME.ink); ctx.setLineWidth(2); ctx.drawCircle(x, y, s + 5); ctx.setLineWidth(1);
   var t = pt(s, 0), l = pt(s, 2.5), m = pt(s * 0.35, Math.PI), r = pt(s, -2.5);
   ctx.fillPolygon([t[0], t[1], l[0], l[1], m[0], m[1], r[0], r[1]]);
 }
@@ -498,12 +498,12 @@ function held(env, x, y, w, h, id) {
 var PRESS_FILL = '#C8C8C8';   // pressed rows and plates: decoration, text stays ink
 
 function plate(ctx, x, y, w, h) {
-  ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h);
-  ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
+  ctx.setColor(THEME.bg); ctx.fillRect(x, y, w, h);
+  ctx.setColor(THEME.ink); ctx.setLineWidth(RULE); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
 }
 
 function twoLines(ctx, x, y, w, h, big, small) {
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.title, 'bold');
   var bm = ctx.measureText('Ag');
   ctx.setFont(FONT.small);
@@ -557,9 +557,9 @@ function drawOverview(ctx, env, d, L) {
   ctx.fillRect(fx + 40, y + rowH - 1, fw - 40 - sw, RULE);
   ctx.fillRect(fx + fw - sw, y, RULE, K);
   ctx.fillCircle(fx + 20, y + rowH / 2, 8);
-  ctx.setColor('#FFFFFF'); ctx.fillCircle(fx + 20, y + rowH / 2, 4); ctx.setColor('#000000');
+  ctx.setColor(THEME.bg); ctx.fillCircle(fx + 20, y + rowH / 2, 4); ctx.setColor(THEME.ink);
   A.pinGlyph(ctx, fx + 20, y + rowH * 1.5 + 10);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.body);
   var tw = fw - 48 - sw - GAP;
   ctx.fillText(fromLabel(d), fx + 40, y + (rowH - 20) / 2, tw);
@@ -567,14 +567,14 @@ function drawOverview(ctx, env, d, L) {
   ctx.fillText(d.to.name, fx + 40, y + rowH + (rowH - 20) / 2, tw);
   var scx = fx + fw - sw / 2, scy = y + K / 2, a = 13, hd = 7;
   var swapHeld = d.from && held(env, fx + fw - sw, y, sw, K, 'dir_swap');
-  if (swapHeld) { ctx.fillRect(fx + fw - sw, y, sw, K); ctx.setColor('#FFFFFF'); }
+  if (swapHeld) { ctx.fillRect(fx + fw - sw, y, sw, K); ctx.setColor(THEME.bg); }
   ctx.setLineWidth(3);
   ctx.drawLine(scx - 7, scy + a, scx - 7, scy - a + 4);
   ctx.fillPolygon([scx - 7 - hd, scy - a + 6, scx - 7 + hd, scy - a + 6, scx - 7, scy - a - 4]);
   ctx.drawLine(scx + 7, scy - a, scx + 7, scy + a - 4);
   ctx.fillPolygon([scx + 7 - hd, scy + a - 6, scx + 7 + hd, scy + a - 6, scx + 7, scy + a + 4]);
   ctx.setLineWidth(1);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   if (d.from) registerHitZone(env, fx + fw - sw, y, sw, K, 'dir_swap');
   y += K + GAP;
 
@@ -585,7 +585,7 @@ function drawOverview(ctx, env, d, L) {
     var on = active !== held(env, cx, y, cw, ch, 'dir_mode_' + m);   // drawn inverted (selected xor pressed)
     var t = active ? (_route || _lastTimes[m]) : (d.from && _times[R.key(d.from, d.to, m)]) || _lastTimes[m];
     ctx.setColor(on ? '#000000' : '#FFFFFF'); ctx.fillRect(cx, y, cw, ch);
-    ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(cx, y, cw, ch); ctx.setLineWidth(1);
+    ctx.setColor(THEME.ink); ctx.setLineWidth(RULE); ctx.strokeRect(cx, y, cw, ch); ctx.setLineWidth(1);
     ctx.setColor(on ? '#FFFFFF' : '#000000');
     ctx.setFont(FONT.small);
     var lm = ctx.measureText(MODE_LABEL[m]);
@@ -595,7 +595,7 @@ function drawOverview(ctx, env, d, L) {
     var ty = y + (ch - lm.height - tm.height - 2) / 2;
     ctx.setFont(FONT.small); ctx.fillText(MODE_LABEL[m], cx + (cw - lm.width) / 2, ty);
     ctx.setFont(FONT.body, 'bold'); ctx.fillText(tt, cx + (cw - tm.width) / 2, ty + lm.height + 2);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     registerHitZone(env, cx, y, cw, ch, 'dir_mode_' + m);
   }
 
@@ -644,36 +644,36 @@ function banner(ctx, env, d, L) {
   var W = env.w, I = L.inset, x = I, y = L.mapTop + GAP, w = W - 2 * I;
   if (_rerouting || (_err && d.phase === 'nav')) {
     // Off route: say so while the new route loads (the old line stays).
-    ctx.setColor('#000000'); ctx.fillRect(x, y, w, 104);
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.ink); ctx.fillRect(x, y, w, 104);
+    ctx.setColor(THEME.bg);
     ctx.setFont(30, 'bold'); ctx.fillText(_rerouting ? 'Rerouting...' : 'Can\'t reroute', x + PAD, y + 20, w - PAD * 2);
     ctx.setFont(FONT.body);
     ctx.fillText(_rerouting ? 'You left the route' : _err, x + PAD, y + 62, w - PAD * 2);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     return y + 104;
   }
   var steps = _route.steps, st = steps[d.step], live = isLive(d);
   var tt = toTurn(d);   // null in the frame a new route lands (no snap yet)
   var arrived = live && tt != null && d.step === steps.length - 1 && tt <= ARRIVE_M;
   var bh = 104, nx = steps[d.step + 1], th = nx && !arrived ? 44 : 0;
-  ctx.setColor('#000000'); ctx.fillRect(x, y, w, bh);
+  ctx.setColor(THEME.ink); ctx.fillRect(x, y, w, bh);
   arrow(ctx, arrived ? 'arrive' : st.turn, x + GAP, y + 10, 84, '#FFFFFF');
   var tx = x + GAP + 84 + PAD, tw = x + w - tx - GAP;
   var dist = arrived ? 'Arrived' : live ? R.fmtDist(toTurn(d)) : R.fmtDist(steps[d.step - 1] ? steps[d.step - 1].dist : 0);
-  ctx.setColor('#FFFFFF');
+  ctx.setColor(THEME.bg);
   ctx.setFont(34, 'bold'); ctx.fillText(dist, tx, y + 8, tw);
   ctx.setFont(FONT.small); ctx.fillText(arrived ? 'at' : st.verb, tx, y + 50, tw);
   ctx.setFont(FONT.title, 'bold'); ctx.fillText(arrived ? d.to.name : (st.street || ' '), tx, y + 70, tw);
   if (th) {
-    ctx.setColor('#FFFFFF'); ctx.fillRect(x, y + bh, w, th);
-    ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(x, y, w, bh + th); ctx.setLineWidth(1);
+    ctx.setColor(THEME.bg); ctx.fillRect(x, y + bh, w, th);
+    ctx.setColor(THEME.ink); ctx.setLineWidth(RULE); ctx.strokeRect(x, y, w, bh + th); ctx.setLineWidth(1);
     ctx.setFont(FONT.body); ctx.fillText('Then', x + GAP * 2, y + bh + 11);
     arrow(ctx, nx.turn, x + GAP * 2 + 50, y + bh + 6, 32, '#000000');
     ctx.setFont(FONT.body, 'bold');
     var nt = nx.turn === 'arrive' ? d.to.name : (nx.street || nx.verb);
     ctx.fillText(nt + (nx.dist ? '  ·  ' + R.fmtDist(nx.dist) : ''), x + GAP * 2 + 94, y + bh + 11, w - 110);
   }
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   return y + bh + th;
 }
 
@@ -695,7 +695,7 @@ function compass(ctx, env, x, y, s, rot) {
   var nx = cx + Math.cos(a) * (r + 6), ny = cy + Math.sin(a) * (r + 6), tm = ctx.measureText('N');
   ctx.setColor(paper); ctx.fillCircle(nx, ny, 9);
   ctx.setColor(ink); ctx.fillText('N', nx - tm.width / 2, ny - tm.height / 2);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   registerHitZone(env, x, y, s, s, 'dir_compass');
 }
 
@@ -704,8 +704,8 @@ function compass(ctx, env, x, y, s, rot) {
 function drawArrived(ctx, env, d, L) {
   var W = env.w, H = env.h, K = L.btnSz, I = L.inset, cardH = K + 150;
   var y = L.controlY + K - cardH;
-  ctx.setColor('#FFFFFF'); ctx.fillRect(0, y, W, H - y);
-  ctx.setColor('#000000'); ctx.fillRect(0, y, W, RULE);
+  ctx.setColor(THEME.bg); ctx.fillRect(0, y, W, H - y);
+  ctx.setColor(THEME.ink); ctx.fillRect(0, y, W, RULE);
   arrow(ctx, 'arrive', PAD, y + PAD, 56, '#000000');
   var tx = PAD + 72, tw = W - tx - PAD;
   ctx.setFont(26, 'bold'); ctx.fillText('You have arrived', tx, y + PAD, tw);
@@ -752,7 +752,7 @@ function cautionNote(ctx, env, d, x, y, w) {
   ctx.setFont(FONT.body, 'bold');
   var h = FONT.body + GAP * 2, tw = Math.min(w, ctx.measureText(t).width + PAD * 2);
   plate(ctx, x, y, tw, h);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillText(t, x + PAD, y + GAP, tw - PAD * 2);
 }
 
@@ -803,8 +803,8 @@ function drawSheet(ctx, env, d, L) {
   var W = env.w, H = env.h, K = L.btnSz, I = L.inset;
   var g = sheetRows(env, L), steps = _route ? _route.steps : [];
   A.floatIcon(ctx, env, 'back', I, L.mapTop + GAP, K, K, 'back_btn');
-  ctx.setColor('#FFFFFF'); ctx.fillRect(0, g.sheetY, W, H - g.sheetY);
-  ctx.setColor('#000000'); ctx.fillRect(0, g.sheetY, W, RULE);
+  ctx.setColor(THEME.bg); ctx.fillRect(0, g.sheetY, W, H - g.sheetY);
+  ctx.setColor(THEME.ink); ctx.fillRect(0, g.sheetY, W, RULE);
   ctx.fillRect(W / 2 - 30, g.sheetY + 8, 60, 5);
   var x = PAD, w = W - PAD * 2;
   // A labelled way back to the map: the drag bar alone did not read as one,
@@ -821,7 +821,7 @@ function drawSheet(ctx, env, d, L) {
     var i = page * g.per + r, st = steps[i];
     if (!st) break;
     var ry = g.listY + r * g.rowH;
-    if (i > 0 && held(env, 0, ry, W, g.rowH, 'dir_row_' + i)) { ctx.setColor(PRESS_FILL); ctx.fillRect(0, ry, W, g.rowH - RULE); ctx.setColor('#000000'); }
+    if (i > 0 && held(env, 0, ry, W, g.rowH, 'dir_row_' + i)) { ctx.setColor(PRESS_FILL); ctx.fillRect(0, ry, W, g.rowH - RULE); ctx.setColor(THEME.ink); }
     arrow(ctx, st.turn, x, ry + 9, 42, '#000000');
     ctx.setFont(FONT.small);
     ctx.fillText(st.turn === 'arrive' ? 'Arrive at' : st.verb, x + 58, ry + 7, w - 140);

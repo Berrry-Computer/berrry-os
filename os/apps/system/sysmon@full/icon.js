@@ -7,8 +7,8 @@ module.exports = function(ctx, env) {
   var x = Math.floor((w - s) / 2) + pad, y = Math.floor((h - s) / 2) + pad;
   var bw = s - pad * 2, bh = Math.floor((s - pad * 2) * 0.8);
   y += Math.floor((s - pad * 2 - bh) / 2);
-  ctx.clear('#FFFFFF');
-  ctx.setColor('#000000');
+  ctx.clear(THEME.bg);
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
   ctx.strokeRect(x, y, bw, bh);
   var f = [0.75, 0.6, 0.68, 0.25, 0.5, 0.4, 0.55];

@@ -358,8 +358,8 @@ module.exports = {
     var s = env.state;
 
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     // Header
     var y = drawHeader(ctx, env, 'Notes');
@@ -396,7 +396,7 @@ module.exports = {
     if (filtered.length === 0 && s.query.length > 0) {
       ctx.setFont(FONT.body);
       centerText(ctx, 'Enter to create "' + s.query + '"', y + 20, W);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
     }
 
     for (var i = scroll; i < filtered.length && i < scroll + maxVisible + 1; i++) {
@@ -407,7 +407,7 @@ module.exports = {
 
       if (pressed) {
         ctx.fillRect(0, iy, W, itemH);
-        ctx.setColor('#FFFFFF');
+        ctx.setColor(THEME.bg);
       }
 
       // Title
@@ -432,7 +432,7 @@ module.exports = {
       if (preview.length > 50) preview = preview.slice(0, 50) + '...';
       if (preview) ctx.fillText(preview, PAD, iy + 28);
 
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       env.hitZone(0, iy, W, itemH, hitId);
 
     }
@@ -449,8 +449,8 @@ module.exports = {
 
 
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     // Header with note title + delete
     var y = PAD;
@@ -458,11 +458,11 @@ module.exports = {
     var backPressed = env.input.pressed === 'back_btn';
     if (backPressed) {
       ctx.fillRect(0, 0, PAD + 100, PAD * 2 + GAP);
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
     }
     drawIcon(ctx, 'back', PAD, y - 2, 16, 20);
     ctx.fillText('Back', PAD + 18, y);
-    if (backPressed) ctx.setColor('#000000');
+    if (backPressed) ctx.setColor(THEME.ink);
     env.hitZone(0, 0, PAD + 100, PAD * 2 + GAP, 'back_btn');
 
     // Title centered
@@ -553,7 +553,7 @@ module.exports = {
         if (x2 > x1) {
           ctx.setColor('#CCCCCC');
           ctx.fillRect(x1, textTop, x2 - x1, dm.height);
-          ctx.setColor('#000000');
+          ctx.setColor(THEME.ink);
         }
         ctx.setFont(FONT.small);
       }

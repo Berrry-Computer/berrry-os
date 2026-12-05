@@ -256,7 +256,7 @@ module.exports = {
   layout: function (env) { return uiTreeMode(env) ? dotTree(env) : null; },
 
   render: function (ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, dotTree(env));
   },
 
@@ -325,9 +325,9 @@ function dotTree(env) {
       function TY(y) { return y * scale + s.panY; }
       var lw = uiLine(env, 2);
 
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillRect(0, 0, w, h);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.clip(0, top, w, h - top);
 
       // edges first (under boxes)
@@ -356,8 +356,8 @@ function dotTree(env) {
           if (!e.label) return;
           ctx.setFont(Math.max(minFs, uiPx(env, 12) * scale), '');
           var bm = ctx.measureText(e.label);
-          ctx.setColor('#FFFFFF'); ctx.fillRect(mx - bm.width / 2 - 2, my - bm.height / 2 - 1, bm.width + 4, bm.height + 2);
-          ctx.setColor('#000000'); ctx.fillText(e.label, mx - bm.width / 2, my - bm.height / 2);
+          ctx.setColor(THEME.bg); ctx.fillRect(mx - bm.width / 2 - 2, my - bm.height / 2 - 1, bm.width + 4, bm.height + 2);
+          ctx.setColor(THEME.ink); ctx.fillText(e.label, mx - bm.width / 2, my - bm.height / 2);
           return;
         }
         if (g.rankdir === 'LR') {
@@ -372,8 +372,8 @@ function dotTree(env) {
           mx = (x1 + x2) / 2; my = (y1 + y2) / 2;
           ctx.setFont(Math.max(minFs, uiPx(env, 12) * scale), '');
           var m = ctx.measureText(e.label);
-          ctx.setColor('#FFFFFF'); ctx.fillRect(mx - m.width / 2 - 2, my - m.height / 2 - 1, m.width + 4, m.height + 2);
-          ctx.setColor('#000000'); ctx.fillText(e.label, mx - m.width / 2, my - m.height / 2);
+          ctx.setColor(THEME.bg); ctx.fillRect(mx - m.width / 2 - 2, my - m.height / 2 - 1, m.width + 4, m.height + 2);
+          ctx.setColor(THEME.ink); ctx.fillText(e.label, mx - m.width / 2, my - m.height / 2);
         }
       });
 
@@ -382,8 +382,8 @@ function dotTree(env) {
       g.order.forEach(function (id) {
         var nd = lay.pos[id]; if (!nd) return;
         var x = TX(nd.x), y = TY(nd.y), bw = nd.w * scale, bh = nd.h * scale;
-        ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, bw, bh);   // square corners
-        ctx.setColor('#000000'); ctx.setLineWidth(lw); ctx.strokeRect(x, y, bw, bh);
+        ctx.setColor(THEME.bg); ctx.fillRect(x, y, bw, bh);   // square corners
+        ctx.setColor(THEME.ink); ctx.setLineWidth(lw); ctx.strokeRect(x, y, bw, bh);
         ctx.setFont(fs, '');
         var lbl = g.nodes[id].label, m = ctx.measureText(lbl);
         ctx.fillText(lbl, x + (bw - m.width) / 2, y + (bh - m.height) / 2);
@@ -410,9 +410,9 @@ function dotTree(env) {
     key: 'controls', x: 0, y: cardY, w: w, h: h - cardY, origin: 'widget', zones: true,
     deps: [w, h, Math.round(s.zoom * 100), bh2, zw], transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillRect(ox - ipad, cy0 - ipad, clusterW + ipad * 2, bh2 + ipad * 2);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       drawSegmented(ctx, env, ['−', '+', 'Fit'], ox, cy0, clusterW, bh2, -1,
                     ['zoom_out', 'zoom_in', 'fit_btn'], { size: FONT.body });
 
@@ -421,8 +421,8 @@ function dotTree(env) {
       var zt = Math.round(s.zoom * 100) + '%';
       var zm = ctx.measureText(zt);
       var zry = Math.floor(cy0 + (bh2 - FONT.small) / 2);
-      ctx.setColor('#FFFFFF'); ctx.fillRect(PAD - 4, zry - 4, zm.width + 8, FONT.small + 8);
-      ctx.setColor('#000000'); ctx.fillText(zt, PAD, zry);
+      ctx.setColor(THEME.bg); ctx.fillRect(PAD - 4, zry - 4, zm.width + 8, FONT.small + 8);
+      ctx.setColor(THEME.ink); ctx.fillText(zt, PAD, zry);
     }
   }).enter({ opacity: 1, scale: 1 });
   return ui.zstack({ key: 'dot' }, [graphCard, controls, ui.header(env, 'DOT Graph')]);

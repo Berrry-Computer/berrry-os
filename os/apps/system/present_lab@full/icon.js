@@ -8,7 +8,7 @@ module.exports = function(ctx, env) {
   var cx = Math.floor(w / 2);
   var sw = Math.floor(s * 0.36) * 2, sh = Math.floor(s * 0.46);
   var x = cx - sw / 2, y = Math.floor(h / 2 - s * 0.36);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   // Roller bar, screen, play mark.
   ctx.fillRect(x - t, y - t, sw + t * 2, t * 2);
   ctx.setLineWidth(t);

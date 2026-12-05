@@ -73,8 +73,8 @@ module.exports = {
     var CHECK = itemTextM.height;
     var LINE_H = CHECK + GAP * 3;
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     // Clear-done is the header's right-hand action (same 'clear_done' id).
     var hasDone = false;
@@ -120,18 +120,18 @@ module.exports = {
       var rowPressed = hit === String(i);
       if (rowPressed) {
         ctx.fillRect(0, iy, W - arrowW, LINE_H);
-        ctx.setColor('#FFFFFF');
+        ctx.setColor(THEME.bg);
       }
 
       env.hitZone(0, iy, W - arrowW, LINE_H, String(i));
       drawCheckbox(ctx, env, PAD, iy + Math.floor((LINE_H - CHECK) / 2), CHECK, !!item.done);
-      if (rowPressed) ctx.setColor('#FFFFFF');
+      if (rowPressed) ctx.setColor(THEME.bg);
 
       var textMaxW = (W - arrowW) - (PAD + CHECK + GAP) - PAD;
       var dispText = truncateText(ctx, item.text, textMaxW);
       var tm = ctx.measureText(dispText);
       ctx.fillText(dispText, PAD + CHECK + GAP, iy + Math.floor((LINE_H - tm.height) / 2));
-      if (rowPressed) ctx.setColor('#000000');
+      if (rowPressed) ctx.setColor(THEME.ink);
     }
     ctx.unclip();
 

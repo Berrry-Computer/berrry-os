@@ -13,7 +13,7 @@ module.exports = function(ctx, env) {
   var rightX = w - leftX - boxW;
   var topX = cx - Math.floor(boxW / 2);
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
 
   ctx.strokeRect(topX, topY, boxW, boxH);

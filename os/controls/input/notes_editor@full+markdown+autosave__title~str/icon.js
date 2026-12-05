@@ -11,9 +11,9 @@ module.exports = function(ctx, env) {
         ctx.strokeRect(px + i, py + i, pw - i * 2, ph - i * 2);
     }
     // Fold: clear corner, draw fold lines
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
     ctx.fillRect(px + pw - fold, py, fold + 1, fold + 1);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     // Fold edges with thickness
     ctx.fillRect(px + pw - fold, py, t, fold);
     ctx.fillRect(px + pw - fold, py + fold, fold, t);

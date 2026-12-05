@@ -6,12 +6,12 @@ module.exports = function(ctx, env) {
   var cx = Math.floor(w / 2);
   var pw = Math.round(s * 0.3) * 2, ph = Math.round(s * 0.38);
   var x = cx - pw / 2, y = Math.round(h / 2 - s * 0.06);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   // Body, and a white band for the rim.
   ctx.fillRect(x, y, pw, ph);
-  ctx.setColor('#ffffff');
+  ctx.setColor(THEME.bg);
   ctx.fillRect(x + t, y + Math.round(s * 0.08), pw - t * 2, Math.max(1, Math.floor(t / 2)));
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   // Handles.
   var hy = y + Math.round(s * 0.1), hw = Math.round(s * 0.09), hh = Math.round(s * 0.07);
   ctx.fillRect(x - hw, hy, hw, hh);

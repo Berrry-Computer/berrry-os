@@ -28,7 +28,7 @@ module.exports = function(ctx, env) {
   var rp = R * 0.34;     // central pentagon radius
   var up = -Math.PI / 2;
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
   ctx.drawCircle(ci, cj, R);
 

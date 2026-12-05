@@ -90,7 +90,7 @@ function drawMove(ctx, env, x, y, w) {
     y = sectionLabel(ctx, env, secs[si].label, y, { x: x, w: w });
     var rows = secs[si].rows;
     for (var ri = 0; ri < rows.length; ri++) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body, 'bold');
       y = para(ctx, rows[ri][0], x, y, w, Math.round(GAP / 2));
       ctx.setFont(FONT.body);
@@ -171,7 +171,7 @@ module.exports = {
   layout(env) { return uiTreeMode(env) ? welcomeTree(env) : null; },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, welcomeTree(env));
   },
 
@@ -195,8 +195,8 @@ function welcomeTree(env) {
     key: 'page', x: 0, y: 0, w: W, h: pagerY, origin: 'widget', zones: true,
     deps: [W, H, top, page, pr, hasTerminal(env), hasKeyboard(env)], transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, pagerY - top);   // opaque card
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.bg); ctx.fillRect(0, top, W, pagerY - top);   // opaque card
+      ctx.setColor(THEME.ink);
       drawWelcomePage(ctx, env, page, top, pagerY);
     }
   }).enter({ opacity: 1, scale: 1 })];
@@ -213,7 +213,7 @@ function welcomeTree(env) {
       key: 'ind', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
       deps: [W, H, page, ipr], transition: _UI_CUT,
       draw: function (ctx) {
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         drawPageIndicator(ctx, env, page, PAGE_COUNT, PAD, pagerY, W - PAD * 2, pagerH);
       }
     }).enter({ opacity: 1, scale: 1 }));
@@ -248,7 +248,7 @@ function drawWelcomePage(ctx, env, page, top, pagerY) {
   if (page === PAGE_COUNT - 1) {
     var linkH = uiTouchSize(env, 56);
     var ly = by - GAP - linkH;
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setFont(FONT.body);
     ctx.fillText("What Berrry can't do", x, midTextY(ctx, ly, linkH));
     var chs = uiPx(env, 24);
@@ -258,7 +258,7 @@ function drawWelcomePage(ctx, env, page, top, pagerY) {
   }
 
   ctx.clip(0, top, W, Math.max(0, bodyBottom - top));
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   var y = top + PAD;
   if (page === 0) {
     // The greeting sits a third of the way down instead of hugging the rule.

@@ -115,7 +115,7 @@ module.exports = {
   layout(env) { return uiTreeMode(env) ? limitsTree(env) : null; },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, limitsTree(env));
   },
 
@@ -163,12 +163,12 @@ function limitsTree(env) {
         key: 'page', x: 0, y: top, w: W, h: bandH, origin: 'widget',
         deps: [p, list.map(function (i) { return items[i]; }), W, H, top, bandH, colW],
         draw: function (ctx) {
-          ctx.setColor('#FFFFFF');
+          ctx.setColor(THEME.bg);
           ctx.fillRect(0, top, W, bandH);
           var y = top + PAD;
           for (var k = 0; k < list.length; k++) {
             if (k > 0) y += spacing;
-            ctx.setColor('#000000');
+            ctx.setColor(THEME.ink);
             y += itemBlock(ctx, items[list[k]], x, y, colW, true);
           }
         }

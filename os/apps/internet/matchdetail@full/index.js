@@ -291,7 +291,7 @@ function timelineEvents(events, home, away) {
 function drawTimelineEvent(ctx, ev, x, y, w, rowH) {
   var midX = x + Math.floor(w / 2);
   var cy = y + Math.floor(rowH / 2);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(1);
   ctx.drawLine(midX, y, midX, y + rowH);
 
@@ -301,12 +301,12 @@ function drawTimelineEvent(ctx, ev, x, y, w, rowH) {
   // Whole pixels: the row is painted into a page canvas, whose transform
   // rounds fractional edges where a plain frame truncated them.
   ctx.fillRect(Math.floor(midX - badgeW / 2), cy - Math.floor(badgeH / 2), Math.floor(badgeW), Math.floor(badgeH));
-  ctx.setColor('#FFFFFF');
+  ctx.setColor(THEME.bg);
   var min = ev.minute || '--';
   var mm = ctx.measureText(min);
   ctx.fillText(min, midX - Math.floor(mm.width / 2), cy - Math.floor(mm.height / 2));
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   var leftX = x;
   var rightX = Math.floor(midX + badgeW / 2 + GAP);
   var colW = Math.floor((w - badgeW - GAP * 2) / 2);
@@ -527,7 +527,7 @@ module.exports = {
   layout: function(env) { return uiTreeMode(env) ? matchTree(env) : null; },
 
   render: function(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, matchTree(env));
   },
 
@@ -556,7 +556,7 @@ function drawMatch(ctx, env, d, league, y) {
   var home = d.home, away = d.away;
   var status = d.status || kickoff(d.date);
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.small);
   centerText(ctx, d.league || league, y, W);
   y += FONT.small + GAP;
@@ -645,9 +645,9 @@ function matchTree(env) {
     return ui.canvas({
       key: k, x: 0, y: 0, w: W, h: H, origin: 'widget', deps: deps, transition: _UI_CUT,
       draw: function(c) {
-        c.setColor('#FFFFFF');
+        c.setColor(THEME.bg);
         c.fillRect(0, Math.floor(y), W, H - Math.floor(y));
-        c.setColor('#000000');
+        c.setColor(THEME.ink);
         draw(c);
       }
     }).enter({ opacity: 1, scale: 1 });

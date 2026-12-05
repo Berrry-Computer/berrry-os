@@ -103,7 +103,7 @@ function pageCount(env) {
 // ---- drawing pieces ----
 
 function mark(ctx, ch, x, y, s) {
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(2); ctx.strokeRect(x, y, s, s); ctx.setLineWidth(1);
   ctx.setFont(Math.round(s * 0.55), 'bold');
   var tw = ctx.measureText(ch).width;
@@ -126,7 +126,7 @@ function initial(n) { return String(n.app || n.pkg || '?').charAt(0).toUpperCase
 function drawRow(ctx, env, g, n, y, h) {
   var tw = env.w - PAD - g.tx;
   mark(ctx, initial(n), PAD, y + 2, g.mark);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.small);
   var t = when(env, n.when);
   var tW = ctx.measureText(t).width;
@@ -202,7 +202,7 @@ function drawOpen(ctx, env, s, n) {
   var y = drawHeader(ctx, env, n.app || 'Notification') + (c ? 6 : 16);
   var ms = c ? 40 : 52;
   mark(ctx, initial(n), PAD, y, ms);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.heading, 'bold');
   ctx.fillText(truncateText(ctx, N.headline(n), W - ms - 16), PAD + ms + 16, y - 2);
   ctx.setFont(FONT.small);
@@ -269,7 +269,7 @@ function drawReply(ctx, env, s, n) {
   var msgs = n.messages || [];
   var last = msgs.length ? msgs[msgs.length - 1] : null;
   var qy = y;
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.small);
   ctx.fillText(N.headline(n) + ' · ' + when(env, last && last.t || n.when), PAD + 18, y);
   y += FONT.small + 8;
@@ -284,7 +284,7 @@ function drawReply(ctx, env, s, n) {
   y += fh + 12;
 
   var bh = c ? 48 : 56, bw = 150;
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.small);
   ctx.fillText(truncateText(ctx, 'Sent with ' + (n.app || 'the app') + '’s reply', W - bw - GAP),
                PAD, y + (bh - FONT.small) / 2);
@@ -326,8 +326,8 @@ function drawFirstRun(ctx, env, bound) {
 
   for (var i = 2; i >= 0; i--) {
     var x = cx - sw / 2 + (i - 1) * step, yy = y + (2 - i) * step;
-    ctx.setColor('#FFFFFF'); ctx.fillRect(x, yy, sw, sh);
-    ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.strokeRect(x, yy, sw, sh); ctx.setLineWidth(1);
+    ctx.setColor(THEME.bg); ctx.fillRect(x, yy, sw, sh);
+    ctx.setColor(THEME.ink); ctx.setLineWidth(2); ctx.strokeRect(x, yy, sw, sh); ctx.setLineWidth(1);
     if (i === 0) {
       ctx.fillRect(x + 14, yy + sh * 0.32, sw * 0.45, 4);
       ctx.fillRect(x + 14, yy + sh * 0.58, sw * 0.7, 3);
@@ -432,8 +432,8 @@ module.exports = {
   },
 
   render: function (ctx, env) {
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
     var s = env.state;
     if (!N.available(env)) {
       drawUnavailable(ctx, env, 'Notifications',
@@ -457,9 +457,9 @@ module.exports = {
       ctx.setFont(FONT.small);
       var fw = ctx.measureText(s.flash).width + 24, fh = FONT.small + 16;
       var fx = (env.w - fw) / 2, fy = env.h - uiCompactPagerHeight(env) - fh - GAP;
-      ctx.setColor('#000000'); ctx.fillRect(fx, fy, fw, fh);
-      ctx.setColor('#FFFFFF'); ctx.fillText(s.flash, fx + 12, fy + 8);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink); ctx.fillRect(fx, fy, fw, fh);
+      ctx.setColor(THEME.bg); ctx.fillText(s.flash, fx + 12, fy + 8);
+      ctx.setColor(THEME.ink);
     }
   }
 };

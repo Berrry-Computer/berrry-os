@@ -228,7 +228,7 @@ function _drawPressed(ctx, x, y, size) {
   var pad = Math.max(2, Math.floor(size / 12));
   ctx.setColor('#d0d0d0');
   ctx.fillRect(x - pad, y - pad, size + pad * 2, size + pad * 2);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(RULE);
   ctx.strokeRect(x - pad, y - pad, size + pad * 2, size + pad * 2);
   ctx.setLineWidth(1);
@@ -434,7 +434,7 @@ function _notifStripNodes(env, rows, y, out) {
       deps: [W, rowH, head, body, ago],
       draw: (function(head, body, ago) {
         return function(ctx, ox, oy) {
-          ctx.setColor('#000000');
+          ctx.setColor(THEME.ink);
           ctx.setFont(FONT.body);
           var ty = oy + Math.floor((rowH - ctx.measureText('Mg').height) / 2);
           ctx.setFont(FONT.small);
@@ -536,7 +536,7 @@ function _tileNode(env, t) {
     draw: function(ctx, ox, oy) {
       if (t.pressed) _drawPressed(ctx, ox + t.iconX, oy + t.iconY, t.iconSize);
       env.renderIcon(t.spec, { x: ox + t.iconX, y: oy + t.iconY, w: t.iconSize, h: t.iconSize });
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(t.label.size);
       ctx.fillText(t.label.text, ox + t.labelX, oy + t.labelY);
     }
@@ -561,7 +561,7 @@ function _jobsStripNodes(env, rows, y, out) {
       draw: (function(icon, label, detail, isJob) {
         return function(ctx, ox, oy) {
           ctx.setFont(FONT.body);
-          ctx.setColor('#000000');
+          ctx.setColor(THEME.ink);
           var textH = ctx.measureText('Mg').height;
           var iconW = ctx.measureText('(o)').width + GAP;
           var ty = oy + Math.floor((rowH - textH) / 2);
@@ -1166,7 +1166,7 @@ module.exports = {
       key: 'status', x: 0, y: 0, w: W, h: st.ruleY + 3, z: 10,
       deps: [W, st.dateStr, st.dateX, st.timeStr, st.timeX, st.batStr, st.batX, st.y, st.ruleY],
       draw: function(ctx, ox, oy) {
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.setFont(FONT.body);
         if (st.dateStr) ctx.fillText(st.dateStr, ox + st.dateX, oy + st.y);
         ctx.setFont(FONT.body, 'bold');
@@ -1226,7 +1226,7 @@ module.exports = {
         key: 'agentline', x: 0, y: zoneY, w: W, h: agentH + GAP, z: 10, hit: 'box_tracks_open',
         deps: [W, label, right],
         draw: function(c, ox, oy) {
-          c.setColor('#000000');
+          c.setColor(THEME.ink);
           c.setFont(FONT.small);
           var rightW = right ? c.measureText(right).width : 0;
           var ty = oy + Math.floor(GAP / 2);
@@ -1372,7 +1372,7 @@ module.exports = {
 
     if (isEmbedded(env) && env.params && env.params.modal === 'box_tracks') {
       if (env.cacheShared) env.cacheShared('_modalHdr', { title: 'Agent Track Status' });
-      ctx.clear('#FFFFFF');
+      ctx.clear(THEME.bg);
       this._drawAgentTrack(ctx, env, 0, env.h, true);
       env.timer(_boxTrackTickMs(env));
       return;
@@ -1386,8 +1386,8 @@ module.exports = {
     _homeFrameModel = null;
     if (!m) { ctx.save(); m = this._model(env, ctx); ctx.restore(); }
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     // The runner has one timer and the last env.timer() wins, so set ours
     // before the page draws: a child that needs a faster tick (the agent
@@ -1723,12 +1723,12 @@ module.exports = {
 
     var inverted = flashUntil > nowMs;
     if (inverted) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.fillRect(0, y, W, h);
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       env.scratch('boxTrackFlashActive', true);
     } else {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
     }
 
     var ry;
@@ -1740,7 +1740,7 @@ module.exports = {
       ry = y + GAP + FONT.label + GAP * 2;
     }
     ry = this._drawBoxTmux(ctx, env, st, ry, y + h - GAP, nowMs, detailed);
-    if (inverted) ctx.setColor('#000000');
+    if (inverted) ctx.setColor(THEME.ink);
   },
 
   _drawNav: function(ctx, env, page, minPage, maxPage, y, h) {
@@ -1750,7 +1750,7 @@ module.exports = {
     var inset = PAD;
 
     // Separator rule above nav strip so the recents bar doesn't visually bleed into the pager
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillRect(inset, y, W - inset * 2, RULE);
 
     // Shared pager (small chevrons + dots, matches weather). page is 0-based here.

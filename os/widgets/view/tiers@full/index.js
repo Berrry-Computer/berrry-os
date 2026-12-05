@@ -23,8 +23,8 @@ module.exports = {
     var p = env.params || {};
     var tiers = p.tiers || [];
     var W = env.w, H = env.h;
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     var n = Math.max(1, tiers.length);
     var top = GAP, gapY = GAP;
@@ -39,7 +39,7 @@ module.exports = {
       if (by + 50 > H) break;
 
       // band outline
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setLineWidth(RULE);
       ctx.strokeRect(PAD, by, W - PAD * 2, bandH);
       ctx.setLineWidth(1);
@@ -56,16 +56,16 @@ module.exports = {
       var innerW = W - tx - PAD - GAP;
 
       // tag (bold-ish via a filled pill)
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.small, 'bold');
       var tag = String(t.tag || ('T' + i));
       var tw = ctx.measureText(tag).width;
       ctx.fillRect(tx, by + GAP, tw + GAP * 2, FONT.small + 8);
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillText(tag, tx + GAP, by + GAP + 4);
 
       // label
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body, 'bold');
       ctx.fillText(truncateText(ctx, String(t.label || ''), innerW), tx, by + GAP + FONT.small + 12);
 

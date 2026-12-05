@@ -122,11 +122,11 @@ module.exports = {
   render(ctx, env) {
     if (!fullTree(env)) {
       if (isEmbedded(env)) { this._renderImmediate(ctx, env); return; }
-      ctx.clear('#FFFFFF');
+      ctx.clear(THEME.bg);
       uiPaintTree(ctx, env, todoTree(env));
       return;
     }
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     // The field asserts the soft keyboard every frame while focused
     // (inputField does it while drawing; a kept card is not drawn every frame).
     if (todoFieldFocused(env) && env.showKeyboard) env.showKeyboard('prose');
@@ -139,8 +139,8 @@ module.exports = {
     var W = env.w, H = env.h;
     var compact = isEmbedded(env);
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     var ly = layoutY(compact ? PAD : drawHeader(ctx, env, 'Todo'));
     if (compact) {
@@ -225,7 +225,7 @@ module.exports = {
       // Checkbox
       var checkX = PAD;
       var checkY = midY - Math.floor(checkSize / 2);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       drawCheckbox(ctx, env, checkX, checkY, checkSize, !!it.done);
       env.hitZone(0, iy, compact ? W : delX, rowH, 'toggle:' + it.id);
 
@@ -270,9 +270,9 @@ function drawPaperCard(ctx, it, iy, W, rowH, env) {
   var cardH = rowH - GAP;
   if (env && !layersAnimate(env)) {
     // e-ink: plain white card, RULE outline, no shadow or tint
-    ctx.setColor('#ffffff');
+    ctx.setColor(THEME.bg);
     ctx.fillRect(cardX, cardY, cardW, cardH);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setLineWidth(RULE);
     ctx.strokeRect(cardX, cardY, cardW, cardH);
     ctx.setLineWidth(1);
@@ -288,7 +288,7 @@ function drawPaperCard(ctx, it, iy, W, rowH, env) {
     var fy = cardY + 4 + ((f * 41 + it.id * 13) % Math.max(1, cardH - 8));
     ctx.fillRect(fx, fy, 2, 1);
   }
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.strokeRect(cardX, cardY, cardW, cardH);
 }
 
@@ -303,9 +303,9 @@ function todoCard(key, x, y, w, h, deps, draw) {
     key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true, deps: deps,
     transition: _UI_CUT,
     draw: function(c) {
-      c.setColor('#FFFFFF');
+      c.setColor(THEME.bg);
       c.fillRect(x, y, w, h);
-      c.setColor('#000000');
+      c.setColor(THEME.ink);
       draw(c);
     }
   }).enter({ opacity: 1, scale: 1 });
@@ -386,7 +386,7 @@ function todoTree(env) {
       // Checkbox
       var checkX = PAD;
       var checkY = midY - Math.floor(checkSize / 2);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       drawCheckbox(ctx, env, checkX, checkY, checkSize, !!it.done);
       env.hitZone(0, iy, delX, rowH, 'toggle:' + it.id);
 

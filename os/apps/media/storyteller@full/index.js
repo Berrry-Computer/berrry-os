@@ -279,7 +279,7 @@ module.exports = {
   layout(env) { return uiTreeMode(env) ? storyTree(env) : null; },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, storyTree(env));
   },
 
@@ -299,7 +299,7 @@ function coverTree(env) {
     key: 'picker', x: 0, y: y, w: W, h: H - y, origin: 'widget', zones: true,
     deps: [W, H, y, s.genre, lastTitle, pressed], transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       // The picker is a fixed-size block (caption, 3x2 moods, actions). On a
       // tall phone or tablet it used to sit under the header with the bottom
       // half of the screen empty: grow the cells a little when there is room,
@@ -346,7 +346,7 @@ function coverTree(env) {
       // Re-open the last story if there is one.
       if (s.story) {
         var ry = H - uiFooterBottomPad(env) - btnH;
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.fillRect(PAD, ry - GAP, W - PAD * 2, uiControlStroke(env));
         drawButton(ctx, env, 'Last tale: ' + truncateTitle(ctx, s.story.title, W - PAD * 2 - 120),
                    PAD, ry, W - PAD * 2, btnH, 'reopen', { size: FONT.body });
@@ -383,12 +383,12 @@ function readTree(env) {
     deps: [W, barY, newW, newH, story.genre, pressed === 'again'], transition: _UI_CUT,
     draw: function (ctx) {
       // The label keeps the header title's font, as drawHeader left it.
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.title, 'bold');
       drawButton(ctx, env, 'New tale', W - PAD - newW, barY + GAP, newW, newH, 'again');
       // Genre + subtitle line on the left.
       ctx.setFont(FONT.small);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.fillText(cap(story.genre) + ' · a short tale', PAD, barY + GAP + Math.floor(newH / 2) - Math.floor(FONT.small / 2));
     }
   }).enter({ opacity: 1, scale: 1 });
@@ -412,7 +412,7 @@ function readTree(env) {
     version: [_wrapCache.key, linesPerPage, lineH],   // kept pages: the tale's wrap
     renderItem: function (pageIdx, ix, iy, w, ctx) {
       ctx.setFont(fontSize);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       var start = pageIdx * linesPerPage;
       var end = Math.min(start + linesPerPage, lines.length);
       var ty = iy + GAP;

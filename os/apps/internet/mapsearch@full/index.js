@@ -127,7 +127,7 @@ module.exports = {
 
   render: function (ctx, env) {
     autoTick(env);
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, searchTree(env));
   },
 
@@ -178,7 +178,7 @@ function searchTree(env) {
            _caretVisible(env), (env.input || {}).pressed || null],
     transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body);
       inputField(ctx, env, s, 'q', {
         id: 'q',
@@ -202,7 +202,7 @@ function searchTree(env) {
       key: 'msg', x: 0, y: my, w: W, h: H - my, origin: 'widget', deps: [msg, W, my],
       transition: _UI_CUT,
       draw: function (ctx) {
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.setFont(_results || _searching ? FONT.body : FONT.small);
         centerText(ctx, msg, my + GAP * 2, W);
       }
@@ -216,7 +216,7 @@ function searchTree(env) {
     renderItem: function (i, x, ry, w, ctx) {
       var r = _results[i];
       env.hitZone(x, ry, w, rowH - GAP, 'r:' + i);
-      ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2));
+      ctx.setColor(THEME.ink); ctx.setLineWidth(uiLine(env, 2));
       ctx.strokeRect(x, ry, w, rowH - GAP);
       ctx.setLineWidth(1);
       ctx.setFont(FONT.body);

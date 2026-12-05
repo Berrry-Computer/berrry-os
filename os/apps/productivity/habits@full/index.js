@@ -93,7 +93,7 @@ module.exports = {
   layout(env) { return uiTreeMode(env) ? habitsTree(env) : null; },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) { uiPaintTree(ctx, env, habitsTree(env)); return; }
     // The field asserts the soft keyboard every frame while focused
     // (inputField does it while drawing; a kept card is not drawn every frame).
@@ -114,9 +114,9 @@ function habitsCard(key, x, y, w, h, deps, draw) {
     key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true, deps: deps,
     transition: _UI_CUT,
     draw: function(c) {
-      c.setColor('#FFFFFF');
+      c.setColor(THEME.bg);
       c.fillRect(x, y, w, h);
-      c.setColor('#000000');
+      c.setColor(THEME.ink);
       draw(c);
     }
   }).enter({ opacity: 1, scale: 1 });
@@ -256,7 +256,7 @@ function habitsTree(env) {
       placeholder: 'New habit...'
     });
 
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     drawButton(ctx, env, 'Add', PAD + fieldW + GAP, inputY, addW, fieldH, 'add_btn', { filled: true, size: FONT.body });
   }));
   return ui.zstack({ key: 'habits' }, kids);

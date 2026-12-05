@@ -234,8 +234,8 @@ function drawRow(ctx, env, r, y, L) {
   }
   var top = r.top || 0, hh = r.h - top;
   if (r.added) { ctx.setColor('#E0E0E0'); ctx.fillRect(L.x0 - 4, y + top - 2, W - PAD - L.x0 + 8, hh + 2); }
-  if (r.added || r.removed) { ctx.setColor('#000000'); ctx.fillRect(u(4), y + top, u(5), hh); }
-  ctx.setColor('#000000');
+  if (r.added || r.removed) { ctx.setColor(THEME.ink); ctx.fillRect(u(4), y + top, u(5), hh); }
+  ctx.setColor(THEME.ink);
   if (r.bi >= 0) env.hitZone(0, y, W, r.h, 'blk:' + r.bi);
   if (r.kind === 'hr') { ctx.fillRect(L.x0, y + Math.floor(r.h / 2), L.w, RULE); return; }
   if (r.kind === 'img') {
@@ -245,7 +245,7 @@ function drawRow(ctx, env, r, y, L) {
     return;
   }
   if (r.kind === 'code') {
-    ctx.setColor('#EBEBEB'); ctx.fillRect(L.x0, y + top, L.w, hh); ctx.setColor('#000000');
+    ctx.setColor('#EBEBEB'); ctx.fillRect(L.x0, y + top, L.w, hh); ctx.setColor(THEME.ink);
     ctx.setFont(r.st.size, 'mono');
     ctx.fillText(r.t, L.x0 + 8, y + top + 3, L.w - 16);
     if (r.removed) ctx.fillRect(L.x0 + 8, y + top + Math.round(r.st.size * 0.6), Math.min(L.w - 16, ctx.measureText(r.t).width), 2);
@@ -288,14 +288,14 @@ function drawRow(ctx, env, r, y, L) {
     // Comment badge at the right margin: a filled tab with the count.
     var bw = u(28), bx = env.w - PAD - bw, bh = r.st.size + u(4);
     ctx.fillRoundRect(bx, ty - u(2), bw, bh, u(4));
-    ctx.setColor('#FFFFFF'); ctx.setFont(FONT.small, 'bold');
+    ctx.setColor(THEME.bg); ctx.setFont(FONT.small, 'bold');
     var ct = String(r.comments); ctx.fillText(ct, bx + (bw - ctx.measureText(ct).width) / 2, ty + (bh - FONT.small) / 2 - u(2));
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
   }
 }
 
 function drawList(ctx, env) {
-  ctx.clear('#FFFFFF');
+  ctx.clear(THEME.bg);
   var y = drawHeader(ctx, env, 'Docs', { actions: [{ label: '+ New', id: 'new' }] });
   var files = (env.fs.readDirStat ? env.fs.readDirStat(DIR) : null) || [];
   files = files.filter(function (f) { return !f.isDir && /\.(md|markdown|txt|docx?)$/i.test(f.name); })
@@ -312,7 +312,7 @@ function drawList(ctx, env) {
   files.slice(0, Math.floor((env.h - y - PAD) / rowH)).forEach(function (f, i) {
     var ry = y + i * rowH;
     env.hitZone(0, ry, W, rowH, 'file:' + f.name);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setFont(FONT.body, 'bold');
     ctx.fillText(f.name.replace(/\.[^.]+$/, ''), PAD, ry + u(12), W - PAD * 2);
     ctx.setFont(FONT.small);
@@ -328,7 +328,7 @@ function drawList(ctx, env) {
 
 function drawFooter(ctx, env, d, s, page, total) {
   var W = env.w, y = env.h - KEY_H, n = changeCount(d);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   if (n && d.docx) {
     ctx.fillRect(0, y, W, 4);
     var au = d.docx.rev.authors.join(', ') || 'Someone';
@@ -373,7 +373,7 @@ function drawComments(ctx, env, d, s, y) {
   var page = Math.min(s.cpage || 0, Math.max(0, cards.length - 1));
   cy = y + GAP;
   (cards[page] || []).forEach(function (k) {
-    ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(PAD, cy, W - PAD * 2, k.h); ctx.setLineWidth(1);
+    ctx.setColor(THEME.ink); ctx.setLineWidth(RULE); ctx.strokeRect(PAD, cy, W - PAD * 2, k.h); ctx.setLineWidth(1);
     env.hitZone(PAD, cy, W - PAD * 2, k.h, 'cmt:' + k.i);
     var x = PAD + u(8), ty = cy + u(8);
     ctx.setFont(FONT.small, 'bold'); ctx.fillText((k.c.author || 'Someone') + (k.c.date ? '  ·  ' + k.c.date.slice(0, 10) : ''), x, ty, W - PAD * 2 - u(16));
@@ -395,9 +395,9 @@ function drawEditor(ctx, env, d, s) {
   var bottom = H - inset, lineH = FONT.body + 8;
   var maxLines = Math.max(2, Math.min(8, Math.floor((bottom - KEY_H - 40 - 90) / lineH)));
   var fh = maxLines * lineH + 16, top = bottom - KEY_H - fh - 48;
-  ctx.setColor('#000000'); ctx.fillRect(0, top, W, 4);
-  ctx.setColor('#FFFFFF'); ctx.fillRect(0, top + 4, W, bottom - top - 4);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink); ctx.fillRect(0, top, W, 4);
+  ctx.setColor(THEME.bg); ctx.fillRect(0, top + 4, W, bottom - top - 4);
+  ctx.setColor(THEME.ink);
   var e = s.edit, bl = e.i >= 0 ? MD.blocks(d.text)[e.i] : null;
   ctx.setFont(FONT.small, 'bold');
   ctx.fillText(bl ? 'EDIT  ·  lines ' + (bl.line0 + 1) + '-' + (bl.line1 + 1) : 'NEW BLOCK', PAD, top + 14);
@@ -550,7 +550,7 @@ module.exports = {
     scale();
     if (!pathOf(env)) { drawList(ctx, env); return; }
     var s = env.state, d = doc(env), name = pathOf(env).split('/').pop().replace(/\.(md|markdown|txt|docx?)$/i, '');
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     var nCm = d && d.docx ? d.docx.comments.length : 0;
     var hdrActs = d && d.readOnly && !d.docx && !d.err ? [{ label: 'Save as .md', id: 'saveas', filled: true }]
                 : nCm ? [{ label: s.view === 'comments' ? 'Text' : 'Comments ' + nCm, id: 'comments' }] : undefined;
@@ -558,7 +558,7 @@ module.exports = {
     var y = drawHeader(ctx, env, name, hdrActs ? { actions: hdrActs } : undefined);
     if (!d || d.err) { drawEmptyState(ctx, env, y + PAD, { title: 'Cannot open ' + name, body: d && d.err ? d.err : 'The file is missing.' }); return; }
     if (d.readOnly) {
-      ctx.setColor('#E0E0E0'); ctx.fillRect(0, y, env.w, u(56)); ctx.setColor('#000000');
+      ctx.setColor('#E0E0E0'); ctx.fillRect(0, y, env.w, u(56)); ctx.setColor(THEME.ink);
       ctx.setFont(FONT.small, 'bold');
       ctx.fillText(d.docx ? 'Word file: shown read only (its layout does not map to blocks).' : 'Old Word file: read only. Save as .md to edit.', PAD, y + u(8), env.w - PAD * 2);
       ctx.setFont(FONT.small);
@@ -566,8 +566,8 @@ module.exports = {
       y += u(56);
     }
     if (d.note) {
-      ctx.setColor('#000000'); ctx.fillRect(0, y, env.w, u(40)); ctx.setColor('#FFFFFF');
-      ctx.setFont(FONT.small, 'bold'); ctx.fillText(d.note, PAD, y + u(12), env.w - PAD * 2); ctx.setColor('#000000');
+      ctx.setColor(THEME.ink); ctx.fillRect(0, y, env.w, u(40)); ctx.setColor(THEME.bg);
+      ctx.setFont(FONT.small, 'bold'); ctx.fillText(d.note, PAD, y + u(12), env.w - PAD * 2); ctx.setColor(THEME.ink);
       y += u(40);
     }
     if (s.view === 'comments') { drawComments(ctx, env, d, s, y); publish(env, d, s, []); env.timer(2000); return; }

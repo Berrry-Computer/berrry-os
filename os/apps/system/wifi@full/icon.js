@@ -4,7 +4,7 @@ module.exports = function(ctx, env) {
   var S = Math.min(w, h);
   var t = Math.max(2, Math.floor(S / 25));
   var by = h / 2 + S * 0.26; // base point of the fan
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   // Three 90-degree arcs fanning up from the source dot — the classic wifi
   // wedge. Each is one band polygon (outer edge out, inner edge back), so
   // there are no segment joints and the ends stay square.

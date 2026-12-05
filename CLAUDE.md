@@ -461,7 +461,7 @@ On Android every key above is effectively true except where the hardware or a ru
 
 `os/lib/_stdlib.js` is auto-loaded by the engine at init time (before any widgets). It provides shared globals and helpers that all widgets can use directly:
 
-**Constants:** `PAD` (20), `GAP` (8), `RULE` (2), `FONT` (`{ title: 22, body: 18, small: 14, back: 18 }`)
+**Constants:** `PAD` (20), `GAP` (8), `RULE` (2), `FONT` (`{ title: 22, body: 18, small: 14, back: 18 }`), `THEME` (`{ bg: '#FFFFFF', ink: '#000000' }`: write `ctx.clear(THEME.bg)` / `ctx.setColor(THEME.ink)`, not literals; games, wine and the camera overlay keep their own colors)
 
 **Drawing helpers:**
 - `centerText(ctx, text, y, w)` → metrics — measure, center, draw

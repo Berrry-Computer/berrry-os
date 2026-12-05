@@ -174,7 +174,7 @@ module.exports = {
   layout(env) { return uiTreeMode(env) ? grillTree(env) : null; },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, grillTree(env));
   },
 
@@ -230,9 +230,9 @@ function grillTree(env) {
     key: 'table', x: 0, y: top, w: W, h: timerRuleY - top, origin: 'widget', zones: true,
     deps: [W, H, meat], transition: _UI_CUT,
     draw: function(ctx) {
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillRect(0, top, W, timerRuleY - top);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       var y = top;
       // meat tabs: joined keys, the current one on (round 4 drawSegmented)
       var tabH = grillButtonH(env);
@@ -240,7 +240,7 @@ function grillTree(env) {
                     meat === 'pork' ? 1 : 0, ['tab:beef', 'tab:pork']);
       y += tabH + GAP;
 
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.small);
       ctx.fillText(truncateText(ctx, MEATS[meat].label + ' - target internal temp', W - PAD * 2), PAD, y);
       y += FONT.small + GAP;
@@ -268,7 +268,7 @@ function grillTree(env) {
       for (var i = 0; i < rows.length; i++) {
         var ry = y + i * rowH;
         var mid = ry + Math.floor((rowH - FONT.section) / 2);
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.setFont(FONT.body);
         ctx.fillText(truncateText(ctx, rows[i].name, tableCols[0].w), tableCols[0].x, mid + (FONT.section - FONT.body) / 2);
         ctx.setFont(FONT.section, 'bold');   // the row's key numbers
@@ -280,7 +280,7 @@ function grillTree(env) {
 
       // note
       var ny = tableBottom + GAP;
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.label);
       for (var ni = 0; ni < noteLines.length; ni++) {
         ctx.fillText(noteLines[ni], PAD, ny + ni * (FONT.label + 2));
@@ -298,9 +298,9 @@ function grillTree(env) {
     key: 'timer', x: 0, y: timerRuleY, w: W, h: H - timerRuleY, origin: 'widget', zones: true,
     deps: [W, H, elapsedText, info, !!s.running, s.flipSec], transition: _UI_CUT,
     draw: function(ctx) {
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillRect(0, timerRuleY, W, H - timerRuleY);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.fillRect(PAD, timerRuleY, W - PAD * 2, RULE);
 
       // elapsed count-up
@@ -317,7 +317,7 @@ function grillTree(env) {
       drawButton(ctx, env, '−', adjustCols[0].x, adjTop, adjustCols[0].w, bh, 'flip-', { size: FONT.title });
       ctx.setFont(FONT.body);
       var lbl = 'Flip ' + fmtTimer(flipMs);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       centerInSpan(ctx, lbl, adjustCols[1], adjTop + Math.floor((bh - FONT.body) / 2));
       drawButton(ctx, env, '+', adjustCols[2].x, adjTop, adjustCols[2].w, bh, 'flip+', { size: FONT.title });
 

@@ -76,7 +76,7 @@ function controlsEnabled(p) {
 // tree renders it as a ui.widget, so drawing never renders a child itself.
 function drawSlide(ctx, env, slide, x, y, w, h, onChild) {
   slide = slide || {};
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 
   var inset = Math.max(PAD, Math.floor(Math.min(w, h) * 0.045));
   var cx = x + inset;
@@ -201,7 +201,7 @@ module.exports = {
   layout: function(env) { return uiTreeMode(env) ? pagerTree(env) : null; },
 
   render: function(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     // Embedded (modal_host), a swipe that starts on bare space is addressed to
     // whoever owns the zone under it: with no zone of ours there it goes to the
     // host and never reaches onInput. Own the whole rect; page zones drawn
@@ -285,7 +285,7 @@ function slideNode(env, slide, x, w, W, h) {
     key: 'slide', x: 0, y: 0, w: W, h: h, origin: 'widget', zones: true,
     deps: [JSON.stringify(slide), x, w, W, h, hole], transition: _UI_CUT,
     draw: function(ctx) {
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       if (!hole) ctx.fillRect(0, 0, W, h);
       else {
         ctx.fillRect(0, 0, W, hole.y);

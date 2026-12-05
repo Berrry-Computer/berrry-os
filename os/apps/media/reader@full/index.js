@@ -269,7 +269,7 @@ module.exports = {
       return;
     }
     if (!isBook(env) && s.view === 'browse') { this._renderBrowse(ctx, env); return; }
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, readerTree(env));
   },
 
@@ -300,7 +300,7 @@ module.exports = {
       deps: [W, topY, btnH, rescanW, online, isKindle(env), pressed],
       draw: function(ctx) {
         var y = topY;
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         if (online) {
           var browseW = W - PAD * 2 - rescanW - GAP;
           drawButton(ctx, env, '+ Get free books', PAD, y, browseW, btnH, 'browse_btn', { filled: true, size: FONT.body });
@@ -311,7 +311,7 @@ module.exports = {
 
         // Where books come from, in words (the raw folder paths meant nothing).
         ctx.setFont(FONT.small);
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         var where = isKindle(env) ? 'Your Kindle documents and downloaded books'
                                   : (online ? 'Downloaded books' : 'Books on this device');
         ctx.fillText(truncateText(ctx, where, W - PAD * 2),
@@ -354,11 +354,11 @@ module.exports = {
         var textW = iw - (deletable ? delW : 0);
         var pressed = env.input.pressed === rowId;  // lint-render-input: allow
         if (pressed) {
-          ctx.setColor('#000000');
+          ctx.setColor(THEME.ink);
           ctx.fillRect(0, iy, W, rowH);
-          ctx.setColor('#FFFFFF');
+          ctx.setColor(THEME.bg);
         } else {
-          ctx.setColor('#000000');
+          ctx.setColor(THEME.ink);
         }
 
         var ty = iy + Math.floor((rowH - titleH - noteH - GAP) / 2);
@@ -373,7 +373,7 @@ module.exports = {
           env.hitZone(ix + iw - delW, iy, delW, rowH, 'del:' + i);
         }
 
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.fillRect(PAD, iy + rowH - ruleH, W - PAD * 2, ruleH);
         env.hitZone(0, iy, W - (deletable ? delW : 0), rowH, rowId);
       }
@@ -386,8 +386,8 @@ module.exports = {
     // Auto-load popular titles the first time browse is shown.
     if (!_results && !_searching && !_error) runSearch(env, '');
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
     var y = drawHeader(ctx, env, 'Free books');
 
     var fieldH = uiTouchSize(env, 48, { min: 44, max: 68 });
@@ -404,7 +404,7 @@ module.exports = {
     if (_downloading != null) { this._renderDownloadPanel(ctx, env, y); return; }
 
     ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     if (_dlError) { centerText(ctx, _dlError, y + GAP, W); y += FONT.small + GAP; }
     if (_searching) { ctx.setFont(FONT.body); centerText(ctx, 'Searching...', y + GAP * 2, W); return; }
     if (_error) { ctx.setFont(FONT.body); centerText(ctx, _error, y + GAP * 2, W); return; }
@@ -431,10 +431,10 @@ module.exports = {
         var inLib = !!have[String(b.id)];
         var pressed = env.input.pressed === rowId;
         if (pressed) {
-          ctx.setColor('#000000'); ctx.fillRect(0, iy, W, rowH);
-          ctx.setColor('#FFFFFF');
+          ctx.setColor(THEME.ink); ctx.fillRect(0, iy, W, rowH);
+          ctx.setColor(THEME.bg);
         } else {
-          ctx.setColor('#000000');
+          ctx.setColor(THEME.ink);
         }
 
         // Right-aligned "In library" tag; title wraps before it.
@@ -452,7 +452,7 @@ module.exports = {
         ctx.setFont(FONT.small);
         ctx.fillText(truncateText(ctx, authorOf(b), iw - tagW), ix, ty + titleH + GAP);
 
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.fillRect(PAD, iy + rowH - ruleH, W - PAD * 2, ruleH);
         env.hitZone(0, iy, W, rowH, rowId);
       }
@@ -466,7 +466,7 @@ module.exports = {
     var cx = Math.floor(W / 2);
     var panelY = y + Math.floor((H - y) / 3);
 
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setFont(FONT.title, 'bold');
     centerText(ctx, 'Downloading', panelY, W);
     panelY += FONT.title + GAP;

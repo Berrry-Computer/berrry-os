@@ -3,7 +3,7 @@ module.exports = function(ctx, env) {
   var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
   var S = Math.min(w, h);
   var t = Math.max(2, Math.floor(S / 22));
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   // Speech bubble — thick outline
   var bw = Math.round(S * 0.74), bh = Math.round(S * 0.52);
   var bx = cx - Math.floor(bw / 2), by = cy - Math.floor(bh / 2) - Math.round(S * 0.04);

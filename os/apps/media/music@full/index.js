@@ -197,9 +197,9 @@ function drawScrubBar(ctx, env, g) {
   env.hitZone(x - Math.floor(d / 2), zy, w + d, zoneH, 'scrub');
   if (!g.layered) {
     ctx.fillCircle(kx, ky, Math.floor(d / 2));
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
     ctx.fillCircle(kx, ky, Math.max(2, Math.floor(d / 2) - uiLine(env, 3)));
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
   }
 }
 
@@ -234,7 +234,7 @@ function drawCover(ctx, env, a, i, x, y, size, pressed) {
   var fg = pressed ? '#000000' : '#FFFFFF', bg = pressed ? '#FFFFFF' : '#000000';
   ctx.setColor(bg);
   ctx.fillRect(x, y, size, size);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(uiLine(env, 3));
   ctx.strokeRect(x, y, size, size);
   ctx.setLineWidth(1);
@@ -252,7 +252,7 @@ function drawCover(ctx, env, a, i, x, y, size, pressed) {
   var lh = ctx.measureText('Mg').height + 2;
   for (var l = 0; l < lines.length; l++)
     ctx.fillText(lines[l], x + inset, y + inset + FONT.small + GAP * 2 + l * lh);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 }
 
 function drawAlbumPage(ctx, env, a, i, y, h, ps, pressed) {
@@ -266,7 +266,7 @@ function drawAlbumPage(ctx, env, a, i, y, h, ps, pressed) {
   var tw = Math.max(size, Math.min(W - PAD * 2, size + PAD * 4));
   var tx = Math.floor((W - tw) / 2);
   var playingHere = ps && ps.queueKey === 'pd:' + a.id && ps.playing;
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.title, 'bold');
   ctx.fillText(truncateText(ctx, (playingHere ? '> ' : '') + a.title, tw), tx, ty);
   ty += FONT.title + GAP;
@@ -298,7 +298,7 @@ function carouselTree(env, s, y) {
       key: 'album', x: 0, y: band.y, w: W, h: band.h, origin: 'widget', zones: true,
       deps: [a.id, W, H, band.y, band.h, playingHere, dst.downloaded, pressed === 'album_' + a.id],
       draw: function(ctx) {
-        ctx.setColor('#FFFFFF');
+        ctx.setColor(THEME.bg);
         ctx.fillRect(0, band.y, W, band.h);
         drawAlbumPage(ctx, env, a, i, band.y + GAP, band.h - GAP, ps, pressed);
       }
@@ -431,7 +431,7 @@ module.exports = {
       drawUnavailable(ctx, env, 'Music', 'This device has no audio playback.');
       return;
     }
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, musicTree(env));
   },
 
@@ -492,7 +492,7 @@ function musicTree(env) {
     transition: _UI_CUT, deps: [W, topY, tabH, s.tab, curName, pressed],
     draw: function(ctx) {
       var y = topY;
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       drawSegmented(ctx, env, ['Library', 'Public domain'], PAD, y, W - PAD * 2, tabH,
                     s.tab === 'pd' ? 1 : (s.tab === 'local' ? 0 : -1), ['tab_local', 'tab_pd']);
       y += tabH + GAP * 3;
@@ -532,7 +532,7 @@ function musicTree(env) {
     key: 'scrub', x: 0, y: scrubY, w: W, h: scrubH, origin: 'widget', zones: true, transition: _UI_CUT,
     deps: [W, y, barH, sg.fill, sg.canSeek, sg.layered, sg.layered ? 0 : sg.kx, sg.d, sg.zoneH, sg.totalMs, leftTxt, rightTxt],
     draw: function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       drawScrubBar(ctx, env, sg);
       ctx.setFont(FONT.small);
       ctx.fillText(truncateText(ctx, leftTxt, Math.floor(W * 0.7)), barX, timeY);
@@ -552,7 +552,7 @@ function musicTree(env) {
     key: 'transport', x: 0, y: trY, w: W, h: btnH + GAP * 2 + RULE, origin: 'widget', zones: true,
     transition: _UI_CUT, deps: [W, trY, btnW, btnH, playing, pressed],
     draw: function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       drawIconButton(ctx, env, 'skip_prev', btnX, trY, btnW, btnH, 'prev');
       drawIconButton(ctx, env, playing ? 'pause' : 'play', btnX + btnW + spacing, trY, btnW, btnH, 'playpause', { filled: true });
       drawIconButton(ctx, env, 'skip_next', btnX + (btnW + spacing) * 2, trY, btnW, btnH, 'next');
@@ -583,7 +583,7 @@ function libraryTree(env, s, y, kids) {
   if (!s.scanDone) {
     env.timer(500);
     kids.push(contentCard(env, 'scanning', y, [W, H, y], function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body);
       centerText(ctx, 'Scanning for music...', y + Math.floor((H - y) / 2), W);
     }));
@@ -592,7 +592,7 @@ function libraryTree(env, s, y, kids) {
 
   if (files.length === 0) {
     kids.push(contentCard(env, 'empty', y, [W, H, y, s.error || null, pressed], function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body);
       var ey = y + GAP * 2;
       ey = centerLines(ctx, ['No music found'], ey, W, { gap: GAP * 2 });
@@ -664,7 +664,7 @@ function publicDomainTree(env, s, y, kids) {
     deps: [W, hdrY, hdrH, album.id, dlLabel, !!running, dst.downloaded >= dst.total, s.dlNote || null, pressed],
     draw: function(ctx) {
       var y = hdrY;
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body);
       var backW = Math.max(uiSize(100, env), buttonWidth(ctx, '< Albums') + GAP * 2);
       drawButton(ctx, env, '< Albums', PAD, y, backW, hdrH, 'albums_btn');
@@ -708,7 +708,7 @@ function trackListTree(env, s, y, items, stateKey, key) {
       var pressed = env.input.pressed === wid;  // lint-render-input: allow
       var active = i === activeIdx;
 
-      if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
+      if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor(THEME.bg); }
 
       var durW = 0;
       if (f.secs) {
@@ -726,7 +726,7 @@ function trackListTree(env, s, y, items, stateKey, key) {
       var trunc = truncateText(ctx, label, iw - GAP * 2 - durW);
       ctx.fillText(trunc, ix + GAP, iy + Math.floor((rowH - FONT.body) / 2));
 
-      if (pressed) ctx.setColor('#000000');
+      if (pressed) ctx.setColor(THEME.ink);
       ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
       env.hitZone(ix, iy, iw, rowH, wid);
     }

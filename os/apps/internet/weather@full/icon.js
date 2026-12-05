@@ -9,7 +9,7 @@ module.exports = function(ctx, env) {
   var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
   var r = Math.round(S * 0.2);                       // disc outer radius
   var ro = r + Math.round(S * 0.05), rl = Math.round(S * 0.12);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 
   var N = 96, pts = [], i, a;
   for (i = 0; i <= N; i++) { a = 2 * Math.PI * i / N; pts.push(cx + Math.cos(a) * r, cy + Math.sin(a) * r); }

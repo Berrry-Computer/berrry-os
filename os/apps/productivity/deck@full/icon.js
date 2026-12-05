@@ -4,7 +4,7 @@ module.exports = function (ctx, env) {
   var t = Math.max(2, Math.floor(s / 25));
   var fw = Math.floor(s * 0.78), fh = Math.floor(s * 0.5);
   var fx = Math.floor((w - fw) / 2), fy = Math.floor((h - s * 0.74) / 2);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
   ctx.strokeRect(fx, fy, fw, fh);
   ctx.fillRect(fx + Math.floor(fw * 0.12), fy + Math.floor(fh * 0.2), Math.floor(fw * 0.5), t * 2);

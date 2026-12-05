@@ -8,7 +8,7 @@ module.exports = function(ctx, env) {
   var S = Math.min(w, h);
   var t = Math.max(2, Math.floor(S / 22));
   var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
 
   var bw = 2 * Math.round(S * 0.37), bh = 2 * Math.round(S * 0.27);

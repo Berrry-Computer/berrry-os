@@ -31,15 +31,15 @@ function init(env) {
 // ── compact preview for embedded / widget use ──────────────────────────────
 function renderEmbedded(ctx, env, recipes) {
   var W = env.w, H = env.h;
-  ctx.clear('#FFFFFF');
+  ctx.clear(THEME.bg);
   var r = recipes[0];
   if (!r) {
-    ctx.setColor('#000000'); ctx.setFont(FONT.body);
+    ctx.setColor(THEME.ink); ctx.setFont(FONT.body);
     ctx.fillText('No recipes yet', PAD, PAD);
     return;
   }
   var y = PAD;
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.title, 'bold');
   var tl = wrapText(ctx, r.title || 'Recipe', W - PAD * 2);
   for (var i = 0; i < tl.length; i++) { ctx.fillText(tl[i], PAD, y); y += FONT.title + 2; }
@@ -92,7 +92,7 @@ function renderList(ctx, env, recipes) {
   var hintH = FONT.small + GAP * 2;
   var hintY = H - PAD - FONT.small;
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 
   if (!recipes.length) {
     drawEmptyState(ctx, env, y, {
@@ -121,7 +121,7 @@ function renderList(ctx, env, recipes) {
       var r = recipes[i];
       var id = 'open:' + r.slug;
       var pressed = env.input.pressed === id;
-      if (pressed) { ctx.fillRect(x, ry, w, rowH - ruleH); ctx.setColor('#FFFFFF'); }
+      if (pressed) { ctx.fillRect(x, ry, w, rowH - ruleH); ctx.setColor(THEME.bg); }
 
       // Title left, meta right, both on the one line the row height allows.
       // Round 4: the title is the row's key text; meta is a plain caption on
@@ -141,13 +141,13 @@ function renderList(ctx, env, recipes) {
       ctx.fillText(truncateText(ctx, r.title || 'Recipe', w - metaW),
                    x, midTextY(ctx, ry, rowH - ruleH));
 
-      if (pressed) ctx.setColor('#000000');
+      if (pressed) ctx.setColor(THEME.ink);
       ctx.fillRect(x, ry + rowH - ruleH, w, ruleH);
       env.hitZone(x, ry, w, rowH, id);
     }
   });
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   drawHint(ctx, env, W, hintY);
 }
 
@@ -216,7 +216,7 @@ function buildMatrix(ctx, env, r, w) {
   }
 
   function draw(x, y) {
-    ctx.setColor('#000000'); ctx.setLineWidth(1);
+    ctx.setColor(THEME.ink); ctx.setLineWidth(1);
     var by = y;
     for (var b = 0; b < bannerN; b++) {
       ctx.setFont(Fb);
@@ -274,7 +274,7 @@ function metaBlock(ctx, r, innerW) {
   if (!meta.length) return null;
   var txt = meta.join('  •  ');
   return { h: FONT.body + GAP * 2, draw: function (x, y) {
-    ctx.setColor('#000000'); ctx.setFont(FONT.body);
+    ctx.setColor(THEME.ink); ctx.setFont(FONT.body);
     ctx.fillText(truncateText(ctx, txt, innerW), x, y);
   }};
 }
@@ -295,7 +295,7 @@ function matrixPageBlocks(ctx, env, r, innerW) {
         var label = (it.amt ? it.amt + '  ' : '') + it.item + (it.action ? '  — ' + it.action : '');
         var lines = wrapText(ctx, label, innerW - 16);
         blocks.push({ h: lines.length * (FONT.body + 6) + 4, draw: function (x, y) {
-          ctx.setColor('#000000'); ctx.setFont(FONT.body);
+          ctx.setColor(THEME.ink); ctx.setFont(FONT.body);
           ctx.fillCircle(x + 3, y + FONT.body / 2, 2);
           for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], x + 16, y + i * (FONT.body + 6));
         }});
@@ -318,7 +318,7 @@ function methodBlocks(ctx, env, r, innerW) {
       ctx.setFont(MM.f);
       var lines = wrapText(ctx, txt, innerW - MM.gut);
       blocks.push({ h: lines.length * MM.lh + GAP + 4, draw: function (x, y) {
-        ctx.setColor('#000000'); ctx.setFont(MM.f, 'bold');
+        ctx.setColor(THEME.ink); ctx.setFont(MM.f, 'bold');
         ctx.fillText(n + '.', x, y);
         ctx.setFont(MM.f);
         for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], x + MM.gut, y + i * MM.lh);
@@ -329,7 +329,7 @@ function methodBlocks(ctx, env, r, innerW) {
     ctx.setFont(FONT.small);
     var sl = wrapText(ctx, 'Source: ' + r.source, innerW);
     blocks.push({ h: sl.length * (FONT.small + 3) + GAP, draw: function (x, y) {
-      ctx.setColor('#000000'); ctx.setFont(FONT.small);
+      ctx.setColor(THEME.ink); ctx.setFont(FONT.small);
       for (var i = 0; i < sl.length; i++) ctx.fillText(sl[i], x, y + GAP + i * (FONT.small + 3));
     }});
   }
@@ -395,13 +395,13 @@ function render(ctx, env) {
   // Embedded (modal_host / inline): a slug shows the full matrix detail;
   // otherwise a compact preview of the most recent recipe.
   if (isEmbedded(env)) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (pslug) renderDetail(ctx, env, recipes, pslug);
     else renderEmbedded(ctx, env, recipes);
     return;
   }
 
-  ctx.clear('#FFFFFF');
+  ctx.clear(THEME.bg);
   if (!uiTreeMode(env)) uiPaintTree(ctx, env, recipesTree(env, recipes));
 }
 
@@ -438,8 +438,8 @@ function listTree(env, recipes) {
       key: 'empty', x: 0, y: top, w: W, h: Math.max(1, H - top), origin: 'widget', zones: true,
       deps: [W, H, top, pty, listHint(env), pr], transition: _UI_CUT,
       draw: function (ctx) {
-        ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, H - top);   // opaque card
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.bg); ctx.fillRect(0, top, W, H - top);   // opaque card
+        ctx.setColor(THEME.ink);
         drawEmptyState(ctx, env, top, {
           title: 'No recipes yet',
           body: 'Recipes are cards captured from a photo or a web page. Ask the agent in the Terminal to save one, or drop a .json file into the recipes folder.',
@@ -464,8 +464,8 @@ function listTree(env, recipes) {
     key: 'hint', x: 0, y: bandTop, w: W, h: Math.max(1, H - bandTop), origin: 'widget', zones: true,
     deps: [W, H, bandTop, hintY, listHint(env)], transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#FFFFFF'); ctx.fillRect(0, bandTop, W, H - bandTop);   // opaque card
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.bg); ctx.fillRect(0, bandTop, W, H - bandTop);   // opaque card
+      ctx.setColor(THEME.ink);
       drawHint(ctx, env, W, hintY);
     }
   }).enter({ opacity: 1, scale: 1 }));
@@ -486,7 +486,7 @@ function listTree(env, recipes) {
       var r = recipes[i];
       var id = 'open:' + r.slug;
       var pressed = env.input.pressed === id;  // lint-render-input: allow
-      if (pressed) { ctx.fillRect(x, ry, w, rowH - ruleH); ctx.setColor('#FFFFFF'); }
+      if (pressed) { ctx.fillRect(x, ry, w, rowH - ruleH); ctx.setColor(THEME.bg); }
 
       // Title left, meta right, both on the one line the row height allows.
       // Round 4: the title is the row's key text; meta is a plain caption on
@@ -506,7 +506,7 @@ function listTree(env, recipes) {
       ctx.fillText(truncateText(ctx, r.title || 'Recipe', w - metaW),
                    x, midTextY(ctx, ry, rowH - ruleH));
 
-      if (pressed) ctx.setColor('#000000');
+      if (pressed) ctx.setColor(THEME.ink);
       ctx.fillRect(x, ry + rowH - ruleH, w, ruleH);
       env.hitZone(x, ry, w, rowH, id);
     }
@@ -542,8 +542,8 @@ function detailTree(env, r) {
            tree ? null : (env.input.pressed || null)],  // lint-render-input: allow
     transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#FFFFFF'); ctx.fillRect(0, contentTop, W, H - contentTop);   // opaque below the header
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.bg); ctx.fillRect(0, contentTop, W, H - contentTop);   // opaque below the header
+      ctx.setColor(THEME.ink);
       var pages = detailPages(ctx, env, r, innerW, contentH);
       ctx.clip(0, contentTop, W, contentH);
       var y = contentTop, blks = pages[page] || [];

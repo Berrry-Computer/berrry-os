@@ -201,7 +201,7 @@ module.exports = {
     if (s.activeId !== null) {
       this._renderEdit(ctx, env)
     } else {
-      ctx.clear('#FFFFFF')
+      ctx.clear(THEME.bg)
       if (!uiTreeMode(env)) uiPaintTree(ctx, env, this._listTree(env))
       else if (notesFieldFocused(env) && env.showKeyboard) env.showKeyboard('prose')
     }
@@ -279,7 +279,7 @@ module.exports = {
 
         if (isPressed) {
           ctx.fillRect(0, iy, W, itemH)
-          ctx.setColor('#FFFFFF')
+          ctx.setColor(THEME.bg)
         }
 
         var d = new Date(note.modified)
@@ -292,7 +292,7 @@ module.exports = {
         ctx.fillText(truncateText(ctx, note.title || 'Untitled', W - PAD * 2 - dateW - GAP * 3), PAD,
                      midTextY(ctx, iy, itemH - RULE))
 
-        if (isPressed) ctx.setColor('#000000')
+        if (isPressed) ctx.setColor(THEME.ink)
 
         ctx.fillRect(PAD, iy + itemH - RULE, W - PAD * 2, RULE)
 
@@ -315,8 +315,8 @@ module.exports = {
 
     if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('prose')
 
-    ctx.clear('#FFFFFF')
-    ctx.setColor('#000000')
+    ctx.clear(THEME.bg)
+    ctx.setColor(THEME.ink)
 
     var dispTitle = note.title || 'Untitled'
     if (dispTitle.length > 20) dispTitle = dispTitle.slice(0, 20) + '...'
@@ -388,9 +388,9 @@ function notesCard(key, x, y, w, h, deps, draw) {
     key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true, deps: deps,
     transition: _UI_CUT,
     draw: function(c) {
-      c.setColor('#FFFFFF')
+      c.setColor(THEME.bg)
       c.fillRect(x, y, w, h)
-      c.setColor('#000000')
+      c.setColor(THEME.ink)
       draw(c)
     }
   }).enter({ opacity: 1, scale: 1 })

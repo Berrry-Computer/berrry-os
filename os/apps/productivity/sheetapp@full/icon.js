@@ -2,7 +2,7 @@
 module.exports = function (ctx, env) {
   var w = env.w, h = env.h, s = Math.min(w, h), t = Math.max(2, Math.floor(s / 25));
   var cw = Math.floor(s * 0.7), ch = Math.floor(s * 0.18), x = Math.floor((w - cw) / 2), y = Math.floor((h - s * 0.7) / 2);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
   for (var i = 0; i < 3; i++) {
     var cy = y + i * Math.floor(ch * 1.35);

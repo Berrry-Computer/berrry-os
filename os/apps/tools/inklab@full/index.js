@@ -56,7 +56,7 @@ function card(ctx, env, x, y, w, h) {
   var ty = y, sizes = [12, 14, 18, 24];
   for (var i = 0; i < sizes.length; i++) {
     ctx.setFont(uiPx(env, sizes[i]));
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillText(sizes[i] + 'px  The quick brown fox jumps 0123', x, ty, w);
     ty += uiPx(env, sizes[i]) + GAP;
   }
@@ -77,7 +77,7 @@ function card(ctx, env, x, y, w, h) {
     ctx.setColor('#' + (g.length < 2 ? '0' + g : g).repeat(3));
     ctx.fillRect(x + px, ty, 2, rh);
   }
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(1);
   ctx.strokeRect(x, ty - rh, w, rh * 2);
   ty += rh + GAP;
@@ -96,7 +96,7 @@ function card(ctx, env, x, y, w, h) {
     var px0 = x + p * (pw + GAP);
     ctx.setColor(pairs[p][0]);
     ctx.fillRect(px0, ty, pw, rh * 2);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillText(pairs[p][1], px0, Math.floor(ty + rh * 2 + GAP / 2), pw);
   }
   return ty + rh * 2 + GAP + line - y;
@@ -107,7 +107,7 @@ function card(ctx, env, x, y, w, h) {
 function stepper(ctx, env, row, t, x, y, w, h) {
   var bw = Math.max(uiPx(env, 72), h);
   ctx.setFont(FONT.body);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   // Whole pixels: a retained card draws under a translate, where a fractional
   // coordinate rounds instead of truncating.
   ctx.fillText(row.label, x, Math.floor(y + (h - FONT.body) / 2));
@@ -158,8 +158,8 @@ module.exports = {
   layout: function (env) { return env.inkTune && uiTreeMode(env) ? inkTree(env) : null; },
 
   render: function (ctx, env) {
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
     if (!env.inkTune) {
       drawUnavailable(ctx, env, 'Ink Lab', 'This engine has no env.inkTune. Update the app.');
       return;
@@ -200,7 +200,7 @@ function inkTree(env) {
     key: 'card', x: 0, y: top, w: W, h: cy - GAP - top, origin: 'widget', zones: true,
     deps: [W, H, tuneKey], transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillRect(0, top, W, cy - GAP - top);
       card(ctx, env, x, y0, w, cardH);
     }
@@ -210,10 +210,10 @@ function inkTree(env) {
     key: 'controls', x: 0, y: cy - GAP, w: W, h: H - cy + GAP, origin: 'widget', zones: true,
     deps: [W, H, tuneKey, saveLabel], transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillRect(0, cy - GAP, W, H - cy + GAP);
       var y = cy;
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.fillRect(x, y - GAP, w, RULE);
       for (var i = 0; i < STEPS.length; i++) {
         stepper(ctx, env, STEPS[i], t, x, y, w, rowH);

@@ -4,7 +4,7 @@ module.exports = function(ctx, env) {
   var S = Math.min(w, h);
   var t = Math.max(2, Math.floor(S / 22));
   var r = Math.floor(S * 0.30);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   // Timer body — thick ring
   ctx.setLineWidth(t);
   ctx.drawCircle(cx, cy, r);

@@ -4,7 +4,7 @@ module.exports = function(ctx, env) {
   var S = Math.min(W, H);
   var t = Math.max(2, Math.floor(S / 25));
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
 
   // Plate.

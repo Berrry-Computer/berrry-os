@@ -3,7 +3,7 @@ module.exports = function(ctx, env) {
   var cx = w / 2, cy = h / 2;
   var S = Math.min(w, h);
   var t = Math.max(2, Math.floor(S / 22));
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
   // Voicemail mark: two reels joined by a flat bar along their bottoms
   var r = S * 0.19;

@@ -12,7 +12,7 @@ module.exports = function(ctx, env) {
   var R = Math.round(s * 0.40);
   var ax = cx + (t % 2) / 2, ay = oy + (t % 2) / 2;   // where a t-wide line is centred
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 
   // Dial arc, 35..145 degrees, as one band.
   var a0 = 35, a1 = 145, N = 48, rad = Math.PI / 180, pts = [], i, a;

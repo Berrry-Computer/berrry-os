@@ -207,8 +207,8 @@ function drawPlate(c, G, ink) {
   var W = G.W, PH = G.PH, cx = G.cx, cy = G.cy, R = G.dialR, k = G.u;
   c.setAntialias(true);
   if (ink) {
-    c.setColor('#FFFFFF'); c.fillRect(0, 0, W, PH);
-    c.setColor('#000000');
+    c.setColor(THEME.bg); c.fillRect(0, 0, W, PH);
+    c.setColor(THEME.ink);
     // engraved border: a heavy rule and a hairline inside it
     var m = Math.round(GAP / 2);
     c.setLineWidth(RULE); c.strokeRect(m, m, W - m * 2, PH - m * 2);
@@ -309,7 +309,7 @@ function drawBody(c, p, cx, cy, pr, dx, dy, ink, G) {
       for (var ri = 0; ri <= n; ri++) {
         var rr = r0 + (r1 - r0) * ri / n;
         c.setLineWidth(ri === 2 ? 1 : Math.max(1, Math.round(G.u)));
-        if (ink) c.setColor('#000000');
+        if (ink) c.setColor(THEME.ink);
         else c.setColor(pass ? '#2B2418' : (ri === 2 ? '#7E6E4E' : ri % 2 ? '#CDB57E' : '#E9D7A6'));
         if (!ink || ri % 2 === 0 || pass) c.drawCircle(cx, cy, rr);
       }
@@ -318,8 +318,8 @@ function drawBody(c, p, cx, cy, pr, dx, dy, ink, G) {
     c.setLineWidth(1);
   }
   if (ink) {
-    c.setColor('#FFFFFF'); c.fillCircle(cx, cy, pr);
-    c.setColor('#000000');
+    c.setColor(THEME.bg); c.fillCircle(cx, cy, pr);
+    c.setColor(THEME.ink);
     if (p.bands && pr >= 8) {
       c.setLineWidth(1);
       c.drawCircle(cx, cy, pr * 0.42); c.drawCircle(cx, cy, pr * 0.68);
@@ -349,7 +349,7 @@ function drawBody(c, p, cx, cy, pr, dx, dy, ink, G) {
     if (p.id === 'mars' && pr >= 3) { c.setColor('#F4EDE6'); c.fillCircle(cx, cy, pr * 0.22); }
     c.setColor(p.night || '#111111'); c.setAlpha(0.82);
     halfDisk(c, cx, cy, pr + 0.5, nightA);
-    c.setAlpha(0.28); c.setColor('#FFFFFF');
+    c.setAlpha(0.28); c.setColor(THEME.bg);
     c.fillCircle(cx + dx * pr * 0.4, cy + dy * pr * 0.4, pr * 0.4);
     c.setAlpha(1);
   }
@@ -360,8 +360,8 @@ var MOON_STYLE = { col: '#C9C6C0', night: '#1B1C22' };
 function drawMoon(c, cx, cy, mr, dx, dy, ink) {
   c.setAntialias(true);
   if (ink) {
-    c.setColor('#FFFFFF'); c.fillCircle(cx, cy, mr);
-    c.setColor('#000000'); halfDisk(c, cx, cy, mr, Math.atan2(dy, dx) + Math.PI);
+    c.setColor(THEME.bg); c.fillCircle(cx, cy, mr);
+    c.setColor(THEME.ink); halfDisk(c, cx, cy, mr, Math.atan2(dy, dx) + Math.PI);
     c.setLineWidth(1); c.drawCircle(cx, cy, mr);
   } else {
     c.setColor(MOON_STYLE.col); c.fillCircle(cx, cy, mr);
@@ -410,7 +410,7 @@ function drawSunCpu(c, cx, cy, R, ink) {
   c.setAntialias(true);
   var n = 24, i, a, a0, a1, l;
   if (ink) {
-    c.setColor('#000000');
+    c.setColor(THEME.ink);
     for (i = 0; i < n; i++) {
       a = i * 2 * Math.PI / n; l = R * (i % 2 ? 1.45 : 1.85);
       a0 = a - Math.PI / n * 0.55; a1 = a + Math.PI / n * 0.55;
@@ -418,8 +418,8 @@ function drawSunCpu(c, cx, cy, R, ink) {
                      cx + Math.cos(a) * l, cy + Math.sin(a) * l,
                      cx + Math.cos(a1) * R * 1.08, cy + Math.sin(a1) * R * 1.08]);
     }
-    c.setColor('#FFFFFF'); c.fillCircle(cx, cy, R * 1.08);
-    c.setColor('#000000'); c.setLineWidth(RULE); c.drawCircle(cx, cy, R);
+    c.setColor(THEME.bg); c.fillCircle(cx, cy, R * 1.08);
+    c.setColor(THEME.ink); c.setLineWidth(RULE); c.drawCircle(cx, cy, R);
     c.setLineWidth(1); c.drawCircle(cx, cy, R * 0.72);
     // stipple between the two circles: limb darkening as engraving
     for (i = 0; i < 48; i++) {
@@ -482,8 +482,8 @@ function infoText(env, ink) {
 
 function drawFooter(c, env, G, ink) {
   var W = G.W, y = G.footY;
-  c.setColor('#FFFFFF'); c.fillRect(0, y, W, G.fh);
-  c.setColor('#000000');
+  c.setColor(THEME.bg); c.fillRect(0, y, W, G.fh);
+  c.setColor(THEME.ink);
   c.fillRect(PAD, y, W - PAD * 2, RULE);
   var ly = y + GAP;
   c.setFont(FONT.title, 'bold');
@@ -757,7 +757,7 @@ function paintFlat(ctx, env) {
   }
   ctx.unclip(); ctx.restore();
   drawFooter(ctx, env, G, ink);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   drawHeader(ctx, env, 'Orrery');
 }
 
@@ -861,7 +861,7 @@ module.exports = {
 
   render(ctx, env) {
     var ink = inkMode(env);
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) { paintFlat(ctx, env); return; }
     if (!glLive(env)) return;
     var G = geom(env), r = sunResources(env, sunSize(G), ink);

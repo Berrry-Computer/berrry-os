@@ -66,8 +66,8 @@ function composeInput(env) {
 
 function renderCompose(ctx, env) {
   var W = env.w, s = env.state;
-  ctx.clear('#FFFFFF');
-  ctx.setColor('#000000');
+  ctx.clear(THEME.bg);
+  ctx.setColor(THEME.ink);
   var y = drawHeader(ctx, env, 'Messages');
 
   y = sectionLabel(ctx, env, 'To', y);
@@ -254,7 +254,7 @@ module.exports = {
         'Messages need the Android SMS content provider, which this device does not provide.');
       return;
     }
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, listTree(env));
   },
 
@@ -308,7 +308,7 @@ function listTree(env) {
     var bnY = y;
     kids.push(card('banner', PAD, bnY, W - PAD * 2, bnH,
       [W, bnY, bnH, pressing(env, PAD, bnY, W - PAD * 2, bnH)], function(ctx) {
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         drawButton(ctx, env, 'Set Berrry as default SMS app', PAD, bnY, W - PAD * 2, bnH, 'set_default', { size: FONT.body });
       }));
     y += bnH + GAP * 2;
@@ -325,7 +325,7 @@ function listTree(env) {
   if (_loading && !_threads) {
     env.timer(300);
     kids.push(card('msg', 0, listY, W, newY - listY, ['loading', W, listY, emptyMid], function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body);
       centerText(ctx, 'Loading messages...', emptyMid, W);
     }));
@@ -335,7 +335,7 @@ function listTree(env) {
   if (!_threads || _threads.length === 0) {
     var def = _isDefault === false;
     kids.push(card('msg', 0, listY, W, newY - listY, ['empty', def, W, listY, emptyMid], function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body);
       var emptyY = centerLines(ctx, ['No messages'], emptyMid - FONT.body, W);
       ctx.setFont(FONT.small);
@@ -362,7 +362,7 @@ function listTree(env) {
         var t = _threads[i];
         var hitId = 'thread_' + i;
         var pressed = env.input.pressed === hitId;  // lint-render-input: allow
-        if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
+        if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor(THEME.bg); }
 
         // Round 4: name over a plain caption (the last message), time on the
         // right. Unread = bold name plus a dot in the left gutter.
@@ -383,7 +383,7 @@ function listTree(env) {
         ctx.fillText(truncateText(ctx, t.lastBody, iw), ix, top + nameLH + GAP);
 
         if (pressed) {
-          ctx.setColor('#000000');
+          ctx.setColor(THEME.ink);
         } else {
           ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
         }

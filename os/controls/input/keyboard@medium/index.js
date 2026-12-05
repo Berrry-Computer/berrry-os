@@ -77,9 +77,9 @@ module.exports = {
     var rowH = Math.max(34, Math.floor((H - gap * (rowCount + 1)) / rowCount))
     var y = gap
 
-    ctx.setColor('#FFFFFF')
+    ctx.setColor(THEME.bg)
     ctx.fillRect(0, 0, W, H)
-    ctx.setColor('#000000')
+    ctx.setColor(THEME.ink)
     ctx.setFont(FONT.small)
 
     function keyPressed(hit) {
@@ -109,7 +109,7 @@ module.exports = {
       centerText('v', cx - 8, y0 + h - FONT.small - Math.max(4, Math.floor(h * 0.10)), 16, FONT.small + 2)
       centerText('<', x + Math.max(4, Math.floor(w * 0.12)), cy - Math.floor(FONT.small / 2), 16, FONT.small + 2)
       centerText('>', x + w - Math.max(20, Math.floor(w * 0.20)), cy - Math.floor(FONT.small / 2), 16, FONT.small + 2)
-      ctx.setColor('#000000')
+      ctx.setColor(THEME.ink)
     }
 
     function drawKey(item, x, y0, w, h) {

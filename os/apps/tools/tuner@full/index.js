@@ -161,7 +161,7 @@ module.exports = {
       drawUnavailable(ctx, env, 'Tuner', 'The tuner needs microphone audio capture, which this device does not provide.');
       return;
     }
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, tunerTree(env));
   },
 
@@ -211,7 +211,7 @@ function tunerTree(env) {
     key: 'note', x: 0, y: y, w: w, h: meterY - 6 - y, origin: 'widget', transition: _UI_CUT,
     deps: [w, y, nameStr, octave, hz, targetIdx],
     draw: function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(bigFS, 'bold');
       var nm = ctx.measureText(nameStr);
       var octaveW = FONT.title;
@@ -272,7 +272,7 @@ function tunerTree(env) {
     // so the meter lands on the same pixels (lines keep their fractions).
     draw: function(ctx) {
       var fl = Math.floor;
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       // Frame: a plain 2px edge (round 4)
       ctx.setLineWidth(uiLine(env, 2));
       ctx.strokeRect(meterX, meterY, meterW, meterH);
@@ -291,7 +291,7 @@ function tunerTree(env) {
       var dzW = meterW * 10 / 100;
       ctx.setColor('#DDDDDD');
       ctx.fillRect(fl(midX - dzW / 2), meterY + 2, fl(dzW), meterH - 4);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       // Re-draw center line over the band
       ctx.setLineWidth(RULE);
       ctx.drawLine(midX, meterY, midX, meterY + meterH);
@@ -338,7 +338,7 @@ function tunerTree(env) {
     key: 'status', x: 0, y: statusY, w: w, h: Math.max(1, strY - statusY), origin: 'widget', zones: true,
     transition: _UI_CUT, deps: [w, statusY, strY, status, bold, retry, pressed === 'mic_retry'],
     draw: function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body, bold ? 'bold' : undefined);
       centerText(ctx, status, statusY, w);
       if (retry) {
@@ -353,7 +353,7 @@ function tunerTree(env) {
     key: 'strings', x: 0, y: strY, w: w, h: h - strY, origin: 'widget', zones: true,
     transition: _UI_CUT, deps: [w, h, strY, hintY, keyH, targetIdx, mode, pressed],
     draw: function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       var strLabels = [];
       for (var si = 0; si < 6; si++) strLabels.push(STRINGS[si].name);
       ctx.setLineWidth(1);

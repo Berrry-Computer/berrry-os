@@ -11,7 +11,7 @@ module.exports = function(ctx, env) {
     ctx.setColor(grays[i]);
     ctx.fillRect(x0 + i * bw, by, bw, bh);
   }
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
   ctx.strokeRect(x0, by, bw * 4, bh);
   ctx.setLineWidth(1);

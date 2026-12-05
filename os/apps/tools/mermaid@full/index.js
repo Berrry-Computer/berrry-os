@@ -39,7 +39,7 @@ module.exports = {
   },
 
   render: function(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (uiTreeMode(env)) return;
     uiPaintTree(ctx, env, mermaidTree(env));
     forwardResult(env);

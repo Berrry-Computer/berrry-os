@@ -11,8 +11,8 @@ module.exports = {
     var items = p.items || [];
     var cols = p.cols || 4;
     var W = env.w, H = env.h;
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     var top = GAP * 2;
     if (p.caption) {
@@ -35,7 +35,7 @@ module.exports = {
       var cx = PAD + col * cellW + Math.floor(cellW / 2);
       var cyDot = top + row * rowH + r + GAP;
 
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       if (it.on === false) {
         ctx.setLineWidth(RULE);
         ctx.drawCircle(cx, cyDot, r);

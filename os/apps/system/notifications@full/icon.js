@@ -10,9 +10,9 @@ module.exports = function(ctx, env) {
   ctx.setLineWidth(t);
   for (var i = 2; i >= 0; i--) {
     var x = x0 + (i - 1) * step, y = y0 + (2 - i) * step;
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
     ctx.fillRect(x, y, sw, sh);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.strokeRect(x, y, sw, sh);
     if (i === 0) {
       var lx = x + Math.floor(sw * 0.14);

@@ -186,20 +186,20 @@ function markAt(ms, x, y) {
 function tag(ctx, n, x, y) {
   ctx.setFont(FONT.body, 'bold');
   var tw = ctx.measureText(n).width;
-  ctx.setColor('#000000'); ctx.fillRect(x - 2, y - 2, tw + 14, FONT.body + 10);
-  ctx.setColor('#FFFFFF'); ctx.fillText(n, x + 5, y + 3); ctx.setColor('#000000');
+  ctx.setColor(THEME.ink); ctx.fillRect(x - 2, y - 2, tw + 14, FONT.body + 10);
+  ctx.setColor(THEME.bg); ctx.fillText(n, x + 5, y + 3); ctx.setColor(THEME.ink);
 }
 
 function haloRect(ctx, x, y, w, h) {
-  ctx.setColor('#FFFFFF'); ctx.setLineWidth(7); ctx.strokeRect(x, y, w, h);
-  ctx.setColor('#000000'); ctx.setLineWidth(4); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
+  ctx.setColor(THEME.bg); ctx.setLineWidth(7); ctx.strokeRect(x, y, w, h);
+  ctx.setColor(THEME.ink); ctx.setLineWidth(4); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
 }
 
 function haloLine(ctx, pts) {
   if (pts.length < 4) { ctx.fillCircle(pts[0], pts[1], 4); return; }
   ctx.setLineCap('round'); ctx.setLineJoin('round');
-  ctx.setColor('#FFFFFF'); ctx.setLineWidth(8); ctx.strokePolyline(pts, false);
-  ctx.setColor('#000000'); ctx.setLineWidth(4); ctx.strokePolyline(pts, false);
+  ctx.setColor(THEME.bg); ctx.setLineWidth(8); ctx.strokePolyline(pts, false);
+  ctx.setColor(THEME.ink); ctx.setLineWidth(4); ctx.strokePolyline(pts, false);
   ctx.setLineWidth(1); ctx.setLineCap('butt'); ctx.setLineJoin('miter');
 }
 
@@ -211,8 +211,8 @@ function drawMark(ctx, m, n, selected) {
     ctx.setFont(FONT.body, 'bold');
     var t = m.c || '…';
     m.tw = ctx.measureText(t).width;
-    ctx.setColor('#FFFFFF'); ctx.fillRect(m.x - 6, m.y - 6, m.tw + 12, FONT.body + 12);
-    ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(m.x - 6, m.y - 6, m.tw + 12, FONT.body + 12); ctx.setLineWidth(1);
+    ctx.setColor(THEME.bg); ctx.fillRect(m.x - 6, m.y - 6, m.tw + 12, FONT.body + 12);
+    ctx.setColor(THEME.ink); ctx.setLineWidth(RULE); ctx.strokeRect(m.x - 6, m.y - 6, m.tw + 12, FONT.body + 12); ctx.setLineWidth(1);
     ctx.fillText(t, m.x, m.y);
     tag(ctx, String(n), m.x - 6, m.y - 36);
   }
@@ -241,7 +241,7 @@ function describe(m, n) {
 function snapshot(ctx, env, p) {
   var key = p.spec + '|' + env.w + 'x' + env.h;
   if (_snap && _snap.key === key) return;
-  ctx.clear('#FFFFFF');
+  ctx.clear(THEME.bg);
   if (p.spec && !/^app\.shakeedit@/.test(p.spec)) {
     try { env.render(p.spec, { x: 0, y: 0, w: env.w, h: env.h, embedded: true }); }
     catch (e) { env.log('shakeedit: snapshot ' + e); }
@@ -251,7 +251,7 @@ function snapshot(ctx, env, p) {
 
 function drawScreen(ctx, env, s, sel) {
   if (_snap) ctx.putImageData(_snap.img, 0, 0);
-  else ctx.clear('#FFFFFF');
+  else ctx.clear(THEME.bg);
   for (var i = 0; i < s.marks.length; i++) drawMark(ctx, s.marks[i], i + 1, i === sel);
 }
 
@@ -427,9 +427,9 @@ function renderMark(ctx, env, s) {
   } else if (_live && _live.t === 'pen') haloLine(ctx, _live.p);
 
   // tool bar
-  ctx.setColor('#000000'); ctx.fillRect(0, bar.y - RULE, env.w, RULE);
-  ctx.setColor('#FFFFFF'); ctx.fillRect(0, bar.y, env.w, bar.h);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink); ctx.fillRect(0, bar.y - RULE, env.w, RULE);
+  ctx.setColor(THEME.bg); ctx.fillRect(0, bar.y, env.w, bar.h);
+  ctx.setColor(THEME.ink);
   var bs = barButtons(env);
   for (var i = 0; i < bs.length; i++) {
     var b = bs[i], on = b.id === 'next' || b.id === 'tool:' + s.tool;
@@ -445,17 +445,17 @@ function renderMark(ctx, env, s) {
              : 'MARKING · drag a box or tap a spot';
     ctx.setFont(FONT.small, 'bold');
     var tw = ctx.measureText(hint).width;
-    ctx.setColor('#000000'); ctx.fillRect(env.w - PAD - tw - 16, bar.y - 44, tw + 16, FONT.small + 12);
-    ctx.setColor('#FFFFFF'); ctx.fillText(hint, env.w - PAD - tw - 8, bar.y - 38);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink); ctx.fillRect(env.w - PAD - tw - 16, bar.y - 44, tw + 16, FONT.small + 12);
+    ctx.setColor(THEME.bg); ctx.fillText(hint, env.w - PAD - tw - 8, bar.y - 38);
+    ctx.setColor(THEME.ink);
     return;
   }
 
   // comment card on the open mark
   var m = s.marks[s.open], c = cardRect(env, m);
   env.hitZone(0, 0, env.w, bar.y, 'c_out');               // tap outside: done
-  ctx.setColor('#FFFFFF'); ctx.fillRect(c.x, c.y, c.w, c.h);
-  ctx.setColor('#000000'); ctx.setLineWidth(4); ctx.strokeRect(c.x, c.y, c.w, c.h); ctx.setLineWidth(1);
+  ctx.setColor(THEME.bg); ctx.fillRect(c.x, c.y, c.w, c.h);
+  ctx.setColor(THEME.ink); ctx.setLineWidth(4); ctx.strokeRect(c.x, c.y, c.w, c.h); ctx.setLineWidth(1);
   env.hitZone(c.x, c.y, c.w, c.h, 'c_card');
   var y = c.y + PAD;
   tag(ctx, String(s.open + 1), c.x + PAD, y);
@@ -478,17 +478,17 @@ function renderMark(ctx, env, s) {
 function renderConfirm(ctx, env, s, p) {
   drawScreen(ctx, env, s, -1);
   var top = sheetTop(env), W = env.w, H = env.h;
-  ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, H - top);
-  ctx.setColor('#000000'); ctx.fillRect(0, top, W, RULE * 2);
+  ctx.setColor(THEME.bg); ctx.fillRect(0, top, W, H - top);
+  ctx.setColor(THEME.ink); ctx.fillRect(0, top, W, RULE * 2);
   env.hitZone(0, 0, W, top, 'peek');                      // the app above is a picture
   var info = appInfo(env, p), y = top + 14;
 
   // app card
   var ic = Math.round(Math.min(64, Math.max(44, H * 0.06)));
-  ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(PAD, y, ic, ic); ctx.setLineWidth(1);
+  ctx.setColor(THEME.ink); ctx.setLineWidth(RULE); ctx.strokeRect(PAD, y, ic, ic); ctx.setLineWidth(1);
   try { env.renderIcon(p.spec, { x: PAD + 4, y: y + 4, w: ic - 8, h: ic - 8 }); } catch (e) {}
   var tx = PAD + ic + GAP + 4, tw = W - tx - PAD, ty = y;
-  ctx.setColor('#000000'); ctx.setFont(FONT.body, 'bold');
+  ctx.setColor(THEME.ink); ctx.setFont(FONT.body, 'bold');
   ctx.fillText('Edit ' + info.label, tx, ty, tw); ty += FONT.body + 4;
   ctx.setFont(FONT.small);
   if (info.desc) { ctx.fillText(info.desc, tx, ty, tw); ty += FONT.small + 4; }

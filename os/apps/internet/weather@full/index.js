@@ -218,7 +218,7 @@ function searchCity(env, query) {
 // --- Vector weather icons ---
 function drawSun(ctx, cx, cy, s) {
   var r = Math.floor(s * 0.22), rayIn = r + 4, rayOut = Math.floor(s * 0.44);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   for (var i = 0; i < 8; i++) {
     var a = i * Math.PI / 4;
     ctx.drawLine(cx + Math.floor(Math.cos(a) * rayIn), cy + Math.floor(Math.sin(a) * rayIn),
@@ -227,21 +227,21 @@ function drawSun(ctx, cx, cy, s) {
       cx + Math.floor(Math.cos(a) * rayOut) + 1, cy + Math.floor(Math.sin(a) * rayOut));
   }
   ctx.fillCircle(cx, cy, r);
-  ctx.setColor('#FFFFFF'); ctx.fillCircle(cx, cy, r - 3); ctx.setColor('#000000');
+  ctx.setColor(THEME.bg); ctx.fillCircle(cx, cy, r - 3); ctx.setColor(THEME.ink);
 }
 function drawCloud(ctx, cx, cy, s) {
   var bw = Math.floor(s * 0.5), bh = Math.floor(s * 0.18), baseY = cy + Math.floor(s * 0.06);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillCircle(cx - Math.floor(bw * 0.28), baseY - Math.floor(bh * 0.7), Math.floor(s * 0.18));
   ctx.fillCircle(cx + Math.floor(bw * 0.1), baseY - Math.floor(bh * 1.3), Math.floor(s * 0.22));
   ctx.fillCircle(cx + Math.floor(bw * 0.32), baseY - Math.floor(bh * 0.5), Math.floor(s * 0.15));
   ctx.fillRect(cx - Math.floor(bw * 0.45), baseY - bh, Math.floor(bw * 0.9), bh * 2);
-  ctx.setColor('#FFFFFF');
+  ctx.setColor(THEME.bg);
   ctx.fillCircle(cx - Math.floor(bw * 0.28), baseY - Math.floor(bh * 0.7), Math.floor(s * 0.15));
   ctx.fillCircle(cx + Math.floor(bw * 0.1), baseY - Math.floor(bh * 1.3), Math.floor(s * 0.19));
   ctx.fillCircle(cx + Math.floor(bw * 0.32), baseY - Math.floor(bh * 0.5), Math.floor(s * 0.12));
   ctx.fillRect(cx - Math.floor(bw * 0.42), baseY - bh + 3, Math.floor(bw * 0.84), bh * 2 - 6);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 }
 function drawPartlyCloudy(ctx, cx, cy, s) {
   drawSun(ctx, cx - Math.floor(s * 0.12), cy - Math.floor(s * 0.12), Math.floor(s * 0.6));
@@ -278,7 +278,7 @@ function drawLightning(ctx, cx, cy, s) {
 }
 
 function drawWeatherIcon(ctx, cx, cy, s, code) {
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   if (code <= 1) drawSun(ctx, cx, cy, s);
   else if (code === 2) drawPartlyCloudy(ctx, cx, cy, s);
   else if (code === 3) drawCloud(ctx, cx, cy, s);
@@ -288,12 +288,12 @@ function drawWeatherIcon(ctx, cx, cy, s, code) {
   else if (code >= 71 && code <= 77 || code >= 85 && code <= 86) { drawCloud(ctx, cx, cy - Math.floor(s * 0.1), s); drawSnowflakes(ctx, cx, cy + Math.floor(s * 0.1), s, 3); }
   else if (code >= 95) { drawCloud(ctx, cx, cy - Math.floor(s * 0.1), s); drawLightning(ctx, cx, cy + Math.floor(s * 0.05), s); }
   else drawCloud(ctx, cx, cy, s);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 }
 
 function drawSmallIcon(ctx, x, y, sz, code) {
   var cx = x + Math.floor(sz / 2), cy = y + Math.floor(sz / 2);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   if (code <= 1) {
     var r = Math.floor(sz * 0.2);
     ctx.fillCircle(cx, cy, r);
@@ -305,29 +305,29 @@ function drawSmallIcon(ctx, x, y, sz, code) {
   } else if (code <= 3) {
     var cr = Math.floor(sz * 0.18);
     ctx.fillCircle(cx - 2, cy - 1, cr); ctx.fillCircle(cx + 3, cy - 3, cr + 1); ctx.fillRect(cx - 4, cy, 13, cr);
-    ctx.setColor('#FFFFFF'); ctx.fillCircle(cx - 2, cy - 1, cr - 2); ctx.fillCircle(cx + 3, cy - 3, cr - 1); ctx.fillRect(cx - 2, cy, 10, cr - 2); ctx.setColor('#000000');
+    ctx.setColor(THEME.bg); ctx.fillCircle(cx - 2, cy - 1, cr - 2); ctx.fillCircle(cx + 3, cy - 3, cr - 1); ctx.fillRect(cx - 2, cy, 10, cr - 2); ctx.setColor(THEME.ink);
   } else if (code >= 45 && code <= 48) {
     for (var i = 0; i < 3; i++) ctx.fillRect(cx - 6, cy - 3 + i * 4, 12 - (i % 2) * 3, 2);
   } else if (code >= 51 && code <= 67 || code >= 80 && code <= 82) {
     var cr = Math.floor(sz * 0.14);
     ctx.fillCircle(cx - 1, cy - 3, cr); ctx.fillCircle(cx + 3, cy - 5, cr + 1); ctx.fillRect(cx - 3, cy - 3, 10, cr);
-    ctx.setColor('#FFFFFF'); ctx.fillRect(cx - 2, cy - 3, 8, cr - 1); ctx.setColor('#000000');
+    ctx.setColor(THEME.bg); ctx.fillRect(cx - 2, cy - 3, 8, cr - 1); ctx.setColor(THEME.ink);
     ctx.drawLine(cx - 2, cy + 2, cx - 3, cy + 5); ctx.drawLine(cx + 3, cy + 2, cx + 2, cy + 5);
   } else if (code >= 71 && code <= 77 || code >= 85 && code <= 86) {
     var cr = Math.floor(sz * 0.14);
     ctx.fillCircle(cx - 1, cy - 3, cr); ctx.fillCircle(cx + 3, cy - 5, cr + 1); ctx.fillRect(cx - 3, cy - 3, 10, cr);
-    ctx.setColor('#FFFFFF'); ctx.fillRect(cx - 2, cy - 3, 8, cr - 1); ctx.setColor('#000000');
+    ctx.setColor(THEME.bg); ctx.fillRect(cx - 2, cy - 3, 8, cr - 1); ctx.setColor(THEME.ink);
     ctx.fillCircle(cx - 2, cy + 4, 1); ctx.fillCircle(cx + 3, cy + 3, 1);
   } else if (code >= 95) {
     var cr = Math.floor(sz * 0.14);
     ctx.fillCircle(cx - 1, cy - 3, cr); ctx.fillCircle(cx + 3, cy - 5, cr + 1); ctx.fillRect(cx - 3, cy - 3, 10, cr);
-    ctx.setColor('#FFFFFF'); ctx.fillRect(cx - 2, cy - 3, 8, cr - 1); ctx.setColor('#000000');
+    ctx.setColor(THEME.bg); ctx.fillRect(cx - 2, cy - 3, 8, cr - 1); ctx.setColor(THEME.ink);
     ctx.drawLine(cx + 1, cy + 1, cx - 1, cy + 4); ctx.drawLine(cx - 1, cy + 4, cx + 2, cy + 4); ctx.drawLine(cx + 2, cy + 4, cx, cy + 7);
   } else {
     var cr = Math.floor(sz * 0.18);
     ctx.fillCircle(cx - 2, cy - 1, cr); ctx.fillCircle(cx + 3, cy - 3, cr + 1); ctx.fillRect(cx - 4, cy, 12, cr);
   }
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 }
 
 function weatherDesc(code) {
@@ -467,7 +467,7 @@ function drawHourStrip(ctx, env, c, hrs, g, ox, oy, win) {
     return lo <= x0 ? x0 : x0 + Math.ceil((lo - x0) / step) * step;
   };
   var until = win ? ox + wx1 + 2 : 1e9;
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 
   // Day/night: dotted texture over night columns (under the curve).
   if (c.sun) {
@@ -595,7 +595,7 @@ function renderList(ctx, env) {
   // Prefetch all cities
   for (var j = 0; j < s.cities.length; j++) fetchForCity(env, j);
 
-  ctx.clear('#FFFFFF'); ctx.setColor('#000000');
+  ctx.clear(THEME.bg); ctx.setColor(THEME.ink);
   var y = drawHeader(ctx, env, 'Cities');
 
   var rowH = uiTouchSize(env, 70, { min: 68, max: 120 });
@@ -607,7 +607,7 @@ function renderList(ctx, env) {
       var c = s.cities[i];
       var rowId = 'city_' + i, delId = 'del_' + i;
       var pressed = env.input.pressed === rowId;
-      if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
+      if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor(THEME.bg); }
 
       var delRes = c.isLocal ? 0 : 40;
 
@@ -628,7 +628,7 @@ function renderList(ctx, env) {
       var lm = ctx.measureText(nm);
       ctx.fillText(nm, ix + GAP, iy + Math.floor((rowH - lm.height) / 2));
 
-      if (pressed) ctx.setColor('#000000');
+      if (pressed) ctx.setColor(THEME.ink);
       env.hitZone(ix, iy, iw - delRes, rowH, rowId);
 
       if (!c.isLocal) {
@@ -651,7 +651,7 @@ function renderList(ctx, env) {
 function renderSearch(ctx, env) {
   var W = env.w, H = env.h, s = env.state;
 
-  ctx.clear('#FFFFFF'); ctx.setColor('#000000');
+  ctx.clear(THEME.bg); ctx.setColor(THEME.ink);
   var y = drawHeader(ctx, env, 'Add City');
   y += GAP;
 
@@ -678,11 +678,11 @@ function renderSearch(ctx, env) {
         var r = s.searchResults[i];
         var rid = 'result_' + i;
         var pressed = env.input.pressed === rid;
-        if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
+        if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor(THEME.bg); }
         ctx.setFont(FONT.body);
         var nm = ctx.measureText(r.name);
         ctx.fillText(r.name, ix + GAP, iy + Math.floor((rowH - nm.height) / 2));
-        if (pressed) ctx.setColor('#000000');
+        if (pressed) ctx.setColor(THEME.ink);
         env.hitZone(ix, iy, iw, rowH, rid);
         ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
       }
@@ -789,9 +789,9 @@ function drawHero(ctx, env, c, y, heroH, iconSize) {
 
 // Rule + "NEXT 12 HOURS" + the strip's pager. cap.* are absolute; dy shifts.
 function drawHourCaption(ctx, env, cap, dy) {
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillRect(PAD, cap.ruleY + dy, env.w - PAD * 2, RULE);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   drawCaps(ctx, env, cap.label, PAD, cap.y + dy);
   if (cap.pages > 1) {
     ctx.setFont(FONT.small);
@@ -802,14 +802,14 @@ function drawHourCaption(ctx, env, cap, dy) {
 }
 
 function drawForecastHead(ctx, env, ruleY, capY) {
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillRect(PAD, ruleY, env.w - PAD * 2, RULE);
   drawCaps(ctx, env, '7-day forecast', PAD, capY);   // round-4 section label
 }
 
 function drawDayRow(ctx, env, f, ry, d) {
   var W = env.w, rowH = d.rowH;
-  ctx.setFont(FONT.body); ctx.setColor('#000000');
+  ctx.setFont(FONT.body); ctx.setColor(THEME.ink);
   var dm = ctx.measureText(f.day);
   ctx.fillText(f.day, d.cD, ry + Math.floor((rowH - dm.height) / 2));
   drawSmallIcon(ctx, d.cI, ry + 3, d.siSz, f.code);
@@ -984,9 +984,9 @@ function wxPaint(env, n) {
     var hz = env.hitZone;
     env.hitZone = function() {};
     try {
-      cx.setColor('#FFFFFF');
+      cx.setColor(THEME.bg);
       cx.fillRect(0, 0, n.w, n.h);
-      cx.setColor('#000000');
+      cx.setColor(THEME.ink);
       n.draw(cx, -n.x, -n.y);
     } finally { env.hitZone = hz; }
   };
@@ -1229,7 +1229,7 @@ module.exports = {
     if (m.view === 'search') { renderSearch(ctx, env); return; }
 
     // --- Weather view ---
-    ctx.clear('#FFFFFF'); ctx.setColor('#000000');
+    ctx.clear(THEME.bg); ctx.setColor(THEME.ink);
     var hd = m.header;
     if (tree) {
       // The header is a card; its zones are registered here, in drawHeader's
@@ -1240,7 +1240,7 @@ module.exports = {
     } else {
       wxDrawHeader(ctx, env, hd);
       for (var i = 0; i < m.nodes.length; i++) {
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         m.nodes[i].draw(ctx, 0, 0);
       }
       if (m.strip) {

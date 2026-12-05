@@ -144,7 +144,7 @@ module.exports = {
   layout: function(env) { return uiTreeMode(env) ? voicemailTree(env) : null; },
 
   render: function(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, voicemailTree(env));
   }
 };
@@ -173,7 +173,7 @@ function voicemailTree(env) {
     kids.push(ui.canvas({ key: 'ind', x: 0, y: pagerY, w: W, h: H - pagerY, origin: 'widget', zones: true,
       deps: [cur, W, H, pagerY, pagerH], transition: _UI_CUT,
       draw: function(ctx) {
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         drawPageIndicator(ctx, env, cur, PAGES.length, PAD, pagerY, W - PAD * 2, pagerH);
       } }).enter({ opacity: 1, scale: 1 }));
   }

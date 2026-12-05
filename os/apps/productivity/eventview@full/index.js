@@ -250,8 +250,8 @@ module.exports = {
   render(ctx, env) {
     var W = env.w, H = env.h, st = env.state, ev = payload(env);
     if (st._tok !== ev._token) { st._tok = ev._token; st.page = 0; st.confirmDel = false; _err = null; }
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
     var y = drawHeader(ctx, env, 'Event');
 
     var btnH = Math.max(uiPx(env, 56), uiMinTouchPx(env));
@@ -265,7 +265,7 @@ module.exports = {
       bottom = by - GAP;
     }
     if (_err) {
-      ctx.setFont(FONT.small); ctx.setColor('#000000');
+      ctx.setFont(FONT.small); ctx.setColor(THEME.ink);
       bottom -= FONT.small + GAP;
       ctx.fillText(truncateText(ctx, 'Error: ' + _err, W - PAD * 2), PAD, bottom);
     }
@@ -283,7 +283,7 @@ module.exports = {
     var cy = top, list = pages[page];
     for (var i = 0; i < list.length; i++) {
       var r = list[i], h = rowHeight(ctx, r);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       if (r.kind === 'label') sectionLabel(ctx, env, r.text, cy);
       else if (r.kind === 'text') {
         setRowFont(ctx, r.font, r.bold);

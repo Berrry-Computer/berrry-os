@@ -110,7 +110,7 @@ function detectLocation(env) {
 // Compact glyph for a weather code, drawn in a (sz x sz) box at (x, y).
 function drawWxGlyph(ctx, x, y, sz, code) {
   var cx = x + Math.floor(sz / 2), cy = y + Math.floor(sz / 2);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   if (code <= 1) {
     var r = Math.floor(sz * 0.22);
     ctx.fillCircle(cx, cy, r);
@@ -128,26 +128,26 @@ function drawWxGlyph(ctx, x, y, sz, code) {
   } else if (code === 2) {
     var r = Math.floor(sz * 0.16);
     ctx.fillCircle(cx - 4, cy - 2, r);
-    ctx.setColor('#FFFFFF'); ctx.fillCircle(cx - 4, cy - 2, r - 2); ctx.setColor('#000000');
+    ctx.setColor(THEME.bg); ctx.fillCircle(cx - 4, cy - 2, r - 2); ctx.setColor(THEME.ink);
     var cr = Math.floor(sz * 0.18);
     ctx.fillCircle(cx + 2, cy + 1, cr);
     ctx.fillCircle(cx + 7, cy - 1, cr - 1);
     ctx.fillRect(cx, cy + 1, 12, cr);
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
     ctx.fillCircle(cx + 2, cy + 1, cr - 2);
     ctx.fillCircle(cx + 7, cy - 1, cr - 3);
     ctx.fillRect(cx + 1, cy + 2, 10, cr - 2);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
   } else if (code === 3) {
     var cr = Math.floor(sz * 0.2);
     ctx.fillCircle(cx - 4, cy, cr);
     ctx.fillCircle(cx + 3, cy - 2, cr + 1);
     ctx.fillRect(cx - 5, cy, 14, cr);
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
     ctx.fillCircle(cx - 4, cy, cr - 2);
     ctx.fillCircle(cx + 3, cy - 2, cr - 1);
     ctx.fillRect(cx - 3, cy, 10, cr - 2);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
   } else if (code >= 45 && code <= 48) {
     for (var i = 0; i < 4; i++) {
       var w = Math.floor(sz * 0.5) - (i % 2 === 0 ? 0 : Math.floor(sz * 0.1));
@@ -158,7 +158,7 @@ function drawWxGlyph(ctx, x, y, sz, code) {
     ctx.fillCircle(cx - 3, cy - 4, cr);
     ctx.fillCircle(cx + 3, cy - 6, cr + 1);
     ctx.fillRect(cx - 5, cy - 4, 12, cr);
-    ctx.setColor('#FFFFFF'); ctx.fillRect(cx - 4, cy - 4, 10, cr - 1); ctx.setColor('#000000');
+    ctx.setColor(THEME.bg); ctx.fillRect(cx - 4, cy - 4, 10, cr - 1); ctx.setColor(THEME.ink);
     ctx.setLineWidth(2);
     ctx.drawLine(cx - 3, cy + 1, cx - 4, cy + 5);
     ctx.drawLine(cx + 1, cy + 1, cx, cy + 5);
@@ -169,7 +169,7 @@ function drawWxGlyph(ctx, x, y, sz, code) {
     ctx.fillCircle(cx - 3, cy - 4, cr);
     ctx.fillCircle(cx + 3, cy - 6, cr + 1);
     ctx.fillRect(cx - 5, cy - 4, 12, cr);
-    ctx.setColor('#FFFFFF'); ctx.fillRect(cx - 4, cy - 4, 10, cr - 1); ctx.setColor('#000000');
+    ctx.setColor(THEME.bg); ctx.fillRect(cx - 4, cy - 4, 10, cr - 1); ctx.setColor(THEME.ink);
     ctx.fillCircle(cx - 3, cy + 3, 1);
     ctx.fillCircle(cx + 1, cy + 5, 1);
     ctx.fillCircle(cx + 5, cy + 3, 1);
@@ -178,7 +178,7 @@ function drawWxGlyph(ctx, x, y, sz, code) {
     ctx.fillCircle(cx - 3, cy - 4, cr);
     ctx.fillCircle(cx + 3, cy - 6, cr + 1);
     ctx.fillRect(cx - 5, cy - 4, 12, cr);
-    ctx.setColor('#FFFFFF'); ctx.fillRect(cx - 4, cy - 4, 10, cr - 1); ctx.setColor('#000000');
+    ctx.setColor(THEME.bg); ctx.fillRect(cx - 4, cy - 4, 10, cr - 1); ctx.setColor(THEME.ink);
     ctx.setLineWidth(2);
     ctx.drawLine(cx + 2, cy + 1, cx - 1, cy + 4);
     ctx.drawLine(cx - 1, cy + 4, cx + 3, cy + 4);
@@ -212,7 +212,7 @@ module.exports = {
     detectLocation(env);
     fetchWeather(env);
 
-    ctx.clear('#FFFFFF'); ctx.setColor('#000000');
+    ctx.clear(THEME.bg); ctx.setColor(THEME.ink);
 
     var pad = isEmbedded && isEmbedded(env) ? GAP : PAD;
     var y = pad;

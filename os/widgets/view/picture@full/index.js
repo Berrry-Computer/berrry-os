@@ -9,7 +9,7 @@ module.exports = {
   render(ctx, env) {
     var p = env.params || {};
     var w = env.w, h = env.h;
-    ctx.clear('#ffffff');
+    ctx.clear(THEME.bg);
     var capH = 0;
     if (p.caption) {
       ctx.setFont(FONT.small);
@@ -18,7 +18,7 @@ module.exports = {
     var boxH = Math.max(1, h - capH);
     var info = p.path ? env.imageInfo(p.path) : null;
     if (!info || !info.width) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body);
       centerText(ctx, p.path ? 'Missing ' + p.path : 'No picture', Math.floor(boxH / 2) - 9, w);
       return;
@@ -28,7 +28,7 @@ module.exports = {
     if (dh > boxH - RULE * 2) { dh = boxH - RULE * 2; dw = Math.floor(info.width * dh / info.height); }
     var x = Math.floor((w - dw) / 2), y = RULE;
     env.image(p.path, x, y, dw, dh, env.screen && env.screen.eink ? { dither: 'bayer', levels: 8 } : undefined);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setLineWidth(RULE);
     ctx.strokeRect(x - RULE, y - RULE, dw + RULE * 2, dh + RULE * 2);
     if (p.caption) {

@@ -210,7 +210,7 @@ function sectionHead(ctx, env, title, right, y) {
 function headHeight() { return FONT.label + GAP + RULE + GAP; }
 
 function drawNote(ctx, env, text, y) {
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.body);
   ctx.fillText(truncateText(ctx, text, env.w - PAD * 2), PAD, y);
   return ctx.measureText('Mg').height;
@@ -257,11 +257,11 @@ module.exports = {
   },
 
   render(ctx, env) {
-    if (fullTree(env)) { ctx.clear('#FFFFFF'); return; }
+    if (fullTree(env)) { ctx.clear(THEME.bg); return; }
     var compact = isEmbedded(env);
     digestFrame(env);
-    if (!compact) { ctx.clear('#FFFFFF'); uiPaintTree(ctx, env, digestTree(env, this)); return; }
-    ctx.setColor('#000000');
+    if (!compact) { ctx.clear(THEME.bg); uiPaintTree(ctx, env, digestTree(env, this)); return; }
+    ctx.setColor(THEME.ink);
     this._drawBody(ctx, env, digestNow(env), 0, env.h);
   },
 
@@ -333,7 +333,7 @@ module.exports = {
       var ev = agenda.left[i];
       var iy = y + i * rowH;
       var ty = iy + Math.floor((rowH - textH) / 2);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       if (ev.allDay) {
         // Round 4: an all-day event is just its title, with "All day" as a
         // plain caption on the right margin.
@@ -368,7 +368,7 @@ module.exports = {
     for (var i = 0; i < shown; i++) {
       var iy = y + i * rowH;
       var ty = iy + Math.floor((rowH - textH) / 2);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       // Round 4: the box is centred on the text line, not the row.
       drawCheckbox(ctx, env, PAD, ty + Math.floor((textH - box) / 2), box, false);
       ctx.setFont(FONT.body);
@@ -421,9 +421,9 @@ function digestTree(env, self) {
     key: 'body', x: 0, y: top, w: W, h: H - top, origin: 'widget', zones: true, deps: deps,
     transition: _UI_CUT,
     draw: function(ctx) {
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillRect(0, top, W, H - top);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       var y = top;
       // Full screen owns the date line; on the home screen the status strip
       // above already carries the date, so it would just be printed twice.

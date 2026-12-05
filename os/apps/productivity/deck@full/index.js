@@ -94,7 +94,7 @@ var deckPath = '';   // the open deck, for resolving slide pictures
 function drawSlide(ctx, env, page, r, small) {
   ctx.save();
   ctx.clip(r.x, r.y, r.w, r.h);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   var x = r.x + u(small ? 8 : 20), w = r.w - u(small ? 16 : 40), y = r.y + u(small ? 8 : 18);
   var hs = u(small ? 14 : 24), bs = u(small ? 14 : 16), lh = Math.round(bs * 1.45);
   if (!DK.isSlide(page)) {
@@ -135,7 +135,7 @@ function drawSlide(ctx, env, page, r, small) {
 }
 
 function drawList(ctx, env) {
-  ctx.clear('#FFFFFF');
+  ctx.clear(THEME.bg);
   var y = drawHeader(ctx, env, 'Decks', { actions: [{ label: '+ New', id: 'new' }] });
   var ents = (env.fs.readDirStat ? env.fs.readDirStat(DIR) : null) || [], items = [];
   ents.forEach(function (e) {
@@ -157,7 +157,7 @@ function drawList(ctx, env) {
   items.slice(0, Math.floor((env.h - y - PAD) / rowH)).forEach(function (it, i) {
     var ry = y + i * rowH;
     env.hitZone(0, ry, W, rowH, 'file:' + it.path);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setFont(FONT.body, 'bold');
     ctx.fillText(it.name, PAD, ry + u(12), W - PAD * 2);
     ctx.setFont(FONT.small);
@@ -174,9 +174,9 @@ function drawEditor(ctx, env, s) {
   var bottom = env.h - inset, lineH = FONT.body + 8;
   var maxLines = Math.max(2, Math.min(8, Math.floor((bottom - KEY_H - 40 - 90) / lineH)));
   var fh = maxLines * lineH + 16, top = bottom - KEY_H - fh - 48;
-  ctx.setColor('#000000'); ctx.fillRect(0, top, W, 4);
-  ctx.setColor('#FFFFFF'); ctx.fillRect(0, top + 4, W, bottom - top - 4);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink); ctx.fillRect(0, top, W, 4);
+  ctx.setColor(THEME.bg); ctx.fillRect(0, top + 4, W, bottom - top - 4);
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.small, 'bold');
   ctx.fillText(s.edit.i >= 0 ? 'SLIDE ' + (s.edit.i + 1) + '  ·  # heading, - bullet, > footer, Notes:' : 'NEW SLIDE  ·  # heading, - bullet', PAD, top + 14, W - PAD * 2);
   inputField(ctx, env, s, 'draft', { id: 'slide', x: PAD, y: top + 40, w: W - PAD * 2, h: fh, focused: true, managed: true,
@@ -190,7 +190,7 @@ function drawEditor(ctx, env, s) {
 
 function drawFooter(ctx, env, d, s, grid) {
   var W = env.w, n = changeCount(d);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   if (n) {
     var y = env.h - KEY_H;
     ctx.fillRect(0, y, W, 4);
@@ -356,7 +356,7 @@ module.exports = {
     if (!pathOf(env)) { drawList(ctx, env); return; }
     var s = env.state, d = deck(env), W = env.w;
     deckPath = pathOf(env) || '';
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     var nm = DK.name(pathOf(env));
     var acts = d && !d.err ? (d.readOnly ? [{ label: 'Present', id: 'present' }, { label: 'Save as deck', id: 'saveas', filled: true }]
                                          : [{ label: 'Present', id: 'present', filled: true }]) : undefined;
@@ -365,7 +365,7 @@ module.exports = {
     var n = d.pages.length;
     s.sel = Math.max(0, Math.min(s.sel || 0, n - 1));
     if (d.readOnly) {
-      ctx.setColor('#E0E0E0'); ctx.fillRect(0, y, W, u(56)); ctx.setColor('#000000');
+      ctx.setColor('#E0E0E0'); ctx.fillRect(0, y, W, u(56)); ctx.setColor(THEME.ink);
       ctx.setFont(FONT.small, 'bold');
       ctx.fillText('Old PowerPoint file: read only. Save as deck to edit.', PAD, y + u(8), W - PAD * 2);
       ctx.setFont(FONT.small);
@@ -395,7 +395,7 @@ module.exports = {
       var i = s.tpage * per + k;
       if (i >= n) break;
       var tx = PAD + (k % cols) * (tw + gap), ty = y + Math.floor(k / cols) * (th + gap), box = { x: tx, y: ty, w: tw, h: th - u(22) };
-      if (added[i]) { ctx.setColor('#E0E0E0'); ctx.fillRect(box.x, box.y, box.w, box.h); ctx.setColor('#000000'); ctx.fillRect(box.x - u(6), box.y, u(4), box.h); }
+      if (added[i]) { ctx.setColor('#E0E0E0'); ctx.fillRect(box.x, box.y, box.w, box.h); ctx.setColor(THEME.ink); ctx.fillRect(box.x - u(6), box.y, u(4), box.h); }
       ctx.setLineWidth(i === s.sel ? 4 : RULE); ctx.strokeRect(box.x, box.y, box.w, box.h); ctx.setLineWidth(1);
       drawSlide(ctx, env, d.pages[i], box, true);
       ctx.setFont(FONT.small, i === s.sel ? 'bold' : null);

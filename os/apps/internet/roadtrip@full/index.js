@@ -210,7 +210,7 @@ module.exports = {
   layout: function (env) { return uiTreeMode(env) ? tripTree(env) : null; },
 
   render: function (ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, tripTree(env));
   }
 };
@@ -229,9 +229,9 @@ function tripTree(env) {
     return ui.zstack({ key: 'trip' }, [ui.canvas({
       key: 'none', x: 0, y: 0, w: W, h: H, deps: [W, H], transition: _UI_CUT,
       draw: function (ctx) {
-        ctx.setColor('#FFFFFF');
+        ctx.setColor(THEME.bg);
         ctx.fillRect(0, 0, W, H);
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.setFont(FONT.body);
         centerText(ctx, 'No trip data', H / 2 - 9, W);
       }
@@ -296,9 +296,9 @@ function tripTree(env) {
     kids.push(ui.canvas({
       key: 'sub', x: 0, y: 0, w: W, h: Math.ceil(top), deps: [gen, locLine], transition: _UI_CUT,
       draw: function (ctx) {
-        ctx.setColor('#FFFFFF');
+        ctx.setColor(THEME.bg);
         ctx.fillRect(0, 0, W, Math.ceil(top));
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.setFont(FONT.small);
         var top0 = 4;
         if (sub) {
@@ -308,7 +308,7 @@ function tripTree(env) {
         if (ll) {
           for (var l = 0; l < ll.length; l++) ctx.fillText(ll[l], PAD, top0 + l * NOTE_LINE);
         }
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.fillRect(PAD, ruleY, W - PAD * 2, RULE);
       }
     }).enter({ opacity: 1, scale: 1 }));
@@ -322,7 +322,7 @@ function tripTree(env) {
     return ui.canvas({
       key: 'page', x: 0, y: top, w: W, h: viewH, origin: 'widget', deps: [gen, pg, top, viewH],
       draw: function (ctx) {
-        ctx.setColor('#FFFFFF');
+        ctx.setColor(THEME.bg);
         ctx.fillRect(0, top, W, viewH);
         drawTripPage(ctx, env, pages[pg] || [], top, lineX, cx, cw);
       }
@@ -345,7 +345,7 @@ function drawTripPage(ctx, env, pageRows, top, lineX, cx, cw) {
   for (var r = 0; r < pageRows.length; r++)
     if (!pageRows[r].it.header && pageRows[r].it.time) { if (first < 0) first = r; last = r; }
   if (first >= 0) {
-    ctx.setColor('#000000'); ctx.setLineWidth(RULE);
+    ctx.setColor(THEME.ink); ctx.setLineWidth(RULE);
     ctx.drawLine(lineX, dotY(first), lineX, dotY(last));
   }
 
@@ -359,7 +359,7 @@ function drawTripPage(ctx, env, pageRows, top, lineX, cx, cw) {
 
     // incoming drive leg, reserved at the top of this stop's row
     if (d.drive) {
-      ctx.setFont(FONT.small); ctx.setColor('#000000');
+      ctx.setFont(FONT.small); ctx.setColor(THEME.ink);
       var seg = String(d.drive).split('·');
       var t1 = '↓ ' + seg[0].trim();               // drive time
       var t2 = seg[1] ? seg[1].trim() : '';         // distance
@@ -375,18 +375,18 @@ function drawTripPage(ctx, env, pageRows, top, lineX, cx, cw) {
 
     var cTop = ry + (d.drive ? LEG_H : 0);
     if (d.time) {
-      ctx.setFont(FONT.small); ctx.setColor('#000000');
+      ctx.setFont(FONT.small); ctx.setColor(THEME.ink);
       var tw = ctx.measureText(d.time).width;
       ctx.fillText(d.time, lineX - 10 - tw, cTop + 6);
-      ctx.setColor('#FFFFFF'); ctx.fillCircle(lineX, cTop + 12, d._here ? 8 : 6);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.bg); ctx.fillCircle(lineX, cTop + 12, d._here ? 8 : 6);
+      ctx.setColor(THEME.ink);
       if (d._here) {                                  // bullseye = you are here
         ctx.fillCircle(lineX, cTop + 12, 4);
         ctx.setLineWidth(RULE); ctx.drawCircle(lineX, cTop + 12, 8);
       } else if (d.star) ctx.fillCircle(lineX, cTop + 12, 5);
       else { ctx.setLineWidth(RULE); ctx.drawCircle(lineX, cTop + 12, 5); }
     }
-    ctx.setFont(FONT.body, 'bold'); ctx.setColor('#000000');
+    ctx.setFont(FONT.body, 'bold'); ctx.setColor(THEME.ink);
     var pre = d._here ? '▶ ' : (d._passed ? '✓ ' : (d.star ? '★ ' : ''));
     ctx.fillText(truncateText(ctx, pre + d.title, cw), cx, cTop + 3);
     if (d._nl && d._nl.length) {

@@ -54,6 +54,13 @@ var RULE = 3;
 var FONT = { title: 22, section: 20, body: 18, small: 16, caption: 16, label: 16, tiny: 13, back: 18,
              heading: 28, key: 28, hero: 42, result: 42, jumbo: 64 };
 
+// The UI colors, named like FONT so a theme is one place: bg is the screen
+// (ctx.clear) and the text on a filled control, ink is text, rules, icons and
+// fills. Pure black on white, as the e-ink rules want; on an LCD the engine's
+// paper palette draws them as warm paper and ink. Colors that mean something
+// on their own (a game board, a photo, a Windows desktop) stay literal.
+var THEME = { bg: '#FFFFFF', ink: '#000000' };
+
 // Binary retained-layer writer. PATCH is one C-owned ArrayBuffer viewed as
 // u32 for ids/easing and f32 for targets/durations. A batch costs one native
 // commit regardless of how many fields it changes.
@@ -1007,10 +1014,10 @@ ui.pagerIndicator = function(env, opts) {
       opacity: visible ? 1 : 0, transition: _UI_CUT,
       deps: [side, down, hr.x, hr.y, hr.w, hr.h, ax, g.arrowY, g.arrowW, g.arrowH, g.activeY, g.activeH],
       draw: function(c) {
-        c.setColor('#000000');
+        c.setColor(THEME.ink);
         if (down) {
           c.fillRoundRect(0, g.activeY - hr.y, hr.w, g.activeH, g.activeRadius);
-          c.setColor('#FFFFFF');
+          c.setColor(THEME.bg);
         }
         drawIcon(c, icon, ax - hr.x, g.arrowY - hr.y, g.arrowW, g.arrowH);
       }
@@ -1025,7 +1032,7 @@ ui.pagerIndicator = function(env, opts) {
       key: 'dots', x: rx, y: ry, w: g.dotsW + pad * 2 + 1, h: g.dotR * 2 + pad * 2 + 1, z: z,
       deps: [total, g.dotR, g.dotGap, g.dotsW, slide ? -1 : page], transition: _UI_CUT,
       draw: function(c) {
-        c.setColor('#000000');
+        c.setColor(THEME.ink);
         for (var p = 0; p < total; p++) {
           var dcx = g.dotsX + p * (g.dotR * 2 + g.dotGap) + g.dotR - rx;
           if (p === page && !slide) c.fillCircle(dcx, g.midY - ry, g.dotR);
@@ -1046,8 +1053,8 @@ ui.pagerIndicator = function(env, opts) {
     kids.push(ui.canvas({
       key: 'count', x: lx - 2, y: ly - 1, w: lw, h: lh, z: z, deps: [label, lw, lh], transition: _UI_CUT,
       draw: function(c) {
-        c.clear('#FFFFFF');
-        c.setColor('#000000');
+        c.clear(THEME.bg);
+        c.setColor(THEME.ink);
         c.setFont(FONT.small);
         c.fillText(label, 2, 1);
       }
@@ -1086,7 +1093,7 @@ ui.header = function(env, title, opts) {
     transition: _UI_CUT,
     draw: function(c) {
       if (bg) { c.setColor(bg); c.fillRect(0, 0, W, h); }
-      c.setColor('#000000');
+      c.setColor(THEME.ink);
       drawHeader(c, env, title, dopts);
     }
   }).enter({ opacity: 1, scale: 1 })]);
@@ -1135,7 +1142,7 @@ ui.pageList = function(env, opts) {
         try {
           for (var i = p * perPage, end = Math.min(count, (p + 1) * perPage); i < end; i++) {
             var pi = i - p * perPage;
-            c.setColor('#000000');
+            c.setColor(THEME.ink);
             opts.renderItem(i, margin + (pi % cols) * cellW, y + Math.floor(pi / cols) * rowH, cellW, c);
           }
         } finally { env.hitZone = hz; }
@@ -1155,7 +1162,7 @@ ui.pageList = function(env, opts) {
 // with retained: true (env.retained): then its cards sit over the parent's
 // frame at the child's rect, owned and hit-routed by the child. The retained-app skeleton:
 //   layout(env) { return uiTreeMode(env) ? tree(env) : null; },
-//   render(ctx, env) { ctx.clear('#FFFFFF'); if (!uiTreeMode(env)) uiPaintTree(ctx, env, tree(env)); }
+//   render(ctx, env) { ctx.clear(THEME.bg); if (!uiTreeMode(env)) uiPaintTree(ctx, env, tree(env)); }
 function uiTreeMode(env) {
   return !!(env && env.layers && env.layers.paint && env.layers.useTexture && (!isEmbedded(env) || env.retained));
 }
@@ -1215,7 +1222,7 @@ function uiPaintTree(ctx, env, root) {
     }
     if (t === 'icon' && o.name) { ctx.setColor(o.color || '#111111'); drawIcon(ctx, o.name, it.x, it.y, it.w, it.h); }
   }
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   _uiActions[owner] = bucket;
   for (var wi = 0; wi < widgets.length; wi++) {
     var wn = widgets[wi], wo = wn.opts, r = { x: wn.x, y: wn.y, w: wn.w, h: wn.h };
@@ -1776,14 +1783,14 @@ function drawIconButton(ctx, env, icon, x, y, w, h, id, opts) {
 
   if (show) {
     ctx.fillRect(x, y, w, h);
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
   } else if (!(opts && opts.ghost)) {
     ctx.setLineWidth(uiControlStroke(env));
     ctx.strokeRect(x, y, w, h);
     ctx.setLineWidth(1);
   }
   drawIcon(ctx, icon, x, y, w, h);
-  if (show) ctx.setColor('#000000');
+  if (show) ctx.setColor(THEME.ink);
   registerHitZone(env, x, y, w, h, id);
   return (id && env.input.hit === id) || tapped(env, x, y, w, h);
 }
@@ -1875,8 +1882,8 @@ function hasJni(env, key) {
 // Full-screen "this host cannot run this app" state. Back keeps working.
 // Call it INSTEAD of the app's normal render, from an early return.
 function drawUnavailable(ctx, env, title, reason, heading) {
-  ctx.clear('#FFFFFF');
-  ctx.setColor('#000000');
+  ctx.clear(THEME.bg);
+  ctx.setColor(THEME.ink);
   var y = drawHeader(ctx, env, title);
   var w = env.w;
   y += Math.max(PAD * 2, Math.floor((env.h - y) * 0.25));
@@ -1911,7 +1918,7 @@ function drawEmptyState(ctx, env, y, opts) {
   var W = env.w, H = env.h;
   var maxW = Math.min(W - PAD * 4, uiSize(520, env, { min: 200, max: 900 }));
   var wrapW = Math.max(120, Math.min(maxW, W - PAD * 4));
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 
   // Measure first so the whole block can be placed as one unit.
   ctx.setFont(FONT.heading);
@@ -1957,7 +1964,7 @@ function drawEmptyState(ctx, env, y, opts) {
     ctx.setFont(FONT.small);
     cy = centerLines(ctx, hintLines, cy, W, { gap: lineGap });
   }
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   return cy;
 }
 
@@ -2291,7 +2298,7 @@ function _drawBackFallback(ctx, env, k) {
   ctx.setLineWidth(1);
   var o = Math.floor((k.sz - k.icon) / 2);
   drawIcon(ctx, 'back', k.x + o, k.y + o, k.icon, k.icon);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   env.hitZone(k.tx, k.ty, k.t, k.t, '_nav_back');
 }
 
@@ -2334,22 +2341,22 @@ function drawHeader(ctx, env, title, opts) {
   // that puts its own zone over this corner still wins (last match wins).
   env.hitZone(bz.x, bz.y, bz.w, bz.h, 'back_btn');
   // Back button
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.back);
   var backIsPressed = pressing(env, bz.x, bz.y, bz.w, bz.h);
   if (backIsPressed) {
     ctx.fillRect(bz.x, bz.y, bz.w, bz.h);
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
   }
   drawIcon(ctx, 'back', PAD, g.backIconY, g.iconSz, g.iconSz);
   ctx.fillText('Back', g.backTextX, g.backTextY);
-  if (backIsPressed) ctx.setColor('#000000');
+  if (backIsPressed) ctx.setColor(THEME.ink);
 
   // Optional right-side action buttons. act.icon renders a square vector-icon
   // button (e.g. 'menu'); otherwise act.label renders a text button.
   for (var ai = 0; ai < g.actions.length; ai++) {
     var a = g.actions[ai], act = a.act;
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setFont(FONT.back);
     var ap = pressing(env, a.x, a.y, a.w, a.h);
     var afill = act.filled ? !ap : ap;
@@ -2358,10 +2365,10 @@ function drawHeader(ctx, env, title, opts) {
     // reserveOnly keeps the exact layout + hit zone while a retained layer
     // supplies animated pixels (used by PRESENT Lab's changing page action).
     if (!act.reserveOnly) {
-      if (afill) { ctx.fillRect(a.x, a.y, a.w, a.h); ctx.setColor('#FFFFFF'); }
+      if (afill) { ctx.fillRect(a.x, a.y, a.w, a.h); ctx.setColor(THEME.bg); }
       if (act.icon) drawIcon(ctx, act.icon, a.x, a.y, a.w, a.h);
       else ctx.fillText(act.label, a.textX, a.textY);
-      if (afill) ctx.setColor('#000000');
+      if (afill) ctx.setColor(THEME.ink);
     }
     if (act.id) env.hitZone(a.x, a.y, a.w, a.h, act.id);
   }
@@ -2380,7 +2387,7 @@ function drawHeader(ctx, env, title, opts) {
   // look). When actions (and/or a wide title) would collide, center within the
   // free band between Back and the leftmost action, truncating to fit — so the
   // title stays balanced and never overlaps the buttons.
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.title, 'bold');
   // A retained-chrome user may reserve these exact pixels and draw the title
   // as a layer. Exposing the resolved slot avoids duplicating Back/action
@@ -2397,7 +2404,7 @@ function drawHeader(ctx, env, title, opts) {
   // Optional subtitle: a small centered line under the title, kept inside the
   // header band (above the rule) so it costs no extra row below it.
   if (g.subtitle) {
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setFont(FONT.small);
     ctx.fillText(g.subtitle.text, g.subtitle.x, g.subtitle.y);
   }
@@ -2558,7 +2565,7 @@ function drawButton(ctx, env, label, x, y, w, h, id, opts) {
 
   if (show) {
     ctx.fillRect(x, y, w, h);
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
   } else if (!(opts && opts.ghost)) {
     ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(x, y, w, h);
@@ -2577,7 +2584,7 @@ function drawButton(ctx, env, label, x, y, w, h, id, opts) {
   var fitted = truncateText(ctx, label, avail);
   var m = ctx.measureText(fitted);
   ctx.fillText(fitted, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
-  if (show) ctx.setColor('#000000');
+  if (show) ctx.setColor(THEME.ink);
   registerHitZone(env, x, y, w, h, id);
   return (id && env.input.hit === id) || tapped(env, x, y, w, h);
 }
@@ -2617,7 +2624,7 @@ function sectionLabel(ctx, env, text, y, opts) {
   opts = opts || {};
   var x = opts.x != null ? opts.x : PAD;
   var w = opts.w != null ? opts.w : env.w - x - PAD;
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   drawCaps(ctx, env, text, x, y);
   if (opts.right) {
     ctx.setFont(FONT.small);
@@ -2645,7 +2652,7 @@ function drawKey(ctx, env, label, x, y, w, h, id, opts) {
   opts = opts || {};
   var isPressed = opts.pressed != null ? !!opts.pressed : (id ? pressing(env, x, y, w, h) : false);
   var dark = opts.on ? !isPressed : isPressed;
-  if (dark) { ctx.fillRect(x, y, w, h); ctx.setColor('#FFFFFF'); }
+  if (dark) { ctx.fillRect(x, y, w, h); ctx.setColor(THEME.bg); }
   else {
     ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(x, y, w, h);
@@ -2657,7 +2664,7 @@ function drawKey(ctx, env, label, x, y, w, h, id, opts) {
     ctx.fillText(fitted, x + Math.floor((w - ctx.measureText(fitted).width) / 2), midTextY(ctx, y, h));
   }
   if (opts.draw) opts.draw(x, y, w, h);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   if (id) registerHitZone(env, x, y, w, h, id, opts.exact ? { exact: true } : null);
   return !!(id && (env.input.hit === id || tapped(env, x, y, w, h)));
 }
@@ -2692,12 +2699,12 @@ function uiKeyHeight(env, cellW, opts) {
 function drawCheckbox(ctx, env, x, y, s, on) {
   if (on) {
     ctx.fillRect(x, y, s, s);
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
     ctx.setLineWidth(uiLine(env, 3));
     ctx.drawLine(x + s * 0.22, y + s * 0.52, x + s * 0.42, y + s * 0.72);
     ctx.drawLine(x + s * 0.42, y + s * 0.72, x + s * 0.8, y + s * 0.28);
     ctx.setLineWidth(1);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
   } else {
     ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(x, y, s, s);
@@ -2811,7 +2818,7 @@ function drawFieldPlaceholder(ctx, text, x, y, w, h, opts) {
   var m = ctx.measureText(shown);
   var ty = (opts && opts.top != null) ? opts.top : y + Math.floor((h - m.height) / 2);
   ctx.fillText(shown, x, ty);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   return ty;
 }
 
@@ -2830,7 +2837,7 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
 
   if (isPressed) {
     ctx.fillRect(x, y, w, h);
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
   } else {
     ctx.setLineWidth((opts && opts.lineWidth) || uiControlStroke(env));
     ctx.strokeRect(x, y, w, h);
@@ -2843,18 +2850,18 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
   var selectionRange = _fieldSelectionRange(String(display), selection && selection.range);
   var drawSelectedLine = function(start, end, left, top, height) {
     if (!selected || isPressed) {
-      if (isPressed) ctx.setColor('#FFFFFF');
+      if (isPressed) ctx.setColor(THEME.bg);
       ctx.fillText(display.slice(start,end), left, top); return;
     }
     var lo = Math.max(start, Math.min(end, selectionRange.start));
     var hi = Math.max(lo, Math.min(end, selectionRange.end));
     var prefix = display.slice(start,lo), middle = display.slice(lo,hi);
     var mx = left + ctx.measureText(prefix).width, mw = ctx.measureText(middle).width;
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillText(prefix,left,top);
     ctx.fillRect(mx,top,mw,height);
-    ctx.setColor('#FFFFFF'); ctx.fillText(middle,mx,top);
-    ctx.setColor('#000000'); ctx.fillText(display.slice(hi,end),mx+mw,top);
+    ctx.setColor(THEME.bg); ctx.fillText(middle,mx,top);
+    ctx.setColor(THEME.ink); ctx.fillText(display.slice(hi,end),mx+mw,top);
   };
   var placeholder = opts && opts.placeholder;
   var cursorState = env.cache && env.cache('_fieldCursor:' + id);
@@ -2927,7 +2934,7 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
       for (var li = 0; li < lines.length; li++) {
         drawSelectedLine(lines[li].start, lines[li].end, x + GAP, y + topPad + li * mLineH, mH);
         saveLine(lines[li], x + GAP, y + topPad + li * mLineH, mLineH);
-        if (selected) ctx.setColor('#000000');
+        if (selected) ctx.setColor(THEME.ink);
       }
     }
     if (focused && !isPressed && !selected) {
@@ -2940,7 +2947,7 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
       _caretTick(env);
     }
     if (env.cache) env.cache('_fieldLayout:' + id, layout);
-    if (isPressed) ctx.setColor('#000000');
+    if (isPressed) ctx.setColor(THEME.ink);
     registerHitZone(env, x, y, w, h, id);
     return (id && env.input.hit === id) || tapped(env, x, y, w, h);
   }
@@ -2961,7 +2968,7 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
     var off = focused ? Math.max(0, cw - iw + 3) : 0;
     drawSelectedLine(0, display.length, x + GAP - off, textY, tm.height);
     saveLine({start:0, end:display.length}, x + GAP - off, textY, tm.height);
-    if (selected) ctx.setColor('#000000');
+    if (selected) ctx.setColor(THEME.ink);
     if (focused && !isPressed && !selected) {
       if (_caretVisible(env)) {
         ctx.fillRect(x + GAP + (cw - off) + 1, textY, uiLine(env, 2), tm.height);
@@ -2972,7 +2979,7 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
   ctx.unclip();
   if (env.cache) env.cache('_fieldLayout:' + id, layout);
 
-  if (isPressed) ctx.setColor('#000000');
+  if (isPressed) ctx.setColor(THEME.ink);
   registerHitZone(env, x, y, w, h, id);
   return (id && env.input.hit === id) || tapped(env, x, y, w, h);
 }
@@ -4273,20 +4280,20 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
       if (prevPressed) {
         ctx.fillRoundRect(hitX, activeY, hitHalfW, activeH,
                           uiSize(10, env, { min: 10, max: 18, gain: 0.7 }));
-        ctx.setColor('#FFFFFF');
+        ctx.setColor(THEME.bg);
       }
       drawIcon(ctx, 'chevron_left', x, arrowY, arrowW, arrowH);
-      if (prevPressed) ctx.setColor('#000000');
+      if (prevPressed) ctx.setColor(THEME.ink);
     }
     if (hasNext) {
       if (nextPressed) {
         ctx.fillRoundRect(hitX + hitHalfW, activeY,
                           hitW - hitHalfW, activeH,
                           uiSize(10, env, { min: 10, max: 18, gain: 0.7 }));
-        ctx.setColor('#FFFFFF');
+        ctx.setColor(THEME.bg);
       }
       drawIcon(ctx, 'chevron_right', x + w - arrowW, arrowY, arrowW, arrowH);
-      if (nextPressed) ctx.setColor('#000000');
+      if (nextPressed) ctx.setColor(THEME.ink);
     }
   }
 
@@ -4335,7 +4342,7 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
   }
 
   // Restore color
-  if (prevPressed || nextPressed) ctx.setColor('#000000');
+  if (prevPressed || nextPressed) ctx.setColor(THEME.ink);
 
   // Hit zones: left half = prev, right half = next (tappable, not just swipe).
   // env.hitZone applies the widget's draw offset itself. This used to be a

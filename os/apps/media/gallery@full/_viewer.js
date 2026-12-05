@@ -90,7 +90,7 @@ function zoomAbout(g, z, r, f0x, f0y, fx, fy) {
 }
 
 function drawPhoto(ctx, env, path, g, z, dx, dy) {
-  ctx.setColor('#FFFFFF');
+  ctx.setColor(THEME.bg);
   ctx.fillRect(dx, dy, g.W, g.h);
   if (g.iw > 0 && g.ih > 0) {
     var R = photoRect(g, z);
@@ -115,7 +115,7 @@ function ensureCards(env) {
     // The band's own photo rect, shifted into the texture by the margin (a
     // wider band would change the cover fit). env.image targets the texture.
     var paintIt = function(c) {
-      c.setColor('#FFFFFF');
+      c.setColor(THEME.bg);
       c.fillRect(0, 0, tw, th);
       var R = photoRect(g, z);
       env.image(z.path, R.x + m, R.y - g.top + m, R.w, R.h, (!layersAnimate(env) ? { dither: 'bayer', levels: 8 } : undefined));
@@ -405,8 +405,8 @@ function viewerTree(env, F) {
       key: 'cf:bg', x: 0, y: stripY, w: W, h: F.botH, z: 10,
       deps: [name, W, F.botH],
       draw: function(c) {
-        c.clear('#FFFFFF');
-        c.setColor('#000000');
+        c.clear(THEME.bg);
+        c.setColor(THEME.ink);
         c.fillRect(0, 0, W, uiControlStroke(env));
         c.setFont(FONT.body, 'bold');
         var qm = centerText(c, 'Delete this photo?', GAP, W);
@@ -440,8 +440,8 @@ function viewerRender(ctx, env, scan, laid) {
   var W = F.W, top = F.top, bandH = F.bandH, roll = F.roll, z = F.z, geo = F.geo;
   var index = F.index, confirm = F.confirm;
 
-  ctx.clear('#FFFFFF');
-  ctx.setColor('#000000');
+  ctx.clear(THEME.bg);
+  ctx.setColor(THEME.ink);
 
   var band = { x: 0, y: top, w: W, h: bandH };
   var pageVersion = function(i) {

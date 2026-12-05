@@ -16,8 +16,8 @@ function pathOnly(env) {
 function renderPathStatus(ctx, env) {
   var W = env.w;
   var st = conn.pathStatus(env);
-  ctx.clear('#FFFFFF');
-  ctx.setColor('#000000');
+  ctx.clear(THEME.bg);
+  ctx.setColor(THEME.ink);
   var y = drawHeader(ctx, env, 'Connectivity');
   var rowH = uiTouchSize(env, 48);
   function row(label, value) {
@@ -90,7 +90,7 @@ module.exports = {
         'Wifi and Bluetooth control need Android system services, which this device does not provide.');
       return;
     }
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, wifiTree(env));
   },
 
@@ -108,7 +108,7 @@ function wifiTree(env) {
       key: 'body', x: 0, y: top, w: W, h: H - top, origin: 'widget', zones: true,
       deps: ['loading', W, H], transition: _UI_CUT,
       draw: function(ctx) {
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.setFont(FONT.body);
         centerText(ctx, 'Loading...', H / 2, W);
       }
@@ -125,7 +125,7 @@ function wifiTree(env) {
            env.input.pressed, W, H, top],  // lint-render-input: allow
     transition: _UI_CUT,
     draw: function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       var ly = layoutY(top);
 
       ctx.setFont(FONT.body, 'bold');

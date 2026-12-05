@@ -93,7 +93,7 @@ module.exports = {
   layout: function (env) { return uiTreeMode(env) ? askTree(env) : null; },
 
   render: function (ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, askTree(env));
   }
 };
@@ -162,8 +162,8 @@ function askTree(env) {
     key: 'q', x: 0, y: 0, w: W, h: Math.min(H, top), origin: 'widget', zones: true,
     deps: [W, qlines], transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#FFFFFF'); ctx.fillRect(0, 0, W, top);   // opaque card
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.bg); ctx.fillRect(0, 0, W, top);   // opaque card
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body, 'bold');
       for (var i = 0; i < qlines.length; i++) ctx.fillText(qlines[i], pad, qy + i * lineH);
     }
@@ -182,8 +182,8 @@ function askTree(env) {
              pr === fieldId || pr === 'send' ? pr : null],
       transition: _UI_CUT,
       draw: function (ctx) {
-        ctx.setColor('#FFFFFF'); ctx.fillRect(0, bottomTop, W, H - bottomTop);   // opaque card
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.bg); ctx.fillRect(0, bottomTop, W, H - bottomTop);   // opaque card
+        ctx.setColor(THEME.ink);
         ctx.setFont(FONT.body);
         if (showField) {
           inputField(ctx, env, env.state, 'draft', {
@@ -227,8 +227,8 @@ function askTree(env) {
              pr && pr.indexOf('opt:') === 0 ? pr : null],
       transition: _UI_CUT,
       draw: function (ctx) {
-        ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, gridH);   // opaque card
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.bg); ctx.fillRect(0, top, W, gridH);   // opaque card
+        ctx.setColor(THEME.ink);
         ctx.setFont(FONT.body);
         for (var n = 0; n < opts.length; n++) {
           var c = n % cols, r = Math.floor(n / cols);
@@ -250,7 +250,7 @@ function askTree(env) {
             ctx.setColor(prs ? '#FFFFFF' : '#000000');
             var tx = cx + cs + GAP * 2;
             ctx.fillText(truncateText(ctx, opts[n], x + bw - GAP - tx), tx, midTextY(ctx, y, bh));
-            ctx.setColor('#000000');
+            ctx.setColor(THEME.ink);
           } else {
             drawButton(ctx, env, opts[n], x, y, bw, bh, 'opt:' + n);
           }
@@ -272,7 +272,7 @@ function chipsCard(env, opts, multi, top, h, pad, pr) {
            pr && pr.indexOf('opt:') === 0 ? pr : null],
     transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, h);   // opaque card
+      ctx.setColor(THEME.bg); ctx.fillRect(0, top, W, h);   // opaque card
       ctx.clip(0, top, W, h);
       ctx.setFont(FONT.body);
       var x = pad, y = top;
@@ -281,7 +281,7 @@ function chipsCard(env, opts, multi, top, h, pad, pr) {
         var cw = Math.min(W - pad * 2, ctx.measureText(label).width + GAP * 3);
         if (x > pad && x + cw > W - pad) { x = pad; y += ch + GAP / 2; }
         var on = pressing(env, x, y, cw, ch) || (multi && env.state.sel[n]);
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         if (on) ctx.fillRect(x, y, cw, ch);
         else { ctx.setLineWidth(RULE); ctx.strokeRect(x, y, cw, ch); ctx.setLineWidth(1); }
         ctx.setColor(on ? '#FFFFFF' : '#000000');
@@ -289,7 +289,7 @@ function chipsCard(env, opts, multi, top, h, pad, pr) {
         env.hitZone(x, y, cw, ch, 'opt:' + n);
         x += cw + GAP;
       }
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.unclip();
     }
   }).enter({ opacity: 1, scale: 1 });

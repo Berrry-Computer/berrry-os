@@ -7,7 +7,7 @@ module.exports = function(ctx, env) {
   var capH = Math.round(s * 0.12), baseH = Math.round(s * 0.18);
   var gTop = top + capH, gBot = bot - baseH;
   var wTop = Math.round(s * 0.13), wBot = Math.round(s * 0.24);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   // cap
   ctx.fillPolygon([cx - wTop + t, top, cx + wTop - t, top, cx + wTop, gTop, cx - wTop, gTop]);
   // base

@@ -64,7 +64,7 @@ module.exports = {
   render: function (ctx, env) {
     U = Math.max(1, FONT.body / 18);
     var s = env.state, W = env.w, d;
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     var y = drawHeader(ctx, env, 'Habits', { actions: [{ label: '+ Habit', id: 'add' }] }) + PAD;
     try { d = db(env); d.fresh(); }
     catch (e) { drawEmptyState(ctx, env, y, { title: 'Cannot open the sheet', body: String(e.message || e) }); return; }
@@ -98,7 +98,7 @@ module.exports = {
     if (s.adding) {
       if (env.showKeyboard) env.showKeyboard('text');
       var inset = (env.system && env.system.keyboardInset) || 0, top = env.h - inset - u(150);
-      ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, u(150)); ctx.setColor('#000000'); ctx.fillRect(0, top, W, 4);
+      ctx.setColor(THEME.bg); ctx.fillRect(0, top, W, u(150)); ctx.setColor(THEME.ink); ctx.fillRect(0, top, W, 4);
       inputField(ctx, env, s, 'draft', { id: 'name', x: PAD, y: top + u(20), w: W - PAD * 2, h: u(52), focused: true, managed: true, placeholder: 'Habit name' });
       var kw = (W - PAD * 2 - GAP) / 2;
       drawButton(ctx, env, 'Cancel', PAD, top + u(84), kw, u(52), 'cancel');

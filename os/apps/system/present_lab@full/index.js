@@ -79,7 +79,7 @@ function drawSuitInk(ctx, env, ch, x, y, red) {
   var m = ctx.measureText(ch);
   ctx.setColor('#111111'); ctx.fillText(ch, x, y);
   ctx.clip(x, y, m.width, m.height);
-  ctx.setColor('#FFFFFF');
+  ctx.setColor(THEME.bg);
   for (var d = -m.height; d < m.width; d += 3)
     ctx.drawLine(x + d, y, x + d + m.height, y + m.height);
   ctx.unclip();
@@ -117,7 +117,7 @@ function drawCardFace(ctx, env, card, x, y, w, h) {
   var r = Math.max(4, Math.round(w * 0.10));
   ctx.setColor('#111111');
   ctx.fillRoundRect(x, y, w, h, r);
-  ctx.setColor('#FFFFFF');
+  ctx.setColor(THEME.bg);
   ctx.fillRoundRect(x + 2, y + 2, w - 4, h - 4, Math.max(2, r - 2));
 
   var red = suitIsRed(card.suit);
@@ -162,7 +162,7 @@ function drawCardBack(ctx, env, x, y, w, h) {
   var r = Math.max(4, Math.round(w * 0.10));
   ctx.setColor('#111111');
   ctx.fillRoundRect(x, y, w, h, r);
-  ctx.setColor('#FFFFFF');
+  ctx.setColor(THEME.bg);
   ctx.setLineWidth(2);
   ctx.strokeRect(x + 5, y + 5, w - 10, h - 10);
   var step = Math.max(6, Math.round(w * 0.14));
@@ -1718,7 +1718,7 @@ module.exports = {
       var sr = this._headerActionRect(ctx, env, page);
       ctx.setColor('#111111');
       ctx.fillRect(sr.cx - sr.w / 2, sr.cy - sr.h / 2, sr.w, sr.h);
-      ctx.setColor('#FFFFFF'); ctx.setFont(FONT.back);
+      ctx.setColor(THEME.bg); ctx.setFont(FONT.back);
       var sm = ctx.measureText(DEMOS[page].action);
       ctx.fillText(DEMOS[page].action, sr.cx - sm.width / 2, sr.cy - sm.height / 2);
       ctx.setColor('#111111');
@@ -2118,7 +2118,7 @@ module.exports = {
     var f = this._frame(env);
     if (!this._portalLive(env)) {
       ctx.setColor('#111111'); ctx.fillRect(f.x, f.y, f.w, f.h);
-      ctx.setColor('#FFFFFF'); ctx.setFont(FONT.section);
+      ctx.setColor(THEME.bg); ctx.setFont(FONT.section);
       centerText(ctx, "Shader layers aren't available", f.y + f.h / 2 - FONT.section, env.w);
       ctx.setFont(FONT.small);
       centerText(ctx, 'on this device', f.y + f.h / 2 + GAP, env.w);

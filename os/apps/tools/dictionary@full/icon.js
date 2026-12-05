@@ -10,7 +10,7 @@ module.exports = function(ctx, env) {
   var cx = Math.floor(w / 2);
   var pad = Math.floor(s * 0.13);
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 
   var half = Math.floor((cx - pad) / 4) * 4;    // page width, a multiple of 4
   var rise = half / 4;                          // 1:4 fan

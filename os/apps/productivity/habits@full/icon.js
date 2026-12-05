@@ -5,21 +5,21 @@ module.exports = function(ctx, env) {
   var t = Math.max(2, Math.floor(s / 25));
   var n = 3, r = Math.floor(s * 0.14), gap = Math.floor(s * 0.31);
   var x0 = w / 2 - gap * (n - 1) / 2, cy = h / 2;
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
   ctx.fillRect(x0, cy - Math.floor(t / 2), gap * (n - 1), t);
   for (var i = 0; i < n; i++) {
     var cx = x0 + i * gap;
     if (i < n - 1) {
       ctx.fillCircle(cx, cy, r);
-      ctx.setColor('#ffffff');
+      ctx.setColor(THEME.bg);
       ctx.drawLine(cx - r * 0.5, cy, cx - r * 0.1, cy + r * 0.4);
       ctx.drawLine(cx - r * 0.1, cy + r * 0.4, cx + r * 0.55, cy - r * 0.4);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
     } else {
-      ctx.setColor('#ffffff');
+      ctx.setColor(THEME.bg);
       ctx.fillCircle(cx, cy, r);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.drawCircle(cx, cy, r);
     }
   }

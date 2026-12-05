@@ -271,8 +271,8 @@ module.exports = {
       return;
     }
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     var title = s.name || resolveName(s.address) || s.address;
     var y = drawHeader(ctx, env, title,
@@ -347,11 +347,11 @@ module.exports = {
         var bx = isSent ? (margin + contentW - bw) : margin;
 
         if (isSent) {
-          ctx.setColor('#000000');
+          ctx.setColor(THEME.ink);
           ctx.fillRect(bx, bubTop, bw, bh);
-          ctx.setColor('#FFFFFF');
+          ctx.setColor(THEME.bg);
         } else {
-          ctx.setColor('#000000');
+          ctx.setColor(THEME.ink);
           ctx.setLineWidth(uiLine(env, 2));
           ctx.strokeRect(bx, bubTop, bw, bh);
           ctx.setLineWidth(1);
@@ -383,13 +383,13 @@ module.exports = {
         var tw = ctx.measureText(tstr).width;
         ctx.fillText(tstr, bx + bw - tw - BUB_PADX, bubTop + bh - FONT.small - 4);
 
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
       }
       ctx.unclip();
     }
 
     if (_sendErr) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.small);
       ctx.fillText('Send failed — tap Send to retry', PAD, inputY - FONT.small - 4);
     }

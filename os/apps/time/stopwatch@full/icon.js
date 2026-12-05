@@ -8,7 +8,7 @@ module.exports = function(ctx, env) {
     var cx = Math.floor(w / 2), cy = Math.floor(h / 2) + 4;
     var r = Math.floor(s * 0.33);
     var ax = cx + (t % 2) / 2, ay = cy + (t % 2) / 2;   // where a t-wide line is centred
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setLineWidth(t);
     // Circle (same extent as drawCircle(cx, cy, r) with width t)
     var ro = r + (t % 2) / 2, ri = ro - t, N = 96, pts = [], i, a;

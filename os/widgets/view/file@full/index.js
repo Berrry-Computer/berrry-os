@@ -55,8 +55,8 @@ module.exports = {
     var s = env.state;
     var path = s.path || '';
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     var y = drawHeader(ctx, env, env.documents ? (path.split('/').pop() || 'File') : path);
     y += GAP;
@@ -98,7 +98,7 @@ module.exports = {
     ctx.clip(0, y, W, viewH);
     for (var i = visibleStart; i < lastVisible; i++) {
       var ly = y + (i - visibleStart) * lineH;
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.small);
       var numStr = '' + (i + 1);
       var numM = ctx.measureText(numStr);

@@ -20,8 +20,8 @@ module.exports = {
       display = _days[now.getDay()] + ', ' + _months[now.getMonth()] + ' ' + now.getDate();
     }
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
     ctx.setFont(FONT.heading);
     var m = ctx.measureText(display);
     ctx.fillText(display, Math.max(PAD, Math.floor((W - m.width) / 2)), Math.floor((H - m.height) / 2));

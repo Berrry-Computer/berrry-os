@@ -213,9 +213,9 @@ function hourlyForTrack(plan, trk) {
 }
 
 function drawTrackHeader(ctx, trk, tx, y, w, h) {
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillRect(tx, y, w, h);
-  ctx.setColor('#ffffff');
+  ctx.setColor(THEME.bg);
 
   ctx.setFont(FONT.small, 'bold');
   var nm = truncateText(ctx, trk.name, w - GAP);
@@ -239,9 +239,9 @@ function drawHourlyWeather(ctx, plan, tracks, gutterX, gutterW, topY, start, end
     var label = Math.round(s.temp) + 'C';
     if (s.precip != null && s.precip >= 20) label += ' ' + Math.round(s.precip) + '%';
     var tw = ctx.measureText(label).width;
-    ctx.setColor('#ffffff');
+    ctx.setColor(THEME.bg);
     ctx.fillRect(gutterX + gutterW - tw - 2, y + 5, tw + 3, FONT.small + 2);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillText(label, gutterX + gutterW - tw, y + 6);
   }
 }
@@ -254,7 +254,7 @@ function drawEventLabel(ctx, ev, x, y0, y1, w) {
   var ty = y0 + 7;
   var primary = info.act || info.venue;
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   if (primary) {
     var actFont = bh > 82 ? FONT.body : FONT.small;
     ctx.setFont(actFont, 'bold');
@@ -281,7 +281,7 @@ function drawEventLabel(ctx, ev, x, y0, y1, w) {
   }
 
   if (bh > 64) {
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setFont(FONT.small);
     ctx.fillText(fmtHour(ev.start) + '-' + fmtHour(ev.end),
       x, y1 - FONT.small - 6);
@@ -419,7 +419,7 @@ function drawSchedulePage(ctx, env, plan, L, g, nowH) {
     ctx.setColor('#cccccc');
     ctx.setLineWidth(1);
     ctx.drawLine(areaX, gy, areaX + areaW, gy);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillText(fmtHour(h), PAD, gy - FONT.small / 2);
   }
 
@@ -443,9 +443,9 @@ function drawSchedulePage(ctx, env, plan, L, g, nowH) {
       env.hitZone(bx + 2, y0 + 1, trackW - 4, bh - 2, 'ev_' + ti + '_' + ei);
 
       // block: white fill, black border
-      ctx.setColor('#ffffff');
+      ctx.setColor(THEME.bg);
       ctx.fillRect(bx + 2, y0 + 1, trackW - 4, bh - 2);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setLineWidth(uiLine(env, 2));
       ctx.strokeRect(bx + 2, y0 + 1, trackW - 4, bh - 2);
       ctx.setLineWidth(1);
@@ -466,14 +466,14 @@ function drawSchedulePage(ctx, env, plan, L, g, nowH) {
   // timeline, so don't draw the marker when viewing another date.
   if (nowH != null && nowH >= start && nowH <= end) {
     var ny = topY + (nowH - start) * pxH;
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setLineWidth(RULE);
     ctx.drawLine(areaX, ny, areaX + areaW, ny);
     ctx.setFont(FONT.small);
     var tag = 'Now ' + fmtHour(nowH);
     var tw = ctx.measureText(tag).width;
     ctx.fillRect(areaX + areaW - tw - 10, ny - FONT.small - 5, tw + 10, FONT.small + 5);
-    ctx.setColor('#ffffff');
+    ctx.setColor(THEME.bg);
     ctx.fillText(tag, areaX + areaW - tw - 5, ny - FONT.small - 2);
   }
 }
@@ -552,7 +552,7 @@ module.exports = {
   layout: function (env) { return uiTreeMode(env) ? scheduleTree(env) : null; },
 
   render: function (ctx, env) {
-    ctx.clear('#ffffff');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, scheduleTree(env));
   }
 };
@@ -599,9 +599,9 @@ function scheduleTree(env) {
       key: 'empty', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
       deps: [W, H, y, !!action, pressed], transition: _UI_CUT,
       draw: function (ctx) {
-        ctx.setColor('#ffffff');
+        ctx.setColor(THEME.bg);
         ctx.fillRect(0, Math.floor(y), W, H - Math.floor(y));
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         drawEmptyState(ctx, env, y, {
           title: 'No plan yet',
           body: 'Schedule lays out a day the agent planned for you as side-by-side timelines. Ask in the Terminal, e.g. "plan my Saturday in the Mission", and it shows up here.',
@@ -684,7 +684,7 @@ function scheduleTree(env) {
       key: 'tracks', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
       deps: [_gen, pg, W, H, JSON.stringify(g), nowMin],
       draw: function (ctx) {
-        ctx.setColor('#ffffff');
+        ctx.setColor(THEME.bg);
         ctx.fillRect(0, Math.floor(hdrY), W, Math.ceil(bandBottom) - Math.floor(hdrY));
         drawSchedulePage(ctx, env, plan, L, g, nowH);
       }

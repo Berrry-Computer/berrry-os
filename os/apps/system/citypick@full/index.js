@@ -35,7 +35,7 @@ module.exports = {
   layout: function (env) { return uiTreeMode(env) ? pickTree(env) : null; },
 
   render: function (ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, pickTree(env));
   }
 };
@@ -47,7 +47,7 @@ function pickTree(env) {
     deps: [W, H, (env.input || {}).pressed || null],
     transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
 
       var pad = GAP;
       // The prompt is the title here: bold body (round 4).

@@ -122,7 +122,7 @@ module.exports = {
   layout: function (env) { return uiTreeMode(env) ? pickTree(env) : null; },
 
   render: function (ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, pickTree(env));
   }
 };
@@ -137,8 +137,8 @@ function pickTree(env) {
       key: 'none', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
       deps: [W, H], transition: _UI_CUT,
       draw: function (ctx) {
-        ctx.setColor('#FFFFFF'); ctx.fillRect(0, 0, W, H);
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.bg); ctx.fillRect(0, 0, W, H);
+        ctx.setColor(THEME.ink);
         ctx.setFont(FONT.body); centerText(ctx, 'No options given', GAP * 2, W);
       }
     }).enter({ opacity: 1, scale: 1 })]);
@@ -199,8 +199,8 @@ function pickTree(env) {
     key: 'cap', x: 0, y: 0, w: W, h: capTop + capH, origin: 'widget', zones: true,
     deps: [W, page, n, label], transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#FFFFFF'); ctx.fillRect(0, 0, W, capTop + capH);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.bg); ctx.fillRect(0, 0, W, capTop + capH);
+      ctx.setColor(THEME.ink);
       var cap = (page + 1) + ' of ' + n;
       ctx.setFont(FONT.small);
       var capW = ctx.measureText(cap).width;
@@ -213,8 +213,8 @@ function pickTree(env) {
     key: 'pager', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
     deps: [W, H, page, n, tree, tree ? null : pr], transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#FFFFFF'); ctx.fillRect(0, bandTop, W, H - bandTop);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.bg); ctx.fillRect(0, bandTop, W, H - bandTop);
+      ctx.setColor(THEME.ink);
       ctx.fillRect(PAD, bandTop, W - PAD * 2, RULE);
       if (!tree) drawPageIndicator(ctx, env, page, n, PAD, pagerY, W - PAD * 2, pagerH);
     }

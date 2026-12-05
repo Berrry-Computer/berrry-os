@@ -85,7 +85,7 @@ function drawStepper(ctx, env, label, valueText, x, y, w, h, idMinus, idPlus) {
   var gap = GAP;
   var valueW = uiSize(168, env, { min: 140, max: 210 });
   ctx.setFont(FONT.body);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   var lm = ctx.measureText(label);
   var minControlX = x + lm.width + gap * 2;
   var controlW = btn * 2 + valueW + gap * 2;
@@ -111,7 +111,7 @@ function drawStepper(ctx, env, label, valueText, x, y, w, h, idMinus, idPlus) {
   ctx.strokeRect(valueX, y, valueW, btn);
   ctx.setLineWidth(1);
   ctx.setFont(FONT.body, 'bold');
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   var vm = ctx.measureText(valueText);
   ctx.fillText(valueText, valueX + Math.floor((valueW - vm.width) / 2), midTextY(ctx, y, btn));
   drawKey(ctx, env, null, plusX, y, btn, btn, idPlus, { draw: icon('plus') });
@@ -228,7 +228,7 @@ module.exports = {
   },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     var tree = uiTreeMode(env);
     if (!tree) editFrame(env);
     if (!tree) { uiPaintTree(ctx, env, editTree(env)); return; }
@@ -258,9 +258,9 @@ function editCard(key, x, y, w, h, deps, draw) {
     key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true, deps: deps,
     transition: _UI_CUT,
     draw: function(c) {
-      c.setColor('#FFFFFF');
+      c.setColor(THEME.bg);
       c.fillRect(x, y, w, h);
-      c.setColor('#000000');
+      c.setColor(THEME.ink);
       draw(c);
     }
   }).enter({ opacity: 1, scale: 1 });
@@ -349,7 +349,7 @@ function editTree(env) {
 
     if (_err) {
       y += fieldH + GAP;
-      ctx.setFont(FONT.small); ctx.setColor('#000000');
+      ctx.setFont(FONT.small); ctx.setColor(THEME.ink);
       ctx.fillText(truncateText(ctx, 'Error: ' + _err, W - PAD * 2), PAD, y);
       if (!_cals.length) drawButton(ctx, env, 'Retry', PAD, y + FONT.small + GAP, halfW, fieldH, 'retry_calendars');
     }

@@ -9,7 +9,7 @@ module.exports = function(ctx, env) {
     var fy = cy - Math.floor(fh / 2) + 2;
     var tab = Math.floor(fw * 0.38);
     var tabH = Math.floor(fh * 0.2);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setLineWidth(t);
     ctx.fillRect(fx, fy - tabH, tab, tabH + t);
     ctx.strokeRect(fx, fy, fw, fh);

@@ -17,7 +17,7 @@ module.exports = {
         };
       }
     }
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     Mermaid.renderPage(ctx, page, 0, 0, env.w, env.h);
   }
 };

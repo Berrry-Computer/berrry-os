@@ -5,7 +5,7 @@ module.exports = function(ctx, env) {
     var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
 
     // Set the colour: an icon inherits whatever the caller drew last.
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
 
     // List paper background
     var pw = Math.floor(w * 0.72), ph = Math.floor(h * 0.78);
@@ -26,13 +26,13 @@ module.exports = function(ctx, env) {
         // tick inside a ~10px box closed up into a blob at launcher size).
         if (r < 2) {
             ctx.fillRect(checkX, ry, checkSize, checkSize);
-            ctx.setColor('#FFFFFF');
+            ctx.setColor(THEME.bg);
             var u = checkSize / 10;
             ctx.fillPolygon([
                 checkX + 2 * u, ry + 5 * u,  checkX + 4 * u, ry + 7 * u,  checkX + 8 * u, ry + 3 * u,
                 checkX + 8 * u, ry + 5 * u,  checkX + 4 * u, ry + 9 * u,  checkX + 2 * u, ry + 7 * u
             ]);
-            ctx.setColor('#000000');
+            ctx.setColor(THEME.ink);
         } else {
             ctx.strokeRect(checkX, ry, checkSize, checkSize);
         }

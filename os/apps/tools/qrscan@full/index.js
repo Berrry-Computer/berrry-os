@@ -149,7 +149,7 @@ function fmtAgo(t, env) {
 // ---- drawing ----------------------------------------------------------------
 
 function drawBrackets(ctx, x, y, w, h, len, t) {
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   // white halo under each bracket so it reads over a dark frame
   var parts = [[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]];
   for (var pass = 0; pass < 2; pass++) {
@@ -212,7 +212,7 @@ function scanTick(env, y0) {
 
 function drawViewfinder(ctx, env, g, camState, nativePreview) {
   var W = env.w, vx = g.vx, vy = g.vy, side = g.side;
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(uiLine(env, 2));   // round 4: plain 2px edge
   if (camState === 'live' && nativePreview) {
     ctx.strokeRect(vx, vy, side, side);
@@ -248,7 +248,7 @@ function drawScanFooter(ctx, env, g, camState) {
   var W = env.w, footY = g.footY, bottomH = g.bottomH;
   var histW = Math.floor((W - PAD * 2 - GAP) * 0.38);
   ctx.setFont(FONT.body);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   var hint = camState === 'live' ? 'Tap to refocus'
            : (camState === 'no_perm' || camState === 'error') ? 'Tap the box to retry' : '';
   if (hint) ctx.fillText(truncateText(ctx, hint, W - PAD * 2 - histW - GAP), PAD,
@@ -313,7 +313,7 @@ function historyGeom(env, y0) {
 
 function drawHistoryRow(ctx, env, e, x, y, w, rowH, id) {
   var c = classify(e.text);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.small);
   var meta = c.kind + '  ' + fmtAgo(e.t, env);
   ctx.fillText(meta, x, y + GAP);
@@ -360,8 +360,8 @@ function qrTree(env) {
       key: key, x: 0, y: y, w: W, h: Math.max(1, h), origin: 'widget', zones: true,
       deps: [W, H, y, h, pr].concat(deps), transition: _UI_CUT,
       draw: function (ctx) {
-        ctx.setColor('#ffffff'); ctx.fillRect(0, y, W, h);   // opaque card
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.bg); ctx.fillRect(0, y, W, h);   // opaque card
+        ctx.setColor(THEME.ink);
         draw(ctx);
       }
     }).enter({ opacity: 1, scale: 1 });
@@ -419,7 +419,7 @@ function layout(env) {
 }
 
 function render(ctx, env) {
-  ctx.clear('#ffffff');
+  ctx.clear(THEME.bg);
   if (!canScan(env)) {
     drawUnavailable(ctx, env, 'QR Scan', 'Scanning needs a camera.');
     return;

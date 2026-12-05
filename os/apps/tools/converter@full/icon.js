@@ -8,7 +8,7 @@ module.exports = function(ctx, env) {
   var gap = Math.round(s * 0.13);
   var head = Math.round(s * 0.13);
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 
   // Top arrow: pointing right
   var yTop = cy - gap;

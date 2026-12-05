@@ -6,7 +6,7 @@ module.exports = function(ctx, env) {
   var t = Math.max(2, Math.floor(s / 25));
   var cx = Math.round(w / 2), cy = Math.round(h / 2 + s * 0.06);
   var rx = Math.round(s * 0.2), ry = Math.round(s * 0.24);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
   // hook
   ctx.drawLine(cx, Math.round(cy - s * 0.44), cx, cy - ry - t);

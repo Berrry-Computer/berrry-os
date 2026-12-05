@@ -3,7 +3,7 @@ module.exports = function(ctx, env) {
     var s = Math.min(w, h);
     var t = Math.max(2, Math.floor(s / 25));
     var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setLineWidth(t);
     // Radio body
     var rw = Math.floor(s * 0.74), rh = Math.floor(s * 0.48);

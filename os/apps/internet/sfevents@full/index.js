@@ -188,11 +188,11 @@ function metaLine(a, b) {
 function drawEventRow(ctx, env, ev, x, y, w, h, idx) {
   var pressed = env.input.pressed === 'event:' + idx;
   if (pressed) {
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillRect(0, y, env.w, h);
-    ctx.setColor('#ffffff');
+    ctx.setColor(THEME.bg);
   } else {
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
   }
 
   // The when/cost columns were fixed at 134/84px, which truncated real times
@@ -218,7 +218,7 @@ function drawEventRow(ctx, env, ev, x, y, w, h, idx) {
   ctx.fillText(fit(ctx, shortCost(ev.cost), costW), x + w - costW, y + Math.floor((h - smallH) / 2));
 
   if (!pressed) {
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setAlpha(0.28);
     ctx.fillRect(x, y + h - 1, w, 1);
     ctx.setAlpha(1);
@@ -229,11 +229,11 @@ function drawEventRow(ctx, env, ev, x, y, w, h, idx) {
 function drawVenueRow(ctx, env, v, x, y, w, h, idx) {
   var pressed = env.input.pressed === 'venue:' + idx;
   if (pressed) {
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillRect(0, y, env.w, h);
-    ctx.setColor('#ffffff');
+    ctx.setColor(THEME.bg);
   } else {
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
   }
   ctx.setFont(FONT.body);
   var vBodyH = ctx.measureText('Mg').height;
@@ -310,7 +310,7 @@ module.exports = {
   layout: function(env) { return uiTreeMode(env) ? eventsTree(env) : null; },
 
   render: function(ctx, env) {
-    ctx.clear('#ffffff');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, eventsTree(env));
   }
 };
@@ -339,9 +339,9 @@ function eventsTree(env) {
       deps: [W, H, ey, empty.title, empty.body, !!openTerm, (env.input || {}).pressed || null],
       transition: _UI_CUT,
       draw: function(ctx) {
-        ctx.setColor('#ffffff');
+        ctx.setColor(THEME.bg);
         ctx.fillRect(0, Math.floor(ey), W, H - Math.floor(ey));
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         drawEmptyState(ctx, env, ey, empty);
       }
     }).enter({ opacity: 1, scale: 1 })]);

@@ -142,7 +142,7 @@ module.exports = {
     var s = env.state;
 
     if (s.mode !== 'add') {
-      ctx.clear('#FFFFFF');
+      ctx.clear(THEME.bg);
       if (!uiTreeMode(env)) uiPaintTree(ctx, env, listTree(env));
       return;
     }
@@ -152,8 +152,8 @@ module.exports = {
       ensureSync(env);
     }
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     var y = drawHeader(ctx, env, 'New contact');
     renderAdd(ctx, env, s, W, H, y);
@@ -195,7 +195,7 @@ function listTree(env) {
     [String(s.searchBuf || ''), focused, hasFocus(env), env.cache('_fieldCursor:search') || null,
      env.cache('_fieldSelection:search') || null, pressing(env, PAD, sy, fieldW, searchBoxH),
      W, sy, fieldW, searchBoxH], function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body);
       inputField(ctx, env, s, 'searchBuf', {
         managed: true,
@@ -211,7 +211,7 @@ function listTree(env) {
     }));
   kids.push(card('add', PAD + fieldW + GAP, sy, addBtnW, searchBoxH,
     [W, sy, addBtnW, pressing(env, PAD + fieldW + GAP, sy, addBtnW, searchBoxH)], function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       drawKey(ctx, env, null, PAD + fieldW + GAP, sy, addBtnW, searchBoxH, 'add_new', {
         draw: function(x0, y0, w0, h0) {
           var m = Math.floor(w0 * 0.25);
@@ -224,7 +224,7 @@ function listTree(env) {
   var my = y;
   function message(text, font, dy) {
     kids.push(card('msg', 0, my, W, H - my, [text, font, dy, W, my], function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(font);
       centerText(ctx, text, my + dy, W);
     }));
@@ -250,7 +250,7 @@ function listTree(env) {
     var errH = FONT.small + GAP + Math.max(48, retryH) + GAP;
     kids.push(card('err', 0, ey, W, errH,
       [err, W, ey, retryH, pressing(env, PAD, ey + FONT.small + GAP, uiPx(env, 140), retryH)], function(ctx) {
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.setFont(FONT.small);
         ctx.fillText('Sync error: ' + err, PAD, ey);
         drawButton(ctx, env, 'Retry', PAD, ey + FONT.small + GAP, uiPx(env, 140), retryH, 'retry', { size: FONT.body });
@@ -289,7 +289,7 @@ function listTree(env) {
 
       if (rowPressed) {
         ctx.fillRect(0, iy, W, rowH);
-        ctx.setColor('#FFFFFF');
+        ctx.setColor(THEME.bg);
       }
 
       ctx.setFont(FONT.title, 'bold');
@@ -308,7 +308,7 @@ function listTree(env) {
       ctx.setFont(FONT.small);
       ctx.fillText(c.phone || 'No phone', textX, pairTop + nameMetrics.height + GAP);
 
-      if (rowPressed) ctx.setColor('#000000');
+      if (rowPressed) ctx.setColor(THEME.ink);
       ctx.fillRect(PAD, iy + rowH - RULE, W - PAD * 2, RULE);
       env.hitZone(0, iy, W, rowH, contactId);
     }
@@ -328,9 +328,9 @@ function listTree(env) {
         draw: function(ctx) {
           // Opaque white under it: a 0.3 ink blended into a clear texture
           // rounds one level off the same ink blended onto the page.
-          ctx.setColor('#FFFFFF');
+          ctx.setColor(THEME.bg);
           ctx.fillRect(g.x, g.y, g.w, g.h);
-          ctx.setColor('#000000');
+          ctx.setColor(THEME.ink);
           ctx.setAlpha(0.3);
           drawIcon(ctx, g.icon, g.x, g.y, g.w, g.h);
           ctx.setAlpha(1);

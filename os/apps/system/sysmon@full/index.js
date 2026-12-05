@@ -118,7 +118,7 @@ function metrics(d) {
 }
 
 function draw(ctx, env, d, detail) {
-  ctx.clear('#FFFFFF');
+  ctx.clear(THEME.bg);
   var ms = metrics(d);
   var m = null;
   for (var i = 0; i < ms.length; i++) if (ms[i].key === detail) m = ms[i];
@@ -164,7 +164,7 @@ function bigValue(ctx, env, m, x, y, w, size, noLabel, noSub, inline) {
     drawCaps(ctx, env, m.label, x, y);
     y += fontH(ctx, FONT.label, 'bold') + LINE_GAP;
   }
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   var bh = fontH(ctx, size, 'bold');
   ctx.fillText(m.value, x, y, w);
   if (inline) {
@@ -192,7 +192,7 @@ function drawTiles(ctx, env, ms, b) {
   for (var i = 0; i < ms.length; i++) {
     var m = ms[i];
     var x = b.x + (i % cols) * (tw + gap), y = b.y + Math.floor(i / cols) * (th + gap);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(x, y, tw, th);
     ctx.setLineWidth(1);
@@ -222,7 +222,7 @@ function drawPages(ctx, env, d, ms, b, gp) {
     drawCaps(ctx, env, m.label, b.x, y);
     var vy = y + fontH(ctx, FONT.label, 'bold') + LINE_GAP;
     var bh = fontH(ctx, big, 'bold');
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillText(m.value, b.x, vy);
     var vw = ctx.measureText(m.value).width;
     var sh = fontH(ctx, FONT.small);
@@ -270,7 +270,7 @@ function drawDetail(ctx, env, d, m, b) {
 
 function statRows(ctx, env, x, y, w, rows) {
   var rh = fontH(ctx, FONT.body) + GAP * 2;
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   rows.forEach(function(r, i) {
     ctx.setFont(FONT.small);
     ctx.fillText(String(r[0]), x, y + i * rh + 2);
@@ -529,7 +529,7 @@ function graph(ctx, env, x, y, w, h, data, opts) {
     max + (opts.scale === '°C' ? '°C' : opts.scale === 'load' ? '' : ' ' + opts.scale);
   if (opts.caption) top += '  ·  ' + opts.caption;
   var lw = uiLine(env, 2);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(lw);
   var ix = x + lw, iy = y + lw, iw = w - lw * 2, ih = h - lw * 2;
   if (opts.mini) {
@@ -551,7 +551,7 @@ function graph(ctx, env, x, y, w, h, data, opts) {
   if (opts.mini && data.n < 2) { ctx.setLineWidth(1); return; }
   if (opts.missing && data.n < 2) {
     ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     var msg = samples < 2 ? 'Sampling...' : (opts.none || 'Not readable on this device');
     var mw = ctx.measureText(msg).width;
     ctx.fillText(msg, x + Math.floor((w - mw) / 2), midTextY(ctx, y, h));
@@ -575,7 +575,7 @@ function graph(ctx, env, x, y, w, h, data, opts) {
     ctx.setColor('#DDDDDD');
     ctx.fillPolygon(poly);
   });
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(uiLine(env, 3));
   ctx.setLineJoin('round');
   runs.forEach(function(pts) {
@@ -605,7 +605,7 @@ function procName(name) {
 
 function topList(ctx, env, x, y, w, h, rows, need) {
   var lw = uiLine(env, 2);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(lw);
   ctx.strokeRect(x, y, w, h);
   ctx.setLineWidth(1);
@@ -651,7 +651,7 @@ function coreBars(ctx, env, x, y, w, h, cores) {
   for (var i = 0; i < n; i++) {
     var c = cores[i];
     var bx = x + i * (bw + gap);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setLineWidth(lw);
     ctx.strokeRect(bx, y, bw, bh);
     if (c.busy != null) {

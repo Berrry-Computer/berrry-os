@@ -44,7 +44,7 @@ module.exports = {
   layout: function (env) { return uiTreeMode(env) ? venueTree(env) : null; },
 
   render: function (ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, venueTree(env));
   },
 
@@ -91,7 +91,7 @@ function venueTree(env) {
            p.dist_km == null ? '' : String(p.dist_km), (env.input || {}).pressed || null],
     transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       var x = PAD, maxW = W - 2 * PAD, y = GAP;
 
       // Name (title, wrapped, real bold)

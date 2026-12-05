@@ -65,7 +65,7 @@ module.exports = {
       drawUnavailable(ctx, env, 'Recorder', 'This device has no microphone input.');
       return;
     }
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, recorderTree(env));
   },
 
@@ -102,7 +102,7 @@ function recorderTree(env) {
     deps: [W, clockY, recording, secs],
     draw: function(ctx) {
       var y = clockY;
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       if (recording) {
         var elapsed = Date.now() - _rec.startTime();
         ctx.setFont(FONT.jumbo, 'bold');
@@ -144,7 +144,7 @@ function recorderTree(env) {
     deps: [W, H, ctlY, ctlH, recording, s.error || null, _scanning, fileCount, msg, pressed],
     draw: function(ctx) {
       var y = ctlY;
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       var id = recording ? 'stop_btn' : 'rec_btn';
       drawButton(ctx, env, recording ? 'Stop' : 'Record', Math.floor(cx - bigBtnW / 2), y, bigBtnW, bigBtnH, id, { filled: true, size: FONT.body, bold: true });
       y += bigBtnH + GAP * 2;
@@ -182,7 +182,7 @@ function recorderTree(env) {
       var pressed = env.input.pressed === hitId;  // lint-render-input: allow
       var isPlaying = playing === i;
 
-      if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
+      if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor(THEME.bg); }
 
       ctx.setFont(FONT.body);
       var icon = isPlaying ? 'stop' : 'play';
@@ -193,7 +193,7 @@ function recorderTree(env) {
       var sizeStr = Math.floor(f.size / 1024) + 'KB';
       rightText(ctx, sizeStr, iy + Math.floor((rowH - FONT.small) / 2), ix + iw);
 
-      if (pressed) ctx.setColor('#000000');
+      if (pressed) ctx.setColor(THEME.ink);
       ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
       env.hitZone(ix, iy, iw, rowH, hitId);
     }

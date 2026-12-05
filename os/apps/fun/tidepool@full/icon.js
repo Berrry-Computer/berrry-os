@@ -4,7 +4,7 @@ module.exports = function(ctx, env) {
   var t = Math.max(2, Math.floor(s / 25));
   var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
   ctx.setAntialias(true);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
   // ripple rings behind the fish
   ctx.drawCircle(cx + s * 0.16, cy - s * 0.18, s * 0.10);
@@ -13,8 +13,8 @@ module.exports = function(ctx, env) {
   var bx = cx - s * 0.04, by = cy + s * 0.06, rx = s * 0.25, ry = s * 0.15;
   ctx.fillPolygon([bx - rx * 0.8, by, bx - rx * 1.55, by - ry * 1.0, bx - rx * 1.35, by, bx - rx * 1.55, by + ry * 1.0]);
   ctx.beginPath(); ctx.ellipse(bx, by, rx, ry, 0, 0, Math.PI * 2, false); ctx.closePath();
-  ctx.setColor('#FFFFFF'); ctx.fill('nonzero');
-  ctx.setColor('#000000'); ctx.stroke();
+  ctx.setColor(THEME.bg); ctx.fill('nonzero');
+  ctx.setColor(THEME.ink); ctx.stroke();
   ctx.fillRect(Math.round(bx - t / 2), Math.round(by - ry + t), t, Math.round(ry * 2 - t * 2));
   ctx.fillCircle(bx + rx * 0.55, by - ry * 0.25, Math.max(2, t * 0.9));
   // sand

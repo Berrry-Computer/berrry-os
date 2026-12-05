@@ -95,8 +95,8 @@ module.exports = {
       drawUnavailable(ctx, env, 'Call', 'Calls show here once Berrry is the default phone app on Android.');
       return;
     }
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
     var y = drawHeader(ctx, env, 'Call');
     var st = calls.state(env), c = current(st);
 

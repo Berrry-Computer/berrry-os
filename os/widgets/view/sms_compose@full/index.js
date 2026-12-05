@@ -126,8 +126,8 @@ module.exports = {
       return;
     }
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     var y = drawHeader(ctx, env, 'New message');
 
@@ -151,7 +151,7 @@ module.exports = {
       ? matchContacts(s.composeNumber, 4) : [];
 
     if (s.composeName) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.small);
       ctx.fillText('-> ' + s.composeName, PAD, y);
       y += FONT.small + GAP;
@@ -161,14 +161,14 @@ module.exports = {
         var c = suggestions[i];
         var sid = 'sug_' + i;
         var pressed = env.input.pressed === sid;
-        if (pressed) { ctx.fillRect(PAD, y, W - PAD * 2, sugH); ctx.setColor('#FFFFFF'); }
-        else { ctx.setColor('#000000'); }
+        if (pressed) { ctx.fillRect(PAD, y, W - PAD * 2, sugH); ctx.setColor(THEME.bg); }
+        else { ctx.setColor(THEME.ink); }
         ctx.setFont(FONT.body);
         ctx.fillText(truncateText(ctx, c.name || c.phone, W - PAD * 2 - 140), PAD + GAP, y + 4);
         ctx.setFont(FONT.small);
         rightText(ctx, c.phone, y + 8, W - PAD);
         if (!pressed) { ctx.fillRect(PAD, y + sugH - RULE, W - PAD * 2, RULE); }
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         env.hitZone(PAD, y, W - PAD * 2, sugH, sid);
         y += sugH;
       }
@@ -198,7 +198,7 @@ module.exports = {
     drawButton(ctx, env, sendLabel, PAD, y, W - PAD * 2, 52, 'send_btn', { filled: canSend, size: FONT.body });
 
     if (_sendErr) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.small);
       ctx.fillText('Send failed — message kept, tap Retry', PAD, y + 52 + GAP);
     }

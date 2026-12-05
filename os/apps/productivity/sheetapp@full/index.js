@@ -44,7 +44,7 @@ function drawList(ctx, env, e, s, y) {
       if (i) cx = x + ctx.measureText('All').width + u(28) + GAP;
       if (c[2]) ctx.fillRoundRect(cx, y, cw, u(36), u(18));
       else { ctx.setLineWidth(RULE); ctx.beginPath(); ctx.roundRect(cx, y, cw, u(36), u(18)); ctx.stroke(); ctx.setLineWidth(1); }
-      ctx.setColor(c[2] ? '#FFFFFF' : '#000000'); ctx.fillText(c[0], cx + u(14), y + (u(36) - FONT.small) / 2); ctx.setColor('#000000');
+      ctx.setColor(c[2] ? '#FFFFFF' : '#000000'); ctx.fillText(c[0], cx + u(14), y + (u(36) - FONT.small) / 2); ctx.setColor(THEME.ink);
       env.hitZone(cx, y, cw, u(36), c[1]);
     });
     y += u(36) + GAP;
@@ -77,7 +77,7 @@ function drawList(ctx, env, e, s, y) {
     ctx.setFont(FONT.small); if (sub) ctx.fillText(sub, x + u(14), cy + u(38), w - u(100));
     if (r.flag) {
       var fw = u(56); ctx.fillRoundRect(x + w - u(14) - fw, cy + u(36), fw, u(22), u(4));
-      ctx.setColor('#FFFFFF'); ctx.setFont(FONT.small, 'bold'); ctx.fillText('FLAG', x + w - u(14) - fw + u(8), cy + u(39)); ctx.setColor('#000000');
+      ctx.setColor(THEME.bg); ctx.setFont(FONT.small, 'bold'); ctx.fillText('FLAG', x + w - u(14) - fw + u(8), cy + u(39)); ctx.setColor(THEME.ink);
     }
     cy += cardH + GAP;
   });
@@ -131,7 +131,7 @@ function drawForm(ctx, env, e, s, y) {
         if (cx + cw > x + w) return;
         if (on) ctx.fillRoundRect(cx, y, cw, u(36), u(18));
         else { ctx.setLineWidth(RULE); ctx.beginPath(); ctx.roundRect(cx, y, cw, u(36), u(18)); ctx.stroke(); ctx.setLineWidth(1); }
-        ctx.setColor(on ? '#FFFFFF' : '#000000'); ctx.fillText(o, cx + u(14), y + (u(36) - FONT.small) / 2); ctx.setColor('#000000');
+        ctx.setColor(on ? '#FFFFFF' : '#000000'); ctx.fillText(o, cx + u(14), y + (u(36) - FONT.small) / 2); ctx.setColor(THEME.ink);
         env.hitZone(cx, y, cw, u(36), 'ch:' + f.name + ':' + o);
         cx += cw + GAP;
       });
@@ -308,7 +308,7 @@ module.exports = {
   render: function (ctx, env) {
     scale();
     var s = env.state;
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!pathOf(env)) { drawApps(ctx, env); return; }
     var e = get(env);
     if (e.err) { var y0 = drawHeader(ctx, env, 'Sheet app'); drawEmptyState(ctx, env, y0 + PAD, { title: 'Cannot open', body: e.err }); return; }
@@ -318,7 +318,7 @@ module.exports = {
              : s.view === 'detail' ? [{ label: 'Edit', id: 'h_edit' }] : undefined;
     var y = drawHeader(ctx, env, title, acts ? { actions: acts } : undefined) + GAP;
     if (app.wb.readOnly) { ctx.setFont(FONT.small, 'bold'); ctx.fillText('Old .xls: read only (Save as .xlsx in Sheets).', PAD, y); y += FONT.small + GAP; }
-    if (s.note) { ctx.fillRect(0, y, env.w, u(36)); ctx.setColor('#FFFFFF'); ctx.setFont(FONT.small, 'bold'); ctx.fillText(s.note, PAD, y + u(10), env.w - PAD * 2); ctx.setColor('#000000'); y += u(36) + GAP; }
+    if (s.note) { ctx.fillRect(0, y, env.w, u(36)); ctx.setColor(THEME.bg); ctx.setFont(FONT.small, 'bold'); ctx.fillText(s.note, PAD, y + u(10), env.w - PAD * 2); ctx.setColor(THEME.ink); y += u(36) + GAP; }
     if (s.view === 'detail') drawDetail(ctx, env, e, s, y);
     else if (s.view === 'form') drawForm(ctx, env, e, s, y);
     else if (s.view === 'board' && app.board) drawBoard(ctx, env, e, s, y);

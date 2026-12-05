@@ -48,7 +48,7 @@ module.exports = {
   layout: function (env) { return uiTreeMode(env) ? pickTree(env) : null; },
 
   render: function (ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, pickTree(env));
   }
 };
@@ -90,15 +90,15 @@ function pickTree(env) {
     key: 'cap', x: 0, y: 0, w: W, h: y, origin: 'widget', zones: true,
     deps: [W, page], transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#FFFFFF'); ctx.fillRect(0, 0, W, y);
+      ctx.setColor(THEME.bg); ctx.fillRect(0, 0, W, y);
       sectionLabel(ctx, env, OPTS[page].label, GAP, { right: (page + 1) + ' of ' + n });
     }
   }).enter({ opacity: 1, scale: 1 }), ui.canvas({
     key: 'pager', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
     deps: [W, H, page, tree, tree ? null : pr], transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#FFFFFF'); ctx.fillRect(0, bandTop, W, H - bandTop);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.bg); ctx.fillRect(0, bandTop, W, H - bandTop);
+      ctx.setColor(THEME.ink);
       drawRule(ctx, env, bandTop);
       if (!tree) drawPageIndicator(ctx, env, page, n, PAD, pagerY, W - PAD * 2, pagerH);
     }

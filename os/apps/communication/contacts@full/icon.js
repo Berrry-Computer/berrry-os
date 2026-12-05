@@ -4,7 +4,7 @@ module.exports = function(ctx, env) {
   var cx = w / 2, cy = h / 2;
   var t = Math.max(2, Math.floor(s / 25));
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
 
   // Head: outline circle to match the rest of the launcher set.

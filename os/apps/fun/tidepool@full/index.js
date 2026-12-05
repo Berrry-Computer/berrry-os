@@ -357,12 +357,12 @@ function drawFish(c, w, h, f, ink) {
     }
     c.unclip(); c.restore();
   }
-  c.setColor('#000000'); c.setLineWidth(lw);
+  c.setColor(THEME.ink); c.setLineWidth(lw);
   ellipsePath(c, X(bx), by, rx, ry); c.stroke();
   // gill and eye
   var er = Math.max(3, ry * 0.22);
-  c.setColor('#FFFFFF'); c.fillCircle(X(bx + rx * 0.62), by - ry * 0.25, er);
-  c.setColor('#000000'); c.drawCircle(X(bx + rx * 0.62), by - ry * 0.25, er);
+  c.setColor(THEME.bg); c.fillCircle(X(bx + rx * 0.62), by - ry * 0.25, er);
+  c.setColor(THEME.ink); c.drawCircle(X(bx + rx * 0.62), by - ry * 0.25, er);
   c.fillCircle(X(bx + rx * 0.66), by - ry * 0.25, Math.max(2, er * 0.5));
   c.setLineWidth(1);
 }
@@ -376,7 +376,7 @@ function drawRock(c, w, h, seed, ink) {
   }
   c.setAntialias(true);
   c.setColor(ink ? '#FFFFFF' : '#7D7A72'); c.fillPolygon(pts);
-  c.setColor('#000000'); c.setLineWidth(Math.max(2, Math.round(h / 22)));
+  c.setColor(THEME.ink); c.setLineWidth(Math.max(2, Math.round(h / 22)));
   c.strokePolyline(pts, true);
   // speckles / hatch: texture, never information
   c.setColor(ink ? '#000000' : '#5E5B55');
@@ -405,7 +405,7 @@ function drawKelp(c, w, h, seed, ink) {
     }
     var blade = left.concat(right);
     c.setColor(ink ? '#FFFFFF' : (b ? '#58A85F' : '#3E8A4C')); c.fillPolygon(blade);
-    c.setColor('#000000'); c.setLineWidth(Math.max(2, Math.round(w / 28)));
+    c.setColor(THEME.ink); c.setLineWidth(Math.max(2, Math.round(w / 28)));
     c.strokePolyline(blade, true);
     c.setLineWidth(Math.max(1, Math.round(w / 60)));
     c.strokePolyline(rib.slice(0, rib.length - 4), false);
@@ -416,7 +416,7 @@ function drawKelp(c, w, h, seed, ink) {
 function drawCrab(c, w, h, crab, ink) {
   var cx = w / 2, cy = h * 0.6, rx = w * 0.26, ry = h * 0.24, lw = Math.max(2, Math.round(h / 16));
   c.setAntialias(true);
-  c.setColor('#000000'); c.setLineWidth(lw);
+  c.setColor(THEME.ink); c.setLineWidth(lw);
   for (var s = -1; s <= 1; s += 2) for (var l = 0; l < 3; l++) {
     var lx = cx + s * rx * (0.5 + l * 0.2), ly = cy + ry * 0.4;
     c.drawLine(lx, ly, lx + s * w * 0.12, ly + h * 0.18);
@@ -426,9 +426,9 @@ function drawCrab(c, w, h, crab, ink) {
   var shell = ink ? '#000000' : '#D9442E';
   for (var t = -1; t <= 1; t += 2) {
     var ax = cx + t * w * 0.36, ay = cy - h * 0.32;
-    c.setColor('#000000'); c.drawLine(cx + t * rx * 0.7, cy - ry * 0.4, ax, ay + h * 0.08);
+    c.setColor(THEME.ink); c.drawLine(cx + t * rx * 0.7, cy - ry * 0.4, ax, ay + h * 0.08);
     c.setColor(shell); c.fillCircle(ax, ay, h * 0.16);
-    c.setColor('#000000'); c.drawCircle(ax, ay, h * 0.16);
+    c.setColor(THEME.ink); c.drawCircle(ax, ay, h * 0.16);
     // the pincer gap: open while snapping
     c.setColor(ink ? '#FFFFFF' : '#BFE3E8');
     var gap = crab.snap ? 0.55 : 0.18;
@@ -436,15 +436,15 @@ function drawCrab(c, w, h, crab, ink) {
   }
   ellipsePath(c, cx, cy, rx, ry);
   c.setColor(shell); c.fill('nonzero');
-  c.setColor('#000000'); c.stroke();
+  c.setColor(THEME.ink); c.stroke();
   // eyes on stalks
   for (var e = -1; e <= 1; e += 2) {
     var ex = cx + e * rx * 0.35;
-    c.setColor('#000000'); c.drawLine(ex, cy - ry * 0.8, ex, cy - ry * 1.5);
-    c.setColor('#FFFFFF'); c.fillCircle(ex, cy - ry * 1.6, h * 0.07);
-    c.setColor('#000000'); c.drawCircle(ex, cy - ry * 1.6, h * 0.07); c.fillCircle(ex, cy - ry * 1.6, h * 0.03);
+    c.setColor(THEME.ink); c.drawLine(ex, cy - ry * 0.8, ex, cy - ry * 1.5);
+    c.setColor(THEME.bg); c.fillCircle(ex, cy - ry * 1.6, h * 0.07);
+    c.setColor(THEME.ink); c.drawCircle(ex, cy - ry * 1.6, h * 0.07); c.fillCircle(ex, cy - ry * 1.6, h * 0.03);
   }
-  if (ink) { c.setColor('#FFFFFF'); c.fillCircle(cx - rx * 0.3, cy, h * 0.04); c.fillCircle(cx + rx * 0.25, cy + ry * 0.2, h * 0.035); }
+  if (ink) { c.setColor(THEME.bg); c.fillCircle(cx - rx * 0.3, cy, h * 0.04); c.fillCircle(cx + rx * 0.25, cy + ry * 0.2, h * 0.035); }
   c.setLineWidth(1);
 }
 
@@ -474,7 +474,7 @@ function drawWaterCPU(c, s, w, h, ripRanks) {
   for (var ex = 0; ex <= w + 8; ex += 8) edge.push(ex, sandY + Math.sin(ex * 0.03) * g.sandH * 0.08);
   var sandPoly = edge.concat([w + 8, h, 0, h]);
   c.setColor(ink ? '#FFFFFF' : '#D8C79A'); c.fillPolygon(sandPoly);
-  c.setColor('#000000'); c.setLineWidth(3); c.strokePolyline(edge, false);
+  c.setColor(THEME.ink); c.setLineWidth(3); c.strokePolyline(edge, false);
   c.setColor(ink ? '#000000' : '#A8946A');
   var n = Math.round(w * g.sandH / 260), dr = Math.max(1.5, g.W / 500);
   for (var i = 0; i < n; i++) c.fillCircle(R() * w, sandY + g.sandH * 0.12 + R() * (h - sandY), dr);
@@ -654,7 +654,7 @@ module.exports = {
   },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) { uiPaintTree(ctx, env, tree(env)); return; }
     var s = sim(env), animate = layersAnimate(env);
     if (!_res || !glLive(env)) return;

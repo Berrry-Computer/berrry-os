@@ -174,7 +174,7 @@ module.exports = {
   layout(env) { return uiTreeMode(env) ? filesTree(env) : null; },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, filesTree(env));
   },
 
@@ -272,9 +272,9 @@ function filesTree(env) {
     key: 'chrome', x: 0, y: top, w: W, h: listY - top, origin: 'widget', zones: true,
     deps: [W, H, pathText, docs, inputCols, fieldH], transition: _UI_CUT,
     draw: function(ctx) {
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillRect(0, top, W, listY - top);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       if (docs) {
         ctx.setFont(FONT.body);
         var documentsW = (W - PAD * 2 - GAP) / 2;
@@ -293,7 +293,7 @@ function filesTree(env) {
         }
       }
       ctx.setFont(FONT.small);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.fillText(pathText, PAD, pathY);
 
       ctx.setFont(FONT.body);
@@ -327,9 +327,9 @@ function filesTree(env) {
       key: 'msg', x: 0, y: listY, w: W, h: listH, origin: 'widget', deps: [msg, W, listY],
       transition: _UI_CUT,
       draw: function(ctx) {
-        ctx.setColor('#FFFFFF');
+        ctx.setColor(THEME.bg);
         ctx.fillRect(0, listY, W, listH);
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.setFont(FONT.body);
         ctx.fillText(msg, PAD, listY + 8);
       }
@@ -347,9 +347,9 @@ function filesTree(env) {
         var rowId = 'row:' + r;
         var pressed = env.input.pressed === rowId;  // lint-render-input: allow
         if (pressed) {
-          ctx.setColor('#000000');
+          ctx.setColor(THEME.ink);
           ctx.fillRect(0, ry, W, rowH);
-          ctx.setColor('#FFFFFF');
+          ctx.setColor(THEME.bg);
         }
         // Every row starts its name at the same x; the '>' marker lives in a
         // fixed-width gutter so files and directories line up.
@@ -369,7 +369,7 @@ function filesTree(env) {
         ctx.setFont(FONT.body);
         if (row.isDir) ctx.fillText('>', PAD, labelY);
         ctx.fillText(truncateText(ctx, label, labelW), nameX, labelY);
-        if (pressed) ctx.setColor('#000000');
+        if (pressed) ctx.setColor(THEME.ink);
         ctx.fillRect(PAD, ry + rowH - RULE, W - PAD * 2, RULE);
         env.hitZone(0, ry, W, rowH, rowId);
       }
@@ -400,9 +400,9 @@ function pathField(env, s, fx, fy, fw, fh) {
            env.cache('_fieldSelection:' + id) || null],
     transition: _UI_CUT,
     draw: function(ctx) {
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body);
       inputField(ctx, env, s, 'inputPath', {
         id: id,

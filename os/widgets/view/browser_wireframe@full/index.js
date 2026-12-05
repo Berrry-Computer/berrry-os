@@ -36,9 +36,9 @@ function drawWindow(ctx, env, y, label) {
   ctx.fillRect(x, y, edge, h);
   ctx.fillRect(x + w - edge, y, edge, h);
   ctx.fillRect(x, y + h - edge, w, edge);
-  ctx.setColor('#ffffff');
+  ctx.setColor(THEME.bg);
   wfText(ctx, 'Window frame: ' + (label || 'browser window'), x + GAP, y + 8, FONT.small);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   return { x: x + edge + GAP, y: y + titleH + GAP, w: w - edge * 2 - GAP * 2, h: h - titleH - edge - GAP * 2 };
 }
 
@@ -64,7 +64,7 @@ function drawFooter(ctx, x, y, w, h, opts) {
 }
 
 function drawContentFrame(ctx, x, y, w, h, label) {
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   wfBox(ctx, x + PAD, y + PAD, w - PAD * 2, h - PAD * 2, label || 'webview content', FONT.small);
 }
 
@@ -79,7 +79,7 @@ function drawBookmarks(ctx, x, y, w) {
 function drawSummary(ctx, env, title, lines) {
   var p = env.params || {};
   var y = 12;
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   wfText(ctx, p.pageTitle || title, PAD, y, FONT.section);
   y += FONT.section + GAP;
   ctx.setFont(FONT.small);
@@ -214,8 +214,8 @@ module.exports = {
 
   render: function(ctx, env) {
     var p = env.params || {};
-    ctx.clear('#ffffff');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
     ctx.setLineWidth(1);
     if (p.variant === 'loaded') drawLoaded(ctx, env);
     else if (p.variant === 'commands') drawCommands(ctx, env);

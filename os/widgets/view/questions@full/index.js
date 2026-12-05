@@ -67,8 +67,8 @@ module.exports = {
       for (var sk in shared) if (s.answers[sk] == null) s.answers[sk] = shared[sk];
       s._loadedSharedAnswers = true;
     }
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     var ly = layoutY(PAD);
     ctx.setFont(FONT.title, 'bold');

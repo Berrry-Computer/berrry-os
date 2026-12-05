@@ -6,14 +6,14 @@ module.exports = function(ctx, env) {
     var pw = Math.floor(w * 0.6), ph = Math.floor(h * 0.72);
     var px = cx - Math.floor(pw / 2), py = cy - Math.floor(ph / 2);
     var fold = Math.floor(pw * 0.28);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setLineWidth(t);
     // Page outline
     ctx.strokeRect(px, py, pw, ph);
     // Fold: clear corner, draw fold lines
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
     ctx.fillRect(px + pw - fold, py, fold + 1, fold + 1);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     // Fold edges
     ctx.fillRect(px + pw - fold, py, t, fold);
     ctx.fillRect(px + pw - fold, py + fold, fold, t);

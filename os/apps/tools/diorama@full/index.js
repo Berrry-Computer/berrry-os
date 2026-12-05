@@ -792,8 +792,8 @@ module.exports = {
       return;
     }
     var s = env.state;
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
     var top = drawHeader(ctx, env, 'Diorama');
     var g = G;
     if (!g || g.sy !== top) {
@@ -814,7 +814,7 @@ module.exports = {
     ctx.fillRect(0, g.sy, g.W, g.sh);
 
     var hy = g.hudY + GAP;
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillRect(0, g.hudY, g.W, RULE);
     // Arrows just wide enough for the glyph (touch floor still applies via
     // chipH height); the chips share the rest at a size every label fits.
@@ -846,7 +846,7 @@ module.exports = {
     var line = clockText(s.theta) + '   ' + st.count + ' layers · ' + cad + ' · ' + comp;
     if (cad === 'vsync' && st.fps > 0) line += ' · ' + Math.round(st.fps) + ' fps';
     ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillText(line, PAD, hy + g.chipH + GAP, g.W - PAD * 2);
     s.stats = { count: st.count, cadence: cad, compositor: comp, damage: st.damage,
                 fps: st.fps, p95: st.p95Ms, anims: st.activeAnimations };

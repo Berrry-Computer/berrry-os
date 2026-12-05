@@ -14,8 +14,8 @@ module.exports = {
     var known = batteryLevel(env);
     var pct = known != null ? known : 0;
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     // Battery percentage
     ctx.setFont(FONT.title, 'bold');

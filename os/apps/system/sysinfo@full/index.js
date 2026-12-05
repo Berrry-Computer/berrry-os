@@ -21,7 +21,7 @@ module.exports = {
   layout(env) { return uiTreeMode(env) ? sysTree(env) : null; },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, sysTree(env));
   },
 
@@ -68,7 +68,7 @@ function sysTree(env) {
   function drawRow(ctx, ly, label, value) {
     var rowY = ly.reserve(rowH);
     ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     var labelM = ctx.measureText(label);
     ctx.fillText(label, columns[0].x, rowY + Math.floor((rowH - labelM.height) / 2));
 
@@ -92,7 +92,7 @@ function sysTree(env) {
     // GAP of slack each side: a tight fitted row may hang a glyph past its
     // block, and the cards are transparent where they overlap.
     kids.push(card(key, 0, top - GAP, W, h + GAP * 2, geo.concat(deps), function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       draw(ctx, layoutY(top));
     }));
     cy += h;

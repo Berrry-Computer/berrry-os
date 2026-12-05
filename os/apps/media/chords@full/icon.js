@@ -4,7 +4,7 @@ module.exports = function(ctx, env) {
   var s = Math.min(w, h);
   var t = Math.max(2, Math.floor(s / 25));
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 
   var strings = 5;     // vertical lines
   var frets = 4;       // horizontal lines (below the nut)

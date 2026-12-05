@@ -85,7 +85,7 @@ module.exports = {
   },
 
   render: function (ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!hasJni(env)) {
       drawUnavailable(ctx, env, 'E-ink Tune', 'It changes Android system display settings.');
       return;
@@ -107,7 +107,7 @@ function tuneTree(env) {
       key: 'rows', x: 0, y: top, w: W, h: Math.max(1, H - top), origin: 'widget', zones: true,
       deps: [W, H, top, JSON.stringify(_status), pr], transition: _UI_CUT,
       draw: function (ctx) {
-        ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, H - top);   // opaque card
+        ctx.setColor(THEME.bg); ctx.fillRect(0, top, W, H - top);   // opaque card
         drawTuneRows(ctx, env, top);
       }
     }).enter({ opacity: 1, scale: 1 })
@@ -117,7 +117,7 @@ function tuneTree(env) {
 function drawTuneRows(ctx, env, y) {
   var W = env.w;
   // Honest status line.
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.small);
   var note = wrapText(ctx, 'Direct apply needs WRITE_SECURE_SETTINGS (adb grant). ' +
     'Until then, Open Settings flips it by hand.', W - PAD * 2);
@@ -135,7 +135,7 @@ function drawTuneRows(ctx, env, y) {
     var st = _status[r.key] || 'off';
 
     // Label + current state (a plain caption; bold when on).
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setFont(FONT.body, 'bold');
     ctx.fillText(r.label, PAD, ry);
     var tag = st === 'on' ? 'On' : st === 'failed' ? 'Blocked' : 'Off';

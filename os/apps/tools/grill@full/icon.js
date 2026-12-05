@@ -8,7 +8,7 @@ module.exports = function (ctx, env) {
   var t = Math.max(2, Math.floor(s / 22));
   var cx = Math.floor(w / 2);
   var cy = Math.floor(h / 2);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
 
   // --- grate (front view: top bar + hanging tines + bottom rail) ---

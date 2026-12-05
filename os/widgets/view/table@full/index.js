@@ -54,8 +54,8 @@ module.exports = {
     var cols = data.columns || [];
     var rows = data.rows || [];
     var W = env.w, H = env.h;
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     var title = data.title || 'Table';
     var desc = data.text || data.description || '';
@@ -95,7 +95,7 @@ module.exports = {
     var headerH = headerFs + (compact ? 4 : 10);
     ctx.setFont(headerFs, 'bold');
     var cx = x;
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillRect(x, y, w, RULE);
     y += RULE + (compact ? 2 : 4);
     for (var h = 0; h < cols.length; h++) {
@@ -123,7 +123,7 @@ module.exports = {
     for (var r = 0; r < rows.length && y < H - PAD; r++) {
       cx = x;
       var rowH = measured.rows[r].h;
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.strokeRect(x, y, w, rowH);
       for (var cc = 0; cc < cols.length; cc++) {
         var tx = cx + 3, tw = colW[cc] - 6;

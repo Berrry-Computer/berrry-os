@@ -86,8 +86,8 @@ module.exports = {
     if (!env.state.scrollByKey) env.state.scrollByKey = {};
     if (env.state.scrollByKey[key] == null) env.state.scrollByKey[key] = 0;
     var body = readBody(env, p);
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
     var x = PAD, y = PAD, w = env.w - PAD * 2;
     var src = (body || '').split('\n');
     var scale = 1;
@@ -116,7 +116,7 @@ module.exports = {
     ctx.unclip();
 
     if (maxScroll > 0) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       var barH = Math.max(24, Math.floor(contentH * contentH / measured));
       var barY = PAD + Math.floor((contentH - barH) * (env.state.scroll / maxScroll));
       ctx.fillRect(env.w - 5, barY, 2, barH);

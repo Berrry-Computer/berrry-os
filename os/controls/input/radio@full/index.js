@@ -28,9 +28,9 @@ function drawScrew(ctx, env, cx, cy, r) {
 function drawBezel(ctx, env, x, y, w, h, r, t) {
   if (r > 0) {
     ctx.fillRoundRect(x, y, w, h, r);
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
     ctx.fillRoundRect(x + t, y + t, w - t * 2, h - t * 2, Math.max(0, r - t));
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
   } else {
     ctx.setLineWidth(t);
     ctx.strokeRect(x, y, w, h);
@@ -52,7 +52,7 @@ function drawKey(ctx, env, icon, x, y, w, h, id, opts) {
   var show = latched ? !isPressed : isPressed;
   if (show) {
     ctx.fillRect(x, y, w, h);
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
   } else {
     ctx.setLineWidth(RULE);
     ctx.strokeRect(x, y, w, h);
@@ -74,9 +74,9 @@ function drawKey(ctx, env, icon, x, y, w, h, id, opts) {
     var bm = ctx.measureText(opts.busy), bpx = uiPx(env, 8), bpy = uiPx(env, 4);
     var bw = bm.width + bpx * 2, bh = bm.height + bpy * 2;
     var bx = x + Math.floor((w - bw) / 2), by = y + Math.floor((h - bh) / 2);
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
     ctx.fillRect(bx, by, bw, bh);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(bx, by, bw, bh);
     ctx.setLineWidth(1);
@@ -88,7 +88,7 @@ function drawKey(ctx, env, icon, x, y, w, h, id, opts) {
   } else {
     drawIcon(ctx, icon, x, y, w, h);
   }
-  if (show) ctx.setColor('#000000');
+  if (show) ctx.setColor(THEME.ink);
   env.hitZone(x, y, w, h + ((opts && opts.capH) || 0), id);
 }
 
@@ -231,8 +231,8 @@ module.exports = {
     var s = env.state;
     var W = env.w, H = env.h;
     syncFromPlayer(env, s);
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     // --- Heartbeat: detect silent drops and auto-reconnect ---
     // MediaPlayer never tells us when a network stream dies (the common
@@ -333,11 +333,11 @@ module.exports = {
     var backY = midTextY(ctx, headerY, plateH);
     if (backIsPressed) {
       ctx.fillRect(hdrL - px(6), headerY, backTx + backTW + px(6) - (hdrL - px(6)), plateH);
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
     }
     drawIcon(ctx, 'back', hdrL, headerY + Math.floor((plateH - backIcon) / 2), backIcon, backIcon);
     ctx.fillText('Back', backTx, backY);
-    if (backIsPressed) ctx.setColor('#000000');
+    if (backIsPressed) ctx.setColor(THEME.ink);
     // Bespoke header chrome, so publish the canonical Back id here.
     env.hitZone(bx, by, hdrL - bx + backW, headerY - by + plateH + px(6), 'back_btn');
 
@@ -459,7 +459,7 @@ module.exports = {
     var line2H = textHeight(ctx);
     var dpH = displayPad * 2 + line1H + px(tight ? 4 : 8) + line2H;
     ctx.fillRect(dpX, y, dpW, dpH);
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
     var dlx = dpX + displayPad + px(4);
     var dlw = dpW - (displayPad + px(4)) * 2;
 
@@ -494,7 +494,7 @@ module.exports = {
     ctx.fillText(rstat, dlx + dlw - rm.width, statY);
     ctx.setFont(FONT.small);
     ctx.fillText(truncateText(ctx, line2 || stat, dlw - rm.width - GAP * 2), dlx, statY);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     if (s.buffering) env.timer(500);
     y += dpH + chromeGap;
 
@@ -544,9 +544,9 @@ module.exports = {
     ctx.fillRect(trkX, trkCY - Math.floor(RULE / 2), trkW, RULE);
     var knobX = trkX + Math.floor(trkW * s.volume / 100);
     ctx.fillRect(knobX - Math.floor(knobW / 2), trkCY - Math.floor(knobH / 2), knobW, knobH);
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
     ctx.fillRect(knobX - Math.floor(RULE / 2), trkCY - Math.floor(knobH / 4), RULE, Math.floor(knobH / 2)); // grip line
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
 
     ctx.setFont(FONT.label, 'mono');
     var labelY = volY + volH - capLH;
@@ -616,7 +616,7 @@ module.exports = {
 
         if (isCurrent) {
           ctx.fillRect(x, iy, w, rowH - 2);
-          ctx.setColor('#FFFFFF');
+          ctx.setColor(THEME.bg);
         }
 
         // Preset number, hardware-style
@@ -638,7 +638,7 @@ module.exports = {
           ctx.fillText(truncateText(ctx, meta, w - GAP - (nameX - x)), nameX, iy + metaY);
         }
 
-        if (isCurrent) ctx.setColor('#000000');
+        if (isCurrent) ctx.setColor(THEME.ink);
 
         if (!isCurrent) {
           ctx.fillRect(x, iy + rowH - RULE, w, RULE);

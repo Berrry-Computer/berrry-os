@@ -6,7 +6,7 @@ module.exports = function(ctx, env) {
   var t = Math.max(2, Math.floor(S / 25));
   var s = Math.round(S * 0.35);   // whole pixels throughout
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
 
   // Map outline
@@ -28,6 +28,6 @@ module.exports = function(ctx, env) {
   // Pin marker
   var px = cx + Math.round(s * 0.3), py = cy - Math.round(s * 0.3);
   ctx.fillCircle(px, py, Math.round(s * 0.25));
-  ctx.setColor('#FFFFFF');
+  ctx.setColor(THEME.bg);
   ctx.fillCircle(px, py, Math.round(s * 0.12));
 }

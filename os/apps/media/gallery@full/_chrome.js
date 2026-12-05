@@ -101,8 +101,8 @@ function header(env, title, actions) {
     key: 'hdr:bg', x: 0, y: 0, w: W, h: g.top, z: 10,
     deps: [W, g.top, g.ruleY],
     draw: function(c) {
-      c.clear('#FFFFFF');
-      c.setColor('#000000');
+      c.clear(THEME.bg);
+      c.setColor(THEME.ink);
       c.fillRect(PAD, g.ruleY, W - PAD * 2, RULE);
     }
   }).transition(ui_.FADE).enter(SETTLED));
@@ -114,7 +114,7 @@ function header(env, title, actions) {
     deps: [title, W, acts],
     draw: function(c, e, it) {
       var p = titlePlacement(c, env, title, acts);
-      c.setColor('#000000');
+      c.setColor(THEME.ink);
       c.fillText(p.text, p.x - it.x, p.y - it.y);
     }
   }).transition(ui_.FADE).enter(SETTLED));
@@ -131,7 +131,7 @@ function header(env, title, actions) {
       var tm = c.measureText('Back');
       // Transparent at rest (the zone hangs below the rule on tall
       // screens); filled while pressed, like drawHeader.
-      if (backDown) { c.setColor('#000000'); c.fillRect(0, 0, bz.w, bz.h); }
+      if (backDown) { c.setColor(THEME.ink); c.fillRect(0, 0, bz.w, bz.h); }
       c.setColor(backDown ? '#FFFFFF' : '#000000');
       drawIcon(c, 'back', PAD - bz.x, g.rowY - bz.y + Math.floor((g.rowH - icon) / 2), icon, icon);
       c.fillText('Back', PAD - bz.x + icon + Math.floor(GAP / 2),
@@ -148,7 +148,7 @@ function header(env, title, actions) {
       deps: [a.label, aw, g.rowH, down],
       draw: (function(label, isDown) {
         return function(c, e, it) {
-          if (isDown) { c.setColor('#000000'); c.fillRect(0, 0, it.w, it.h); }
+          if (isDown) { c.setColor(THEME.ink); c.fillRect(0, 0, it.w, it.h); }
           c.setColor(isDown ? '#FFFFFF' : '#000000');
           c.setFont(FONT.back);
           var m = c.measureText(label);
@@ -172,8 +172,8 @@ function button(env, key, label, r, id, opts) {
     key: key, x: r.x, y: r.y, w: r.w, h: h, z: opts.z || 12,
     deps: [label, r.w, h, !!opts.filled, opts.font || 0, down],
     draw: function(c, e, it) {
-      c.clear('#FFFFFF');
-      c.setColor('#000000');
+      c.clear(THEME.bg);
+      c.setColor(THEME.ink);
       c.setFont(opts.font || FONT.body);
       drawButton(c, env, label, 0, 0, it.w, it.h, null, { filled: opts.filled, pressed: down });
     }

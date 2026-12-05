@@ -11,7 +11,7 @@ module.exports = function(ctx, env) {
   var ex = cx - Math.floor(ew / 2);
   var ey = cy - Math.floor(eh / 2);
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
 
   // Envelope body

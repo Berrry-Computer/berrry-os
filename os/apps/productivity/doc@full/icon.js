@@ -4,7 +4,7 @@ module.exports = function (ctx, env) {
   var t = Math.max(2, Math.floor(s / 25));
   var pw = Math.floor(s * 0.6), ph = Math.floor(s * 0.76);
   var px = Math.floor((w - pw) / 2), py = Math.floor((h - ph) / 2), f = Math.floor(pw * 0.28);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
   ctx.strokePolyline([px, py, px + pw - f, py, px + pw, py + f, px + pw, py + ph, px, py + ph], true);
   ctx.strokePolyline([px + pw - f, py, px + pw - f, py + f, px + pw, py + f], false);

@@ -7,7 +7,7 @@
 var LABELS = { done: 'Done', 'new': 'New', gap: 'Gap', blocked: 'Blocked', partial: 'Partial' };
 
 function glyph(ctx, status, x, y, s) {
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(RULE);
   ctx.strokeRect(x, y, s, s);
   if (status === 'done' || status === 'new') {
@@ -28,8 +28,8 @@ module.exports = {
     var p = env.params || {};
     var items = p.items || [];
     var W = env.w, H = env.h;
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     var top = GAP;
     if (p.caption) {
@@ -53,7 +53,7 @@ module.exports = {
 
       var tx = PAD + gs + GAP;
       // right-aligned status word
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.small);
       var tag = LABELS[it.status] || '';
       var tagW = tag ? ctx.measureText(tag).width : 0;
@@ -71,7 +71,7 @@ module.exports = {
       }
 
       // row rule
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.fillRect(PAD, ry + rowH - GAP, W - PAD * 2, RULE);
     }
   }

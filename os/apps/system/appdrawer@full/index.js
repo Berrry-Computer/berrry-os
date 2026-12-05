@@ -103,7 +103,7 @@ module.exports = {
   layout: function (env) { return uiTreeMode(env) ? drawerTree(env) : null; },
 
   render: function (ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!canLaunch(env)) {
       drawUnavailable(ctx, env, 'Apps', 'Launching other apps needs Android or iOS.');
       return;
@@ -125,7 +125,7 @@ function drawerTree(env) {
       key: 'msg', x: 0, y: y, w: W, h: env.h - y, origin: 'widget', deps: [msg, W],
       transition: _UI_CUT,
       draw: function (c) {
-        c.setColor('#000000');
+        c.setColor(THEME.ink);
         c.setFont(FONT.body);
         centerText(c, msg, y + 40, W);
       }
@@ -170,7 +170,7 @@ function drawerTree(env) {
         ctx.blitLuma(luma, _ICON_S, _ICON_S, ix, iy, iconSize, iconSize,
           { dither: 'bayer', levels: 4 });
         if (pressed) {   // frame it (blitLuma overwrote the tile)
-          ctx.setColor('#000000');
+          ctx.setColor(THEME.ink);
           ctx.setLineWidth(uiLine(env, 2));
           ctx.strokeRect(ix, iy, iconSize, iconSize);
           ctx.setLineWidth(1);
@@ -190,7 +190,7 @@ function drawerTree(env) {
       }
 
       // Label under the tile, centered in the cell.
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.small);
       var label = truncateText(ctx, a.label, w - GAP * 2);
       var lm = ctx.measureText(label);

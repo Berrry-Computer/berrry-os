@@ -8,8 +8,15 @@ The display is a 600×800 e-ink panel. Every choice below is shaped by that cons
 
 There are two colors. That is the entire palette.
 
-- **Black** `#000000` — text, icons, rules, button fills, focus indicators
-- **White** `#FFFFFF` — backgrounds, inverted-on-press text
+- **Ink** `THEME.ink` (`#000000`) — text, icons, rules, button fills, focus indicators
+- **Bg** `THEME.bg` (`#FFFFFF`) — backgrounds, inverted-on-press text
+
+Write them by name, like `FONT`: `ctx.clear(THEME.bg)`, `ctx.setColor(THEME.ink)`
+(`THEME` in `_stdlib.js`). The values are still black and white; naming them
+means a theme (dark mode, the status-bar icon color) changes one place.
+A color that means something by itself (a game board, a chess piece, a
+Windows desktop, controls over live video) stays a literal: games, wine and
+the camera's content overlay do.
 
 On a color LCD (iPad, iPhone, the A142) the engine draws the same palette as
 paper: `#FFFFFF` becomes warm paper `#F5F0E6`, `#000000` warm ink `#2E2A25`,

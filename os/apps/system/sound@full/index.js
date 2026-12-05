@@ -32,8 +32,8 @@ function volumeOnly(env) {
 function renderVolumeStatus(ctx, env) {
   var W = env.w;
   var st = volume.status(env);
-  ctx.clear('#FFFFFF');
-  ctx.setColor('#000000');
+  ctx.clear(THEME.bg);
+  ctx.setColor(THEME.ink);
   var y = drawHeader(ctx, env, 'Sound');
   var pct = Math.round(Math.max(0, Math.min(1, +st.volume || 0)) * 100);
   ctx.setFont(FONT.body);
@@ -145,7 +145,7 @@ module.exports = {
         'Volume and ringer control need Android audio services, which this device does not provide.');
       return;
     }
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, soundTree(env));
   },
 
@@ -164,7 +164,7 @@ function soundTree(env) {
       key: 'body', x: 0, y: top, w: W, h: H - top, origin: 'widget', zones: true,
       deps: ['loading', W, H], transition: _UI_CUT,
       draw: function(ctx) {
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.setFont(FONT.body);
         centerText(ctx, 'Loading audio settings...', H / 2, W);
       }
@@ -179,7 +179,7 @@ function soundTree(env) {
     deps: [_volumes, _maxVolumes, _ringerMode, s.selected, env.input.pressed, W, H, top],  // lint-render-input: allow
     transition: _UI_CUT,
     draw: function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       var y = top;
       // Volume sliders.
       // Row metrics are measured, not literal: PAD/GAP/FONT are scaled by the
@@ -207,7 +207,7 @@ function soundTree(env) {
 
         if (isSelected) {
           ctx.fillRect(0, y - GAP, W, rowH);
-          ctx.setColor('#FFFFFF');
+          ctx.setColor(THEME.bg);
         }
 
         ctx.setFont(FONT.body);
@@ -228,7 +228,7 @@ function soundTree(env) {
         ctx.setFont(FONT.small);
         ctx.fillText(pct + '%', barX + barW + GAP, y + 2);
 
-        if (isSelected) ctx.setColor('#000000');
+        if (isSelected) ctx.setColor(THEME.ink);
 
         // Hit zones for +/-
         env.hitZone(barX, y - GAP, barW, rowH, 'vol_' + i);

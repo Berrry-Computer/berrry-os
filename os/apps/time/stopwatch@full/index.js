@@ -46,7 +46,7 @@ module.exports = {
   layout(env) { return uiTreeMode(env) ? stopwatchTree(env) : null; },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, stopwatchTree(env));
   },
 
@@ -78,7 +78,7 @@ function stopwatchTree(env) {
   var timeY = y, timeH = uiMeasureText(env, 'Mg', timeFont, 'bold').height;
   kids.push(swCard('time', 0, timeY, W, timeH, [timeStr, timeFont, W, timeY, timeH],
     function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(timeFont, 'bold');
       centerText(ctx, timeStr, timeY, W);
     }));
@@ -96,7 +96,7 @@ function stopwatchTree(env) {
     [s.running, small, W, keysY, btnH, env.input.pressed],  // lint-render-input: allow
     function(ctx) {
       var y = keysY;
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       var leftLabel = s.running ? 'Lap' : 'Reset';
       var leftId = s.running ? 'lap' : 'reset';
       drawButton(ctx, env, leftLabel, PAD, y, btnW, btnH, leftId, { size: FONT.body });
@@ -127,7 +127,7 @@ function stopwatchTree(env) {
       stateKey: 'lapScrollY', version: [s.laps, W],
       renderItem: function(i, ix, iy, iw, ctx) {
         var real = s.laps.length - 1 - i;
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.setFont(FONT.body);
         var ty = midTextY(ctx, iy, lapRowH);
         ctx.fillText('Lap ' + (real + 1), ix, ty);
@@ -158,9 +158,9 @@ function swCard(key, x, y, w, h, deps, draw) {
     key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true, deps: deps,
     transition: _UI_CUT,
     draw: function(c) {
-      c.setColor('#FFFFFF');
+      c.setColor(THEME.bg);
       c.fillRect(x, y, w, h);
-      c.setColor('#000000');
+      c.setColor(THEME.ink);
       draw(c);
     }
   }).enter({ opacity: 1, scale: 1 });

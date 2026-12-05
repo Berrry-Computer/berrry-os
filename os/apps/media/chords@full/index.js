@@ -1044,7 +1044,7 @@ function drawChordCell(ctx, name, x, y, dw, gridH, semi, activeStrings) {
   var colW = dw / (strings - 1);
   var rowH = gridH / frets;
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 
   // Strings (vertical)
   ctx.setLineWidth(RULE);
@@ -1203,7 +1203,7 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing, act
   var bottom = y + availH;
   var capo = env.state.capo || 0;
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 
   // Key badge: responsive box with the (transposed) key letter scaled to fill.
   var badgeW = uiTouchSize(env, 116, { min: 100, max: 148 });
@@ -1211,7 +1211,7 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing, act
   var bx = x, by = y;
   if (playing) {
     ctx.fillRect(fl(bx), fl(by), fl(badgeW), fl(badgeH));
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
   } else {
     ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(fl(bx), fl(by), fl(badgeW), fl(badgeH));
@@ -1225,7 +1225,7 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing, act
   ctx.setFont(keyFS, 'bold');
   var km = ctx.measureText(keyDisp);
   ctx.fillText(keyDisp, fl(bx + (badgeW - km.width) / 2), fl(by + (badgeH - keyH) / 2));
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 
   // Right of the badge: name / chord sequence / notes as one block,
   // vertically centered against the badge so the tall key letter is balanced.
@@ -1255,9 +1255,9 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing, act
     var tok = transposeChord(p.chords[si], capo);
     var tokW = ctx.measureText(tok).width;
     if (si === hlIdx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.fillRect(fl(sx - 3), fl(ty - 2), fl(tokW + 6), fl(cH + 2));
-      ctx.setColor('#FFFFFF'); ctx.fillText(tok, fl(sx), fl(ty)); ctx.setColor('#000000');
+      ctx.setColor(THEME.bg); ctx.fillText(tok, fl(sx), fl(ty)); ctx.setColor(THEME.ink);
     } else {
       ctx.fillText(tok, fl(sx), fl(ty));
     }
@@ -1301,7 +1301,7 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing, act
     var cellX = startX + c * cellW;
     // Highlight the sounding chord with a bold frame (drawn behind the cell).
     if (hlChord && uniq[c] === hlChord) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setLineWidth(uiLine(env, 3));
       ctx.strokeRect(fl(cellX - GAP), fl(cellTop - GAP), fl(dw + GAP * 2), fl(cellFullH + GAP * 2));
       ctx.setLineWidth(1);
@@ -1334,21 +1334,21 @@ function drawControls(ctx, env, s, topY) {
   var ch = pad * 2 + rowH * 4 + GAP * 3;
   var cx = w - PAD - cw, cy = topY;
 
-  ctx.setColor('#FFFFFF'); ctx.fillRect(fl(cx), fl(cy), fl(cw), fl(ch));
-  ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(fl(cx), fl(cy), fl(cw), fl(ch)); ctx.setLineWidth(1);
+  ctx.setColor(THEME.bg); ctx.fillRect(fl(cx), fl(cy), fl(cw), fl(ch));
+  ctx.setColor(THEME.ink); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(fl(cx), fl(cy), fl(cw), fl(ch)); ctx.setLineWidth(1);
 
   var ix = cx + pad, iw = cw - pad * 2;
   var ry = cy + pad;
 
   // Stepper row: label left, [-] value [+] right.
   function stepperRow(label, value, downId, upId) {
-    ctx.setColor('#000000'); ctx.setFont(FONT.body);
+    ctx.setColor(THEME.ink); ctx.setFont(FONT.body);
     ctx.fillText(label, fl(ix), fl(midTextY(ctx, ry, rowH)));
     var vw = Math.max(1, Math.min(valueW, iw - labelW - GAP * 2 - bw * 2));
     var px = ix + iw - bw, vx = px - vw, mx = vx - bw;
     drawKey(ctx, env, '−', mx, ry, bw, rowH, downId, { size: FONT.heading });
     drawKey(ctx, env, '+', px, ry, bw, rowH, upId, { size: FONT.heading });
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     var vFS = fitFont(ctx, value, vw - 4, FONT.heading, FONT.small, 'bold');
     var vm = ctx.measureText(value);
     ctx.fillText(value, fl(vx + (vw - vm.width) / 2), fl(midTextY(ctx, ry, rowH)));
@@ -1492,7 +1492,7 @@ module.exports = {
   layout: function(env) { return uiTreeMode(env) ? chordsTree(env) : null; },
 
   render: function(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, chordsTree(env));
   },
 
@@ -1558,7 +1558,7 @@ function chordsTree(env) {
       key: 'notice', x: 0, y: noticeY, w: w, h: FONT.small + GAP * 2,
       origin: 'widget', zones: true, transition: _UI_CUT, deps: [w, noticeY],
       draw: function(ctx) {
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.setFont(FONT.small);
         centerText(ctx, 'Visual only on Kindle', noticeY, w);
       }

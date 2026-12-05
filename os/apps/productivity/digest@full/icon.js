@@ -6,7 +6,7 @@ module.exports = function(ctx, env) {
   var pw = Math.floor(s * 0.72), ph = Math.floor(s * 0.72);
   var x = Math.floor((w - pw) / 2), y = Math.floor((h - ph) / 2);
   var in_ = Math.floor(pw * 0.1);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
   ctx.strokeRect(x, y, pw, ph);
   // Fold: a second edge peeking out on the right.

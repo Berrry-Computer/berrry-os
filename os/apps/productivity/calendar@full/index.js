@@ -101,7 +101,7 @@ function shiftDate(st, days) {
 function drawPermGate(ctx, env, y) {
   if (_permState === 'granted') return false;
   ctx.setFont(FONT.small);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillText(_permState === 'asked'
     ? 'Calendar access needed - tap Grant'
     : 'Checking calendar access...', PAD, y);
@@ -118,12 +118,12 @@ function drawPermGate(ctx, env, y) {
 function drawAddEvent(ctx, env, x, y, w, h) {
   // Day view leaves the color white (event block titles); drawButton strokes
   // in the current color, so the button used to vanish there.
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   if (_writeCal) { drawButton(ctx, env, '+ Add Event', x, y, w, h, 'add_event'); return; }
   var msg = !_calsLoaded ? 'Loading calendars...'
     : (_cals.length ? 'Read-only calendars - can\'t add events here'
                     : 'No calendar account - add one in your phone settings');
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.small);
   var lines = wrapText(ctx, msg, w);
   var lh = ctx.measureText('Mg').height;
@@ -136,7 +136,7 @@ function drawAddEvent(ctx, env, x, y, w, h) {
 function drawAgendaEvent(ctx, env, ev, x, y, w, rowH) {
   var del = uiTouchSize(env, 44, { min: 44, max: 60 });
   var bulletR = uiSize(3, env, { min: 3, max: 5 });
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillCircle(x + bulletR + 1, y + Math.floor(rowH / 2), bulletR);
   ctx.setFont(FONT.body);
   var fm = ctx.measureText('Mg');
@@ -173,7 +173,7 @@ function pagedAgenda(ctx, env, evs, top, bottom, scrollKey) {
   }
   ctx.unclip();
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   var arrowW = uiSize(12, env, { min: 12, max: 18 });
   var arrowPad = uiSize(10, env, { min: 10, max: 16 });
   if (off > 0) ctx.fillPolygon([W - PAD, top + arrowPad, W - PAD - arrowW, top + arrowPad, W - PAD - Math.floor(arrowW / 2), top + 2]);
@@ -412,14 +412,14 @@ module.exports = {
                       'Calendar is unavailable on this device.');
       return;
     }
-    if (fullTree(env)) { ctx.clear('#FFFFFF'); return; }
+    if (fullTree(env)) { ctx.clear(THEME.bg); return; }
     if (calProvider.storeManaged(env)) {
       var revision = calProvider.revision(env);
       if (revision !== _storeRevision) {
         _storeRevision = revision; _cals = []; _calsLoaded = false; _writeCal = null; reloadCurrent(env);
       }
     }
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     var now = env.system.time;
     var st = env.state;
     if (!st.viewMode) st.viewMode = 'month';
@@ -803,11 +803,11 @@ module.exports = {
     for (var i = 0; i < 7; i++) {
       var cx0 = gridCols[i].x + gridCols[i].w / 2;
       m = ctx.measureText(days[i]);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.fillText(days[i], cx0 - m.width / 2, y);
     }
     y += m.height + GAP;
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillRect(gridLeft, y, gridW, RULE);
     y += RULE + GAP;
 
@@ -861,17 +861,17 @@ module.exports = {
 
       // Today = solid black disc (white number); selection = soft gray disc.
       if (isToday) {
-        ctx.setColor('#000000'); ctx.fillCircle(cx, cy, r); ctx.setColor('#FFFFFF');
+        ctx.setColor(THEME.ink); ctx.fillCircle(cx, cy, r); ctx.setColor(THEME.bg);
       } else if (isSelected) {
-        ctx.setColor('#D0D0D0'); ctx.fillCircle(cx, cy, r); ctx.setColor('#000000');
+        ctx.setColor('#D0D0D0'); ctx.fillCircle(cx, cy, r); ctx.setColor(THEME.ink);
       } else {
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
       }
 
       ctx.fillText(txt, cx - tm.width / 2, cy - tm.height / 2);
 
       if (hasEvents) {
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         var nd = Math.min(_events[dateKey].length, 3);
         var dgap = uiSize(7, env, { min: 7, max: 12 });
         var dx0 = cx - ((nd - 1) * dgap) / 2;
@@ -887,7 +887,7 @@ module.exports = {
     var selKey = st.viewYear + '-' + pad2(st.viewMonth + 1) + '-' + pad2(st.selectedDay);
     var selEvents = _events[selKey] || [];
 
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillRect(PAD, agendaTop, W - PAD * 2, RULE);
     var by = agendaTop + RULE + GAP;
 
@@ -911,7 +911,7 @@ module.exports = {
     // Permission / loading status lives in the band.
     if (_permState !== 'granted') {
       ctx.setFont(FONT.small);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.fillText(_permState === 'asked'
         ? 'Calendar access needed - tap Grant'
         : 'Checking calendar access...', PAD, by);
@@ -940,7 +940,7 @@ module.exports = {
       for (var ei = 0; ei < selEvents.length; ei++) {
         if (by + evRowH > listBottom) break;
         var ev = selEvents[ei];
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.fillCircle(PAD + bulletR + 1, by + Math.floor(evRowH / 2), bulletR);
 
         var tl = timeLabel(env, ev);
@@ -990,7 +990,7 @@ module.exports = {
     if (allday.length) {
       var bandRowH = uiTouchSize(env, 44, { min: 44, max: 68 });
       for (var a = 0; a < allday.length; a++) {
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.setFont(FONT.small);
         ctx.fillText('All day', PAD, midTextY(ctx, top, bandRowH));
         ctx.setFont(FONT.body);
@@ -1000,7 +1000,7 @@ module.exports = {
         drawRowClose(ctx, env, top, bandRowH, 'del_' + allday[a].id);
         top += bandRowH;
       }
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       top = drawRule(ctx, env, top + Math.floor(GAP / 2)) + GAP;
     }
 
@@ -1037,7 +1037,7 @@ module.exports = {
       ctx.setColor('#BBBBBB');
       ctx.drawLine(gutter, ly, W - PAD, ly);
       if (h < 24) {
-        ctx.setColor('#000000'); ctx.setFont(FONT.small);
+        ctx.setColor(THEME.ink); ctx.setFont(FONT.small);
         var hl = clockUses24h(env) ? pad2(h) + ':00' : ((h % 12) || 12) + (h < 12 ? ' AM' : ' PM');
         ctx.fillText(hl, PAD, ly + uiSize(4, env, { min: 4, max: 8 }));
       }
@@ -1047,7 +1047,7 @@ module.exports = {
     if (isToday) {
       var nowY = areaTop + (now.getHours() * 60 + now.getMinutes()) / 60 * hourH - scroll;
       if (nowY >= areaTop && nowY <= areaBottom) {
-        ctx.setColor('#000000'); ctx.setLineWidth(RULE);
+        ctx.setColor(THEME.ink); ctx.setLineWidth(RULE);
         ctx.drawLine(gutter, nowY, W - PAD, nowY);
         ctx.fillCircle(gutter, nowY, uiSize(4, env, { min: 4, max: 6 }));
       }
@@ -1061,9 +1061,9 @@ module.exports = {
       var ey = areaTop + startMin / 60 * hourH - scroll;
       var eh = Math.max(uiSize(26, env, { min: 26, max: 42 }), durMin / 60 * hourH - 3);
       if (ey + eh < areaTop || ey > areaBottom) continue;
-      ctx.setColor('#000000'); ctx.fillRect(bx, ey, bw, eh);
+      ctx.setColor(THEME.ink); ctx.fillRect(bx, ey, bw, eh);
       ctx.clip(bx, ey, bw, eh);
-      ctx.setColor('#FFFFFF'); ctx.setFont(FONT.body);
+      ctx.setColor(THEME.bg); ctx.setFont(FONT.body);
       var bodyM = ctx.measureText('Mg');
       ctx.setFont(FONT.small);
       var smallM = ctx.measureText('Mg');
@@ -1138,31 +1138,31 @@ module.exports = {
       var dk = localKey(dd.getFullYear(), dd.getMonth(), dd.getDate());
       var isTod = dk === todayKey;
       var isSel = dd.getFullYear() === st.viewYear && dd.getMonth() === st.viewMonth && dd.getDate() === st.selectedDay;
-      ctx.setColor('#000000'); ctx.setFont(FONT.small);
+      ctx.setColor(THEME.ink); ctx.setFont(FONT.small);
       var dayLabel = DOW3[c];
       var lm = ctx.measureText(dayLabel);
       ctx.fillText(dayLabel, mid - lm.width / 2, labelY);
-      if (isTod) { ctx.setColor('#000000'); ctx.fillCircle(mid, markerCy, markerR); }
-      else if (isSel) { ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.drawCircle(mid, markerCy, markerR); }
+      if (isTod) { ctx.setColor(THEME.ink); ctx.fillCircle(mid, markerCy, markerR); }
+      else if (isSel) { ctx.setColor(THEME.ink); ctx.setLineWidth(RULE); ctx.drawCircle(mid, markerCy, markerR); }
       ctx.setColor(isTod ? '#FFFFFF' : '#000000'); ctx.setFont(FONT.body);
       var nm = ctx.measureText('' + dd.getDate());
       ctx.fillText('' + dd.getDate(), mid - nm.width / 2, markerCy - Math.floor(nm.height / 2));
       if ((_events[dk] || []).length) {
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.fillCircle(mid, dotY, dotR);
       }
       // Tap a strip day to select it; the agenda below follows. (Tap the same
       // day in Month, or use the Day tab, to open the full hourly timeline.)
       env.hitZone(cx, y, colW, stripH, 'wkday_' + c);
     }
-    ctx.setColor('#000000'); ctx.setLineWidth(RULE);
+    ctx.setColor(THEME.ink); ctx.setLineWidth(RULE);
     ctx.drawLine(PAD, y + stripH, W - PAD, y + stripH);
     y = y + stripH + GAP;
 
     // Selected-day agenda below the strip (swipe L/R changes the week).
     var selEvents = eventsOn(st.viewYear, st.viewMonth, st.selectedDay);
     var selDate = new Date(st.viewYear, st.viewMonth, st.selectedDay);
-    ctx.setColor('#000000'); ctx.setFont(FONT.section);
+    ctx.setColor(THEME.ink); ctx.setFont(FONT.section);
     var hdr = DOW_FULL[selDate.getDay()] + ', ' + MON3[st.viewMonth] + ' ' + st.selectedDay;
     ctx.fillText(hdr, PAD, y);
     if (selEvents.length) {
@@ -1176,7 +1176,7 @@ module.exports = {
     var addH = uiTouchSize(env, 56, { min: 56, max: 82 });
     var listBottom = H - addH - GAP;
     if (selEvents.length === 0) {
-      ctx.setFont(FONT.small); ctx.setColor('#000000');
+      ctx.setFont(FONT.small); ctx.setColor(THEME.ink);
       ctx.fillText(_syncing ? 'Loading...' : 'No events', PAD, y);
     } else {
       pagedAgenda(ctx, env, selEvents, y, listBottom, 'weekAgendaScroll');
@@ -1313,9 +1313,9 @@ function calCard(key, x, y, w, h, deps, draw) {
     key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true, deps: deps,
     transition: _UI_CUT,
     draw: function(c) {
-      c.setColor('#FFFFFF');
+      c.setColor(THEME.bg);
       c.fillRect(x, y, w, h);
-      c.setColor('#000000');
+      c.setColor(THEME.ink);
       draw(c);
     }
   }).enter({ opacity: 1, scale: 1 });

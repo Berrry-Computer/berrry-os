@@ -3,7 +3,7 @@ module.exports = function(ctx, env) {
   var cx = w / 2, cy = h / 2;
   var S = Math.min(w, h);
   var t = Math.max(2, Math.floor(S / 25));
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   var bw = S * 0.66, bh = S * 0.46;
   var bx = cx - bw / 2, by = cy - bh / 2 + S * 0.04;
   // Viewfinder bump

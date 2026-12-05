@@ -9,7 +9,7 @@ module.exports = function(ctx, env) {
   var half = Math.round(s * 0.36);
   var x0 = cx - half, x1 = cx + half;          // overall extent
   var y0 = cy - half, y1 = cy + half;
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
 
   // Time axis with three hour ticks.

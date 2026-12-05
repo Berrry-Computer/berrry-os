@@ -35,7 +35,7 @@ function lw(f, n) { return Math.max(1, Math.round(n * f.k)); }
 
 function label(ctx, f, text, x, y) {
   ctx.setFont(fs(f, 15));
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillText(text, x, y);
 }
 
@@ -59,7 +59,7 @@ function pageShapes(ctx, env, f) {
   ctx.fillPolygon(new Int16Array([340, 145, 420, 145, 380, 225]));
 
   label(ctx, f, 'setAlpha: overlaps blend', 0, 244);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setAlpha(0.35);
   ctx.fillCircle(60, 320, 45);
   ctx.fillCircle(115, 320, 45);
@@ -80,7 +80,7 @@ function pageShapes(ctx, env, f) {
   ctx.setLineWidth(lw(f, 2));
   ctx.strokeRect(0, 460, 260, 100);
   ctx.clip(0, 460, 260, 100);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillRect(-40, 490, 400, 40);
   ctx.restore();
   ctx.setLineWidth(1);
@@ -100,7 +100,7 @@ function pageStrokes(ctx, env, f) {
     ctx.setColor('#888888');
     ctx.drawLine(40, y - 20, 40, y + 20);
     ctx.drawLine(220, y - 20, 220, y + 20);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     label(ctx, f, caps[i], 250, y - 9);
   }
 
@@ -184,7 +184,7 @@ function pagePaths(ctx, env, f) {
   ctx.rect(420, 380, 120, 140);
   ctx.rect(450, 410, 60, 80);
   ctx.fill('evenodd');
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.beginPath();
   ctx.rect(420, 380, 120, 140);
   ctx.stroke();
@@ -194,9 +194,9 @@ function pagePaths(ctx, env, f) {
 function badge(ctx, f, n) {
   // Drawn in local coords; the caller's transform places and sizes it.
   ctx.fillRoundRect(0, 0, 100, 60, 12);
-  ctx.setColor('#FFFFFF');
+  ctx.setColor(THEME.bg);
   ctx.fillCircle(30, 30, 16);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillRect(56, 18, 34, 8);
   ctx.fillRect(56, 34, 24, 8);
 }
@@ -226,7 +226,7 @@ function pageTransform(ctx, env, f) {
   ctx.save();
   ctx.translate(40, 20);
   ctx.scale(0.5);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillRect(0, 0, 160, 80);
   ctx.restore();
   ctx.fillRect(170, 0, 40, 80);  // gray again, at the outer translate
@@ -239,7 +239,7 @@ function pageTransform(ctx, env, f) {
   ctx.save();
   ctx.translate(20, 360);
   ctx.scale(1.6);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(lw(f, 3));
   ctx.strokeRect(0, 0, 200, 80);
   ctx.setFont(fs(f, 22 * 1.6));
@@ -253,7 +253,7 @@ function pageTransform(ctx, env, f) {
 function guide(ctx, x0, y0, x1, y1) {
   ctx.setColor('#888888');
   ctx.drawLine(x0, y0, x1, y1);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 }
 
 function pageText(ctx, env, f) {
@@ -338,7 +338,7 @@ function pageImages(ctx, env, f) {
   ctx.drawImage(_ramp, 0, 240, 380, 60);
 
   label(ctx, f, 'getImageData -> putImageData copy', 0, 320);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(lw(f, 3));
   ctx.beginPath();
   ctx.arc(80, 420, 60, 0, Math.PI * 2);
@@ -394,7 +394,7 @@ function pageColor(ctx, env, f) {
     var x = i * 70;
     ctx.setColor(hex(sw[1], sw[2], sw[3]));
     ctx.fillRect(x, 26, 62, 50);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.strokeRect(x, 26, 62, 50);
     ctx.setFont(fs(f, 15));
     ctx.fillText(sw[0], x + 4, 80);
@@ -433,7 +433,7 @@ function pageColor(ctx, env, f) {
     ctx.setColor(hex(255 * t, 255 * t, 255 * t));
     ctx.fillRect(x, 404, w, 30);
   }
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.strokeRect(0, 336, 560, 98);
 
   label(ctx, f, 'drawImage rgba over color   rgb smooth   rgb nearest', 0, 448);
@@ -445,7 +445,7 @@ function pageColor(ctx, env, f) {
   ctx.setImageSmoothing(false);
   ctx.drawImage(_rgb, 300, 474, 120, 120);
   ctx.setImageSmoothing(true);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   label(ctx, f, 'red: right', 440, 490);
   label(ctx, f, 'green: down', 440, 520);
   label(ctx, f, 'blue: checker', 440, 550);
@@ -487,7 +487,7 @@ module.exports = {
   layout: function (env) { return uiTreeMode(env) ? canvasTree(env) : null; },
 
   render: function (ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, canvasTree(env));
   }
 };
@@ -503,9 +503,9 @@ function canvasTree(env) {
     return ui.zstack({ key: 'canvas' }, [header, ui.canvas({
       key: 'old', x: 0, y: top, w: W, h: H - top, origin: 'widget', deps: [W, H], transition: _UI_CUT,
       draw: function (ctx) {
-        ctx.setColor('#FFFFFF');
+        ctx.setColor(THEME.bg);
         ctx.fillRect(0, top, W, H - top);
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.setFont(FONT.body);
         centerText(ctx, 'This engine is older than the canvas API.', top + PAD * 2, W);
         centerText(ctx, 'Update the app to see the demo.', top + PAD * 2 + FONT.body + GAP, W);
@@ -529,7 +529,7 @@ function canvasTree(env) {
       key: 'page', x: 0, y: 0, w: band.w, h: band.y + band.h, origin: 'widget', zones: true,
       deps: pageVersion(env, n, f),
       draw: function (ctx) {
-        ctx.setColor('#FFFFFF');
+        ctx.setColor(THEME.bg);
         ctx.fillRect(band.x, band.y, band.w, band.h);
         ctx.save();
         ctx.translate(f.x, f.y);

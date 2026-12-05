@@ -102,7 +102,7 @@ module.exports = {
   layout(env) { return uiTreeMode(env) ? convTree(env) : null; },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, convTree(env));
   },
 
@@ -178,9 +178,9 @@ function convTree(env) {
     deps: [W, H, s.catIdx, s.fromIdx, s.toIdx, String(s.input || '')],
     transition: _UI_CUT,
     draw: function(ctx) {
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillRect(0, top, W, H - top);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       var y = top, per = g.per;
       var cwk = Math.floor((cw0 - GAP * (per - 1)) / per);
       for (var c = 0; c < CATEGORIES.length; c++) {
@@ -205,7 +205,7 @@ function convTree(env) {
       unitKeys('From', s.fromIdx, 'from_');
       unitKeys('To', s.toIdx, 'to_');
 
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       y = drawRule(ctx, env, y - air + GAP * 3) + GAP * 2;
 
       var inputVal = parseFloat(s.input || '0');
@@ -243,7 +243,7 @@ function convField(env, s, fx, fy, fw, fh, suffix, sufW) {
            env.cache('_fieldSelection:' + id) || null, suffix, sufW],
     transition: _UI_CUT,
     draw: function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.heading);
       inputField(ctx, env, s, 'input', {
         id: id,
@@ -253,7 +253,7 @@ function convField(env, s, fx, fy, fw, fh, suffix, sufW) {
         filter: 'decimal',
         emptyDisplay: '0'
       });
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body);
       ctx.fillText(suffix, env.w - PAD - GAP * 2 - sufW, midTextY(ctx, fy, fh));
     }

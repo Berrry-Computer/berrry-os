@@ -206,7 +206,7 @@ function drawLinkConfirm(ctx, env, s, y) {
     var lines = linkConfirmLines(ctx, env, s);
     if (!lines) return y;
     var lineH = FONT.small + 4;
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setFont(FONT.small, 'bold');
     ctx.fillText(truncateText(ctx, 'Open this link from the terminal?', env.w - PAD * 2), PAD, y + GAP);
     y += GAP + FONT.small + GAP;
@@ -220,7 +220,7 @@ function drawLinkConfirm(ctx, env, s, y) {
     ctx.setFont(FONT.body);
     drawButton(ctx, env, 'Dismiss', PAD + width + GAP, y, width, height, 'link_dismiss');
     y += height + GAP;
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillRect(0, y, env.w, RULE);
     return y + RULE;
 }
@@ -565,13 +565,13 @@ function bellBannerHeight(ctx, env, b) {
 function drawBellBanner(ctx, env, b, y) {
     if (!b) return y;
     var h = bellBannerHeight(ctx, env, b);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillRect(0, y, env.w, h);
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
     ctx.setFont(FONT.small, 'bold');
     var th = ctx.measureText('Mg').height;
     ctx.fillText(truncateText(ctx, bellBannerText(b), env.w - PAD * 2), PAD, y + Math.floor((h - th) / 2));
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     env.hitZone(0, y, env.w, h, 'bell_go');
     return y + h;
 }
@@ -724,7 +724,7 @@ function drawTermLines(ctx, env, x, y, w, h, tabId, screen, frame) {
     if (!screen) return;
 
     ctx.setFont(TERM_FONT, 'mono');
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     var m = ctx.measureText('M');
     var cellW = m.width;
     var cellH = m.height + TERM_CELL_LEAD;
@@ -768,9 +768,9 @@ function drawTermRow(ctx, text, rowAttrs, x, ly, cols, cellW, cellH, selected, c
         var isInverse = selected || (rowAttrs && (rowAttrs[c] & ATTR_INVERSE));
         var isCursor = c === cursorCol;
         if (ch === ' ' && !isInverse && !isCursor) continue;
-        if (isInverse || isCursor) ctx.setColor('#FFFFFF');
+        if (isInverse || isCursor) ctx.setColor(THEME.bg);
         ctx.fillText(ch, x + c * cellW, ly);
-        if (isInverse || isCursor) ctx.setColor('#000000');
+        if (isInverse || isCursor) ctx.setColor(THEME.ink);
     }
 }
 
@@ -1320,8 +1320,8 @@ function drawTerminalHeader(ctx, env, title, acts) {
         var aw = act.icon ? ah : buttonWidth(ctx, act.label);
         var ax = ar - aw;
         var ap = pressing(env, ax, ay, aw, ah);
-        ctx.setColor('#000000');
-        if (ap) { ctx.fillRect(ax, ay, aw, ah); ctx.setColor('#FFFFFF'); }
+        ctx.setColor(THEME.ink);
+        if (ap) { ctx.fillRect(ax, ay, aw, ah); ctx.setColor(THEME.bg); }
         if (act.icon) {
             drawIcon(ctx, act.icon, ax, ay, aw, ah);
         } else {
@@ -1329,7 +1329,7 @@ function drawTerminalHeader(ctx, env, title, acts) {
             ctx.fillText(act.label, ax + Math.floor((aw - am.width) / 2),
                 ay + Math.floor((ah - am.height) / 2));
         }
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         if (act.id) env.hitZone(ax, ay, aw, ah, act.id);
         ar = ax - GAP;
     }
@@ -1341,7 +1341,7 @@ function drawTerminalHeader(ctx, env, title, acts) {
     var bandW = Math.max(0, ar - bandL);
     var titleText = truncateText(ctx, title, bandW);
     var tm = ctx.measureText(titleText);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillText(titleText, bandL + Math.floor((bandW - tm.width) / 2), slot.y);
     return headerY;
 }
@@ -1367,15 +1367,15 @@ function drawHeaderMenu(ctx, env, acts, headerY) {
     var pad = GAP;
     var menuH = acts.length * rowH + pad * 2;
     var mx = W - PAD - menuW, my = headerY;
-    ctx.setColor('#FFFFFF'); ctx.fillRect(mx, my, menuW, menuH);
-    ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(mx, my, menuW, menuH); ctx.setLineWidth(1);
+    ctx.setColor(THEME.bg); ctx.fillRect(mx, my, menuW, menuH);
+    ctx.setColor(THEME.ink); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(mx, my, menuW, menuH); ctx.setLineWidth(1);
     ctx.setFont(FONT.body);
     for (var i = 0; i < acts.length; i++) {
         var ry = my + pad + i * rowH;
         var pressed = pressing(env, mx, ry, menuW, rowH);
-        if (pressed) { ctx.fillRect(mx, ry, menuW, rowH); ctx.setColor('#FFFFFF'); }
+        if (pressed) { ctx.fillRect(mx, ry, menuW, rowH); ctx.setColor(THEME.bg); }
         ctx.fillText(acts[i].label, mx + PAD, ry + Math.floor((rowH - FONT.body) / 2));
-        if (pressed) ctx.setColor('#000000');
+        if (pressed) ctx.setColor(THEME.ink);
         if (i < acts.length - 1) ctx.fillRect(mx, ry + rowH, menuW, RULE);
         env.hitZone(mx, ry, menuW, rowH, acts[i].id);
     }
@@ -1394,8 +1394,8 @@ var BOOTSTRAP_FOLDER = 'berry-os/vibe/';
 // the shell they had.
 function drawSetupScreen(ctx, env) {
     var s = env.state;
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
     var y = drawHeader(ctx, env, 'Terminal setup');
     var W = env.w;
     var bw = W - PAD * 2;
@@ -1464,8 +1464,8 @@ function startBootstrapInstall(env, s, frame) {
 }
 
 function drawExtractingScreen(ctx, env) {
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
     var y = drawHeader(ctx, env, 'Installing...');
     var frame = makeTermFrame();
 
@@ -1578,8 +1578,8 @@ function sectionHeight(sec) {
 }
 
 function drawInfoScreen(ctx, env) {
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
     var top = drawHeader(ctx, env, 'Shortcuts');
     var pagerIndicatorH = uiCompactPagerHeight(env);
     var pagerH = pagerIndicatorH + GAP;
@@ -2213,7 +2213,7 @@ function termRowNode(key, y, W, line, attrs, cursorCol, selected, R) {
         transition: _UI_CUT,
         draw: function (c) {
             c.setFont(TERM_FONT, 'mono');
-            c.setColor('#000000');
+            c.setColor(THEME.ink);
             drawTermRow(c, text, attrs, GAP, 0, R.cols, R.cellW, R.cellH, selected, cursorCol);
         }
     }).enter({ opacity: 1, scale: 1 });
@@ -2327,7 +2327,7 @@ function termTree(env, t) {
     if (msg) nodes.push(ui.canvas({
         key: 'msg', x: 0, y: headerY + 40, w: W, h: FONT.body * 2, z: 10, deps: [msg, W],
         transition: _UI_CUT,
-        draw: function (c) { c.setFont(FONT.body); c.setColor('#000000'); centerText(c, msg, 0, W); }
+        draw: function (c) { c.setFont(FONT.body); c.setColor(THEME.ink); centerText(c, msg, 0, W); }
     }).enter({ opacity: 1, scale: 1 }));
 
     if (showPager) {
@@ -2386,7 +2386,7 @@ function termInline(env, screen, tab, W, headerY, termH, cellH, covered, nodes, 
                 key: 'wb' + p.row, parent: TERM_BODY, x: GAP, y: by, w: geom.w, h: h, z: 50,
                 deps: [geom.w, h, line], transition: _UI_CUT,
                 draw: function (c) {
-                    c.setColor('#000000'); c.setLineWidth(line);
+                    c.setColor(THEME.ink); c.setLineWidth(line);
                     c.strokeRect(0, 0, geom.w, h); c.setLineWidth(1);
                 }
             }).enter({ opacity: 1, scale: 1 }));
@@ -2474,13 +2474,13 @@ module.exports = {
         if (mode === 'setup') { drawSetupScreen(ctx, env); return; }
         if (mode === 'extracting') { drawExtractingScreen(ctx, env); return; }
         if (mode === 'info') { drawInfoScreen(ctx, env); return; }
-        if (uiTreeMode(env)) { ctx.clear('#FFFFFF'); return; }
+        if (uiTreeMode(env)) { ctx.clear(THEME.bg); return; }
 
         var t = termTick(env), frame = t.frame, tab = t.tab;
 
         // --- Render ---
-        ctx.clear('#FFFFFF');
-        ctx.setColor('#000000');
+        ctx.clear(THEME.bg);
+        ctx.setColor(THEME.ink);
 
         // Normal header bar: Back + title + right actions (New Tab / Reinstall
         // / Info). When they don't fit the band, collapse to a single hamburger
@@ -2520,11 +2520,11 @@ module.exports = {
                           rows: Math.max(1, Math.min(screen ? screen.rows : 1, Math.floor(termH / s._termCellH))) };
             if (rescueBlankShell(env, s, tab, screen, frame)) {
                 ctx.setFont(FONT.body);
-                ctx.setColor('#000000');
+                ctx.setColor(THEME.ink);
                 centerText(ctx, 'Starting shell...', headerY + 40, env.w);
             } else if (termLooksNewborn(screen)) {
                 ctx.setFont(FONT.body);
-                ctx.setColor('#000000');
+                ctx.setColor(THEME.ink);
                 centerText(ctx, 'Starting shell...', headerY + 40, env.w);
             }
             if (!terminalSelection(env, tab)) drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, screen);

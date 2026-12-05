@@ -9,12 +9,12 @@ module.exports = function(ctx, env) {
   var x0 = Math.floor(w / 2 - s * 0.44);
   var bodyW = Math.floor(s * 0.34), bh = Math.floor(s * 0.1);   // half heights
   var flare = Math.floor(s * 0.075), hh = bh + flare, headW = flare * 2;
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   // Body with a white switch.
   ctx.fillRect(x0, cy - bh, bodyW + t, bh * 2);
-  ctx.setColor('#ffffff');
+  ctx.setColor(THEME.bg);
   ctx.fillRect(x0 + Math.floor(bodyW * 0.38), cy - bh + t, Math.floor(bodyW * 0.28), t);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   // Flared head and a lens rim.
   var hx = x0 + bodyW;
   ctx.fillPolygon([hx, cy - bh, hx + headW, cy - hh, hx + headW, cy + hh, hx, cy + bh]);

@@ -88,7 +88,7 @@ module.exports = {
   layout(env) { return uiTreeMode(env) ? dictTree(env) : null; },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, dictTree(env));
   },
 
@@ -123,7 +123,7 @@ function searchTree(env) {
       key: 'label', x: 0, y: labelY, w: w, h: listY - labelY, origin: 'widget',
       deps: [w, labelY], transition: _UI_CUT,
       draw: function(ctx) {
-        ctx.setColor('#FFFFFF');
+        ctx.setColor(THEME.bg);
         ctx.fillRect(0, labelY, w, listY - labelY);
         sectionLabel(ctx, env, 'Recent', labelY);
       }
@@ -138,11 +138,11 @@ function searchTree(env) {
         var word = hist[i];
         var wid = 'hist_' + i;
         var pressed = env.input.pressed === wid;  // lint-render-input: allow
-        if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
+        if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor(THEME.bg); }
         ctx.setFont(FONT.body);
         var tm = ctx.measureText(word);
         ctx.fillText(word, ix + GAP, iy + Math.floor((rowH - tm.height) / 2));
-        if (pressed) ctx.setColor('#000000');
+        if (pressed) ctx.setColor(THEME.ink);
         env.hitZone(ix, iy, iw, rowH, wid);
         ctx.fillRect(ix, iy + rowH - ruleH, iw, ruleH);
       }
@@ -153,9 +153,9 @@ function searchTree(env) {
       key: 'hint', x: 0, y: y, w: w, h: h - y, origin: 'widget',
       deps: [w, h, y, hintY], transition: _UI_CUT,
       draw: function(ctx) {
-        ctx.setColor('#FFFFFF');
+        ctx.setColor(THEME.bg);
         ctx.fillRect(0, y, w, h - y);
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.setFont(FONT.body);
         centerText(ctx, 'Type a word and press Enter', hintY, w);
       }
@@ -183,9 +183,9 @@ function searchField(env, s, fx, fy, fw, fh) {
            env.cache('_fieldSelection:' + id) || null],
     transition: _UI_CUT,
     draw: function(ctx) {
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       // The font drawHeader leaves set, which the field drew with before.
       ctx.setFont(FONT.title, 'bold');
       inputField(ctx, env, s, 'query', {
@@ -281,16 +281,16 @@ function resultTree(env) {
     key: 'body', x: 0, y: 0, w: w, h: h, origin: 'widget', zones: true,
     deps: [w, h].concat(deps), transition: _UI_CUT,
     draw: function(ctx) {
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillRect(0, top, w, h - top);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       draw(ctx);
     }
   }).enter({ opacity: 1, scale: 1 })].concat(ind ? [ind] : []));
 }
 
 function drawFailure(ctx, env, y, w, h, msg, detail) {
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.body);
   var top = y + uiSize(60, env, { min: 60, max: 120 });
   var lines = wrapText(ctx, msg, w - PAD * 4);
@@ -319,7 +319,7 @@ function entryBlocks(ctx, env, entry, innerW) {
   var blks = entry.blocks || [];
   if (!blks.length) {
     blocks.push({ h: FONT.body + GAP, draw: function (x, y, ctx) {
-      ctx.setColor('#000000'); ctx.setFont(FONT.body);
+      ctx.setColor(THEME.ink); ctx.setFont(FONT.body);
       ctx.fillText('No definition text returned.', x, y);
     }});
     return blocks;
@@ -344,7 +344,7 @@ function entryBlocks(ctx, env, entry, innerW) {
           }
           var hh = lines.length * stepLH + (exLines ? exLines.length * (FONT.small + 4) + 4 : 0) + GAP;
           blocks.push({ h: hh, draw: function (x, y, ctx) {
-            ctx.setColor('#000000'); ctx.setFont(stepF, 'bold');
+            ctx.setColor(THEME.ink); ctx.setFont(stepF, 'bold');
             ctx.fillText(n + '.', x, y);
             ctx.setFont(stepF);
             for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], x + gut, y + i * stepLH);

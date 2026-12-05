@@ -163,9 +163,9 @@ function mapButtonSize(env) {
 
 function mapFloatingPlate(ctx, env, x, y, w, h) {
   // Square white plate under a floating key (round 4: no rounded corners).
-  ctx.setColor('#FFFFFF');
+  ctx.setColor(THEME.bg);
   ctx.fillRect(x, y, w, h);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 }
 
 function drawMapFloatingButton(ctx, env, label, x, y, w, h, id) {
@@ -699,9 +699,9 @@ module.exports = {
 
   render(ctx, env) {
     var W = env.w, s = env.state;
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (uiTreeMode(env)) return;
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     mapFrameStart(env);
 
     // E-ink frames are rare and each one is a full refresh, so they decode
@@ -924,7 +924,7 @@ function mapTree(env) {
     key: 'tiles', parent: MAP_BODY, x: -m, y: -m, w: texW, h: texH, zones: true,
     deps: _tilesDeps, transition: _UI_CUT,
     draw: function (c) {
-      c.setColor('#FFFFFF');
+      c.setColor(THEME.bg);
       c.fillRect(0, 0, texW, texH);
       // Only the tiles decoded above: what the deps say is on it.
       _frameTiles.until = 0;
@@ -976,10 +976,10 @@ function drawMapTopControls(ctx, env, s, L) {
     var on = s.riskOn !== false, rt = on ? 'Risk on' : 'Risk off';
     var rw = Math.max(pw, ctx.measureText(rt).width + GAP * 2), ry = y + ph + GAP, rx = W - L.inset - rw;
     mapFloatingPlate(ctx, env, rx, ry, rw, ph);
-    if (on) { ctx.setColor('#000000'); ctx.fillRect(rx, ry, rw, ph); ctx.setColor('#FFFFFF'); }
+    if (on) { ctx.setColor(THEME.ink); ctx.fillRect(rx, ry, rw, ph); ctx.setColor(THEME.bg); }
     ctx.setLineWidth(RULE); ctx.strokeRect(rx, ry, rw, ph); ctx.setLineWidth(1);
     ctx.fillText(rt, rx + Math.floor((rw - ctx.measureText(rt).width) / 2), ry + Math.floor((ph - zm.height) / 2));
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     // A taller zone than the plate: a 72px target.
     env.hitZone(rx - GAP, ry - GAP, rw + GAP, Math.max(72, ph + GAP * 2), 'risk_toggle');
   }
@@ -1016,11 +1016,11 @@ function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones) {
     var gp = toScreen(_gps.lat, _gps.lon, s.cx, s.cy, s.zoom, w, h);
     if (gp.x > -20 && gp.x < w + 20 && gp.y > -20 && gp.y < h + 20) {
       var gpY = gp.y + top;
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.fillCircle(gp.x, gpY, 8);
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillCircle(gp.x, gpY, 5);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.fillCircle(gp.x, gpY, 3);
     }
   }
@@ -1029,9 +1029,9 @@ function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones) {
     var bk = s.bookmarks[i];
     var bp = toScreen(bk.lat, bk.lon, s.cx, s.cy, s.zoom, w, h);
     if (bp.x > -20 && bp.x < w + 20 && bp.y > -20 && bp.y < h + 20) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.fillCircle(bp.x, bp.y + top, 6);
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillCircle(bp.x, bp.y + top, 3);
     }
   }
@@ -1058,7 +1058,7 @@ function drawMapOverlays(ctx, env, s, L, missingTiles, tileStatus) {
   if (_card) { drawMapTopControls(ctx, env, s, L); drawPlaceCard(ctx, env, _card, L); return; }
   if (_riskCard) { drawMapTopControls(ctx, env, s, L); drawRiskCard(ctx, env, _riskCard, L); return; }
   drawMapTopControls(ctx, env, s, L);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   var crossY = L.mapTop + Math.floor(L.mapH / 2);
   ctx.fillRect(W / 2 - 8, crossY - 1, 16, 2);
   ctx.fillRect(W / 2 - 1, crossY - 8, 2, 16);
@@ -1075,19 +1075,19 @@ function drawMapOverlays(ctx, env, s, L, missingTiles, tileStatus) {
   else if (missingTiles) status = 'Loading...';
   var coordsW = ctx.measureText(coords).width;
   if (status) status = truncateText(ctx, status, W - PAD * 2 - coordsW - GAP * 2);
-  ctx.setColor('#FFFFFF');
+  ctx.setColor(THEME.bg);
   ctx.fillRect(W - PAD - coordsW - 2, overlayY - 2, coordsW + 4, lineH + 4);
   if (status) ctx.fillRect(PAD - 2, overlayY - 2, ctx.measureText(status).width + 4, lineH + 4);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   rightText(ctx, coords, overlayY, W);
   if (status) ctx.fillText(status, PAD, overlayY);
 
   var credit = tileStatus.attribution;
   var creditWidth = ctx.measureText(credit).width;
   var creditY = L.controlY - lineH - GAP;
-  ctx.setColor('#FFFFFF');
+  ctx.setColor(THEME.bg);
   ctx.fillRect(L.inset - 2, creditY - 2, creditWidth + 4, lineH + 4);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillText(credit, L.inset, creditY);
   ctx.setFont(FONT.body);
 
@@ -1167,7 +1167,7 @@ function drawRisk(ctx, env, s, w, h, top) {
   var cells = risk.cellsIn(env, b, mode, night, risk.CAUTION);
   function P(la, lo) { var p = toScreen(la, lo, s.cx, s.cy, s.zoom, w, h); p.y += top; return p; }
   ctx.save();
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   for (var i = 0; i < cells.length; i++) {
     var c = cells[i], la0 = c.i * g.dLat, lo0 = c.j * g.dLon;
     var q = [P(la0, lo0), P(la0, lo0 + g.dLon), P(la0 + g.dLat, lo0 + g.dLon), P(la0 + g.dLat, lo0)];
@@ -1247,8 +1247,8 @@ function drawRiskCard(ctx, env, rc, L) {
   var mode = riskMode(env), night = risk.isNight();
   var sc = risk.score(env, rc.key, mode, night), mk = risk.markOf(env, rc.key);
   var top = L.controlY - GAP - 116;
-  ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, H - top);
-  ctx.setColor('#000000'); ctx.fillRect(0, top, W, RULE);
+  ctx.setColor(THEME.bg); ctx.fillRect(0, top, W, H - top);
+  ctx.setColor(THEME.ink); ctx.fillRect(0, top, W, RULE);
   var title = mk === 'ok' ? 'Marked ok' : sc >= risk.AVOID ? 'Avoid' : 'Caution';
   ctx.setFont(24, 'bold');
   ctx.fillText(title + ' · ' + sc + '/9 ' + (mode === 'car' ? 'driving' : 'walking') + (night ? ', night' : ', day'), x, top + 14, w);
@@ -1265,8 +1265,8 @@ function drawRiskCard(ctx, env, rc, L) {
 function drawPlaceCard(ctx, env, p, L) {
   var W = env.w, H = env.h, K = L.btnSz, I = L.inset, x = PAD, w = W - PAD * 2;
   var top = L.controlY - GAP - 96;
-  ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, H - top);
-  ctx.setColor('#000000'); ctx.fillRect(0, top, W, RULE);
+  ctx.setColor(THEME.bg); ctx.fillRect(0, top, W, H - top);
+  ctx.setColor(THEME.ink); ctx.fillRect(0, top, W, RULE);
   ctx.setFont(24, 'bold'); ctx.fillText(p.name || 'Place', x, top + 14, w);
   ctx.setFont(FONT.body);
   var line = p.label || '';
@@ -1329,10 +1329,10 @@ function pickLabelRect(x, cy, r, tm, W, boxes, bottom) {
 // Teardrop pin marker. Tip sits exactly on (x, y).
 function drawPinMarker(ctx, x, y) {
   var r = 7, cy = y - 12;
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillCircle(x, cy, r);
   ctx.fillPolygon([x - 5, cy + 3, x + 5, cy + 3, x, y]);
-  ctx.setColor('#FFFFFF');
+  ctx.setColor(THEME.bg);
   ctx.fillCircle(x, cy, 3);
 }
 
@@ -1391,9 +1391,9 @@ function layoutPinLabel(ctx, x, y, pin, W, labelBoxes, labelBottom) {
 
 function paintPinLabel(ctx, L) {
   var lineH = mapLineH(FONT.small), ty = L.y + 2;
-  ctx.setColor('#FFFFFF');
+  ctx.setColor(THEME.bg);
   ctx.fillRect(L.x, L.y, L.w, L.h);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.small, L.star ? 'bold' : undefined);
   for (var i = 0; i < L.nameLines.length; i++) { ctx.fillText(L.nameLines[i], L.x + 3, ty); ty += lineH; }
   ctx.setFont(FONT.small);

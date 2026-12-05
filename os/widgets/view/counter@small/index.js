@@ -10,8 +10,8 @@ module.exports = {
     var W = env.w, H = env.h
     var label = (env.params && env.params.label) || 'Counter'
 
-    ctx.clear('#ffffff')
-    ctx.setColor('#000000')
+    ctx.clear(THEME.bg)
+    ctx.setColor(THEME.ink)
 
     // Label
     ctx.setFont(FONT.body)

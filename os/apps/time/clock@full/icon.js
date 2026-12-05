@@ -11,7 +11,7 @@ module.exports = function(ctx, env) {
   // (odd widths already are).
   var e = (t & 1) ? 0 : 0.5;
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
   ctx.drawCircle(cx, cy, r);
 

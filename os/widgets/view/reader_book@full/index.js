@@ -155,8 +155,8 @@ module.exports = {
     var W = env.w, H = env.h;
     var s = env.state;
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     var y = drawHeader(ctx, env, s.bookName);
 
@@ -177,7 +177,7 @@ module.exports = {
       items: totalPages, y: y, h: textAreaH, rowH: textAreaH, managed: true,
       renderItem: function(pageIdx, ix, iy, iw) {
         ctx.setFont(fontSize);
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         var startLine = pageIdx * linesPerPage;
         var endLine = Math.min(startLine + linesPerPage, lines.length);
         var ty = iy + GAP;

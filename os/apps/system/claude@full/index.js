@@ -439,7 +439,7 @@ module.exports = {
   layout(env) { return uiTreeMode(env) ? agentTree(this, env) : null; },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, agentTree(this, env));
   },
 
@@ -598,8 +598,8 @@ function agentTree(self, env) {
     key: 'hint', x: 0, y: hintTop, w: W, h: Math.max(1, fieldY - hintTop), origin: 'widget', zones: true,
     deps: [W, hintTop, hintY, fieldY, hintLines], transition: _UI_CUT,
     draw: function(ctx) {
-      ctx.setColor('#FFFFFF'); ctx.fillRect(0, hintTop, W, fieldY - hintTop);   // opaque card
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.bg); ctx.fillRect(0, hintTop, W, fieldY - hintTop);   // opaque card
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.small);
       for (var hi = 0; hi < hintLines.length; hi++) ctx.fillText(hintLines[hi], PAD, hintY + hi * hintLH);
     }
@@ -614,8 +614,8 @@ function agentTree(self, env) {
            _pressSig(env, 0, fieldY, W, rowH)],
     transition: _UI_CUT,
     draw: function(ctx) {
-      ctx.setColor('#FFFFFF'); ctx.fillRect(0, fieldY, W, rowH);   // opaque card
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.bg); ctx.fillRect(0, fieldY, W, rowH);   // opaque card
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body);
       inputField(ctx, env, fs, 'query', {
         id: 'search',
@@ -643,7 +643,7 @@ function agentTree(self, env) {
       deps: [W, stripY, stripH, iconSize, slotW, appSig, _pressSig(env, 0, stripY, W, stripH)],
       transition: _UI_CUT,
       draw: function(ctx) {
-        ctx.setColor('#FFFFFF'); ctx.fillRect(0, stripY, W, stripH);   // opaque card
+        ctx.setColor(THEME.bg); ctx.fillRect(0, stripY, W, stripH);   // opaque card
         for (var ai = 0; ai < appMatches.length; ai++) {
           var a = appMatches[ai], sx = PAD + ai * slotW;
           var ix = sx + Math.floor((slotW - iconSize) / 2);
@@ -653,7 +653,7 @@ function agentTree(self, env) {
           }
           if (a.spec) env.renderIcon(a.spec, { x: ix, y: stripY, w: iconSize, h: iconSize });
           else _droidTile(ctx, env, a, ix, stripY, iconSize);
-          ctx.setColor('#000000');
+          ctx.setColor(THEME.ink);
           ctx.setFont(FONT.small);
           var lab = truncateText(ctx, a.title, slotW - GAP);
           ctx.fillText(lab, sx + Math.floor((slotW - ctx.measureText(lab).width) / 2), stripY + iconSize + GAP);
@@ -671,8 +671,8 @@ function agentTree(self, env) {
       deps: [W, groupsY, groupsH, resRowH, JSON.stringify(groups), _pressSig(env, 0, groupsY, W, groupsH)],
       transition: _UI_CUT,
       draw: function(ctx) {
-        ctx.setColor('#FFFFFF'); ctx.fillRect(0, groupsY, W, groupsH);   // opaque card
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.bg); ctx.fillRect(0, groupsY, W, groupsH);   // opaque card
+        ctx.setColor(THEME.ink);
         var gy = groupsY;
         for (var g = 0; g < groups.length; g++) {
           ctx.setFont(FONT.small);
@@ -681,14 +681,14 @@ function agentTree(self, env) {
           for (var r = 0; r < groups[g].rows.length; r++) {
             var row = groups[g].rows[r];
             var down = pressing(env, 0, gy, W, resRowH);
-            if (down) { ctx.fillRect(0, gy, W, resRowH); ctx.setColor('#FFFFFF'); }
+            if (down) { ctx.fillRect(0, gy, W, resRowH); ctx.setColor(THEME.bg); }
             ctx.setFont(FONT.small);
             var metaW = row.meta ? ctx.measureText(row.meta).width : 0;
             if (row.meta) rightText(ctx, row.meta, gy + Math.floor((resRowH - FONT.small) / 2), W);
             ctx.setFont(FONT.body);
             ctx.fillText(truncateText(ctx, row.title, W - PAD * 2 - metaW - GAP * 2), PAD,
                          gy + Math.floor((resRowH - FONT.body) / 2));
-            if (down) ctx.setColor('#000000');
+            if (down) ctx.setColor(THEME.ink);
             env.hitZone(0, gy, W, resRowH, row.hit);
             gy += resRowH;
           }
@@ -709,8 +709,8 @@ function agentTree(self, env) {
            sessionRowH, maxRows, rowSig, _pressSig(env, 0, rowsTop, W, availH)],
     transition: _UI_CUT,
     draw: function(ctx) {
-      ctx.setColor('#FFFFFF'); ctx.fillRect(0, listTop, W, H - listTop);   // opaque card
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.bg); ctx.fillRect(0, listTop, W, H - listTop);   // opaque card
+      ctx.setColor(THEME.ink);
       drawSessionList(ctx, env, {
         compact: compact, err: err, probe: probe, sessions: sessions, filtered: filtered,
         query: fs.query, listTop: listTop, rowsTop: rowsTop, availH: availH, maxRows: maxRows,
@@ -729,7 +729,7 @@ function _droidTile(ctx, env, a, x, y, size) {
     ctx.blitLuma(luma, SEARCH.ICON_S, SEARCH.ICON_S, x, y, size, size, { dither: 'bayer', levels: 4 });
     return;
   }
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(RULE); ctx.strokeRect(x, y, size, size); ctx.setLineWidth(1);
   ctx.setFont(FONT.title, 'bold');
   var ch = String(a.title || '?').charAt(0).toUpperCase();
@@ -808,7 +808,7 @@ function drawSessionList(ctx, env, o) {
 
     if (isPressed) {
       ctx.fillRect(0, iy, W, sessionRowH);
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
     }
 
     var dateStr = _formatAge(it.mtime, now.getTime());
@@ -838,7 +838,7 @@ function drawSessionList(ctx, env, o) {
     ctx.fillText(model, modelColX, metaY);
     if (dateStr) rightText(ctx, dateStr, metaY, W);
 
-    if (isPressed) ctx.setColor('#000000');
+    if (isPressed) ctx.setColor(THEME.ink);
     env.hitZone(0, iy, W, sessionRowH, 'sess:' + rowKey);
   }
   ctx.unclip();

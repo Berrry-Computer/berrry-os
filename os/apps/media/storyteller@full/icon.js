@@ -8,7 +8,7 @@ module.exports = function(ctx, env) {
   var t = Math.max(2, Math.floor(s / 26));
   var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
 
   // Open book: two fanned pages meeting at a central spine, lower half.

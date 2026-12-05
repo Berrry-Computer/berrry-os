@@ -8,7 +8,7 @@ module.exports = function(ctx, env) {
   var u = Math.floor(s * 0.36);           // half the drawing's extent
   var x0 = Math.floor(w / 2) - u, y0 = Math.floor(h / 2) - u;
   var q = Math.floor(u * 1.1);            // square side
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
   ctx.strokeRect(x0, y0, q, q);
   ctx.setLineWidth(1);

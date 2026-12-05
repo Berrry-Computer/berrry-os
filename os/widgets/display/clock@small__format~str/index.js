@@ -8,7 +8,7 @@ module.exports = {
     var W = env.w;
     var H = env.h;
 
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
 
     var now = env.system.time;
     // Re-arm timer synced to top of next minute
@@ -28,7 +28,7 @@ module.exports = {
       display = pad2(hours) + ':' + pad2(minutes);
     }
 
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     var maxW = Math.max(1, W - PAD * 2);
     var fontSize = FONT.hero;
     while (fontSize > FONT.body) {

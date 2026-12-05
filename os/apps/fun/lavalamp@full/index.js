@@ -403,8 +403,8 @@ function handleNode(env, g, i, p) {
       // White ring over black ring: reads on dark wax, light liquid and halftone.
       var r = hs / 2, lw = Math.max(3, Math.round(hs / 16));
       c.setLineWidth(lw);
-      c.setColor('#FFFFFF'); c.drawCircle(Math.round(r), Math.round(r), Math.round(r - lw));
-      c.setColor('#000000'); c.drawCircle(Math.round(r), Math.round(r), Math.round(r - lw * 2));
+      c.setColor(THEME.bg); c.drawCircle(Math.round(r), Math.round(r), Math.round(r - lw));
+      c.setColor(THEME.ink); c.drawCircle(Math.round(r), Math.round(r), Math.round(r - lw * 2));
       c.fillCircle(Math.round(r), Math.round(r), Math.max(3, lw));
       c.setLineWidth(1);
     }
@@ -419,14 +419,14 @@ function toolbarNode(env, g) {
     key: 'bar', x: 0, y: y0, w: W, h: g.barH, z: 30, origin: 'widget', zones: true,
     deps: [label, wall, W, g.barH, bh], transition: _UI_CUT,
     draw: function(c) {
-      c.setColor('#FFFFFF'); c.fillRect(0, y0, W, g.barH);
-      c.setColor('#000000'); c.fillRect(0, y0, W, RULE);
+      c.setColor(THEME.bg); c.fillRect(0, y0, W, g.barH);
+      c.setColor(THEME.ink); c.fillRect(0, y0, W, RULE);
       var side = uiFooterHorizontalInset(env), bw = Math.floor((W - side * 2 - GAP) / 2), by = y0 + GAP;
       c.setFont(FONT.body);
       drawButton(c, env, label, side, by, bw, bh, 'll_theme');
-      c.setColor('#000000');
+      c.setColor(THEME.ink);
       drawButton(c, env, 'Wallpaper', side + bw + GAP, by, bw, bh, 'll_wall', { filled: wall });
-      c.setColor('#000000');
+      c.setColor(THEME.ink);
     }
   }).enter({ opacity: 1, scale: 1 });
 }
@@ -472,14 +472,14 @@ function wallNodes(env, g) {
 
 function drawTile(c, name, w, h) {
   var r = Math.round(Math.min(w, h) * 0.16);
-  c.setColor('#000000'); c.fillRoundRect(0, 0, w, h, r);
-  c.setColor('#FFFFFF'); c.fillRoundRect(RULE, RULE, w - RULE * 2, h - RULE * 2, Math.max(1, r - RULE));
+  c.setColor(THEME.ink); c.fillRoundRect(0, 0, w, h, r);
+  c.setColor(THEME.bg); c.fillRoundRect(RULE, RULE, w - RULE * 2, h - RULE * 2, Math.max(1, r - RULE));
   var d = Math.round(Math.min(w, h * 0.62) * 0.62), cx = Math.round(w / 2), cy = Math.round(h * 0.40);
-  c.setColor('#000000'); c.fillCircle(cx, cy, Math.round(d / 2));
-  c.setColor('#FFFFFF'); c.setFont(Math.max(14, Math.round(d * 0.5)));
+  c.setColor(THEME.ink); c.fillCircle(cx, cy, Math.round(d / 2));
+  c.setColor(THEME.bg); c.setFont(Math.max(14, Math.round(d * 0.5)));
   var m = c.measureText(name.charAt(0));
   c.fillText(name.charAt(0), Math.round(cx - m.width / 2), Math.round(cy - m.height / 2));
-  c.setColor('#000000'); c.setFont(FONT.small);
+  c.setColor(THEME.ink); c.setFont(FONT.small);
   var lbl = truncateText(c, name, w - GAP * 2), lm = c.measureText(lbl);
   c.fillText(lbl, Math.round((w - lm.width) / 2), Math.round(h - FONT.small - GAP * 1.5));
 }
@@ -617,7 +617,7 @@ module.exports = {
   layout: function(env) { return uiTreeMode(env) ? tree(env, true) : null; },
 
   render: function(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) { uiPaintTree(ctx, env, tree(env, false)); return; }
     if (wallMode(env) || !glLive(env)) return;
     var g = geom(env), R = glRes(env, g);

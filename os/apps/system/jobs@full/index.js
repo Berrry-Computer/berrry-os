@@ -148,7 +148,7 @@ function drawJobBlock(ctx, env, m, j, y) {
   var W = env.w;
   var x = PAD, w = W - PAD * 2;
   y += GAP;
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.body);
   var icon = jobs.icon(j.kind);
   var iconW = ctx.measureText('(o)').width + GAP;
@@ -183,7 +183,7 @@ function drawJobBlock(ctx, env, m, j, y) {
                'act:' + acts[a].id + ':' + j.id, { filled: !!acts[a].filled });
   }
   y += m.btnH + GAP * 2;
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillRect(x, y, w, RULE);
   return y + RULE;
 }
@@ -221,7 +221,7 @@ module.exports = {
   layout(env) { return uiTreeMode(env) ? jobsTree(env) : null; },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, jobsTree(env));
   },
 
@@ -246,8 +246,8 @@ function jobsTree(env) {
     key: 'foot', x: 0, y: footY - GAP, w: W, h: H - (footY - GAP), origin: 'widget', zones: true,
     deps: [W, H, footY, keep], transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#FFFFFF'); ctx.fillRect(0, footY - GAP, W, H - (footY - GAP));   // opaque card
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.bg); ctx.fillRect(0, footY - GAP, W, H - (footY - GAP));   // opaque card
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.small);
       centerText(ctx, keep, footY, W);
       ctx.fillRect(PAD, footY - GAP, W - PAD * 2, RULE);
@@ -260,8 +260,8 @@ function jobsTree(env) {
       key: 'empty', x: 0, y: y, w: W, h: Math.max(1, footY - GAP - y), origin: 'widget', zones: true,
       deps: [W, H, y, footY], transition: _UI_CUT,
       draw: function (ctx) {
-        ctx.setColor('#FFFFFF'); ctx.fillRect(0, y, W, footY - GAP - y);   // opaque card
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.bg); ctx.fillRect(0, y, W, footY - GAP - y);   // opaque card
+        ctx.setColor(THEME.ink);
         drawEmptyState(ctx, env, y, {
           title: 'Nothing running',
           body: 'Music, radio, downloads, agent tabs and a countdown timer show up here while they work in the background.'
@@ -288,7 +288,7 @@ function jobsTree(env) {
     deps: [W, H, y, listBottom, page, total, JSON.stringify(blocks), pr && pr.indexOf('act:') === 0 ? pr : null],
     transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#FFFFFF'); ctx.fillRect(0, y, W, listBottom - y);   // opaque card
+      ctx.setColor(THEME.bg); ctx.fillRect(0, y, W, listBottom - y);   // opaque card
       var by = listY;
       for (var i = 0; i < blocks.length; i++) {
         if (blocks[i].section) by = drawSectionBlock(ctx, env, m, blocks[i].section, by);
@@ -309,7 +309,7 @@ function jobsTree(env) {
         key: 'ind', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
         deps: [W, H, page, total, listBottom, pr], transition: _UI_CUT,
         draw: function (ctx) {
-          ctx.setColor('#000000');
+          ctx.setColor(THEME.ink);
           drawPageIndicator(ctx, env, page, total, PAD, listBottom, W - PAD * 2, pagerH, {});
         }
       }).enter({ opacity: 1, scale: 1 }));

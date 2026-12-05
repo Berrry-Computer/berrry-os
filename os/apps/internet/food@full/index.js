@@ -187,7 +187,7 @@ function drawFoodRow(ctx, env, it, idx, x, y, w, h) {
   var id = 'food_' + idx;
   registerHitZone(env, x, y, w, h, id);
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   // Round 4: a plain 2px edge on every card; a starred pick adds a solid
   // black bar down its left edge.
   ctx.setLineWidth(uiLine(env, 2));
@@ -203,7 +203,7 @@ function drawFoodRow(ctx, env, it, idx, x, y, w, h) {
   var nameW = rw - badgeW - 8;
 
   ctx.setFont(FONT.body, 'bold');
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillText(truncateText(ctx, it.name || 'Food', nameW), tx, y + pad);
 
   // Badge box and the two detail lines were placed at fixed offsets sized for
@@ -219,9 +219,9 @@ function drawFoodRow(ctx, env, it, idx, x, y, w, h) {
   var bty = by + Math.floor((badgeH - smallH) / 2);
   if (it.open_now === true) {
     ctx.fillRect(bx, by, bw, badgeH);
-    ctx.setColor('#ffffff');
+    ctx.setColor(THEME.bg);
     ctx.fillText(st, bx + Math.floor((bw - ctx.measureText(st).width) / 2), bty);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
   } else {
     ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(bx, by, bw, badgeH);
@@ -275,7 +275,7 @@ module.exports = {
   layout: function(env) { return uiTreeMode(env) ? foodTree(env) : null; },
 
   render: function(ctx, env) {
-    ctx.clear('#ffffff');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, foodTree(env));
   }
 };
@@ -311,9 +311,9 @@ function foodTree(env) {
       key: 'empty', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
       deps: [W, H, y, pty, (env.input || {}).pressed || null], transition: _UI_CUT,
       draw: function(ctx) {
-        ctx.setColor('#ffffff');
+        ctx.setColor(THEME.bg);
         ctx.fillRect(0, Math.floor(y), W, H - Math.floor(y));
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         drawEmptyState(ctx, env, y, {
           title: 'Nothing to eat yet',
           body: 'Food shows places to eat that the agent looked up for you. Ask in the Terminal, e.g. "where should I eat near here tonight?", and the list appears here with a map.',

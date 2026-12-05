@@ -116,7 +116,7 @@ module.exports = {
   _sectionRow: function(ctx, env, title, caption, hitId, y) {
     var W = env.w;
     var pk = uiPx(env, 44);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     var lx = drawCaps(ctx, env, title, PAD, y + Math.floor((pk - FONT.label) / 2));
     var kx = W - PAD - pk;
     if (caption) {
@@ -140,7 +140,7 @@ module.exports = {
   layout(env) { return uiTreeMode(env) ? this._tree(env) : null; },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, this._tree(env));
   },
 
@@ -258,9 +258,9 @@ function alarmCard(key, x, y, w, h, deps, draw) {
     key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true, deps: deps,
     transition: _UI_CUT,
     draw: function(c) {
-      c.setColor('#FFFFFF');
+      c.setColor(THEME.bg);
       c.fillRect(x, y, w, h);
-      c.setColor('#000000');
+      c.setColor(THEME.ink);
       draw(c);
     }
   }).enter({ opacity: 1, scale: 1 });

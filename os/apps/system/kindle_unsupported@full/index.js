@@ -13,7 +13,7 @@ function unsupportedTree(env) {
       transition: _UI_CUT,
       draw: function (ctx) {
         var y = top
-        ctx.setColor('#000000')
+        ctx.setColor(THEME.ink)
         // Round 4: the heading is bold body, not the legacy section size.
         ctx.setFont(FONT.body, 'bold')
         ctx.fillText('Not available here yet', PAD, y)
@@ -59,7 +59,7 @@ module.exports = {
   },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF')
+    ctx.clear(THEME.bg)
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, unsupportedTree(env))
   },
 

@@ -18,8 +18,8 @@ module.exports = {
   render: function (ctx, env) {
     var p = env.params || {};
     var W = env.w, H = env.h;
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     var maxW = W - PAD * 2;
     var lines = String(p.title || '').split('\n');

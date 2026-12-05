@@ -15,7 +15,7 @@ function imeTree(env) {
 }
 
 function drawImeBody(ctx, env, s, y) {
-  ctx.setColor("#000000");
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.body);
   ctx.fillText("Tap the button, then type with the soft keyboard", PAD, y);
   y += textHeight(ctx) + GAP * 2;
@@ -85,7 +85,7 @@ module.exports = {
   },
 
   render(ctx, env) {
-    ctx.clear("#ffffff");
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, imeTree(env));
   },
 

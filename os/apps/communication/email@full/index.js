@@ -299,7 +299,7 @@ module.exports = {
     } else if (s.view === 'compose') {
       this._renderCompose(ctx, env);
     } else {
-      ctx.clear('#FFFFFF');
+      ctx.clear(THEME.bg);
       if (!uiTreeMode(env)) uiPaintTree(ctx, env, this._tree(env));
     }
   },
@@ -320,8 +320,8 @@ module.exports = {
 
     // Back -> inbox is handled in onInput (only a claim there stops the pop).
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     var ly = layoutY(drawHeader(ctx, env, 'Email setup'));
 
@@ -395,7 +395,7 @@ module.exports = {
       : 'Local mode - tap Setup to connect';
     var stY = y;
     kids.push(card('status', 0, stY, W, FONT.small + GAP, [statusText, W, stY], function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.small);
       ctx.fillText(statusText, PAD, stY);
     }));
@@ -412,7 +412,7 @@ module.exports = {
     var tabY = y, sel = s.folder === 'sent' ? 1 : 0;
     kids.push(card('tabs', PAD, tabY, W - PAD * 2, tabH,
       [inboxLabel, sel, W, tabY, tabH, env.input.pressed], function(ctx) {  // lint-render-input: allow
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         drawSegmented(ctx, env, [inboxLabel, 'Sent'], PAD, tabY, W - PAD * 2, tabH,
                       sel, ['tab_inbox', 'tab_sent']);
       }));
@@ -448,7 +448,7 @@ module.exports = {
     if (emails.length === 0) {
       var ey = y;
       kids.push(card('empty', 0, ey, W, btnY - ey, [W, ey], function(ctx) {
-        ctx.setColor('#000000');
+        ctx.setColor(THEME.ink);
         ctx.setFont(FONT.body);
         centerText(ctx, 'No emails', ey + 40, W);
       }));
@@ -465,7 +465,7 @@ module.exports = {
           var email = emails[i];
           var hitId = 'email_' + email.id;
           var pressed = env.input.pressed === hitId;  // lint-render-input: allow
-          if (pressed) { ctx.fillRect(x - PAD, iy, w + PAD * 2, rowH); ctx.setColor('#FFFFFF'); }
+          if (pressed) { ctx.fillRect(x - PAD, iy, w + PAD * 2, rowH); ctx.setColor(THEME.bg); }
 
           var top = iy + GAP + Math.floor(GAP / 2);
           if (!email.read) ctx.fillCircle(x - Math.floor(PAD / 2), top + Math.floor(lineB / 2), Math.max(3, Math.round(FONT.small * 0.28)));
@@ -480,7 +480,7 @@ module.exports = {
           ctx.fillText(truncateText(ctx, email.subject, w), x, top + lineB + Math.floor(GAP / 2));
           ctx.setFont(FONT.small);
           ctx.fillText(truncateText(ctx, (email.body || '').split('\n')[0], w), x, top + lineB * 2 + GAP);
-          if (pressed) ctx.setColor('#000000');
+          if (pressed) ctx.setColor(THEME.ink);
           ctx.fillRect(x, iy + rowH - RULE, w, RULE);
           env.hitZone(x - PAD, iy, w + PAD * 2, rowH, hitId);
         }
@@ -528,7 +528,7 @@ module.exports = {
     var body = card('body', 0, top, W, H - top,
       [email.id, email.subject, email.from, email.to, email.date, email.body || '', s.readScroll,
        Math.floor(Date.now() / 3600000), W, H, top], function(ctx) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       var ly = layoutY(top);
 
       ctx.setFont(FONT.title, 'bold');
@@ -583,8 +583,8 @@ module.exports = {
 
     // Back, focus changes, body editing and Send are handled in onInput.
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     var ly = layoutY(drawHeader(ctx, env, 'Compose'));
 

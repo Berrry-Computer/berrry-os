@@ -303,7 +303,7 @@ function drawTabBar(ctx, env, tab, running, swRunning) {
 function drawSectionHeader(ctx, env, title, hitId, y, caption) {
   var W = env.w;
   var pk = uiPx(env, 44);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   var lx = drawCaps(ctx, env, title, PAD, y + Math.floor((pk - FONT.label) / 2));
   var kx = W - PAD - pk;
   // Optional plain caption (e.g. "Next in 7h 59m") right-aligned before the key.
@@ -351,9 +351,9 @@ function clockCard(key, x, y, w, h, deps, draw) {
     key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true, deps: deps,
     transition: _UI_CUT,
     draw: function(c) {
-      c.setColor('#FFFFFF');
+      c.setColor(THEME.bg);
       c.fillRect(x, y, w, h);
-      c.setColor('#000000');
+      c.setColor(THEME.ink);
       draw(c);
     }
   }).enter({ opacity: 1, scale: 1 });
@@ -380,7 +380,7 @@ function zonePickerTree(env, y, kids) {
   var empty = available.length === 0;
   kids.push(clockCard('pickTitle', 0, top, W, (empty ? H : y) - top, [W, H, top, empty], function(ctx) {
     var y = top;
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setFont(FONT.section);
     centerText(ctx, 'Add a city', y, W);
     y += FONT.section + GAP;
@@ -401,7 +401,7 @@ function zonePickerTree(env, y, kids) {
     renderItem: function(idx, ix, iy, iw, ctx) {
       var z = available[idx];
       var t = cityTime(now, z.offset);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body);
       var cityM = ctx.measureText(z.city);
       var textY = iy + Math.floor((pickerRowH - cityM.height) / 2);
@@ -663,7 +663,7 @@ function alarmTabTree(env, y, kids) {
     version: [s.alarms, hour24Pref],
     renderItem: function(j, ix, iy, iw, ctx) {
       var alarm = s.alarms[j];
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
 
       // Bold time, then a plain caption: label . repeat.
       var sub = [];
@@ -882,7 +882,7 @@ function stopwatchTabTree(env, y, kids) {
     stateKey: 'swLapScroll', version: [laps],
     renderItem: function(i, ix, iy, iw, ctx) {
       var real = laps.length - 1 - i;
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body);
       var ty = midTextY(ctx, iy, rowH);
       ctx.fillText('Lap ' + (real + 1), ix, ty);
@@ -967,8 +967,8 @@ function renderAlarmRing(ctx, env) {
   var W = env.w, H = env.h, s = env.state;
   env.timer(1500);
 
-  ctx.clear('#FFFFFF');
-  ctx.setColor('#000000');
+  ctx.clear(THEME.bg);
+  ctx.setColor(THEME.ink);
 
   // Round 4: a caps label over the bold jumbo time, the alarm's label as
   // plain body text, then Snooze (plain) / Dismiss (primary, black).
@@ -1428,7 +1428,7 @@ module.exports = {
     var tree = uiTreeMode(env);
     if (!tree) this._frame(env);
     if (s.alarmRinging) { renderAlarmRing(ctx, env); return; }
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!tree) { uiPaintTree(ctx, env, clockTree(env)); return; }
     // The alarm label field asserts the soft keyboard every frame (inputField
     // does it while drawing; a kept card is not drawn every frame, and the

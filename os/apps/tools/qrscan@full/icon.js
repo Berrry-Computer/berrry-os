@@ -5,11 +5,11 @@ module.exports = function(ctx, env) {
   var m = Math.max(2, Math.floor(s / 7));          // module size; 7x7 grid
   s = m * 7;
   var x0 = Math.floor((w - s) / 2), y0 = Math.floor((h - s) / 2);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   function finder(cx, cy) {
     ctx.fillRect(cx, cy, m * 3, m * 3);
-    ctx.setColor('#ffffff'); ctx.fillRect(cx + m * 0.6, cy + m * 0.6, m * 1.8, m * 1.8);
-    ctx.setColor('#000000'); ctx.fillRect(cx + m, cy + m, m, m);
+    ctx.setColor(THEME.bg); ctx.fillRect(cx + m * 0.6, cy + m * 0.6, m * 1.8, m * 1.8);
+    ctx.setColor(THEME.ink); ctx.fillRect(cx + m, cy + m, m, m);
   }
   finder(x0, y0);
   finder(x0 + m * 4, y0);

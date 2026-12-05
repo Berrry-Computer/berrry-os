@@ -7,7 +7,7 @@ module.exports = function(ctx, env) {
   var ox = w / 2 + s * 0.375, oy = h / 2 - s * 0.375, R = s * 0.7;
   var a0 = Math.PI * 0.53, a1 = Math.PI * 0.97, n = 14;
   function ring(a, r) { return [ox + Math.cos(a) * r, oy + Math.sin(a) * r]; }
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   var band = [], i, p;
   var b0 = a0 + 0.1, b1 = a1 - 0.1;
   for (i = 0; i <= n; i++) { p = ring(b0 + (b1 - b0) * i / n, R + s * 0.06); band.push(p[0], p[1]); }

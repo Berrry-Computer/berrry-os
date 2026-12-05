@@ -403,8 +403,8 @@ module.exports = {
     var contentY = 0
     var self = this
 
-    ctx.clear('#ffffff')
-    ctx.setColor('#000000')
+    ctx.clear(THEME.bg)
+    ctx.setColor(THEME.ink)
 
     // Build visual line map for touch handling and rendering
     ctx.setFont(FONT.small)
@@ -457,7 +457,7 @@ module.exports = {
         if (x2 > x1) {
           ctx.setColor('#cccccc')
           ctx.fillRect(x1, textTop, x2 - x1, dm.height)
-          ctx.setColor('#000000')
+          ctx.setColor(THEME.ink)
         }
         ctx.setFont(FONT.small)
       }

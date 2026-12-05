@@ -6,7 +6,7 @@ module.exports = function(ctx, env) {
   var bw = Math.floor(s * 0.6), bh = Math.floor(s * 0.76);
   var x = Math.floor((w - bw) / 2), y = Math.floor((h - bh) / 2);
   var cx = Math.floor(w / 2), cy = y + Math.floor(bh * 0.44), r = Math.floor(bw * 0.3);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
   ctx.strokeRect(x, y, bw, bh);
   // Left half of the disc filled, right half outlined.

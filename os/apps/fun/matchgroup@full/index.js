@@ -15,7 +15,7 @@ module.exports = {
   layout: function (env) { return uiTreeMode(env) ? groupTree(env) : null; },
 
   render: function (ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, groupTree(env));
   },
 
@@ -44,8 +44,8 @@ function groupTree(env) {
     key: 'table', x: 0, y: top, w: W, h: H - top, origin: 'widget', zones: true,
     deps: [W, H, top, JSON.stringify(gd || null)], transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, H - top);   // opaque card
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.bg); ctx.fillRect(0, top, W, H - top);   // opaque card
+      ctx.setColor(THEME.ink);
       var y = top;
       // column right-edges (numeric cols), team flexes on the left
       var rPad = W - PAD, colW = uiPx(env, 44);

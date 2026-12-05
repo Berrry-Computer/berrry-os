@@ -89,8 +89,8 @@ module.exports = {
       }
     }
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     var y = drawHeader(ctx, env, 'Pomodoro');
 

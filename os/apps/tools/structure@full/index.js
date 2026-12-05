@@ -92,10 +92,10 @@ module.exports = {
   },
 
   render: function(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (uiTreeMode(env)) return;
     setAppTask(env, 'Structure');
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
 
     // Painted: draw last frame's title, then repaint the band if this frame's
     // differs, the same two-pass modal_host uses. Header height is constant,
@@ -114,9 +114,9 @@ module.exports = {
 
     var title2 = structureTitle(env);
     if (title2 !== title) {
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillRect(0, 0, env.w, y);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       drawHeader(ctx, env, title2);
     }
   }

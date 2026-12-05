@@ -6,7 +6,7 @@ module.exports = function(ctx, env) {
   var t = Math.max(2, Math.floor(s / 25));
   var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
 
   var bw = Math.floor(s * 0.58);
   var bh = Math.floor(s * 0.76);

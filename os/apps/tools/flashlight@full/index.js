@@ -31,9 +31,9 @@ function drawTorchIcon(ctx, cx, cy, scale, on) {
   ctx.fillRect(cx - bodyW / 2, cy - bodyH / 2, bodyW, bodyH);
   ctx.fillRect(cx - bodyW / 3, cy + bodyH / 2, bodyW * 2 / 3, baseH);
 
-  ctx.setColor('#FFFFFF');
+  ctx.setColor(THEME.bg);
   ctx.fillCircle(cx, cy, Math.round(19 * scale));
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.drawCircle(cx, cy, Math.round(19 * scale));
   ctx.drawLine(cx, cy - Math.round(16 * scale), cx, cy - Math.round(4 * scale));
   ctx.drawCircle(cx, cy, Math.round(12 * scale));
@@ -57,8 +57,8 @@ function drawScreenLight(ctx, env) {
   var bodyFont = uiSize(FONT.body, env, { max: FONT.body * 2 });
   var smallFont = uiSize(FONT.small, env, { max: FONT.small * 2 });
 
-  ctx.clear('#FFFFFF');
-  ctx.setColor('#000000');
+  ctx.clear(THEME.bg);
+  ctx.setColor(THEME.ink);
   env.hitZone(0, 0, w, h, 'screen_exit');
 
   ctx.setFont(titleFont);
@@ -133,7 +133,7 @@ function drawScreenLightRow(ctx, env, x, y, w, h) {
   var pressed = pressing(env, x, y, w, h);
   if (pressed) {
     ctx.fillRect(x, y, w, h);
-    ctx.setColor('#FFFFFF');
+    ctx.setColor(THEME.bg);
   } else {
     ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(x, y, w, h);
@@ -151,7 +151,7 @@ function drawScreenLightRow(ctx, env, x, y, w, h) {
   var pm = ctx.measureText(pct);
   ctx.fillText(pct, x + w - PAD - pm.width, midTextY(ctx, y, h));
 
-  if (pressed) ctx.setColor('#000000');
+  if (pressed) ctx.setColor(THEME.ink);
   env.hitZone(x, y, w, h, 'screen_toggle');
 }
 
@@ -161,9 +161,9 @@ function renderMain(ctx, env, top) {
   var h = env.h;
   var s = env.state;
 
-  ctx.setColor('#FFFFFF');
+  ctx.setColor(THEME.bg);
   ctx.fillRect(0, top, w, h - top);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   var contentTop = top + GAP * 4;
   var contentBottom = h - PAD - GAP;
   var btnH = Math.max(72, FONT.body + PAD * 2);
@@ -259,7 +259,7 @@ module.exports = {
   layout(env) { return uiTreeMode(env) ? flashTree(env) : null; },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, flashTree(env));
   },
 

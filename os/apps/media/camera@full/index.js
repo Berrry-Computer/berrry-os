@@ -99,10 +99,10 @@ function chip(ctx, env, label, x, y, w, h, id, active) {
   // Round 4: square key with a plain 2px edge on a white plate; on = black.
   var inv = active || (id && env.input.pressed === id);
   var edgeW = uiLine(env, 2);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillRect(x, y, w, h);                          // edge + active fill
   if (!inv) {
-    ctx.setColor('#ffffff');
+    ctx.setColor(THEME.bg);
     ctx.fillRect(x + edgeW, y + edgeW, w - 2 * edgeW, h - 2 * edgeW);
   }
   ctx.setColor(inv ? '#ffffff' : '#000000');
@@ -111,7 +111,7 @@ function chip(ctx, env, label, x, y, w, h, id, active) {
   var text = truncateText(ctx, label, w - pad * 2);
   var m = ctx.measureText(text);
   ctx.fillText(text, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   if (id) {
     var hitSlop = uiSize(10, env, { min: 10, max: 18 });
     env.hitZone(x - hitSlop, y - hitSlop, w + hitSlop * 2, h + hitSlop * 2, id);
@@ -245,7 +245,7 @@ function cameraTick(env) {
 }
 
 function drawPreview(ctx, env, g, f) {
-  ctx.setColor('#ffffff'); ctx.fillRect(0, 0, g.LW, g.LH);
+  ctx.setColor(THEME.bg); ctx.fillRect(0, 0, g.LW, g.LH);
   if (f.live) {
     ctx.blitLuma(f.preview, f.sw, f.sh, f.rect[0], f.rect[1], f.rect[2], f.rect[3], { dither: 'bayer', levels: 16 });
     // Tap-to-focus zone: only the central band between the top and bottom
@@ -253,7 +253,7 @@ function drawPreview(ctx, env, g, f) {
     var fzTop = g.topY + g.chipH + 8, fzBot = g.setY - 8;
     env.hitZone(0, fzTop, g.LW, fzBot - fzTop, 'focus_preview');
   } else {
-    ctx.setColor('#000000'); ctx.setFont(FONT.body);
+    ctx.setColor(THEME.ink); ctx.setFont(FONT.body);
     centerText(ctx, _cam.statusMsg() || f.camState, g.LH / 2, g.LW);
   }
 }
@@ -313,8 +313,8 @@ function drawControls(ctx, env, g) {
   var scx = g.scx, scy = g.scy, sr = g.sr;
   var th = uiTouchSize(env, 76, { min: 76, max: 112 });
   var tx = edge, ty = Math.floor(scy - th / 2);
-  ctx.setColor('#ffffff'); ctx.fillRect(tx - 3, ty - 3, th + 6, th + 6);
-  ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(tx, ty, th, th); ctx.setLineWidth(1);
+  ctx.setColor(THEME.bg); ctx.fillRect(tx - 3, ty - 3, th + 6, th + 6);
+  ctx.setColor(THEME.ink); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(tx, ty, th, th); ctx.setLineWidth(1);
   if (_lastShot) {
     ctx.clip(tx + 2, ty + 2, th - 4, th - 4);
     env.image(_lastShot, tx + 2, ty + 2, th - 4, th - 4);
@@ -323,10 +323,10 @@ function drawControls(ctx, env, g) {
   env.hitZone(tx - 3, ty - 3, th + 6, th + 6, 'open_gallery');
 
   // ---- shutter (center): disc with a white halo so it reads over any image ----
-  ctx.setColor('#ffffff'); ctx.fillCircle(scx, scy, sr + 6);
-  ctx.setColor('#000000'); ctx.fillCircle(scx, scy, sr);
-  ctx.setColor('#ffffff'); ctx.fillCircle(scx, scy, sr - 6);
-  ctx.setColor('#000000'); ctx.fillCircle(scx, scy, sr - 13);
+  ctx.setColor(THEME.bg); ctx.fillCircle(scx, scy, sr + 6);
+  ctx.setColor(THEME.ink); ctx.fillCircle(scx, scy, sr);
+  ctx.setColor(THEME.bg); ctx.fillCircle(scx, scy, sr - 6);
+  ctx.setColor(THEME.ink); ctx.fillCircle(scx, scy, sr - 13);
   env.hitZone(scx - sr - 6, scy - sr - 6, (sr + 6) * 2, (sr + 6) * 2, 'shutter');
 }
 
@@ -335,12 +335,12 @@ function drawOverlays(ctx, env, g, f) {
   // Self-timer countdown: big number over screen center.
   if (f.countdown) {
     var countdownFont = uiSize(96, env, { min: 96, max: 140 });
-    ctx.setColor('#000000'); ctx.setFont(countdownFont);
+    ctx.setColor(THEME.ink); ctx.setFont(countdownFont);
     centerText(ctx, '' + f.countdown, LH / 2 - countdownFont / 2, LW);
   }
   // Tap-to-focus reticle at the tap point.
   if (f.focus) {
-    ctx.setColor('#000000'); ctx.setLineWidth(RULE);
+    ctx.setColor(THEME.ink); ctx.setLineWidth(RULE);
     var fr = uiSize(26, env, { min: 26, max: 42 });
     ctx.strokeRect(f.focus.x - fr, f.focus.y - fr, fr * 2, fr * 2);
     ctx.setLineWidth(1);
@@ -353,13 +353,13 @@ function drawOverlays(ctx, env, g, f) {
     var pw = savedM.width + uiSize(28, env, { min: 28, max: 44 });
     var ph = uiTouchSize(env, 36, { min: 36, max: 52 });
     var px = (LW - pw) / 2, py = g.topY + g.chipH + 14;
-    ctx.setColor('#000000'); ctx.fillRect(px, py, pw, ph);
-    ctx.setColor('#ffffff'); ctx.fillText('Saved', px + Math.floor((pw - savedM.width) / 2), py + Math.floor((ph - savedM.height) / 2));
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink); ctx.fillRect(px, py, pw, ph);
+    ctx.setColor(THEME.bg); ctx.fillText('Saved', px + Math.floor((pw - savedM.width) / 2), py + Math.floor((ph - savedM.height) / 2));
+    ctx.setColor(THEME.ink);
   }
   // Shutter feedback: brief full-screen dark blink, self-clearing. Drawn last
   // so it flashes over everything.
-  if (f.flash) { ctx.setColor('#000000'); ctx.fillRect(0, 0, LW, LH); }
+  if (f.flash) { ctx.setColor(THEME.ink); ctx.fillRect(0, 0, LW, LH); }
 }
 
 // Retained tree: the preview, the controls and the overlays are three cards.
@@ -395,7 +395,7 @@ function render(ctx, env) {
     drawUnavailable(ctx, env, 'Camera', 'This device has no camera.');
     return;
   }
-  ctx.clear('#ffffff');
+  ctx.clear(THEME.bg);
   if (uiTreeMode(env)) return;
   uiPaintTree(ctx, env, cameraTree(env, cameraTick(env)));
 }

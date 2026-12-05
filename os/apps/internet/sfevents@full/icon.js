@@ -15,11 +15,11 @@ module.exports = function(ctx, env) {
     return pts;
   }
   var nr = Math.round(th * 0.12);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillPolygon(ticket(0, nr + t));
-  ctx.setColor('#ffffff');
+  ctx.setColor(THEME.bg);
   ctx.fillPolygon(ticket(t, nr + t * 2));
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   // Perforation.
   var px = Math.round(x + tw * 0.7), dash = Math.max(2, Math.round(th / 10));
   for (var dy = y + t + dash * 0.6; dy + dash < y + th - t; dy += dash * 1.8) ctx.fillRect(px - Math.floor(t / 2), Math.round(dy), t, dash);

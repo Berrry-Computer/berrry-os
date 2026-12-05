@@ -26,7 +26,7 @@ module.exports = {
   layout: function (env) { return uiTreeMode(env) ? vibeTree(env) : null; },
 
   render: function (ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, vibeTree(env));
   },
 
@@ -100,7 +100,7 @@ function vibeTree(env) {
       key: 'celeb', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
       deps: [W, H, team.key, parScore, turScore], transition: _UI_CUT,
       draw: function (ctx) {
-        ctx.setColor('#000000'); ctx.fillRect(0, 0, W, H); ctx.setColor('#FFFFFF');
+        ctx.setColor(THEME.ink); ctx.fillRect(0, 0, W, H); ctx.setColor(THEME.bg);
         ctx.setFont(FONT.jumbo, 'bold'); centerW(ctx, 'Goooal!', H / 2 - uiPx(env, 80), W);
         ctx.setFont(FONT.hero, 'bold'); centerW(ctx, team.name, H / 2, W);
         ctx.setFont(FONT.key); centerW(ctx, PAR.ab + ' ' + parScore + ' - ' + turScore + ' ' + TUR.ab, H / 2 + uiPx(env, 70), W);
@@ -120,8 +120,8 @@ function vibeTree(env) {
            liveOk ? [ld.label, ld.lastGoal] : (s.live ? !!ld : null)],
     transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, H - top);   // opaque card
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.bg); ctx.fillRect(0, top, W, H - top);   // opaque card
+      ctx.setColor(THEME.ink);
       var y = top;
       // ── scoreboard (team labels vertically centered against the big score) ──
       // Round 4: the score is the hero value, bold jumbo.
@@ -171,8 +171,8 @@ function vibeTree(env) {
       ctx.setLineWidth(RULE); ctx.drawLine(Math.floor(cx), y - GAP, Math.floor(cx), y + barH + GAP);
       // hollow knot: white disc + black ring, reads on top of the fill blob
       var knotR = uiPx(env, 11);
-      ctx.setColor('#FFFFFF'); ctx.fillCircle(Math.floor(knotX), Math.floor(midY), knotR);
-      ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.drawCircle(Math.floor(knotX), Math.floor(midY), knotR);
+      ctx.setColor(THEME.bg); ctx.fillCircle(Math.floor(knotX), Math.floor(midY), knotR);
+      ctx.setColor(THEME.ink); ctx.setLineWidth(RULE); ctx.drawCircle(Math.floor(knotX), Math.floor(midY), knotR);
       ctx.setLineWidth(1);
       y += barH + GAP * 2;
       ctx.setFont(FONT.small);

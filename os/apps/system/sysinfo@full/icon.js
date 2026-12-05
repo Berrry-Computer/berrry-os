@@ -4,8 +4,8 @@ module.exports = function(ctx, env) {
     var s = Math.min(w, h);
     var t = Math.max(2, Math.floor(s / 25));
     var pad = Math.floor(s * 0.14);
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
     var x = Math.floor((w - s) / 2) + pad;
     var y = Math.floor((h - s) / 2) + pad;
     var mw = s - pad * 2;

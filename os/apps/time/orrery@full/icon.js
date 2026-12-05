@@ -6,7 +6,7 @@ module.exports = function(ctx, env) {
   var t = Math.max(2, Math.floor(s / 28));
   var r1 = Math.floor(s * 0.25), r2 = Math.floor(s * 0.40), sr = Math.max(3, Math.floor(s * 0.09));
   ctx.setAntialias(true);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
   ctx.drawCircle(cx, cy, r1);
   ctx.drawCircle(cx, cy, r2);
@@ -20,8 +20,8 @@ module.exports = function(ctx, env) {
   // inner planet up-left, lit toward the sun (its far half filled)
   var pa = -2.3, pr = Math.max(3, Math.floor(s * 0.075));
   var px = cx + Math.cos(pa) * r1, py = cy + Math.sin(pa) * r1;
-  ctx.setColor('#FFFFFF'); ctx.fillCircle(px, py, pr + t);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.bg); ctx.fillCircle(px, py, pr + t);
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t); ctx.drawCircle(px, py, pr);
   ctx.beginPath();
   ctx.arc(px, py, pr, pa - Math.PI / 2, pa + Math.PI / 2, false);
@@ -30,8 +30,8 @@ module.exports = function(ctx, env) {
   // outer planet down-right, solid, with a moon
   var qa = 0.6, qr = Math.max(3, Math.floor(s * 0.06));
   var qx = cx + Math.cos(qa) * r2, qy = cy + Math.sin(qa) * r2;
-  ctx.setColor('#FFFFFF'); ctx.fillCircle(qx, qy, qr + t);
-  ctx.setColor('#000000'); ctx.fillCircle(qx, qy, qr);
+  ctx.setColor(THEME.bg); ctx.fillCircle(qx, qy, qr + t);
+  ctx.setColor(THEME.ink); ctx.fillCircle(qx, qy, qr);
   ctx.fillCircle(qx + qr * 2.1, qy - qr * 1.2, Math.max(2, Math.floor(qr / 2)));
   ctx.setLineWidth(1);
   ctx.setAntialias(false);

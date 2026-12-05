@@ -236,7 +236,7 @@ module.exports = {
   layout: function(env) { return uiTreeMode(env) ? soccerTree(env) : null; },
 
   render: function(ctx, env) {
-    ctx.clear('#ffffff');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, soccerTree(env));
   },
 
@@ -251,9 +251,9 @@ function soccerCard(key, top, w, h, deps, draw) {
     key: key, x: 0, y: 0, w: w, h: h, origin: 'widget', zones: true, deps: deps,
     transition: _UI_CUT,
     draw: function(c) {
-      c.setColor('#ffffff');
+      c.setColor(THEME.bg);
       c.fillRect(0, Math.floor(top), w, h - Math.floor(top));
-      c.setColor('#000000');
+      c.setColor(THEME.ink);
       draw(c);
     }
   }).enter({ opacity: 1, scale: 1 });
@@ -377,7 +377,7 @@ function soccerTree(env) {
       // widest thing the column can hold instead.
       var live = m.state === 'in';
       ctx.setFont(FONT.small);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       var badgeH = ctx.measureText('Mg').height;
       var badgeW = Math.max(ctx.measureText('Mmm 00').width, ctx.measureText('00:00pm').width);
       if (m.state === 'pre') {
@@ -405,7 +405,7 @@ function soccerTree(env) {
       ctx.setFont(FONT.title, 'bold');
       var nameMaxW = scoreX - colX - ctx.measureText('00').width - GAP * 2;
       ctx.setFont(FONT.body);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.fillText(truncateText(ctx, homeName, nameMaxW), colX, y1);
       ctx.fillText(truncateText(ctx, awayName, nameMaxW), colX, y2);
       // scores (only for in/post): bold, the row's key number
@@ -420,7 +420,7 @@ function soccerTree(env) {
       // separator: a light hairline between rows (decoration only)
       ctx.setColor('#cccccc');
       ctx.fillRect(x, ry + rowH - uiLine(env, 1), iw, uiLine(env, 1));
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
     }
   }));
   return ui.zstack({ key: 'soccer' }, kids);

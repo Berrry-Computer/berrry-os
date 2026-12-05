@@ -15,7 +15,7 @@ module.exports = function(ctx, env) {
     // Binding rings poking up above the calendar's top edge.
     var ringW = Math.max(3, Math.floor(s * 0.05));
     var ringInset = Math.floor(bodyW * 0.27);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setLineWidth(t);
     ctx.strokeRect(bodyL + ringInset - ringW / 2, m, ringW, ringH + r);
     ctx.strokeRect(bodyL + bodyW - ringInset - ringW / 2, m, ringW, ringH + r);
@@ -29,7 +29,7 @@ module.exports = function(ctx, env) {
     ctx.fillRect(bodyL + t, pageTop, bodyW - t * 2, t);
 
     // Day number, centered in the body.
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     var num = '31';
     var fs = Math.floor(bodyH * 0.42);
     ctx.setFont(fs);

@@ -68,10 +68,10 @@ module.exports = {
   },
 
   render: function(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (uiTreeMode(env)) return;
     setAppTask(env, 'Architecture');
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
 
     var title = architectureTitle(env);
     var y = drawHeader(ctx, env, title);
@@ -84,9 +84,9 @@ module.exports = {
     // The pager may have changed the title this frame: repaint the band.
     var title2 = architectureTitle(env);
     if (title2 !== title) {
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillRect(0, 0, env.w, y);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       drawHeader(ctx, env, title2);
     }
   }

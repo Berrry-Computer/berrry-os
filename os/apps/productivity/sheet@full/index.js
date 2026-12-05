@@ -140,7 +140,7 @@ function drawKey(ctx, env, label, x, y, w, h, id, filled) {
 }
 
 function drawList(ctx, env) {
-  ctx.clear('#FFFFFF');
+  ctx.clear(THEME.bg);
   var y = drawHeader(ctx, env, 'Sheets', { actions: [{ label: '+ New', id: 'new' }] });
   var files = (env.fs.readDirStat ? env.fs.readDirStat(DIR) : null) || [];
   files = files.filter(function (f) { return !f.isDir && /\.(csv|xlsx|xlsm|xls)$/i.test(f.name); })
@@ -157,7 +157,7 @@ function drawList(ctx, env) {
   files.slice(0, Math.floor((env.h - y - PAD) / rowH)).forEach(function (f, i) {
     var ry = y + i * rowH;
     env.hitZone(0, ry, W, rowH, 'file:' + f.name);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setFont(FONT.body, 'bold');
     ctx.fillText(f.name.replace(/\.[^.]+$/, ''), PAD, ry + u(12), W - PAD * 2);
     ctx.setFont(FONT.small);
@@ -175,28 +175,28 @@ function drawGrid(ctx, env, b, s, L) {
   var top = L.top, ch = b.changed && b.changed[sel(s).si] || {};
   var gridH = HEAD_H + L.rows * ROW_H;
   // Column headers
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillRect(0, top + HEAD_H - RULE, W, RULE);
   ctx.setFont(FONT.small, 'bold');
   L.cols.forEach(function (col) {
     var name = F.colName(col.c), m = ctx.measureText(name);
-    if (col.c === p.c) { ctx.fillRect(col.x, top, col.w, HEAD_H - RULE); ctx.setColor('#FFFFFF'); }
+    if (col.c === p.c) { ctx.fillRect(col.x, top, col.w, HEAD_H - RULE); ctx.setColor(THEME.bg); }
     ctx.fillText(name, col.x + (col.w - m.width) / 2, top + (HEAD_H - FONT.small) / 2);
     env.hitZone(col.x, top, col.w, HEAD_H, 'colhdr:' + col.c);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.fillRect(col.x, top, 1, gridH);
   });
   for (var i = 0; i < L.rows; i++) {
     var r = L.r0 + i, y = top + HEAD_H + i * ROW_H;
     var label = String(r + 1);
     ctx.setFont(FONT.small, 'bold');
-    if (r === p.r) { ctx.fillRect(0, y, NUM_W, ROW_H); ctx.setColor('#FFFFFF'); }
+    if (r === p.r) { ctx.fillRect(0, y, NUM_W, ROW_H); ctx.setColor(THEME.bg); }
     ctx.fillText(label, NUM_W - 8 - ctx.measureText(label).width, y + (ROW_H - FONT.small) / 2);
     env.hitZone(0, y, NUM_W, ROW_H, 'rowhdr:' + r);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     for (var k = 0; k < L.cols.length; k++) {
       var col = L.cols[k], a = F.addr(r, col.c), cell = sh.cells[a];
-      if (ch[a]) { ctx.setColor('#E0E0E0'); ctx.fillRect(col.x + 1, y, col.w - 1, ROW_H - 1); ctx.setColor('#000000'); }
+      if (ch[a]) { ctx.setColor('#E0E0E0'); ctx.fillRect(col.x + 1, y, col.w - 1, ROW_H - 1); ctx.setColor(THEME.ink); }
       env.hitZone(col.x, y, col.w, ROW_H, 'cell:' + r + ':' + col.c);
       if (!cell) continue;
       var t = SH.show(cell);
@@ -219,7 +219,7 @@ function drawGrid(ctx, env, b, s, L) {
     if (!cs.length || r1 < r0) return;
     var mx = cs[0].x + 1, mw = cs[cs.length - 1].x + cs[cs.length - 1].w - mx;
     var my = top + HEAD_H + (r0 - L.r0) * ROW_H, mh = (r1 - r0 + 1) * ROW_H - 1;
-    ctx.setColor(ch[q[0]] ? '#E0E0E0' : '#FFFFFF'); ctx.fillRect(mx, my, mw, mh); ctx.setColor('#000000');
+    ctx.setColor(ch[q[0]] ? '#E0E0E0' : '#FFFFFF'); ctx.fillRect(mx, my, mw, mh); ctx.setColor(THEME.ink);
     var cell = sh.cells[q[0]], t = cell ? SH.show(cell) : '';
     if (t && a.r >= L.r0 && cs[0].c === a.c) { ctx.setFont(FONT.body); ctx.fillText(t, mx + u(6), my + (Math.min(mh, ROW_H) - FONT.body) / 2, mw - u(10)); }
   });
@@ -234,7 +234,7 @@ function drawGrid(ctx, env, b, s, L) {
 
 function drawBar(ctx, env, b, s, y) {
   var sh = curSheet(b, s), p = sel(s), W = env.w, a = F.addr(p.r, p.c), cell = sh.cells[a];
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.body, 'bold');
   ctx.fillText(a, PAD, y + (BAR_H - FONT.body) / 2);
   var fx = PAD + u(64), fw = W - fx - PAD;
@@ -270,7 +270,7 @@ function drawFooter(ctx, env, b, s, y) {
   if (b.menu) {
     // Row / column strip: insert before or after, delete; a note replaces the label on refusal.
     var M = b.menu, W0 = env.w, row = M.axis === 'row';
-    ctx.setColor('#000000'); ctx.fillRect(0, y, W0, 4);
+    ctx.setColor(THEME.ink); ctx.fillRect(0, y, W0, 4);
     ctx.setFont(FONT.body, 'bold');
     var keys = [[row ? '+ Above' : '+ Left', 'm_before'], [row ? '+ Below' : '+ Right', 'm_after'], ['Delete', 'm_delete'], ['×', 'm_close']];
     var kws = [u(110), u(110), u(100), u(56)], kx = W0 - PAD - kws.reduce(function (a, c) { return a + c; }, 0) - GAP * 3;
@@ -279,7 +279,7 @@ function drawFooter(ctx, env, b, s, y) {
     return;
   }
   var W = env.w, n = changedCount(b), kw;
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   if (n) {
     ctx.fillRect(0, y, W, 4);
     var by = env.cacheShared && env.cacheShared('office_by');
@@ -302,7 +302,7 @@ function drawFooter(ctx, env, b, s, y) {
       else { ctx.setLineWidth(RULE); ctx.strokeRect(x, y + 8, tw, TAB_H - 12); ctx.setLineWidth(1); }
       ctx.setColor(on ? '#FFFFFF' : '#000000');
       ctx.fillText(nm, x + u(12), y + 8 + (TAB_H - 12 - FONT.small) / 2, tw - 20);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       env.hitZone(x, y + 4, tw, TAB_H - 4, 'tab:' + i);
       x += tw + GAP;
     }
@@ -477,7 +477,7 @@ module.exports = {
     scale();
     if (!pathOf(env)) { drawList(ctx, env); return; }
     var s = env.state, b = book(env);
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     var name = pathOf(env).split('/').pop();
     var ro = b && b.wb && b.wb.readOnly;
     var acts = [{ label: 'Ask', id: 'ask' }, { label: 'App', id: 'asapp' }];
@@ -491,7 +491,7 @@ module.exports = {
       return;
     }
     if (ro) {
-      ctx.setColor('#E0E0E0'); ctx.fillRect(0, y, env.w, u(64)); ctx.setColor('#000000');
+      ctx.setColor('#E0E0E0'); ctx.fillRect(0, y, env.w, u(64)); ctx.setColor(THEME.ink);
       ctx.setFont(FONT.small, 'bold');
       ctx.fillText('Old Excel file: read only. Save as .xlsx to edit.', PAD, y + u(10), env.w - PAD * 2);
       ctx.setFont(FONT.small);

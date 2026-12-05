@@ -14,7 +14,7 @@ function saveShared(env) {
 // rows are packed into pages (never scrolled). Each block is {h, draw(y)};
 // a section label rides with the block below it.
 function linkRow(ctx, env, label, y, h, id) {
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.body);
   ctx.fillText(label, PAD, midTextY(ctx, y, h - RULE));
   var chs = uiPx(env, 24);
@@ -125,7 +125,7 @@ module.exports = {
   layout(env) { return uiTreeMode(env) ? settingsTree(env) : null; },
 
   render(ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, settingsTree(env));
   },
 
@@ -167,7 +167,7 @@ function settingsTree(env) {
   function settingBlock(item) {
     var val = item.value != null ? item.value : s.settings[item.key];
     return { h: rowH, sig: [item.key, val], draw: function (ctx, ry) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body);
       ctx.fillText(item.label, PAD, midTextY(ctx, ry, rowH - RULE));
 
@@ -183,7 +183,7 @@ function settingsTree(env) {
       drawSegmented(ctx, env, labels, W - PAD - totalW, ry + Math.floor((rowH - RULE - keyH) / 2),
                     totalW, keyH, sel, ids);
 
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.fillRect(PAD, ry + rowH - RULE, W - PAD * 2, RULE);
     } };
   }
@@ -231,7 +231,7 @@ function settingsTree(env) {
   var aboutTop = GAP * 3;
   blocks.push({ h: aboutTop + FONT.label + GAP + infoLines.length * infoLineH + GAP, sig: infoLines, draw: function (ctx, ry) {
     var iy = sectionLabel(ctx, env, 'About', ry + aboutTop);
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.setFont(FONT.body);
     for (var i = 0; i < infoLines.length; i++) ctx.fillText(infoLines[i], PAD, iy + i * infoLineH, W - PAD * 2);
   } });
@@ -269,7 +269,7 @@ function settingsTree(env) {
         key: 'page', x: 0, y: y, w: W, h: bandH, origin: 'widget', zones: true,
         deps: [p, list.map(function (bl) { return bl.sig; }), W, H, y, bandH, rowH, linkH, infoLineH],
         draw: function (ctx) {
-          ctx.setColor('#FFFFFF');
+          ctx.setColor(THEME.bg);
           ctx.fillRect(0, y, W, bandH);
           var by = y;
           for (var i = 0; i < list.length; i++) {

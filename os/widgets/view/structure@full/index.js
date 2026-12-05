@@ -4,20 +4,20 @@ var TOP = 34;
 var CAP_H = 96;
 
 function text(ctx, s, x, y, size, bold) {
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setFont(size || FONT.small, bold ? 'bold' : undefined);
   ctx.fillText(s, x, y);
 }
 
 function rule(ctx, x, y, w) {
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.fillRect(x, y, w, RULE);
 }
 
 function box(ctx, label, x, y, w, h, size) {
-  ctx.setColor('#FFFFFF');
+  ctx.setColor(THEME.bg);
   ctx.fillRect(x, y, w, h);
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(RULE);
   ctx.strokeRect(x, y, w, h);
   ctx.setFont(size || FONT.small);
@@ -31,7 +31,7 @@ function box(ctx, label, x, y, w, h, size) {
 }
 
 function arrow(ctx, x1, y1, x2, y2) {
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(2);
   ctx.drawLine(x1, y1, x2, y2);
   var dx = x2 - x1, dy = y2 - y1, len = Math.sqrt(dx * dx + dy * dy) || 1;
@@ -155,7 +155,7 @@ function drawRuntime(ctx, W) {
 }
 
 function drawLaneHeader(ctx, x, y, w, label) {
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(RULE);
   ctx.strokeRect(x, y, w, 30);
   text(ctx, label, x + GAP, y + 7, FONT.small, true);
@@ -199,14 +199,14 @@ function drawState(ctx, W) {
   ];
   ctx.setFont(FONT.small);
   for (var h = 0; h < heads.length; h++) {
-    ctx.setColor('#000000');
+    ctx.setColor(THEME.ink);
     ctx.strokeRect(col[h], y, widths[h], 34);
     text(ctx, heads[h], col[h] + 5, y + 8, FONT.small, true);
   }
   y += 34;
   for (var r = 0; r < rows.length; r++) {
     for (var c = 0; c < heads.length; c++) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.strokeRect(col[c], y, widths[c], rowH);
       var wrapped = wrapText(ctx, rows[r][c], widths[c] - 10);
       for (var l = 0; l < wrapped.length && l < 2; l++) {
@@ -242,7 +242,7 @@ module.exports = {
   render: function(ctx, env) {
     var kind = env.params && env.params.kind;
     var textValue = env.params && env.params.text;
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (kind === 'widgets') drawWidgets(ctx, env.w);
     else if (kind === 'runtime') drawRuntime(ctx, env.w);
     else if (kind === 'composition') drawComposition(ctx, env.w);

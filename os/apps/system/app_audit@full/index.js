@@ -42,7 +42,7 @@ module.exports = {
   layout: function (env) { return uiTreeMode(env) ? auditTree(env) : null; },
 
   render: function (ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, auditTree(env));
   },
 
@@ -84,7 +84,7 @@ function auditTree(env) {
         sectionLabel(ctx, env, r.head, y + rowH - FONT.label - GAP, { x: x, w: w, right: r.note });
         return;
       }
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.setFont(FONT.body);
       // floor: the page canvas draws under a transform, where a fractional y
       // rounds instead of truncating.

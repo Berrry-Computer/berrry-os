@@ -91,8 +91,8 @@ module.exports = {
     if (!cur || !cur.path) { env.back(); return; }
 
     // ---- draw ----
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     // Unified navbar: Back + "i / n" title + Delete action (hidden while
     // confirming so nothing is tappable behind the confirm bar).
@@ -126,7 +126,7 @@ module.exports = {
     var stripY = H - botH;
 
     if (confirm) {
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       ctx.fillRect(0, stripY, W, uiControlStroke(env));
       var qy = stripY + GAP;
       ctx.setFont(FONT.body, 'bold');

@@ -100,7 +100,7 @@ function poly(c, pts, fill, P, lw) {
   c.setColor(fill);
   c.fillPolygon(pts);
   if (P.ink && lw !== 0) {
-    c.setColor('#000000');
+    c.setColor(THEME.ink);
     c.setLineWidth(lw || 2);
     c.strokePolyline(pts, true);
     c.setLineWidth(1);
@@ -111,7 +111,7 @@ function disc(c, x, y, r, fill, P, lw) {
   c.setColor(fill);
   c.fillCircle(x, y, r);
   if (P.ink && lw !== 0) {
-    c.setColor('#000000');
+    c.setColor(THEME.ink);
     c.setLineWidth(lw || 2);
     c.drawCircle(x, y, r);
     c.setLineWidth(1);
@@ -122,7 +122,7 @@ function oval(c, x, y, rx, ry, fill, P, lw) {
   c.setColor(fill);
   c.beginPath(); c.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2, false); c.fill();
   if (P.ink && lw !== 0) {
-    c.setColor('#000000'); c.setLineWidth(lw || 2);
+    c.setColor(THEME.ink); c.setLineWidth(lw || 2);
     c.beginPath(); c.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2, false); c.stroke();
     c.setLineWidth(1);
   }
@@ -163,8 +163,8 @@ function hill(c, A, base, amp, freq, phase, fill, P) {
 function moon(c, A, fx, fy, r, P) {
   var x = X(A, fx), y = Y(A, fy);
   if (P.ink) {
-    c.setColor('#000000'); c.fillCircle(x, y, r);
-    c.setColor('#FFFFFF'); c.fillCircle(x + r * 0.42, y - r * 0.18, r * 0.86);
+    c.setColor(THEME.ink); c.fillCircle(x, y, r);
+    c.setColor(THEME.bg); c.fillCircle(x + r * 0.42, y - r * 0.18, r * 0.86);
   } else {
     c.setColor(P.moon); c.fillCircle(x, y, r);
     c.setColor(P.sky); c.fillCircle(x + r * 0.42, y - r * 0.18, r * 0.86);
@@ -194,7 +194,7 @@ function house(c, A, fx, gy, s, P, lit) {
   c.setColor(lit ? (P.ink ? '#FFFFFF' : '#F6CF6A') : P.dark);
   c.fillRect(Math.round(x - w * 0.36), Math.round(g - h * 0.78), Math.round(ww), Math.round(ww));
   if (P.ink) {
-    c.setColor('#000000'); c.setLineWidth(2);
+    c.setColor(THEME.ink); c.setLineWidth(2);
     c.strokeRect(Math.round(x - w * 0.36), Math.round(g - h * 0.78), Math.round(ww), Math.round(ww));
     c.setLineWidth(1);
     if (lit) {
@@ -351,7 +351,7 @@ function sceneDen(c, A, P) {
   c.beginPath(); c.ellipse(dx, dy, rw, rh, 0, Math.PI, Math.PI * 2, false);
   c.lineTo(dx + rw, dy + rh * 0.45); c.lineTo(dx - rw, dy + rh * 0.45); c.closePath(); c.fill();
   if (P.ink) {
-    c.setColor('#000000'); c.setLineWidth(Math.max(3, Math.round(A.k * 0.9)));
+    c.setColor(THEME.ink); c.setLineWidth(Math.max(3, Math.round(A.k * 0.9)));
     c.beginPath(); c.ellipse(dx, dy, rw, rh, 0, Math.PI, Math.PI * 2, false); c.stroke();
     c.setLineWidth(1);
   }
@@ -829,7 +829,7 @@ function drawHiddenCPU(c, env, G, L, P) {
     if (dd > Rin) continue;
     var x = A.x + o[0], y = A.y + o[1], r = Math.max(2, o[2]);
     if (P.ink) {
-      c.setColor('#000000'); c.fillCircle(x, y, r);
+      c.setColor(THEME.ink); c.fillCircle(x, y, r);
       for (var q = 0; q < 4; q++) {
         var a = q * Math.PI / 2 + 0.4;
         line(c, x + Math.cos(a) * r * 1.8, y + Math.sin(a) * r * 1.8, x + Math.cos(a) * r * 3, y + Math.sin(a) * r * 3, '#000000', 2);
@@ -857,7 +857,7 @@ function drawNightCPU(c, env, G, L, P) {
       line(c, inner[2], inner[3], seg[2], seg[3], '#000000', 2);
     }
     // the pool's rim
-    c.setColor('#000000'); c.setLineWidth(2); c.drawCircle(cx, cy, R); c.setLineWidth(1);
+    c.setColor(THEME.ink); c.setLineWidth(2); c.drawCircle(cx, cy, R); c.setLineWidth(1);
   } else {
     var night = '#0A0D22', base = 0.74, steps = 5, r0 = R * 0.62;
     c.setColor(night);

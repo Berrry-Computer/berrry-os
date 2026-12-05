@@ -9,7 +9,7 @@ module.exports = function(ctx, env) {
   var y0 = Math.floor(h / 2 - (rowH * 3 + gap * 2) / 2);
   var dot = Math.max(t, Math.floor(rowH * 0.5));
 
-  ctx.setColor('#000000');
+  ctx.setColor(THEME.ink);
   ctx.setLineWidth(t);
   for (var i = 0; i < 3; i++) {
     var y = y0 + i * (rowH + gap);

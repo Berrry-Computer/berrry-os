@@ -43,7 +43,7 @@ module.exports = {
   layout: function (env) { return uiTreeMode(env) ? bingoTree(env) : null; },
 
   render: function (ctx, env) {
-    ctx.clear('#FFFFFF');
+    ctx.clear(THEME.bg);
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, bingoTree(env));
   },
 };
@@ -59,9 +59,9 @@ function bingoTree(env) {
     key: 'grid', x: 0, y: y, w: W, h: H - y, origin: 'widget', zones: true,
     deps: [W, H, y, s.marks.join(','), pr], transition: _UI_CUT,
     draw: function (ctx) {
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillRect(0, y, W, H - y);   // opaque card: AA text blends on white
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       var won = LINES.some(function (l) { return l.every(function (i) { return s.marks[i]; }); });
 
       // Status line (round 4): a bold "Bingo!" when a line is complete,

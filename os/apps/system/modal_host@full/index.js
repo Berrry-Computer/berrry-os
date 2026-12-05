@@ -81,7 +81,7 @@ function hostTree(env) {
       key: 'empty', x: 0, y: y, w: W, h: FONT.body * 3 + 40, origin: 'widget', deps: [W, y],
       transition: _UI_CUT,
       draw: function (c) {
-        c.setColor('#000000');
+        c.setColor(THEME.ink);
         c.setFont(FONT.body);
         centerText(c, 'No modal data', y + 40, W);
       }
@@ -130,8 +130,8 @@ module.exports = {
 
     function cleanup() { cleanupKeys(env, k); }
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
 
     // Header: title + optional child-published right-action.
     var hdr = env.cacheShared && env.cacheShared('_modalHdr');
@@ -200,9 +200,9 @@ module.exports = {
     }
     if (y === 0) return;
     if (hdr2 && (title2 !== title || sub2 !== sub1)) {
-      ctx.setColor('#FFFFFF');
+      ctx.setColor(THEME.bg);
       ctx.fillRect(0, 0, env.w, y);
-      ctx.setColor('#000000');
+      ctx.setColor(THEME.ink);
       var y2 = drawHeader(ctx, env, title2, optsFor(hdr2));
       if (y2 !== y) env.timeout(1);
     }

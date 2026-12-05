@@ -10,8 +10,8 @@ module.exports = function(ctx, env) {
     var barH = Math.max(8, Math.floor(s * 0.12));
     var font = Math.max(18, Math.floor(s * 0.28));
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
     ctx.setLineWidth(t);
     ctx.strokeRect(x, y, ww, wh);
     ctx.fillRect(x, y, ww, barH);
