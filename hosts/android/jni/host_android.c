@@ -110,6 +110,11 @@ static int g_dpi = 160;
 /* touch */
 static GestureTarget g_touch_target;
 static int g_down_x, g_down_y, g_touching;
+/* Press feedback waits this long for the finger to hold still, as on iOS
+ * (Runtime.m PRESS_DELAY_MS): a swipe never paints the row it started on
+ * pressed, which on e-ink is a whole panel refresh. js_tick fires it. */
+#define PRESS_DELAY_MS 80
+static long long g_press_at;
 
 /* launch intents (written on the UI thread by onNewIntent, read by JS) */
 static pthread_mutex_t g_link_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -1907,7 +1912,7 @@ static void touch_event(int phase, int x, int y, long long t) {
         g_down_y = y;
         gesture_target_at(&engine, x, y, &g_touch_target);
         (void)kernel_touch(g_ctx, 0, x, y, t, g_touch_target.hit);
-        dispatch_synthetic_press(g_ctx, &engine, g_module, g_drawing, g_env, x, y);
+        g_press_at = t + PRESS_DELAY_MS;
         dispatched = 1;
     } else if (!g_touching) {
         return;
@@ -1915,6 +1920,7 @@ static void touch_event(int phase, int x, int y, long long t) {
         (void)kernel_touch(g_ctx, 3, x, y, t, NULL);
         dispatch_hit_input_kind(DISPATCH_ARGS, g_touch_target.hit, 0, x, y, &g_touch_target, "cancel", 1);
         g_touching = 0;
+        g_press_at = 0;
         dispatched = 1;
     } else if (phase == 1) {
         int bits = kernel_touch(g_ctx, 1, x, y, t, NULL);
@@ -1926,11 +1932,13 @@ static void touch_event(int phase, int x, int y, long long t) {
             dispatched = 1;
         }
         if (bits & KERNEL_MOVE_DRAG) {
+            g_press_at = 0;
             dispatch_touch_drag(DISPATCH_ARGS, g_down_x, g_down_y, x, y, 0, NULL, &g_touch_target);
             dispatched = 1;
         }
     } else if (phase == 2) {
         g_touching = 0;
+        g_press_at = 0;
         int gesture = kernel_touch(g_ctx, 2, x, y, t, NULL);
         int code = gesture & 15;
         int count = 0;
@@ -1957,8 +1965,9 @@ static void touch_event(int phase, int x, int y, long long t) {
         drain_jobs(g_ctx);
         /* A move renders only what its dispatch asked for (onInput -> true);
          * forcing a frame per MOVE re-ran the whole page under a compositor
-         * page slide on every vsync. */
-        if (phase != 1) engine.pending_render = 1;
+         * page slide on every vsync. A DOWN renders nothing: its press
+         * feedback comes from js_tick once g_press_at passes. */
+        if (phase >= 2) engine.pending_render = 1;
     }
 }
 
@@ -2731,6 +2740,13 @@ static int js_tick(void) {
         js_mark_active();
     }
     long long now = monotonic_ms();
+    if (g_touching && g_press_at && now >= g_press_at) {
+        g_press_at = 0;
+        dispatch_synthetic_press(g_ctx, &engine, g_module, g_drawing, g_env, g_down_x, g_down_y);
+        set_env_input(g_ctx, g_env, NULL, 0, 0, 0);
+        drain_jobs(g_ctx);
+        engine.pending_render = 1;
+    }
     if (g_timeout_at && now >= g_timeout_at) {
         g_timeout_at = 0;
         engine.pending_render = 1;
@@ -2789,6 +2805,7 @@ static int js_idle_wait_ms(void) {
     if (can_draw) {
         if (g_next_tick && g_next_tick < due) due = g_next_tick;
         if (g_timeout_at && g_timeout_at < due) due = g_timeout_at;
+        if (g_touching && g_press_at && g_press_at < due) due = g_press_at;
         int lw = berrry_layers_wait_ms(&engine);   /* may raise pending_render */
         if (lw >= 0 && now + lw < due) due = now + lw;
         if (engine.pending_render) return 0;

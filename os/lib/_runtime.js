@@ -624,13 +624,14 @@ var __runtime = (function () {
     touch: touch,
     gestureId: function () { return G.id; },
     // The finger that is down right now, or null: the zone it landed on, where
-    // it is (screen pixels) and its gesture id. Read-only; for controls that
+    // it is (screen pixels), its gesture id and whether it has become a drag
+    // (a swipe or drag shows no press). Read-only; for controls that
     // act while held (a game pad: stdlib fingerDown()). No event reports a
     // finger that has not moved yet, and press feedback is a render pulse
     // some hosts clear before the next frame, so this is the one reliable
     // "still held" signal.
     finger: function () {
-      return G.down ? { hit: G.hit, x: G.x, y: G.y, x0: G.x0, y0: G.y0, t0: G.t0, id: G.id } : null;
+      return G.down ? { hit: G.hit, x: G.x, y: G.y, x0: G.x0, y0: G.y0, t0: G.t0, id: G.id, drag: G.drag } : null;
     },
     swipeDirName: function (i) { return DIRS[i] || ''; },
     configure: configure,

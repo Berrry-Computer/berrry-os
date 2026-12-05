@@ -1773,10 +1773,18 @@ function tapped(env, x, y, w, h) {
 }
 
 // pressing(env, x, y, w, h) — true if finger is currently held inside this rect
+// and has not turned into a drag or swipe (a swipe across a list must not
+// paint the row it started on pressed).
 function pressing(env, x, y, w, h) {
   var t = env.input.touch;
-  if (!t.down) return false;
+  if (!t.down || _fingerDragging()) return false;
   return t.downX >= x && t.downX < x + w && t.downY >= y && t.downY < y + h;
+}
+
+function _fingerDragging() {
+  if (typeof __runtime === 'undefined' || !__runtime.finger) return false;
+  var f = __runtime.finger();
+  return !!(f && f.drag);
 }
 
 // pressedId(env, id): the finger still down landed on zone `id`. The press
@@ -1787,7 +1795,7 @@ function pressing(env, x, y, w, h) {
 function pressedId(env, id) {
   if (!id || typeof __runtime === 'undefined' || !__runtime.finger) return false;
   var f = __runtime.finger(), inp = env && env.input;
-  if (!f || f.hit !== id) return false;
+  if (!f || f.hit !== id || f.drag) return false;
   return !(inp && inp.drag && inp.drag.active);
 }
 
