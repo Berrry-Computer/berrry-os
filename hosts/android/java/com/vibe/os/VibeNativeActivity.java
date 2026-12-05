@@ -1102,21 +1102,35 @@ public class VibeNativeActivity extends NativeActivity {
         if (keyboardAccessory == null || keyboardAccessoryPopup == null) return;
         if (keyboardAccessory.getVisibility() != View.VISIBLE) return;
         int bottom = 0;
+        boolean known = false;
         View root = getWindow().getDecorView();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             WindowInsets insets = root.getRootWindowInsets();
-            if (insets != null) bottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+            if (insets != null) {
+                known = true;
+                if (insets.isVisible(WindowInsets.Type.ime())) bottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+            }
         }
-        if (bottom <= 0) {
+        if (!known) {
             Rect visible = new Rect();
             root.getWindowVisibleDisplayFrame(visible);
             bottom = Math.max(0, root.getRootView().getHeight() - visible.bottom);
+        }
+        /* The bar belongs to the keyboard: while none is up it is off the
+         * screen. The user can close the keyboard without us (Gboard's hide
+         * key, Back, a swipe), and the bar used to stay behind at the bottom.
+         * keyboardAccessory stays VISIBLE ("wanted"), so the insets listener
+         * puts the bar back when the keyboard returns. */
+        if (bottom <= 0) {
+            if (keyboardAccessoryPopup.isShowing()) keyboardAccessoryPopup.dismiss();
+            nativeOnKeyboardInset(0);
+            return;
         }
         int h = keyboardAccessoryHeight();
         int rootH = Math.max(root.getHeight(), root.getRootView().getHeight());
         int w = Math.max(1, root.getWidth());
         int y = Math.max(0, rootH - bottom - h);
-        nativeOnKeyboardInset(bottom > 0 ? bottom + h : 0);
+        nativeOnKeyboardInset(bottom + h);
         keyboardAccessoryPopup.setWidth(w);
         keyboardAccessoryPopup.setHeight(h);
         if (keyboardAccessoryPopup.isShowing()) {
