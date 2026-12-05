@@ -167,10 +167,12 @@ function fittedChipWidths(ctx, env, labels, preferred, available, gap) {
 function camGeom(env) {
   var LW = env.w, LH = env.h;
   var g = { LW: LW, LH: LH, edge: PAD };
-  g.chipH = Math.min(uiTouchSize(env, 64, { min: 64, max: 88 }), Math.max(54, Math.floor(LH * 0.085)));
+  // Never under 7 mm (uiMinTouchPx): a px cap alone is ~5 mm on a 420dpi phone.
+  g.chipH = Math.max(uiMinTouchPx(env), Math.min(uiTouchSize(env, 64, { min: 64, max: 88 }), Math.max(54, Math.floor(LH * 0.085))));
   g.topY = uiSize(20, env, { min: 20, max: 34 });
   g.controlGap = Math.min(uiSize(14, env, { min: 14, max: 24 }), Math.max(8, Math.floor(LW * 0.025)));
-  g.sr = Math.floor(Math.min(uiTouchSize(env, 112, { min: 112, max: 148 }), Math.max(90, Math.floor(Math.min(LW, LH) * 0.22))) / 2);
+  g.sr = Math.floor(Math.max(Math.round(uiComfortTouchPx(env) * 1.4),
+    Math.min(uiTouchSize(env, 112, { min: 112, max: 148 }), Math.max(90, Math.floor(Math.min(LW, LH) * 0.22)))) / 2);
   var shutterPad = uiSize(20, env, { min: 20, max: 30 });
   var bottomPad = Math.max(uiFooterBottomPad(env), uiSize(40, env, { min: 36, max: 64 }));
   g.scx = Math.floor(LW / 2);

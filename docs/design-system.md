@@ -278,6 +278,34 @@ Reach for these helpers before drawing primitives. They are the "components" of 
 
 If you find yourself drawing your own back button, your own scroll math, or your own press-inversion code, stop and use the helper. The point is consistency across apps.
 
+## App styles
+
+Every full-screen app is one of three styles. Pick one before laying out; the
+style decides who owns the screen edges.
+
+| Style | Who owns the screen | Chrome | Examples |
+| --- | --- | --- | --- |
+| **Chrome** | the app's structure | opaque header (`drawHeader`: Back + title + rule), optional opaque bottom bar; body between them | Settings, Notes, Contacts, Mail, lists and forms |
+| **Content** | the content (a camera feed, a photo, a map, a video, a page) | none of its own: the content runs edge to edge under the status bar; Back and controls are small floating buttons over it, hidden or minimal when idle | Camera, Gallery viewer, Map, video, reader |
+| **Device** | a drawn object that imitates hardware | the object is the UI: dials, keys, a display window; no header bar, Back is part of the object or a small corner key | Radio, Tuner, Recorder, Clock, Calculator |
+
+Rules:
+
+- **Chrome** is the default and the only style that uses `drawHeader` as a bar.
+- **Content** never gives the content a framed pane between two bars. Controls
+  float over it with enough contrast to read on any image (a filled pill, not
+  an outline). On e-ink a content app may fall back to a chrome layout when
+  its content cannot refresh (Camera's luma path).
+- **Device** draws its object to fill `env.w`/`env.h` from type and touch
+  metrics, not a fixed bitmap size, so it holds at 600x800, 1084x2412 and
+  1236x1648.
+- All three keep a reachable Back (a `back_btn` zone) on touch-only phones.
+- A host-drawn surface either sits under the canvas or over it. Android's
+  `env.camera` is under it (`status().behind`): clear the rect with
+  `ctx.clearRect` and draw the controls on top (`camera@full`'s
+  `renderContent`). iOS's camera and every `env.web` are still over it: keep
+  controls off that rect.
+
 ## App skeleton
 
 The canonical full-screen app structure observed across most of `app.*.js`:
