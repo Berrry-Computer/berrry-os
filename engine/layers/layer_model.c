@@ -1752,10 +1752,14 @@ static void swipe_native_start(LayerEngine* e) {
 int layer_engine_swipe_poll(LayerEngine* e, int64_t now_ms) {
     if (!e) return 0;
     /* A page left by the finger for JS that never came to it (a widget that
-     * declined the drag): put it back rather than hold it forever. */
+     * declined the drag, or a batch still running): put it back rather than
+     * hold it forever. Dropped like a short release, so a JS that was only
+     * late does not start a second slide from its queued samples. */
     if (e->swipe_orphan_ms && !e->swipe_commit_pending && !e->swipe_transition_active &&
-        now_ms - e->swipe_orphan_ms > 1500)
+        now_ms - e->swipe_orphan_ms > 1500) {
         layer_engine_swipe_end(e, 0, now_ms);
+        e->swipe_native_dropped = 1;
+    }
     swipe_native_start(e);
     return e->swipe_dragging;
 }

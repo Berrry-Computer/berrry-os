@@ -580,6 +580,13 @@ static void band_swipe(void) {
     settle(e, 9402 + 1602);
     check("band: an unclaimed page goes back", px(&fb, 5, 5) == PAGE_B && px(&fb, W - 5, 5) == PAGE_B &&
           !layer_engine_needs_frame(e));
+    /* JS was only late (a long batch), not declining: when it reaches the
+     * queued drag after the wait, its samples must not start a second slide
+     * that pages after the page went back. js_layers_swipe's test first: */
+    check("band: JS late after the wait is ignored",
+          layer_engine_swipe_tracking(e) && !layer_engine_swipe_reveal(e, 1));
+    settle(e, 9402 + 2000);
+    check("band: and the page stays put", px(&fb, 5, 5) == PAGE_B && px(&fb, W - 5, 5) == PAGE_B);
 
     /* No next page that way, or no band this frame: nothing starts. */
     render_band(e, &fb, PAGE_B, 2, 11000);
