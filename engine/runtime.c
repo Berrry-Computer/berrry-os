@@ -398,6 +398,19 @@ static int render_frame_contents(JSContext *ctx, Runner *r, JSValueConst mod, JS
         printf("focus_expired=1\n");
         fflush(stdout);
     }
+    /* The status bar's icons follow the screen top: the kernel answers from
+     * the nav top's `surface` or THEME.bg, the host hears only changes. */
+    {
+        const BerrryHost *host = berrry_engine_host();
+        if (host->status_bar) {
+            JSValueConst a[1] = { mod };
+            int light = kernel_int(ctx, "statusBar", 1, a) ? 1 : 0;
+            if (r->status_bar_sent != light + 1) {
+                r->status_bar_sent = light + 1;
+                host->status_bar(light);
+            }
+        }
+    }
     if (r->profile_render) {
         r->profile_phase = RENDER_PHASE_KEYBOARD;
         phase_started_us = monotonic_us();

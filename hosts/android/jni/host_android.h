@@ -57,6 +57,7 @@ void hak_screen_geometry(int out[12]);
 void jni_bridge_init(struct android_app* app);
 void jni_bridge_destroy(void);
 void jni_bridge_show_keyboard(const char* mode);
+void jni_bridge_status_bar(int light);
 void jni_bridge_hide_keyboard(void);
 void jni_bridge_rearm_keyboard(void);
 int jni_bridge_keyboard_inset(void);

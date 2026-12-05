@@ -3198,6 +3198,23 @@ static int call_activity_string(const char* method_name, const char* arg) {
     return called;
 }
 
+/* JS thread, on change: dark status-bar icons over a light screen top. */
+void jni_bridge_status_bar(int light) {
+    if (!g_vm || !g_activity) return;
+    int attached = 0;
+    JNIEnv* env = jni_bridge_get_env(&attached);
+    if (!env) return;
+    jclass cls = (*env)->GetObjectClass(env, g_activity);
+    jmethodID m = (*env)->GetMethodID(env, cls, "setStatusBarLight", "(Z)V");
+    if (m) (*env)->CallVoidMethod(env, g_activity, m, (jboolean)(light ? 1 : 0));
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+    }
+    (*env)->DeleteLocalRef(env, cls);
+    jni_bridge_release_env(attached);
+}
+
 void jni_bridge_show_keyboard(const char* mode) {
     int was_latched = __atomic_exchange_n(&g_keyboard_show_latched, 1,
                                            __ATOMIC_ACQ_REL);

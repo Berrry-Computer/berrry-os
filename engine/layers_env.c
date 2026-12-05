@@ -539,7 +539,19 @@ static uint32_t version_hash(JSContext *ctx, JSValueConst v, int *has) {
     for (const char *c = s ? s : ""; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
     if (s) JS_FreeCString(ctx, s);
     JS_FreeValue(ctx, json);
-    return h;
+    /* The stdlib's THEME.gen joins every version: setTheme() bumps it, so a
+     * cached page drawn in the old colors redraws instead of replaying. */
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue theme = JS_GetPropertyStr(ctx, global, "THEME");
+    int32_t gen = 0;
+    if (JS_IsObject(theme)) {
+        JSValue g = JS_GetPropertyStr(ctx, theme, "gen");
+        JS_ToInt32(ctx, &gen, g);
+        JS_FreeValue(ctx, g);
+    }
+    JS_FreeValue(ctx, theme);
+    JS_FreeValue(ctx, global);
+    return (h ^ (uint32_t)gen) * 16777619u;
 }
 
 /* fn() with the clip narrowed to the page and the ctx state it may change

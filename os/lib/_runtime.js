@@ -288,6 +288,21 @@ var __runtime = (function () {
     return false;
   }
 
+  // The status bar sits over the screen top: its icons go dark over a light
+  // top and light over a dark one. A screen says which it is with
+  // `surface: 'light' | 'dark'` in module.exports (a terminal, a camera);
+  // otherwise THEME.bg decides. 1 = light, 0 = dark.
+  function statusBar(mod) {
+    var s = mod && mod.surface;
+    if (s === 'light') return 1;
+    if (s === 'dark') return 0;
+    var bg = (typeof THEME === 'object' && THEME && THEME.bg) || '#FFFFFF';
+    var m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(bg);
+    if (!m) return 1;
+    var y = parseInt(m[1], 16) * 299 + parseInt(m[2], 16) * 587 + parseInt(m[3], 16) * 114;
+    return y >= 128000 ? 1 : 0;
+  }
+
   // A screen change blurs. Liveness would catch it a frame later, but that is
   // long enough for a key to be addressed to a widget no longer on screen.
   function navigated() {
@@ -632,6 +647,7 @@ var __runtime = (function () {
     back: back,
     frameBegin: frameBegin,
     frameEnd: frameEnd,
+    statusBar: statusBar,
     navigated: navigated,
     overlay: overlay,
     hasFocus: hasFocus,

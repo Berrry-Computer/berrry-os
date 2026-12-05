@@ -360,6 +360,9 @@ optional; NULL means the documented default.
                                                                 overlay keyboard
   keyboard_request(v,mode)  -                 show/hide UIKit   nothing
                                               keyboard
+  status_bar(light)         - (Android: icon  -                 nothing
+                            color, dark over
+                            light paper)
   gestures(r,ctx,cfg)       -                 points x ui_scale e-ink px defaults
                                               thresholds        (kernel configure)
   http(ctx,argc,argv)       curl child        NSURLSession      env.http is a no-op

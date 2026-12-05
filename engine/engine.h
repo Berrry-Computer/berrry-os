@@ -538,6 +538,7 @@ typedef struct Runner {
      * pixels are lifted above the retained cards, and a tap inside it goes to
      * its kbd: zones, never to a layer hit underneath. */
     int kbd_overlay_valid;
+    int status_bar_sent;      /* light + 1 last given to host->status_bar; 0 = none yet */
     int kbd_overlay[4];
 } Runner;
 

@@ -18,6 +18,12 @@ A color that means something by itself (a game board, a chess piece, a
 Windows desktop, controls over live video) stays a literal: games, wine and
 the camera's content overlay do.
 
+`setTheme(env, {bg, ink})` switches them for every screen: `THEME` changes in
+place, `THEME.gen` goes up (it is part of every `env.layer` version, so cached
+pages redraw), the kernel sends the host the new status-bar icon color, and
+the caller's `onInput` returns `true` to repaint. Only the plumbing exists:
+no second theme ships, and a JS reload resets `THEME` to black on white.
+
 On a color LCD (iPad, iPhone, the A142) the engine draws the same palette as
 paper: `#FFFFFF` becomes warm paper `#F5F0E6`, `#000000` warm ink `#2E2A25`,
 and every gray in between maps along that line (`paper_color` in
@@ -307,6 +313,11 @@ Rules:
   metrics, not a fixed bitmap size, so it holds at 600x800, 1084x2412 and
   1236x1648.
 - All three keep a reachable Back (a `back_btn` zone) on touch-only phones.
+- The status bar's icons follow the screen top: dark over light, white over
+  dark. The kernel takes it from `THEME.bg`; a screen whose top is dark
+  whatever the theme (a camera feed, a dark device face) says so with
+  `surface: 'dark'` in its `module.exports` (`'light'` for the reverse). The
+  Android status bar shows only while a soft keyboard is up.
 - A host-drawn surface either sits under the canvas or over it. Android's
   `env.camera` is under it (`status().behind`): clear the rect with
   `ctx.clearRect` and draw the controls on top (`camera@full`'s

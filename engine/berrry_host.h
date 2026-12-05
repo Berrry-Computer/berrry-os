@@ -195,6 +195,12 @@ typedef struct BerrryHost {
      * drawing the overlay when keyboard_inset() >= 0. */
     void (*keyboard_request)(int visible, const char *mode);
 
+    /* ---- system bars -------------------------------------------------- */
+    /* The screen under the status bar is light (1) or dark (0), so the host
+     * can pick the bar's icon color. The engine calls it after a frame, only
+     * when the answer changed (lib/_runtime.js statusBar()). NULL -> none. */
+    void (*status_bar)(int light);
+
     /* ---- touch -------------------------------------------------------- */
     /* Tune the numbers of the gesture kernel (lib/_runtime.js touch()) for
      * this input device. cfg already holds the engine's e-ink defaults

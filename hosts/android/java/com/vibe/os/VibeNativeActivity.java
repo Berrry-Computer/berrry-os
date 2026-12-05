@@ -1126,13 +1126,33 @@ public class VibeNativeActivity extends NativeActivity {
      * keyboard is up covers that row the way every other app has it.
      * It reads the bar's real state from the insets every time: the
      * fullscreen re-apply on focus and resume hides the bar behind our back. */
+    /* The engine says whether the screen top is light (THEME.bg or the
+     * screen's `surface`): dark icons over light paper, white over dark. Any
+     * thread; applied on the UI thread and again after a fullscreen re-apply. */
+    private volatile boolean statusBarLight;
+
+    public void setStatusBarLight(final boolean light) {
+        statusBarLight = light;
+        runOnUiThread(new Runnable() {
+            @Override public void run() { applyStatusBarAppearance(); }
+        });
+    }
+
+    private void applyStatusBarAppearance() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
+        WindowInsetsController c = getWindow().getDecorView().getWindowInsetsController();
+        if (c == null) return;
+        int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+        c.setSystemBarsAppearance(statusBarLight ? light : 0, light);
+    }
+
     private void statusBarWithKeyboard(WindowInsets insets) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
         boolean keyboardUp = insets.isVisible(WindowInsets.Type.ime());
         if (keyboardUp == insets.isVisible(WindowInsets.Type.statusBars())) return;
         WindowInsetsController c = getWindow().getDecorView().getWindowInsetsController();
         if (c == null) return;
-        if (keyboardUp) c.show(WindowInsets.Type.statusBars());
+        if (keyboardUp) { applyStatusBarAppearance(); c.show(WindowInsets.Type.statusBars()); }
         else c.hide(WindowInsets.Type.statusBars());
     }
 

@@ -59,7 +59,23 @@ var FONT = { title: 22, section: 20, body: 18, small: 16, caption: 16, label: 16
 // fills. Pure black on white, as the e-ink rules want; on an LCD the engine's
 // paper palette draws them as warm paper and ink. Colors that mean something
 // on their own (a game board, a photo, a Windows desktop) stay literal.
-var THEME = { bg: '#FFFFFF', ink: '#000000' };
+var THEME = { bg: '#FFFFFF', ink: '#000000', gen: 0 };
+
+// Switch the UI colors for every screen: THEME changes in place, so code
+// that read THEME.bg/ink draws the new colors on its next render; gen joins
+// every env.layer version, so cached pages redraw too; the kernel tells the
+// host the new status-bar icon color. Return true from onInput to repaint.
+// Only the plumbing: no second theme ships, and a JS reload resets THEME.
+// true when a color changed.
+function setTheme(env, colors) {
+  var changed = false;
+  for (var k in colors) {
+    if (k === 'gen' || !Object.prototype.hasOwnProperty.call(colors, k)) continue;
+    if (THEME[k] !== colors[k]) { THEME[k] = colors[k]; changed = true; }
+  }
+  if (changed) THEME.gen++;
+  return changed;
+}
 
 // Binary retained-layer writer. PATCH is one C-owned ArrayBuffer viewed as
 // u32 for ids/easing and f32 for targets/durations. A batch costs one native
@@ -317,8 +333,8 @@ function _uiCardSpec(item, opacity, scale, dx, dy) {
     radius:o.radius||0,
     // a group (and a canvas, which brings its own texture) has no fill of its
     // own; a zone (a hit a canvas registered while painting) draws nothing
-    fill:o.fill||(type==='rule'?'#111111':type==='group'||type==='zone'?'#00000000':'#FFFFFF'),
-    border:o.border||o.fill||(type==='rule'?'#111111':type==='group'||type==='zone'?'#00000000':'#FFFFFF'),
+    fill:o.fill||(type==='rule'?'#111111':type==='group'||type==='zone'?'#00000000':THEME.bg),
+    border:o.border||o.fill||(type==='rule'?'#111111':type==='group'||type==='zone'?'#00000000':THEME.bg),
     label:label, labelColor:o.color||'#111111', fontSize:o.fontSize||FONT.body,
     icon:icon, opacity:opacity, scale:scale, z:o.z||0,
     hit:o.hit||(o.on&&typeof o.on.tap==='string'&&o.on.tap)||''
@@ -1000,13 +1016,13 @@ ui.pagerIndicator = function(env, opts) {
       ui.group({ key: 'hit', x: hr.x, y: hr.y, w: hr.w, h: hr.h, z: z, hit: id,
                  opacity: visible ? 1 : 0, transition: fade }).enter(cut),
       ui.box({ key: 'plate', x: hr.x, y: g.activeY, w: hr.w, h: g.activeH, radius: g.activeRadius,
-               fill: '#000000', border: '#000000', z: z + 1, transition: press,
+               fill: THEME.ink, border: THEME.ink, z: z + 1, transition: press,
                opacity: down ? 1 : 0 }).enter({ opacity: down ? 1 : 0, scale: 1 }),
-      ui.icon(icon, { key: 'icon', x: ax, y: g.arrowY, w: g.arrowW, h: g.arrowH, color: '#000000',
+      ui.icon(icon, { key: 'icon', x: ax, y: g.arrowY, w: g.arrowW, h: g.arrowH, color: THEME.ink,
                       z: z + 2, transition: fade, opacity: visible && !down ? 1 : 0 })
         .enter({ opacity: visible && !down ? 1 : 0, scale: 1 }),
-      ui.icon(icon, { key: 'on', x: ax, y: g.arrowY, w: g.arrowW, h: g.arrowH, color: '#FFFFFF',
-                      fill: '#000000', border: '#000000', z: z + 3, transition: press,
+      ui.icon(icon, { key: 'on', x: ax, y: g.arrowY, w: g.arrowW, h: g.arrowH, color: THEME.bg,
+                      fill: THEME.ink, border: THEME.ink, z: z + 3, transition: press,
                       opacity: down ? 1 : 0 }).enter({ opacity: down ? 1 : 0, scale: 1 })
     ]);
     return ui.canvas({
@@ -1042,7 +1058,7 @@ ui.pagerIndicator = function(env, opts) {
     }).enter({ opacity: 1, scale: 1 }));
     if (slide) kids.push(ui.box({
       key: 'mark', x: g.activeCx - g.dotR, y: g.midY - g.dotR, w: g.dotR * 2, h: g.dotR * 2,
-      radius: g.dotR, fill: '#000000', border: '#000000', z: z + 1,
+      radius: g.dotR, fill: THEME.ink, border: THEME.ink, z: z + 1,
       transition: { duration: 260, ease: 'spring', enterScale: 1, exitScale: 1 }
     }).enter({ opacity: 1, scale: 1 }));
   } else {
@@ -1069,7 +1085,7 @@ ui.pagerIndicator = function(env, opts) {
 // ui.header(env, title, opts) -> node: drawHeader as one retained card, same
 // pixels and the same hit ids ('back_btn', each action's id) as layer hits.
 // opts: drawHeader's (actions/action, subtitle, tabs) plus key (default
-// 'hdr'), z (default 20) and bg (default '#FFFFFF'; null = transparent). The
+// 'hdr'), z (default 20) and bg (default THEME.bg; null = transparent). The
 // texture repaints when the title/actions change or a press lands on Back or
 // an action. Embedded: nothing (drawHeader draws nothing there either).
 // uiHeaderSlots(env, title, opts) gives the same rects for layout code.
@@ -1086,7 +1102,7 @@ ui.header = function(env, title, opts) {
     return a ? [a.id || '', a.label || '', a.icon || '', !!a.filled, !!a.reserveOnly] : null;
   });
   var tabs = dopts.tabs ? [dopts.tabs.items, dopts.tabs.selected, dopts.tabs.size || 0] : null;
-  var bg = opts.bg === undefined ? '#FFFFFF' : opts.bg;
+  var bg = opts.bg === undefined ? THEME.bg : opts.bg;
   return ui.zstack({ key: key }, [ui.canvas({
     key: 'bar', x: 0, y: 0, w: W, h: h, z: opts.z == null ? 20 : opts.z, origin: 'widget', zones: true,
     deps: [W, h, String(title == null ? '' : title), dopts.subtitle || '', acts, tabs, !!dopts.titleReserveOnly, bg],
@@ -1110,7 +1126,7 @@ ui.header = function(env, title, opts) {
 //             or when a press lands on a zone it registered
 //   key       pager key (default: stateKey), so pageListInput(env,
 //             {stateKey}) and uiPagerInput(env, key) both drive it
-//   bg        page fill (default '#FFFFFF'; null = none)
+//   bg        page fill (default THEME.bg; null = none)
 // Arrow keys Left/Right and Up/Down turn the page, as with pageList.
 ui.pageList = function(env, opts) {
   opts = opts || {};
@@ -1121,7 +1137,7 @@ ui.pageList = function(env, opts) {
   var perPage = Math.max(1, Math.floor(h / rowH)) * cols;
   var total = Math.max(1, Math.ceil(count / perPage));
   var sk = opts.stateKey || 'page', key = String(opts.key || sk);
-  var bg = opts.bg === undefined ? '#FFFFFF' : opts.bg, W = env.w;
+  var bg = opts.bg === undefined ? THEME.bg : opts.bg, W = env.w;
   var pressed = (env.input && env.input.pressed) || null;
   if (pressed === '_page_prev' || pressed === '_page_next') pressed = null;
   // The ids each page registered at its last paint, so a press repaints only
@@ -2290,9 +2306,9 @@ function _backFallbackGeom(env, ctx) {
 
 function _drawBackFallback(ctx, env, k) {
   var on = pressing(env, k.x, k.y, k.sz, k.sz);
-  ctx.setColor(on ? '#000000' : '#FFFFFF');
+  ctx.setColor(on ? THEME.ink : THEME.bg);
   ctx.fillRect(k.x, k.y, k.sz, k.sz);
-  ctx.setColor(on ? '#FFFFFF' : '#000000');
+  ctx.setColor(on ? THEME.bg : THEME.ink);
   ctx.setLineWidth(RULE);
   ctx.strokeRect(k.x, k.y, k.sz, k.sz);
   ctx.setLineWidth(1);
@@ -4211,19 +4227,19 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
     env.layers.card(key, {
       cx: cx, cy: cy, w: arrowW, h: arrowH,
       icon: side === 'left' ? 'chevron_left' : 'chevron_right',
-      labelColor: '#000000', opacity: visible && !pressed ? 1 : 0,
+      labelColor: THEME.ink, opacity: visible && !pressed ? 1 : 0,
       scale: pressed ? 0.84 : 1, z: 30011
     });
     env.layers.card(activeBgKey, {
       cx: activeCx, cy: midY, w: activeW, h: activeH,
-      radius: activeRadius, fill: '#000000', border: '#000000',
+      radius: activeRadius, fill: THEME.ink, border: THEME.ink,
       opacity: visible && pressed ? 1 : 0,
       scale: pressed ? 1 : 0.98, z: 30010
     });
     env.layers.card(activeIconKey, {
       cx: cx, cy: cy, w: arrowW, h: arrowH,
       icon: side === 'left' ? 'chevron_left' : 'chevron_right',
-      labelColor: '#FFFFFF', opacity: visible && pressed ? 1 : 0,
+      labelColor: THEME.bg, opacity: visible && pressed ? 1 : 0,
       scale: pressed ? 1 : 0.84, z: 30012
     });
     var cacheKey = '_pagerArrowState:' + keyBase;
@@ -4321,7 +4337,7 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
       env.layers.card(markerKey, {
         cx: activeCx, cy: midY,
         w: dotR * 2, h: dotR * 2, radius: dotR,
-        fill: '#000000', border: '#000000', z: 30000
+        fill: THEME.ink, border: THEME.ink, z: 30000
       });
       var cacheKey = '_pagerTarget:' + markerKey;
       var oldCx = env.cache ? env.cache(cacheKey) : null;
