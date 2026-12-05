@@ -80,6 +80,11 @@ public class VibeNativeActivity extends NativeActivity {
     private boolean consumeHardwareKeys = true;
     private OrientationEventListener orientationListener;
     private int deviceOrientationDegrees = 0;
+    /* Only the camera reads the orientation (at capture), so the listener
+     * runs only while it asks (setOrientationTracking) and the activity is
+     * resumed. Always on, it cost the main thread an accelerometer event at
+     * the sensor's system-wide rate: ~52 wakeups/s on an idle A142. */
+    private boolean orientationWanted, activityResumed;
 
     /* Native callbacks implemented in hosts/android/jni/jni_bridge_qjs.c (register_ime_natives) via RegisterNatives. */
     public static native void nativeOnImeCommit(String text);
@@ -229,7 +234,6 @@ public class VibeNativeActivity extends NativeActivity {
                 deviceOrientationDegrees = ((orientation + 45) / 90 * 90) % 360;
             }
         };
-        if (orientationListener.canDetectOrientation()) orientationListener.enable();
 
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
@@ -252,7 +256,8 @@ public class VibeNativeActivity extends NativeActivity {
     protected void onPause() {
         hideSoftInput();
         WebViewBridge.hide();
-        if (orientationListener != null) orientationListener.disable();
+        activityResumed = false;
+        applyOrientationTracking();
         super.onPause();
     }
 
@@ -260,8 +265,26 @@ public class VibeNativeActivity extends NativeActivity {
     protected void onResume() {
         super.onResume();
         configureFullscreenWindow();
-        if (orientationListener != null && orientationListener.canDetectOrientation()) {
+        activityResumed = true;
+        applyOrientationTracking();
+    }
+
+    /* JS (lib/_camera.js), any thread. */
+    public void setOrientationTracking(final boolean on) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                orientationWanted = on;
+                applyOrientationTracking();
+            }
+        });
+    }
+
+    private void applyOrientationTracking() {
+        if (orientationListener == null) return;
+        if (orientationWanted && activityResumed && orientationListener.canDetectOrientation()) {
             orientationListener.enable();
+        } else {
+            orientationListener.disable();
         }
     }
 

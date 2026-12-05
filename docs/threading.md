@@ -264,6 +264,11 @@ queues input, owns the window, and answers lifecycle commands.
   a touch (`layer_touch_set_kick`) wakes it. A142, 20-40 s after a swipe:
   app 8.0% -> 2.9% of a core, the worker off the list (was ~100 wakeups/s,
   every vsync).
+- **Sensors:** an accelerometer listener is woken at the sensor's system-wide
+  rate (A142: ~52/s), whatever period it asks for. The shake queue is drained
+  by its own thread every 200 ms (`berrry.shake`, 5/s), and the activity's
+  orientation listener runs only while the camera wants it. A142 after both:
+  idle 0.0-0.1% of a core, 0.8% 20-40 s after a swipe.
 - **Locks:** engine layers lock, then `g_win_mutex` (present, attach, drop).
   `g_link_mutex` for the launch-intent/deep-link/alarm hand-off.
 - **Saves:** PAUSE and SAVE_STATE both queue a save and return; the glue

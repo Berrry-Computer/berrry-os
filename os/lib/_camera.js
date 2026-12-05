@@ -216,6 +216,7 @@ function photoSession() {
 
   function open(env) {
     var g = _gen;
+    trackOrientation(env, true);
     var activity = env.jni.getActivity();
     Android.hasCameraPermission(env, activity, function(ok) {
       if (stale(g, env, 'permission')) return;
@@ -604,6 +605,17 @@ function photoSession() {
     env.jni.release(act);
     d = Math.round((d || 0) / 90) * 90;
     return ((d % 360) + 360) % 360;
+  }
+
+  // The activity's orientation listener runs only while a photo session is
+  // open (an older APK keeps it on and has no setter: the call just fails).
+  function trackOrientation(env, on) {
+    var act = env.jni.getActivity ? env.jni.getActivity() : -1;
+    if (!act || act < 0) return;
+    try {
+      env.jni.callSync(act, 'setOrientationTracking', '(Z)V', [!!on]);
+    } catch (e) {}
+    env.jni.release(act);
   }
 
   function captureJpegOrientation(env) {
@@ -1277,6 +1289,7 @@ function photoSession() {
   // destroy (on Back) and switchLens (on lens flip).
   function teardown(env) {
     _gen++;
+    trackOrientation(env, false);
     // callSync (not async call) so release happens AFTER the JNI call sees
     // the handle. Otherwise we race: release frees the global ref before
     // the worker thread dereferences it → SIGSEGV in do_instance_call.

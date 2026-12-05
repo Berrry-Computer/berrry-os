@@ -12,7 +12,7 @@ Shake the phone in any app and an agent session opens on that app's source.
 
 | Piece | Where | Notes |
 | --- | --- | --- |
-| Sensor + detector | `env.motion.shake` (host) | Android: `hosts/android/jni/shake_android.c`, an NDK sensor queue on the glue looper doing the spike math in C; one `__bus` `"shake"` per shake, nothing per sample, off while the app is paused |
+| Sensor + detector | `env.motion.shake` (host) | Android: `hosts/android/jni/shake_android.c`, an NDK sensor queue drained every 200 ms by its own thread (`berrry.shake`), spike math in C; one `__bus` `"shake"` per shake, nothing per sample, off while the app is paused |
 | Fallback | `lib/_shake.js` | an older `.so` without `env.motion`: `SensorManager.registerListener` with a `SensorEventListener` built by `env.jni.createProxy`, detector in JS |
 | Service | `services/shake/index.js` | headless, owns the listener, decides what to edit, writes the handoff |
 | Launch | existing | same handoff `app.claude` writes (`_launchSession`), consumed by `app.terminal` |
@@ -43,8 +43,16 @@ trips, so:
 Detection: `g = sqrt(x²+y²+z²) / 9.81`. A spike is `g > 2.2`; a shake is 3
 spikes within 800 ms. After a shake, 3 s cooldown. Numbers are tuned on the
 MP01 and kept as constants at the top of `lib/_shake.js`, which hands them to
-the native detector (it times spikes by sensor timestamp, so a batched FIFO
-delivery still counts the window right).
+the native detector (it times spikes by sensor timestamp, so a late drain
+still counts the window right).
+
+The sampling period and batching an app asks for are hints: Android runs the
+accelerometer at the fastest rate any client asked for and delivers every
+event to every connection. On the A142 a system client holds it at 50 Hz with
+no batching, so a looper callback woke the thread ~52 times a second; a 200 ms
+drain is 5. The same applied to `VibeNativeActivity`'s
+`OrientationEventListener` (main thread, ~52/s): it now runs only while the
+camera's photo session asks for it (`setOrientationTracking`).
 
 ## What gets edited
 

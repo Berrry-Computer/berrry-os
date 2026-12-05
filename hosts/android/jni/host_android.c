@@ -2051,8 +2051,10 @@ static void q_touch_ex(int phase, int x, int y, double scale) {
 
 static void q_touch(int phase, int x, int y) { q_touch_ex(phase, x, y, 1); }
 
-/* shake_android.c, glue thread: one shake -> __bus "shake" on the JS thread. */
+/* shake_android.c's drain thread: one shake -> __bus "shake" on the JS
+ * thread (sync mode: on the glue thread's next tick). */
 static double g_shake_g;
+static int g_shake_pending;
 static void shake_emit(void) {
     char payload[48];
     snprintf(payload, sizeof(payload), "{\"g\":%.2f}", g_shake_g);
@@ -2061,7 +2063,7 @@ static void shake_emit(void) {
 static void shake_fire(double g) {
     g_shake_g = g;
     if (g_threaded) q_post(Q_SHAKE);
-    else shake_emit();
+    else __atomic_store_n(&g_shake_pending, 1, __ATOMIC_RELEASE);
 }
 
 /* ---- launch intents ---------------------------------------------------------- */
@@ -2916,6 +2918,7 @@ int host_android_quiesce(int timeout_ms) {
 static int a_tick(struct android_app *app) {
     (void)app;
     if (g_threaded) return 0;
+    if (__atomic_exchange_n(&g_shake_pending, 0, __ATOMIC_ACQ_REL)) shake_emit();
     return js_tick();
 }
 
@@ -3256,7 +3259,7 @@ static VibeAPI g_api = {
 
 /* The loader's glue loop timeout when idle (loader.c, dlsym'd). Threaded,
  * tick() does nothing and every source the glue thread serves (input,
- * lifecycle, the shake sensor queue) wakes its looper, so it can sleep;
+ * lifecycle) wakes its looper, so it can sleep;
  * 250 ms bounds the loader's .so swap check. Same as android_main below. */
 __attribute__((visibility("default"), used))
 int vibe_glue_wait_ms(void) {
@@ -3280,7 +3283,7 @@ void android_main(struct android_app *app) {
         int events;
         struct android_poll_source *source;
         /* Threaded, a_tick has nothing to do: wake for events only (250 ms
-         * cap). The loader's loop (loader.c) still polls at 16 ms. */
+         * cap, vibe_glue_wait_ms; the loader's loop asks the same). */
         while (ALooper_pollOnce(want ? 0 : vibe_glue_wait_ms(), NULL, &events, (void **)&source) >= 0) {
             if (source) source->process(app, source);
             if (app->destroyRequested) { b->running = 0; break; }
