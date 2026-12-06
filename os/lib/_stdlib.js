@@ -804,6 +804,15 @@ function _uiPagerKey(env, key) {
   return '_ui.pager:' + String(env && env.instanceId || '') + ':' + key;
 }
 
+// The page the indicator shows. A live drag sets the page to the neighbour
+// the moment it starts (that page renders under the finger), so the indicator
+// would read the next page during a peek and flip back when a short drag slides
+// home. It keeps the page the drag came from until the finger lets go.
+function _shownPage(env, key, page) {
+  var g = env && env.cache ? env.cache('_pageSwipe:' + key) : null;
+  return g && g.from != null ? g.from : page;
+}
+
 function _uiPagerWrap(page, count, wrap) {
   page = page | 0;
   if (wrap) return ((page % count) + count) % count;
@@ -826,7 +835,7 @@ ui.pager = function(env, opts, pages) {
       ir = { x: PAD, y: opts.y + opts.h, w: env.w - PAD * 2, h: ih };
     }
     if (ir) {
-      var ind = ui.pagerIndicator(env, { key: 'ind', page: page, count: count, wrap: wrap,
+      var ind = ui.pagerIndicator(env, { key: 'ind', page: _shownPage(env, sk, page), count: count, wrap: wrap,
         x: ir.x, y: ir.y, w: ir.w, h: ir.h, z: opts.indicatorZ, prevId: opts.prevId, nextId: opts.nextId });
       opts._ind = ind._geom;
       kids.push(ind);
@@ -2758,16 +2767,18 @@ function buttonWidth(ctx, label) {
 // Word-wrap `text` to fit within maxW px at the current font. Honors explicit
 // newlines and char-splits any single word too long to fit. Returns lines[].
 // Each word is measured once and widths add up (kerning across the space is
-// ignored), so wrapping a whole book costs one measureText per word. maxLines:
-// keep that many, the last one ending in an ellipsis when text was cut.
+// ignored), and a word seen before is not measured again, so wrapping a whole
+// book costs one measureText per distinct word. maxLines: keep that many, the
+// last one ending in an ellipsis when text was cut.
 function wrapText(ctx, text, maxW, maxLines) {
-  var out = [], spaceW = ctx.measureText(' ').width;
+  var out = [], spaceW = ctx.measureText(' ').width, seen = Object.create(null);
   var paras = String(text == null ? '' : text).split('\n');
   for (var p = 0; p < paras.length; p++) {
     var words = paras[p].split(' ');
     var line = '', lineW = 0;
     for (var i = 0; i < words.length; i++) {
-      var word = words[i], wordW = ctx.measureText(word).width;
+      var word = words[i], wordW = seen[word];
+      if (wordW === undefined) wordW = seen[word] = ctx.measureText(word).width;
       while (wordW > maxW && word.length > 1) {
         if (line) { out.push(line); line = ''; lineW = 0; }
         var fit = '', c = 0;
@@ -3955,10 +3966,11 @@ function pageSwipeInput(env, opts) {
     if (!commit) s[key] = g.from;
     env.cache(gkey, null);
     if (sameFinger) spendGesture(env);
-    // No repaint either way: a commit already shows the new page (rendered at
-    // the reveal), and a cancel must not swap the neighbor mid-slide -- the
+    // A commit repaints once: the page under the finger is already the new
+    // one (rendered at the reveal), but the indicator kept the old number
+    // (_shownPage). A cancel must not swap the neighbor mid-slide -- the
     // engine asks for one render when the page is back in place.
-    if (sameFinger) return { page: s[key], changed: false, repaint: false, handled: true };
+    if (sameFinger) return { page: s[key], changed: false, repaint: commit, handled: true };
     g = null;  // a new finger: fall through and let it start its own drag
   }
 
@@ -4238,7 +4250,7 @@ function pageList(ctx, env, opts) {
 
   // Page indicator
   if (opts.indicator !== false && totalPages > 1) {
-    drawPageIndicator(ctx, env, s[key], totalPages, margin, areaY + areaH,
+    drawPageIndicator(ctx, env, _shownPage(env, key, s[key]), totalPages, margin, areaY + areaH,
                       env.w - margin * 2, uiPagerHeight(env), { wrap: wrap });
   }
 
