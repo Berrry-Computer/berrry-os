@@ -95,15 +95,21 @@ function shiftDate(st, days) {
 // gate (caller should stop), false when access is granted.
 function drawPermGate(ctx, env, y) {
   if (_permState === 'granted') return false;
-  ctx.setFont(FONT.small);
-  ctx.setColor(THEME.ink);
-  ctx.fillText(_permState === 'asked'
-    ? 'Calendar access needed - tap Grant'
-    : 'Checking calendar access...', PAD, y);
-  if (_permState === 'asked') {
-    var grantH = uiTouchSize(env, 48, { min: 48, max: 72 });
-    drawButton(ctx, env, 'Grant access', PAD, y + FONT.small + GAP, env.w - PAD * 2, grantH, 'grant');
+  if (_permState !== 'asked') {
+    ctx.setFont(FONT.body);
+    ctx.setColor(THEME.ink);
+    ctx.fillText('Checking calendar access...', PAD, y);
+    return true;
   }
+  // Asked and not granted. iOS asks once: after a no only Settings can turn
+  // it back on, so a host that opens URLs gets that button instead of Grant.
+  var settings = typeof env.openUrl === 'function';
+  drawEmptyState(ctx, env, y, {
+    title: 'Calendar access is off',
+    body: 'Allow Berrry to read your calendars to see and add events.',
+    action: settings ? { label: 'Open Settings', id: 'cal_settings' } : { label: 'Grant access', id: 'grant' },
+    hint: settings ? 'Then reopen Calendar.' : null
+  });
   return true;
 }
 
@@ -480,6 +486,7 @@ module.exports = {
     if (handleBack(env)) return true;
 
     if (hit === 'grant') { _permState = 'unknown'; scheduleRerender(env); return true; }
+    if (hit === 'cal_settings') { env.openUrl('app-settings:'); return true; }
 
     // VSYNC: the page follows the finger and settles (null on e-ink, where
     // the swipe below turns it in one refresh).
@@ -904,17 +911,7 @@ module.exports = {
     by += FONT.section + GAP;
 
     // Permission / loading status lives in the band.
-    if (_permState !== 'granted') {
-      ctx.setFont(FONT.small);
-      ctx.setColor(THEME.ink);
-      ctx.fillText(_permState === 'asked'
-        ? 'Calendar access needed - tap Grant'
-        : 'Checking calendar access...', PAD, by);
-      if (_permState === 'asked') {
-        drawButton(ctx, env, 'Grant access', PAD, addY, W - PAD * 2, addH, 'grant');
-      }
-      return;
-    }
+    if (drawPermGate(ctx, env, by)) return;
 
     ctx.setFont(FONT.body);
     var evMetrics = ctx.measureText('Mg');

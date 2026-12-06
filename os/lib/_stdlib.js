@@ -535,7 +535,19 @@ function _reconcileLayerTree(root, env) {
         if(any) env.layers.to(key,move);
       }
     } else if(arriving||driven===_UI_FIELDS||(prev[key]&&!live)) {
+      // A card retired by an earlier pass (the page a cancelled swipe comes
+      // back to) is still alive at opacity 0, and card() never re-seeds what
+      // to() has moved: put it where it settles.
+      var retired=arriving&&!prev[key]&&env.layers.present&&env.layers.present(key);
       env.layers.card(key,_uiCardDecl(contentItem,decl));
+      if(retired) {
+        var back={duration:0};
+        for(var bf=0;bf<_UI_FIELDS.length;bf++) {
+          var fb=_UI_FIELDS[bf];
+          if(target[fb]!=null&&!(driven&&driven.indexOf(fb)>=0)) back[fb]=target[fb];
+        }
+        env.layers.to(key,back);
+      }
     } else {
       var seed={cx:decl.cx+(enter.x||0),cy:decl.cy+(enter.y||0),
         opacity:enter.opacity==null?0:enter.opacity,

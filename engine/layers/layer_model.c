@@ -1417,6 +1417,42 @@ static int point_in_layer(const LayerEngine* e, const Layer* l, int x, int y) {
     return lx >= 0 && lx < l->w && ly >= 0 && ly < l->h;
 }
 
+/* The i-th tappable layer, front to back (a hit id, not see-through): its id,
+ * route owner and screen box. 0 past the last. For zone dumps (--dump-zones):
+ * a retained tree's targets are layers, not the zone table. */
+int layer_engine_hit_layer(LayerEngine* e, int i, char* hit, size_t hit_size,
+                           char* owner, size_t owner_size, int box[4]) {
+    if (!e || i < 0) return 0;
+    layer_engine_app_lock(e);
+    int n = layer_order(e), seen = 0;
+    for (int k = n - 1; k >= 0; k--) {
+        int slot = e->order[k];
+        Layer* l = &e->layers[slot];
+        if (!l->hit[0] || SOA(e->present_fields, LAYER_FIELD_OPACITY, slot) <= .02f) continue;
+        if (seen++ != i) continue;
+        snprintf(hit, hit_size, "%s", l->hit);
+        snprintf(owner, owner_size, "%s", l->route_owner);
+        float xs[4], ys[4];
+        project_layer_point(e, slot, 0, 0, &xs[0], &ys[0]);
+        project_layer_point(e, slot, (float)l->w, 0, &xs[1], &ys[1]);
+        project_layer_point(e, slot, 0, (float)l->h, &xs[2], &ys[2]);
+        project_layer_point(e, slot, (float)l->w, (float)l->h, &xs[3], &ys[3]);
+        float x0 = xs[0], y0 = ys[0], x1 = xs[0], y1 = ys[0];
+        for (int c = 1; c < 4; c++) {
+            if (xs[c] < x0) x0 = xs[c];
+            if (xs[c] > x1) x1 = xs[c];
+            if (ys[c] < y0) y0 = ys[c];
+            if (ys[c] > y1) y1 = ys[c];
+        }
+        box[0] = (int)lrintf(x0); box[1] = (int)lrintf(y0);
+        box[2] = (int)lrintf(x1); box[3] = (int)lrintf(y1);
+        layer_engine_app_unlock(e);
+        return 1;
+    }
+    layer_engine_app_unlock(e);
+    return 0;
+}
+
 /* Debug: every layer whose hit id is `hit`, and why a tap at (x, y) does or
  * does not land on it: "owner|key opacity=.. clip=0/1 local=lx,ly size=wxh"
  * per line. Finds a zone that is there but unreachable (env.layers.debugHit). */

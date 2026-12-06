@@ -36,6 +36,10 @@ printf '| ? q=Pick a city     |\n'
 printf '| ? a=Paris           |\n'
 printf '| ? b=Tokyo           |\n'
 printf '|                     |\n'
+printf '|                     |\n'
+printf '|                     |\n'
+printf '|                     |\n'
+printf '|                     |\n'
 printf '+---------------------+\n'
 EOF
 
@@ -70,10 +74,11 @@ focus_of() {
   printf '%s' "$1" | sed -n 's/^zones=.* focus=//p' | tail -1
 }
 
-# The field of the inline ask widget: row 5 of the reserved block. Same
+# The field of the inline ask widget: row 9 of the reserved block (a shorter
+# box drops the field to give the choices room). Same
 # coordinates inline-widget-test.sh taps, for the same reason -- the button grid
 # reflows with label widths, so these are read off a zone dump when they change.
-FIELD='250,182'
+FIELD='250,250'
 
 # -- nothing focused: the nav top keeps the keyboard ---------------------------
 out=$(run --dump-zones)

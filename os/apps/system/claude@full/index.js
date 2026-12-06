@@ -752,6 +752,17 @@ function drawSessionList(ctx, env, o) {
     return;
   }
 
+  if (sessions.length === 0 && !compact) {
+    // First run: the prompt field above is the way in; say so where the list
+    // will be, not in a footnote.
+    drawEmptyState(ctx, env, o.listTop, {
+      title: 'No conversations yet',
+      body: 'Type a question above and tap New to start one. Each conversation runs in its own terminal tab and shows up here to resume.',
+      hint: o.probe || null
+    });
+    return;
+  }
+
   if (filtered.length === 0) {
     ctx.setFont(FONT.small);
     var msg = sessions.length === 0

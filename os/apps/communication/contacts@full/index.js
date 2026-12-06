@@ -11,6 +11,8 @@ var _contacts = [];
 var _syncing = false;
 var _syncError = null;
 var _permState = 'unknown';   // 'unknown' | 'granted' | 'asked'
+var _askedAt = 0;             // when the permission dialog went up
+var ASK_GIVE_UP_MS = 10000;   // no answer by then: show the denied state
 var _firstRender = true;
 var _generation = 0;
 
@@ -62,6 +64,7 @@ function ensureSync(env) {
       return;
     }
     _permState = 'asked';
+    _askedAt = Date.now();
     contactsProvider.requestAccess(env, function() {
       if (generation !== _generation) return;
       scheduleRerender(env);
@@ -106,7 +109,12 @@ module.exports = {
         if ((submitted || inp.hit === 'save') && s.addBuf.name.trim() && !_syncing) saveNewContact(env, s);
       } else {
         fieldInput(env, s, 'searchBuf', {id:'search', focusKey:'searchFocus', focusValue:'search'});
-        if (inp.hit === 'retry') ensureSync(env);
+        if (inp.hit === 'retry') {
+          if (_permState === 'asked') _permState = 'unknown';   // ask again
+          _syncError = null;
+          ensureSync(env);
+        }
+        if (inp.hit === 'contacts_settings') env.openUrl('app-settings:');
         if (inp.hit === 'add_new') {
           s.mode = 'add'; s.addBuf = {name:'', phone:'', email:'', field:0};
           s.searchFocus = null; _syncError = null; env.showKeyboard('text');
@@ -173,6 +181,26 @@ function card(key, x, y, w, h, deps, draw) {
                      deps: deps, transition: _UI_CUT, draw: draw }).enter({ opacity: 1, scale: 1 });
 }
 
+// Contacts unreadable: access turned off (the common case; iOS asks once) or
+// a provider error. Says which, and offers the Settings screen where access is
+// turned back on when the host can open it, else asking again.
+function deniedState(env, kids, my, error) {
+  var W = env.w, H = env.h;
+  var denied = /denied|not authori[sz]ed|permission/i.test(error);
+  var settings = denied && typeof env.openUrl === 'function';
+  var es = {
+    title: denied ? 'Contacts access is off' : 'Could not load contacts',
+    body: denied ? 'Allow Berrry to read your contacts in Settings, then come back.'
+                 : 'Something went wrong reading the address book.',
+    action: settings ? { label: 'Open Settings', id: 'contacts_settings' } : { label: 'Try again', id: 'retry' },
+    hint: settings ? 'Then reopen Contacts.' : (denied ? null : String(error))
+  };
+  kids.push(card('err', 0, my, W, H - my, [es, W, my, pressing(env, 0, my, W, H - my)], function(ctx) {
+    drawEmptyState(ctx, env, my, es);
+  }));
+  return ui.zstack({ key: 'contacts' }, kids);
+}
+
 function listTree(env) {
   var W = env.w, H = env.h, s = env.state;
   if (_firstRender) {
@@ -231,6 +259,10 @@ function listTree(env) {
     return ui.zstack({ key: 'contacts' }, kids);
   }
 
+  if (_permState === 'asked' && Date.now() - _askedAt > ASK_GIVE_UP_MS) {
+    env.cancelTimers();
+    return deniedState(env, kids, my, 'Permission denied');
+  }
   if (_permState !== 'granted') {
     env.timer(400);
     ensureSync(env);
@@ -245,19 +277,7 @@ function listTree(env) {
   }
   if (!_syncing) env.cancelTimers();
 
-  if (_syncError) {
-    var retryH = uiPx(env, 44), ey = y, err = _syncError;
-    var errH = FONT.small + GAP + Math.max(48, retryH) + GAP;
-    kids.push(card('err', 0, ey, W, errH,
-      [err, W, ey, retryH, pressing(env, PAD, ey + FONT.small + GAP, uiPx(env, 140), retryH)], function(ctx) {
-        ctx.setColor(THEME.ink);
-        ctx.setFont(FONT.small);
-        ctx.fillText('Sync error: ' + err, PAD, ey);
-        drawButton(ctx, env, 'Retry', PAD, ey + FONT.small + GAP, uiPx(env, 140), retryH, 'retry', { size: FONT.body });
-      }));
-    y += errH;
-    my = y;
-  }
+  if (_syncError) return deniedState(env, kids, my, _syncError);
 
   var filtered = filteredContacts(s);
 
@@ -272,8 +292,11 @@ function listTree(env) {
   var rowH = Math.max(avSize + GAP * 3, uiPx(env, 56), uiMinTouchPx(env));
 
   if (filtered.length === 0) {
-    return message(_syncError ? 'Unable to load contacts' : (_contacts.length === 0 ? 'No contacts yet' : 'No matches'),
-                   FONT.small, 60);
+    if (_contacts.length) return message('No matches', FONT.body, 60);
+    var none = { title: 'No contacts yet', body: 'People you add here or in your phone\'s address book show up in this list.',
+                 action: { label: 'Add contact', id: 'add_new' } };
+    kids.push(card('msg', 0, my, W, H - my, [none, W, my], function(ctx) { drawEmptyState(ctx, env, my, none); }));
+    return ui.zstack({ key: 'contacts' }, kids);
   }
 
   var pagerH = uiPagerHeight(env);
