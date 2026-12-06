@@ -62,6 +62,13 @@ void jni_bridge_hide_keyboard(void);
 void jni_bridge_rearm_keyboard(void);
 int jni_bridge_keyboard_inset(void);
 int jni_bridge_has_hardware_keyboard(void);
+/* Accessibility: 0 while no service (TalkBack, Switch Access, uiautomator) is
+ * on, else a generation that changes each time one comes on. Publish the tap
+ * targets (rects: x, y, w, h each, framebuffer px) to the Java view that
+ * exposes them; JS thread, only when the list changed. */
+int jni_bridge_a11y_generation(void);
+void jni_bridge_a11y_publish(int fb_w, int fb_h, int n, const char* const* ids,
+                             const char* const* labels, const int* rects);
 const char* jni_bridge_app_version(long long* code);
 int jni_bridge_pump(void);
 void jni_bridge_register(JSContext *ctx, JSValueConst env);

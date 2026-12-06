@@ -905,27 +905,6 @@ JSValue berrry_ios_http(JSContext *ctx, int argc, JSValueConst *argv) {
     return JS_UNDEFINED;
 }
 
-/* What a zone reads as to VoiceOver and UI tests. JS thread (env.state). */
-static void zone_label(const char *id, char *label, size_t size) {
-    if (strncmp(id, "app:", 4) == 0) {
-        JSValue state = JS_GetPropertyStr(context, environment, "state");
-        JSValue apps = JS_GetPropertyStr(context, state, "apps");
-        JSValue app = JS_GetPropertyUint32(context, apps, (uint32_t)atoi(id + 4));
-        JSValue value = JS_GetPropertyStr(context, app, "label");
-        const char *text = JS_ToCString(context, value);
-        snprintf(label, size, "%s", text ? text : id);
-        if (text) JS_FreeCString(context, text);
-        JS_FreeValue(context, value); JS_FreeValue(context, app);
-        JS_FreeValue(context, apps); JS_FreeValue(context, state);
-        return;
-    }
-    const char *name = !strcmp(id, "back_btn") ? "Back"
-                     : !strcmp(id, "_page_next") ? "Next page"
-                     : !strcmp(id, "_page_prev") ? "Previous page"
-                     : !strncmp(id, "kbd:", 4) ? id + 4 : id;
-    snprintf(label, size, "%s", name);
-}
-
 /* ---- what main reads: published by the JS thread after every job ----
  * The committed frame is a copy of engine.base: main draws it (drawRect) and
  * the presenter reads a swipe's base band from it, while JS draws the next
@@ -962,26 +941,16 @@ static void publish(int pixels_changed) {
     /* Labels need JS: recompute them only when the zones changed. Only this
      * thread writes the snapshot, so it can read it without the lock. */
     /* The zone table, then the layer targets a retained tree taps through
-     * (drawn over it, so later = on top, as the hit test sees them). Without
-     * the layers a retained screen had no accessibility elements at all. */
+     * (engine/input.c runner_tap_targets). Without the layers a retained
+     * screen had no accessibility elements at all. */
     static HitZone zones[MAX_HIT_ZONES];
-    static LayerHit hits[MAX_HIT_ZONES];
-    int count = engine.hit_zone_count < MAX_HIT_ZONES ? engine.hit_zone_count : MAX_HIT_ZONES;
-    memcpy(zones, engine.hit_zones, sizeof(HitZone) * (size_t)count);
-    int nh = engine.layers ? layer_engine_hit_layers(engine.layers, hits, MAX_HIT_ZONES - count) : 0;
-    for (int i = 0; i < nh; i++) {
-        HitZone *z = &zones[count++];
-        memset(z, 0, sizeof(*z));
-        z->x = hits[i].x; z->y = hits[i].y; z->w = hits[i].w; z->h = hits[i].h;
-        snprintf(z->id, sizeof(z->id), "%s", hits[i].hit);
-        snprintf(z->owner, sizeof(z->owner), "%s", hits[i].owner);
-    }
+    int count = runner_tap_targets(&engine, zones, MAX_HIT_ZONES);
     int zones_changed = count != snap_zone_count;
     for (int i = 0; i < count && !zones_changed; i++)
         zones_changed = memcmp(&snap_zones[i].zone, &zones[i], sizeof(HitZone)) != 0;
     static char labels[MAX_HIT_ZONES][128];
     if (zones_changed)
-        for (int i = 0; i < count; i++) zone_label(zones[i].id, labels[i], sizeof(labels[i]));
+        for (int i = 0; i < count; i++) tap_target_label(context, environment, zones[i].id, labels[i], sizeof(labels[i]));
     int resized = frame_w != engine.width || frame_h != engine.height || !frame_pixels;
     pixels_changed = pixels_changed || resized || base_version != frame_base_version;
     STALL_T0();
@@ -1489,6 +1458,7 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
         JSValue contacts = JS_NewObject(ctx);
         for (NSString *name in @[@"list", @"getByPhone", @"add", @"remove"])
             native_async_method(ctx, contacts, name.UTF8String, [@"contacts." stringByAppendingString:name]);
+        native_method(ctx, contacts, "status", @"contacts.status");
         JS_SetPropertyStr(ctx, env, "contacts", contacts);
         JSValue calendar = JS_NewObject(ctx);
         for (NSString *name in @[@"listCalendars", @"listEvents", @"addEvent", @"updateEvent", @"removeEvent"])

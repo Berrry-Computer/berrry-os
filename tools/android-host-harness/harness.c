@@ -16,6 +16,7 @@
  * freed at exit.
  * What it cannot check: JNI, GL, the WebView, real IME/insets, e-ink. */
 #include <dirent.h>
+#include <pthread.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -156,6 +157,28 @@ void jni_bridge_forget_js(void) {}
 JNIEnv *jni_bridge_get_env(int *was_attached) { if (was_attached) *was_attached = 0; return NULL; }
 void jni_bridge_release_env(int was_attached) { (void)was_attached; }
 jobject jni_bridge_get_activity(void) { return NULL; }
+/* Accessibility: a service is always on here, so every run publishes; the
+ * last list is kept for the checks (JS thread writes, main reads). */
+#define A11Y_MAX 512
+static pthread_mutex_t g_a11y_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_a11y_n, g_a11y_publishes, g_a11y_fb_w, g_a11y_fb_h;
+static char g_a11y_ids[A11Y_MAX][128], g_a11y_labels[A11Y_MAX][128];
+static int g_a11y_rects[A11Y_MAX * 4];
+int jni_bridge_a11y_generation(void) { return 1; }
+void jni_bridge_a11y_publish(int fb_w, int fb_h, int n, const char *const *ids,
+                             const char *const *labels, const int *rects) {
+    pthread_mutex_lock(&g_a11y_mu);
+    g_a11y_n = n < A11Y_MAX ? n : A11Y_MAX;
+    g_a11y_fb_w = fb_w; g_a11y_fb_h = fb_h;
+    for (int i = 0; i < g_a11y_n; i++) {
+        snprintf(g_a11y_ids[i], sizeof(g_a11y_ids[i]), "%s", ids[i]);
+        snprintf(g_a11y_labels[i], sizeof(g_a11y_labels[i]), "%s", labels[i]);
+        memcpy(&g_a11y_rects[i * 4], &rects[i * 4], sizeof(int) * 4);
+    }
+    g_a11y_publishes++;
+    pthread_mutex_unlock(&g_a11y_mu);
+}
+void vibe_a11y_tap(int x, int y);
 
 /* ---- webview.c ---- */
 void webview_init(struct android_app *a) { (void)a; }
@@ -867,6 +890,87 @@ int main(void) {
     char top[256];
     int d0 = route_depth(top, sizeof(top));
     CHECK(d0 == 1, "route session: depth %d at boot (%s)", d0, top);
+
+    /* Accessibility: the home screen's targets reach the Java view with
+     * labels, and a click (what TalkBack's double tap sends) goes through the
+     * finger's path: "Next page" until a page of app tiles shows -- tiles are
+     * retained-tree layers, so this proves the layer half too -- then a tile
+     * opens its app. */
+    {
+        pthread_mutex_lock(&g_a11y_mu);
+        int n = g_a11y_n, pubs = g_a11y_publishes, fw = g_a11y_fb_w, fh = g_a11y_fb_h;
+        char ids[512] = "";
+        for (int i = 0; i < n && strlen(ids) < sizeof(ids) - 140; i++)
+            snprintf(ids + strlen(ids), sizeof(ids) - strlen(ids), "%s%s", i ? " " : "", g_a11y_ids[i]);
+        pthread_mutex_unlock(&g_a11y_mu);
+        CHECK(pubs > 0 && n > 0 && fw == g_win.w && fh == g_win.h,
+              "a11y: home published %d targets at %dx%d (%.200s)", n, fw, fh, ids);
+        run_for(300);
+        pthread_mutex_lock(&g_a11y_mu);
+        int again = g_a11y_publishes;
+        pthread_mutex_unlock(&g_a11y_mu);
+        CHECK(again == pubs, "a11y: an unchanged screen publishes nothing (%d -> %d)", pubs, again);
+        int tiles = 0, labelled = 0, tile = -1, cx = 0, cy = 0, nexts = 0;
+        char tile_id[128] = "", tile_label[128] = "";
+        for (int round = 0; round < 4 && tile < 0; round++) {
+            int next = -1, nx = 0, ny = 0;
+            pthread_mutex_lock(&g_a11y_mu);
+            for (int i = 0; i < g_a11y_n; i++) {
+                int *r = &g_a11y_rects[i * 4];
+                if (!strcmp(g_a11y_labels[i], "Next page")) { next = i; nx = r[0] + r[2] / 2; ny = r[1] + r[3] / 2; }
+                if (strncmp(g_a11y_ids[i], "app:", 4) != 0) continue;
+                tiles++;
+                if (g_a11y_labels[i][0] && strcmp(g_a11y_labels[i], g_a11y_ids[i]) != 0) labelled++;
+                if (tile < 0) {
+                    tile = i;
+                    cx = r[0] + r[2] / 2;
+                    cy = r[1] + r[3] / 2;
+                    snprintf(tile_id, sizeof(tile_id), "%s", g_a11y_ids[i]);
+                    snprintf(tile_label, sizeof(tile_label), "%s", g_a11y_labels[i]);
+                }
+            }
+            pthread_mutex_unlock(&g_a11y_mu);
+            if (tile >= 0 || next < 0) break;
+            vibe_a11y_tap(nx, ny);
+            run_for(400);
+            nexts++;
+        }
+        CHECK(tiles > 0 && labelled == tiles, "a11y: %d app tiles after %d \"Next page\" clicks, %d labelled (%s = \"%s\")",
+              tiles, nexts, labelled, tile_id, tile_label);
+        if (tile >= 0) {
+            pthread_mutex_lock(&g_a11y_mu);
+            int before = g_a11y_publishes;
+            pthread_mutex_unlock(&g_a11y_mu);
+            vibe_a11y_tap(cx, cy);
+            run_for(400);
+            int d = route_depth(top, sizeof(top));
+            CHECK(d == d0 + 1, "a11y: click on %s (%s) at %d,%d opened %s (depth %d)",
+                  tile_id, tile_label, cx, cy, top, d);
+            pthread_mutex_lock(&g_a11y_mu);
+            int moved = g_a11y_publishes > before;
+            pthread_mutex_unlock(&g_a11y_mu);
+            CHECK(moved, "a11y: the new screen republished its targets");
+            for (int k = 0; k < 3 && route_depth(NULL, 0) > d0; k++) key(AKEYCODE_BACK);
+        }
+        /* Back to the page the tap checks below start from. */
+        for (int k = 0; k < nexts; k++) {
+            int prev = -1, px = 0, py = 0;
+            pthread_mutex_lock(&g_a11y_mu);
+            for (int i = 0; i < g_a11y_n; i++)
+                if (!strcmp(g_a11y_labels[i], "Previous page")) {
+                    prev = i;
+                    px = g_a11y_rects[i * 4] + g_a11y_rects[i * 4 + 2] / 2;
+                    py = g_a11y_rects[i * 4 + 1] + g_a11y_rects[i * 4 + 3] / 2;
+                }
+            pthread_mutex_unlock(&g_a11y_mu);
+            if (prev < 0) break;
+            vibe_a11y_tap(px, py);
+            run_for(400);
+        }
+        AInputEvent hover = { AINPUT_EVENT_TYPE_MOTION, AMOTION_EVENT_ACTION_HOVER_MOVE, 0, 0, 100, 100 };
+        CHECK(api->handle_input(&g_app, &hover) == 0, "a11y: explore-by-touch hover goes on to the view tree");
+        d0 = route_depth(top, sizeof(top));
+    }
 
     /* A pinch that starts on a launcher tile, its first finger held still:
      * the second finger cancels the tap, and that finger lifting after the

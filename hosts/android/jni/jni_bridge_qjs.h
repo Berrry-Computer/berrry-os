@@ -54,6 +54,13 @@ int jni_bridge_keyboard_inset(void);
 /* 1 when the device has a physical QWERTY (Minimal Phone), 0 on a touch-only
  * phone where text entry needs the on-screen keyboard. */
 int jni_bridge_has_hardware_keyboard(void);
+/* Accessibility: 0 while no service (TalkBack, Switch Access, uiautomator) is
+ * on, else a generation that changes each time one comes on. Publish the tap
+ * targets (rects: x, y, w, h each, framebuffer px) to the Java view that
+ * exposes them; JS thread, only when the list changed. */
+int jni_bridge_a11y_generation(void);
+void jni_bridge_a11y_publish(int fb_w, int fb_h, int n, const char* const* ids,
+                             const char* const* labels, const int* rects);
 /* This APK's versionName ("" until jni_bridge_init) and versionCode. */
 const char* jni_bridge_app_version(long long* code);
 void jni_bridge_screen_geometry(JNIScreenGeometry* out);

@@ -1021,6 +1021,10 @@ int touch_target_changed(const GestureTarget *pressed_at_down,
                                 const GestureTarget *now);
 JSValue js_env_has_focus(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+/* Accessibility (VoiceOver, TalkBack): the zones then the retained tree's
+ * layer targets, on-screen, later = on top; and what one reads as. JS thread. */
+int runner_tap_targets(Runner *r, HitZone *out, int max);
+void tap_target_label(JSContext *ctx, JSValueConst env_obj, const char *id, char *label, size_t size);
 void runner_clear_pending_keyboard_input(Runner *r);
 /* Describe the key behind the next "kbd:" dispatch (NULL: back to the fields
  * derived from the hit name). See BerrryKeyEvent. */

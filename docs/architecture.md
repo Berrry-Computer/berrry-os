@@ -698,6 +698,47 @@ block. `HARNESS_W=1084 HARNESS_H=2412 HARNESS_DPI=420` runs the A142
 geometry. Device checks (GL, IME, WebView, e-ink): the checklist in the
 step 6 merge notes.
 
+### Accessibility (screen readers, Switch Access, UI automation)
+
+The canvas is one native surface, so the host has to tell the platform what is
+on it. The contract is the same on iOS and Android:
+
+- **What is exposed:** every tap target, from `runner_tap_targets()`
+  (`engine/input.c`): the zone table, then the layer targets of a retained tree
+  (`layer_engine_hit_layers`), clipped to the screen. Later = on top, so a point
+  resolves to the LAST target containing it, as `hit_zone_at()` does.
+- **What it reads as:** `tap_target_label()`: `app:N` is the label of
+  `env.state.apps[N]` (launcher tiles), `back_btn`/`_page_next`/`_page_prev`
+  get words, `kbd:x` reads as `x`, anything else as its id. A widget gets a
+  good label by giving its zone a readable id. Labels need JS, so a host
+  recomputes them only when the list changed.
+- **Activating one:** a tap at the target's center through the same path a
+  finger takes (layer engine first, then the gesture kernel), so a widget
+  cannot tell the difference.
+
+iOS: `Runtime.m publish()` snapshots the list after every JS job; `Main.m
+accessibilityElements` makes UIAccessibilityElements (id, label, frame in view
+points) and `accessibilityHitTest` picks the last match; VoiceOver activates by
+tapping.
+
+Android: only while a service is on (TalkBack, Switch Access, a uiautomator
+connection: `AccessibilityManager.isEnabled()`, read once by `jni_bridge_init`
+and then pushed by a state listener). The JS thread checks the list after each
+frame (`host_android.c a11y_publish`) and, when it changed, hands ids, labels
+and framebuffer rects to `VibeNativeActivity.setAccessibilityTargets` ->
+`AccessibilityView`: a transparent, non-focusable full-window view on the decor
+whose hand-written `AccessibilityNodeProvider` exposes one virtual Button per
+target (virtual id = index, content description = label, view id resource name
+= zone id) and sends `TYPE_WINDOW_CONTENT_CHANGED`. It takes no touches or keys
+(the native input queue answers them first), so the IME editor and the
+hardware-key path are unchanged. Explore-by-touch arrives as hover events,
+which the native side passes on (returns 0) while a service is on, so they
+reach the view. `ACTION_CLICK` calls `nativeOnAccessibilityClick(x, y)` ->
+`vibe_a11y_tap`: a DOWN and an UP queued for the JS thread like a real finger.
+With no service on, the cost is one atomic load per frame. Check it with
+`adb shell uiautomator dump`; the harness (`scripts/test-android-host.sh`)
+checks the published list on home and that a click pages and opens an app.
+
 QuickJS became the default in October 2026 after the A142 device pass (boot,
 gestures, Gboard IME, JNI providers, http, WebView, PTY, layers, JS hot
 reload with route restore, .so swap). After the MP01 pass (hardware keys,
