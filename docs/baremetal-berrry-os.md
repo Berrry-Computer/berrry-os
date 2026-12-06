@@ -308,7 +308,7 @@ SB16: auto-init DMA over 2 blocks of 1024 frames   AC'97: 32 descriptors over 2 
 | `app.grill` | `_tone` with `mix: true` | env.pcm, through `env.pcm.mixes` |
 | `app.music` | `_player` -> env.audio | WAV and MP3 from `data/music`; public-domain downloads use Android's DownloadManager |
 | radio control | `_player` -> env.audio, `stream: true` | no: live streams never end |
-| synthwave, wine MIDI | `env.midi` + env.pcm | silent until a SoundFont is in the data partition (`synthwave/soundfont.sf2`, `wine/midi/GeneralUser-GS.sf2` or `midi/TimGM6mb.sf2` under `data/`); none ships in the image |
+| synthwave, wine MIDI | `env.midi` + env.pcm | plays: mk-image.sh puts GeneralUser GS (32 MB) on the data partition (`data/wine/midi/GeneralUser-GS.sf2`; `--no-soundfont` skips it). QEMU SB16: synthwave's loop starts about 3 s after the tap (SoundFont load included), 0 late blocks |
 | wine wave out | `_wine_audio` -> env.pcm / `pcm_*` | yes |
 | recorder, tuner | `_mic` (`audioCapture`) | no capture |
 | sound settings | `_volume` | Android only |
