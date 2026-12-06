@@ -12,7 +12,7 @@ var calProvider = require('./calendar');
 var intents = require('./_intents.js');
 
 var DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-var MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+var MONTHS = MONTH_ABBR;
 
 var _links = [];   // {url, place} behind this frame's link_N zones
 var _busy = false;

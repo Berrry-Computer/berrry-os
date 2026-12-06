@@ -79,40 +79,6 @@ function normalizeBook(text) {
   return reflow(out);
 }
 
-function wrapText(ctx, text, maxW, fontSize) {
-  ctx.setFont(fontSize);
-  // Measure each word once and accumulate, instead of re-measuring a growing
-  // "line + word" string on every step. For a full book that's the difference
-  // between one measureText per word and one per word-position — a big win on
-  // the first-open wrap. (Ignores kerning across the space, negligible here.)
-  var spaceW = ctx.measureText(' ').width;
-  var paragraphs = text.split('\n');
-  var lines = [];
-
-  for (var p = 0; p < paragraphs.length; p++) {
-    var para = paragraphs[p];
-    if (para.length === 0) { lines.push(''); continue; }
-    var words = para.split(' ');
-    var line = '';
-    var lineW = 0;
-
-    for (var i = 0; i < words.length; i++) {
-      var w = words[i];
-      var wW = ctx.measureText(w).width;
-      if (line.length === 0) {
-        line = w; lineW = wW;
-      } else if (lineW + spaceW + wW > maxW) {
-        lines.push(line);
-        line = w; lineW = wW;
-      } else {
-        line += ' ' + w; lineW += spaceW + wW;
-      }
-    }
-    if (line.length > 0) lines.push(line);
-  }
-  return lines;
-}
-
 // Wrapping a whole book measures every word — for a 1MB text that is far too
 // slow to redo on every render (i.e. every page flip). Cache the wrapped lines
 // and only rewrap when the book, font size, or column width actually changes.
@@ -121,7 +87,8 @@ function wrappedLines(ctx, s, textW, fontSize) {
   var key = (s.bkPath || '') + '|' + fontSize + '|' + textW + '|' +
             (s.bkContent ? s.bkContent.length : 0);
   if (_wrapCache && _wrapCache.key === key) return _wrapCache.lines;
-  _wrapCache = { key: key, lines: wrapText(ctx, s.bkContent || '', textW, fontSize) };
+  ctx.setFont(fontSize);
+  _wrapCache = { key: key, lines: wrapText(ctx, s.bkContent || '', textW) };
   return _wrapCache.lines;
 }
 

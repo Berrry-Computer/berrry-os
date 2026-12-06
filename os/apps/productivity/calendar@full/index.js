@@ -75,7 +75,7 @@ function rangeCovers(start, end) {
 
 var MONTHS = ['January','February','March','April','May','June',
               'July','August','September','October','November','December'];
-var MON3 = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+var MON3 = MONTH_ABBR;
 var DOW3 = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 var DOW_FULL = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 

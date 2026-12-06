@@ -23,7 +23,7 @@ function kickoff(iso) {
   var h = dt.getHours(), m = dt.getMinutes();
   var ap = h >= 12 ? 'pm' : 'am';
   var h12 = h % 12; if (h12 === 0) h12 = 12;
-  var mon = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][dt.getMonth()];
+  var mon = MONTH_ABBR[dt.getMonth()];
   return mon + ' ' + dt.getDate() + '  ' + h12 + ':' + pad2(m) + ap;
 }
 

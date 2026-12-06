@@ -2757,16 +2757,18 @@ function buttonWidth(ctx, label) {
 
 // Word-wrap `text` to fit within maxW px at the current font. Honors explicit
 // newlines and char-splits any single word too long to fit. Returns lines[].
+// Each word is measured once and widths add up (kerning across the space is
+// ignored), so wrapping a whole book costs one measureText per word.
 function wrapText(ctx, text, maxW) {
-  var out = [];
+  var out = [], spaceW = ctx.measureText(' ').width;
   var paras = String(text == null ? '' : text).split('\n');
   for (var p = 0; p < paras.length; p++) {
     var words = paras[p].split(' ');
-    var line = '';
+    var line = '', lineW = 0;
     for (var i = 0; i < words.length; i++) {
-      var word = words[i];
-      while (ctx.measureText(word).width > maxW && word.length > 1) {
-        if (line) { out.push(line); line = ''; }
+      var word = words[i], wordW = ctx.measureText(word).width;
+      while (wordW > maxW && word.length > 1) {
+        if (line) { out.push(line); line = ''; lineW = 0; }
         var fit = '', c = 0;
         for (; c < word.length; c++) {
           if (ctx.measureText(fit + word[c]).width > maxW && fit) break;
@@ -2774,10 +2776,11 @@ function wrapText(ctx, text, maxW) {
         }
         out.push(fit);
         word = word.slice(c);
+        wordW = ctx.measureText(word).width;
       }
-      var probe = line ? line + ' ' + word : word;
-      if (line && ctx.measureText(probe).width > maxW) { out.push(line); line = word; }
-      else line = probe;
+      if (line && lineW + spaceW + wordW > maxW) { out.push(line); line = word; lineW = wordW; }
+      else if (line) { line += ' ' + word; lineW += spaceW + wordW; }
+      else { line = word; lineW = wordW; }
     }
     out.push(line);
   }
@@ -3486,6 +3489,16 @@ function formatClockTime(env, d, m) {
   return h12 + ':' + pad2(m) + ' ' + (h < 12 ? 'AM' : 'PM');
 }
 
+var MONTH_ABBR = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// A message or mail time stamp: the time of day within the last 24 h (the
+// Settings clock format), else "Mar 5".
+function formatWhen(env, ts) {
+  var d = new Date(ts);
+  if (Date.now() - ts < 86400000) return formatClockTime(env, d);
+  return MONTH_ABBR[d.getMonth()] + ' ' + d.getDate();
+}
+
 // "Developer tools" toggle: hides dev/test tiles on the launcher. Default off.
 function devToolsEnabled(env) {
   var v = readSharedSettings(env).devTools;
@@ -3818,6 +3831,27 @@ function _pageListBand(env, key, y, h, page, total, wrap) {
   if (!layersAnimate(env) || (env.screen && env.screen.w && env.w < env.screen.w)) return;
   var dirs = (wrap || page < total - 1 ? 1 : 0) | (wrap || page > 0 ? 2 : 0);
   if (total > 1 && dirs) L.swipeBand(y, h, dirs, _swipeFar(env));
+}
+
+// viewSlide(env, dir[, band]) -> bool: an in-app screen change (s.view =
+// 'detail') slides like a nav push (dir 1, from the right) or pop (-1), on
+// the same engine path: the screen on display becomes the outgoing snapshot
+// and the next render is the incoming page. band {y, h}: slide only that
+// strip (a tab's content under a tab bar that stays put). Call it from
+// onInput right before changing the state, and return a repaint. A cut on
+// INK, embedded, or when a slide is already running.
+function viewSlide(env, dir, band) {
+  var L = env && env.layers;
+  if (!dir || !L || typeof L.swipeReveal !== 'function' || !layersAnimate(env)) return false;
+  if (env.embedded || (env.screen && env.screen.w && env.w < env.screen.w)) return false;
+  if (typeof L.settling === 'function' && L.settling()) return false;
+  dir = dir > 0 ? 1 : -1;
+  var y = band && band.y > 0 ? Math.round(band.y) : 0;
+  var h = band && band.h > 0 ? Math.round(band.h) : env.h - y;
+  if (!L.swipe(0, y, h)) return false;
+  if (!L.swipeReveal(dir)) { L.swipeEnd(0); return false; }
+  L.swipeEnd(dir);
+  return true;
 }
 
 function pageSwipeInput(env, opts) {

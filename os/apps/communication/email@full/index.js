@@ -44,20 +44,6 @@ function sendEmail(env, to, subject, body, callback) {
   });
 }
 
-function _formatDate(ts) {
-  var d = new Date(ts);
-  var now = new Date();
-  var diff = now.getTime() - ts;
-  if (diff < 86400000) {
-    var h = d.getHours();
-    var m = d.getMinutes();
-    var ampm = h < 12 ? 'AM' : 'PM';
-    return (h % 12 || 12) + ':' + pad2(m) + ' ' + ampm;
-  }
-  var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-  return months[d.getMonth()] + ' ' + d.getDate();
-}
-
 // Physical keys? env.system.hardwareKeyboard when the host reports it (Android,
 // iOS), else the capability (the Kindle runner: false). Key hints only then.
 function hasKeys(env) {
@@ -469,7 +455,7 @@ module.exports = {
 
           var top = iy + GAP + Math.floor(GAP / 2);
           if (!email.read) ctx.fillCircle(x - Math.floor(PAD / 2), top + Math.floor(lineB / 2), Math.max(3, Math.round(FONT.small * 0.28)));
-          var dateStr = _formatDate(email.date);
+          var dateStr = formatWhen(env, email.date);
           ctx.setFont(FONT.small);
           var dm = ctx.measureText(dateStr);
           ctx.fillText(dateStr, x + w - dm.width, top + Math.floor((lineB - lineS) / 2));
@@ -543,7 +529,7 @@ module.exports = {
       var metaLH = textHeight(ctx) + GAP;
       ctx.fillText('From: ' + email.from, PAD, ly.y); ly.advance(metaLH);
       ctx.fillText('To: ' + email.to, PAD, ly.y); ly.advance(metaLH);
-      ctx.fillText(_formatDate(email.date), PAD, ly.y); ly.advance(metaLH);
+      ctx.fillText(formatWhen(env, email.date), PAD, ly.y); ly.advance(metaLH);
       ly.rule(ctx, W - PAD * 2, PAD);
       ly.gap();
 

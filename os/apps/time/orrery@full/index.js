@@ -450,7 +450,7 @@ function drawSunCpu(c, cx, cy, R, ink) {
 // ---- footer ----------------------------------------------------------------
 
 var WEEK = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+var MON = MONTH_ABBR;
 
 function dateText(env) {
   var off = offsetDays(env), d = new Date(viewTime(env));

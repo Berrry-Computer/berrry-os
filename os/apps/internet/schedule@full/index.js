@@ -154,7 +154,7 @@ function fmtHour(h) {
 }
 
 var WDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+var MON = MONTH_ABBR;
 function fmtDay(key) {
   var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key || '');
   if (!m) return '';

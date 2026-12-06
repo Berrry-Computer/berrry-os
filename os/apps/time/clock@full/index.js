@@ -434,7 +434,7 @@ function clockTabTree(env, y, kids) {
   // with the time sized to fill it (width permitting) and centered in it;
   // 600x800 and landscape tablets keep the natural layout.
   var days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  var months = MONTH_ABBR;
   var dateStr = days[now.getDay()] + ', ' + months[now.getMonth()] + ' ' + now.getDate();
   var dpH = H * 18 / FONT.body;
   var tall = dpH > 820;
@@ -1107,7 +1107,12 @@ module.exports = {
     }
 
     for (var t = 0; t < TABS.length; t++) {
-      if (hit === 'tab_' + t) { s.tab = t; return true; }
+      if (hit === 'tab_' + t) {
+        // The content under the tab bar slides toward the tab picked.
+        if (t !== s.tab) viewSlide(env, t > s.tab ? 1 : -1,
+          { y: uiHeaderSlots(env, null, tabHeaderOpts(env, s.tab, s.timerRunning, s.swRunning)).top });
+        s.tab = t; return true;
+      }
     }
 
     if (s.addingZone) return this._zonePickerInput(env);

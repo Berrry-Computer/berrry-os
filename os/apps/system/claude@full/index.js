@@ -72,7 +72,7 @@ function _formatAge(ms, nowMs) {
   var diffD = Math.floor(diffH / 24);
   if (diffD < 7) return diffD + 'd ago';
   var d = new Date(ms);
-  var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  var months = MONTH_ABBR;
   return months[d.getMonth()] + ' ' + d.getDate();
 }
 

@@ -19,8 +19,7 @@ var intents = require('./_intents.js');
 var _d = null;
 
 var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-           'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+var MON = MONTH_ABBR;
 
 function z2(n) { return ('0' + n).slice(-2); }
 

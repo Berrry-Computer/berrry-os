@@ -204,34 +204,15 @@ function generateStory(genreKey) {
 }
 
 // ------------------------------------------------------------------- layout --
-// Paginated reading, mirroring view.reader.book: wrap once, page through lines.
-
-function wrapText(ctx, text, maxW, fontSize) {
-  ctx.setFont(fontSize);
-  var spaceW = ctx.measureText(' ').width;
-  var paragraphs = text.split('\n');
-  var lines = [];
-  for (var p = 0; p < paragraphs.length; p++) {
-    var para = paragraphs[p];
-    if (para.length === 0) { lines.push(''); continue; }
-    var words = para.split(' ');
-    var line = '', lineW = 0;
-    for (var i = 0; i < words.length; i++) {
-      var w = words[i], wW = ctx.measureText(w).width;
-      if (line.length === 0) { line = w; lineW = wW; }
-      else if (lineW + spaceW + wW > maxW) { lines.push(line); line = w; lineW = wW; }
-      else { line += ' ' + w; lineW += spaceW + wW; }
-    }
-    if (line.length > 0) lines.push(line);
-  }
-  return lines;
-}
+// Paginated reading, like the reader's book: wrap once (stdlib wrapText),
+// page through lines.
 
 var _wrapCache = null; // { key, lines }
 function wrappedLines(ctx, story, textW, fontSize) {
   var key = (story.title || '') + '|' + fontSize + '|' + textW + '|' + story.text.length;
   if (_wrapCache && _wrapCache.key === key) return _wrapCache.lines;
-  _wrapCache = { key: key, lines: wrapText(ctx, story.text, textW, fontSize) };
+  ctx.setFont(fontSize);
+  _wrapCache = { key: key, lines: wrapText(ctx, story.text, textW) };
   return _wrapCache.lines;
 }
 

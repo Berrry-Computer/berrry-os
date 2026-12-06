@@ -271,7 +271,7 @@ module.exports = {
         })
       }
 
-      var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
+      var months = MONTH_ABBR
       for (var i = scroll; i < filtered.length && i < scroll + maxVisible + 1; i++) {
         var note = filtered[i]
         var iy = listY + (i - scroll) * itemH

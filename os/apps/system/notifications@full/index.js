@@ -376,7 +376,7 @@ function send(env, s, n) {
   var ok = N.reply(env, n.key, ra.idx, text);
   s.flash = ok ? 'Sent to ' + N.headline(n) : 'Could not send';
   s.flashAt = Date.now();
-  if (ok) { s.draft = ''; s.view = 'list'; s.key = null; }
+  if (ok) { viewSlide(env, -1); s.draft = ''; s.view = 'list'; s.key = null; }
   return true;
 }
 
@@ -393,8 +393,8 @@ module.exports = {
       if (s.view !== 'list' && !n) { s.view = 'list'; s.key = null; }
 
       if (handleBack(env)) {
-        if (s.view === 'reply') { s.view = 'open'; return claimed(); }
-        if (s.view === 'open') { s.view = 'list'; s.key = null; return claimed(); }
+        if (s.view === 'reply') { viewSlide(env, -1); s.view = 'open'; return claimed(); }
+        if (s.view === 'open') { viewSlide(env, -1); s.view = 'list'; s.key = null; return claimed(); }
         return true;
       }
       if (hit === 'enable') { N.requestEnable(env); return true; }
@@ -408,13 +408,13 @@ module.exports = {
       }
 
       if (hit && hit.indexOf('n:') === 0) {
-        s.key = hit.slice(2); s.view = 'open'; return true;
+        viewSlide(env, 1); s.key = hit.slice(2); s.view = 'open'; return true;
       }
 
       if (s.view === 'open') {
-        if (hit === 'reply') { s.view = 'reply'; return true; }
+        if (hit === 'reply') { viewSlide(env, 1); s.view = 'reply'; return true; }
         if (hit === 'openapp') { N.open(env, n.key); return true; }
-        if (hit === 'dismiss') { N.cancel(env, n.key); s.view = 'list'; s.key = null; return true; }
+        if (hit === 'dismiss') { N.cancel(env, n.key); viewSlide(env, -1); s.view = 'list'; s.key = null; return true; }
         if (hit && hit.indexOf('act:') === 0) { N.action(env, n.key, +hit.slice(4)); return true; }
         return false;
       }

@@ -201,7 +201,7 @@ module.exports = {
     if (handleBack(env)) return true;
     var hit = (env.input || {}).hit;
 
-    if (hit === 'browse_btn' && !netUnavailable(env)) { s.view = 'browse'; s.brpage = 0; return true; }
+    if (hit === 'browse_btn' && !netUnavailable(env)) { viewSlide(env, 1); s.view = 'browse'; s.brpage = 0; return true; }
     if (hit === 'refresh_btn') { s.books = scanBooks(env); s.page = 0; return true; }
 
     if (hit && hit.indexOf('del:') === 0) {
@@ -235,6 +235,7 @@ module.exports = {
     // than popping out of the app. backPressed() is how drawHeader's Back is
     // detected — there is no 'back_btn' hitzone.
     if (backPressed(env)) {
+      viewSlide(env, -1);
       s.view = 'library'; s.books = scanBooks(env); s.page = 0;
       return claimed();
     }

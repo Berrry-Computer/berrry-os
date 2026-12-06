@@ -1082,11 +1082,12 @@ module.exports = {
   _listInput: function(env) {
     var s = env.state;
     var hit = (env.input || {}).hit;
-    if (backPressed(env)) { s.view = 'weather'; return claimed(); }
-    if (hit === 'add_btn') { s.view = 'search'; s.searchBuf = ''; s.searchResults = []; return true; }
+    if (backPressed(env)) { viewSlide(env, -1); s.view = 'weather'; return claimed(); }
+    if (hit === 'add_btn') { viewSlide(env, 1); s.view = 'search'; s.searchBuf = ''; s.searchResults = []; return true; }
     if (hit && hit.indexOf('city_') === 0) {
       var ci = parseInt(hit.slice(5), 10);
       if (!s.cities[ci]) return false;
+      viewSlide(env, -1);
       s.page = ci; s.view = 'weather';
       return true;
     }
@@ -1103,12 +1104,13 @@ module.exports = {
   _searchInput: function(env) {
     var s = env.state;
     var hit = (env.input || {}).hit;
-    if (backPressed(env)) { s.view = s.cities.length ? 'list' : 'weather'; return claimed(); }
+    if (backPressed(env)) { viewSlide(env, -1); s.view = s.cities.length ? 'list' : 'weather'; return claimed(); }
     if (hit && hit.indexOf('result_') === 0) {
       var r = (s.searchResults || [])[parseInt(hit.slice(7), 10)];
       if (!r) return false;
       s.cities.push({ name: r.name, lat: r.lat, lon: r.lon, current: null, daily: null, lastFetch: 0, error: null });
       s.page = s.cities.length - 1;
+      viewSlide(env, -1);
       s.view = 'weather';
       return true;
     }
@@ -1181,8 +1183,8 @@ module.exports = {
     if (handleBack(env)) return true;
     var hr = this._hourInput(env);
     if (hr) return hr;
-    if (input.hit === 'add_btn') { s.view = 'search'; s.searchBuf = ''; s.searchResults = []; return true; }
-    if (input.key === 'l' || input.hit === 'list_btn') { s.view = 'list'; return true; }
+    if (input.hit === 'add_btn') { viewSlide(env, 1); s.view = 'search'; s.searchBuf = ''; s.searchResults = []; return true; }
+    if (input.key === 'l' || input.hit === 'list_btn') { viewSlide(env, 1); s.view = 'list'; return true; }
     if (input.key === 'r' || input.hit === 'retry_btn') {
       var cur = s.cities[s.page];
       if (cur) { cur.lastFetch = 0; cur.error = null; _inflight.delete(cur); fetchForCity(env, s.page); }

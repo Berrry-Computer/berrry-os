@@ -24,7 +24,7 @@ function firstInSeason() {
 
 var _inflight = {};
 var _gen = 0;   // bumped wherever s.data changes (tree deps)
-var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+var MONTHS = MONTH_ABBR;
 
 function dateKey(d) {
   return d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate());
@@ -213,6 +213,9 @@ module.exports = {
       if (hit && hit.indexOf('tab') === 0 && hit.length <= 5) {
         var ti = parseInt(hit.slice(3), 10);
         if (!(ti >= 0 && ti < LEAGUES.length) || s.tab === ti) return false;
+        // The list under the league tabs slides toward the league picked.
+        viewSlide(env, ti > s.tab ? 1 : -1,
+          { y: uiHeaderHeight(env) + leagueTabsH(env) });
         s.tab = ti;
         fetchLeague(env, false);
         return true;
@@ -280,6 +283,9 @@ function drawLeagueTabs(ctx, env, labels, x, y, w, h, selected) {
   }
 }
 
+// The league tab row's height (layout and the tab slide's band).
+function leagueTabsH(env) { return uiTouchSize(env, 44, { min: 40, max: 72 }); }
+
 function soccerTree(env) {
   var s = env.state;
   var w = env.w, h = env.h;
@@ -289,7 +295,7 @@ function soccerTree(env) {
 
   // League tabs: one joined segmented row (round 4), ids tab0..tabN.
   var tabsY = y;
-  var tabH = uiTouchSize(env, 44, { min: 40, max: 72 });
+  var tabH = leagueTabsH(env);
   var labels = [];
   for (var i = 0; i < LEAGUES.length; i++) labels.push(LEAGUES[i].label);
   var tabs = soccerCard('tabs', tabsY, w, Math.ceil(tabsY + tabH), [w, tabsY, tabH, s.tab, pressed], function(ctx) {

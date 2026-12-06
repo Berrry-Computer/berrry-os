@@ -1,5 +1,5 @@
 var smsProvider = require('./sms');
-var contactsProvider = require('./contacts');
+var phonebook = require('./_phonebook.js');
 var intents = require('./_intents.js');
 var placetext = require('./_placetext.js');
 
@@ -51,44 +51,6 @@ function dropObserver(env) {
   _useObserver = false;
 }
 
-// Contact name resolution for the header (matched by trailing phone digits).
-var _contacts = null;
-var _contactsLoading = false;
-
-function digitsOf(s) { return String(s == null ? '' : s).replace(/\D/g, ''); }
-
-function loadContacts(env) {
-  if (_contacts || _contactsLoading) return;
-  _contactsLoading = true;
-  contactsProvider.list(env, { limit: 1000 }).then(function(c) {
-    _contacts = c || [];
-    _contactsLoading = false;
-  })['catch'](function() { _contacts = []; _contactsLoading = false; });
-}
-
-function resolveName(addr) {
-  if (!_contacts || !_contacts.length) return null;
-  var d = digitsOf(addr);
-  if (d.length < 6) return null;
-  var tail = d.slice(-10);
-  for (var i = 0; i < _contacts.length; i++) {
-    var p = digitsOf(_contacts[i].phone);
-    if (p.length < 6) continue;
-    if (p === d || p.slice(-10) === tail) return _contacts[i].name;
-  }
-  return null;
-}
-
-function formatTime(ts, env) {
-  var d = new Date(ts);
-  var now = Date.now();
-  if (now - ts < 86400000) {
-    return formatClockTime(env, d);
-  }
-  var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-  return months[d.getMonth()] + ' ' + d.getDate();
-}
-
 // Silent re-poll of the open thread so incoming texts appear without leaving.
 // Replaces _conversation only when the tail actually changed, so a quiet poll
 // doesn't churn the screen; re-pins to bottom when the user was already there.
@@ -128,7 +90,7 @@ function placeOf(body) {
 
 // Call is offered for a dialable address (not a short code or an email).
 function callable(env, addr) {
-  return intents.canDial(env) && digitsOf(addr).length >= 7;
+  return intents.canDial(env) && phonebook.digitsOf(addr).length >= 7;
 }
 
 function dirKeyH(env) { return uiTouchSize(env, 48, { min: 48, max: 72 }); }
@@ -187,7 +149,7 @@ module.exports = {
     // Reached only by deep link on a host without the SMS provider; the
     // parent app.sms never navigates here there. Start nothing.
     if (!hasJni(env, 'contentProvider')) return;
-    loadContacts(env);
+    phonebook.load(env);
     _loadingConvo = true;
     _pinBottom = true;
     _sendErr = false;
@@ -228,7 +190,7 @@ module.exports = {
       if (field.changed) return true;
 
       if (input.hit === 'call_btn') {
-        if (callable(env, s.address)) intents.openPhone(env, s.address, s.name || resolveName(s.address));
+        if (callable(env, s.address)) intents.openPhone(env, s.address, s.name || phonebook.nameFor(s.address));
         return true;
       }
 
@@ -274,7 +236,7 @@ module.exports = {
     ctx.clear(THEME.bg);
     ctx.setColor(THEME.ink);
 
-    var title = s.name || resolveName(s.address) || s.address;
+    var title = s.name || phonebook.nameFor(s.address) || s.address;
     var y = drawHeader(ctx, env, title,
       callable(env, s.address) ? { action: { label: 'Call', id: 'call_btn' } } : undefined);
     y += GAP;
@@ -302,7 +264,7 @@ module.exports = {
     var layout = [];
     var contentH = 0;
     for (var i = 0; i < msgs.length; i++) {
-      var b = layoutBubble(ctx, env, msgs[i].body, formatTime(msgs[i].date, env), maxBubW);
+      var b = layoutBubble(ctx, env, msgs[i].body, formatWhen(env, msgs[i].date), maxBubW);
       layout.push({ top: contentH, lay: b });
       contentH += b.h + BUB_GAP;
     }
@@ -379,7 +341,7 @@ module.exports = {
         }
 
         ctx.setFont(FONT.small);
-        var tstr = formatTime(m.date, env);
+        var tstr = formatWhen(env, m.date);
         var tw = ctx.measureText(tstr).width;
         ctx.fillText(tstr, bx + bw - tw - BUB_PADX, bubTop + bh - FONT.small - 4);
 
