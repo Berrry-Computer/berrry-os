@@ -961,13 +961,27 @@ static void publish(int pixels_changed) {
     if (context) kernel_str(context, "focusOwner", owner, sizeof(owner));
     /* Labels need JS: recompute them only when the zones changed. Only this
      * thread writes the snapshot, so it can read it without the lock. */
+    /* The zone table, then the layer targets a retained tree taps through
+     * (drawn over it, so later = on top, as the hit test sees them). Without
+     * the layers a retained screen had no accessibility elements at all. */
+    static HitZone zones[MAX_HIT_ZONES];
+    static LayerHit hits[MAX_HIT_ZONES];
     int count = engine.hit_zone_count < MAX_HIT_ZONES ? engine.hit_zone_count : MAX_HIT_ZONES;
+    memcpy(zones, engine.hit_zones, sizeof(HitZone) * (size_t)count);
+    int nh = engine.layers ? layer_engine_hit_layers(engine.layers, hits, MAX_HIT_ZONES - count) : 0;
+    for (int i = 0; i < nh; i++) {
+        HitZone *z = &zones[count++];
+        memset(z, 0, sizeof(*z));
+        z->x = hits[i].x; z->y = hits[i].y; z->w = hits[i].w; z->h = hits[i].h;
+        snprintf(z->id, sizeof(z->id), "%s", hits[i].hit);
+        snprintf(z->owner, sizeof(z->owner), "%s", hits[i].owner);
+    }
     int zones_changed = count != snap_zone_count;
     for (int i = 0; i < count && !zones_changed; i++)
-        zones_changed = memcmp(&snap_zones[i].zone, &engine.hit_zones[i], sizeof(HitZone)) != 0;
+        zones_changed = memcmp(&snap_zones[i].zone, &zones[i], sizeof(HitZone)) != 0;
     static char labels[MAX_HIT_ZONES][128];
     if (zones_changed)
-        for (int i = 0; i < count; i++) zone_label(engine.hit_zones[i].id, labels[i], sizeof(labels[i]));
+        for (int i = 0; i < count; i++) zone_label(zones[i].id, labels[i], sizeof(labels[i]));
     int resized = frame_w != engine.width || frame_h != engine.height || !frame_pixels;
     pixels_changed = pixels_changed || resized || base_version != frame_base_version;
     STALL_T0();
@@ -990,7 +1004,7 @@ static void publish(int pixels_changed) {
     snap_keyboard_visible = native_keyboard_visible;
     if (zones_changed) {
         for (int i = 0; i < count; i++) {
-            snap_zones[i].zone = engine.hit_zones[i];
+            snap_zones[i].zone = zones[i];
             memcpy(snap_zones[i].label, labels[i], sizeof(labels[i]));
         }
         snap_zone_count = count;

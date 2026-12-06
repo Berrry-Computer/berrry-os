@@ -50,9 +50,10 @@ function dayOf(t) {
 
 function geom(env) {
   var c = compact(env);
-  var mark = c ? 32 : 40;
+  // Scales with the fonts beside it (a fixed 40px was a speck at 420 dpi).
+  var mark = uiSize(c ? 32 : 40, env, { min: c ? 32 : 40, max: c ? 64 : 88 });
   return {
-    c: c, mark: mark, tx: PAD + mark + 16,
+    c: c, mark: mark, tx: PAD + mark + uiSize(16, env, { min: 16, max: 36 }),
     gap: c ? 10 : 16,
     secH: FONT.label + GAP + 4,
     pagerH: uiCompactPagerHeight(env)

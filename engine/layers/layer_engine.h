@@ -152,8 +152,12 @@ void layer_engine_render_when_idle(LayerEngine* engine);
 void layer_engine_restore_base(LayerEngine* engine);
 void layer_engine_capture_and_composite(LayerEngine* engine, int64_t now_ms);
 int layer_engine_animate_and_composite(LayerEngine* engine, int64_t now_ms);
-int layer_engine_hit_layer(LayerEngine* engine, int i, char* hit, size_t hit_size,
-                           char* owner, size_t owner_size, int box[4]);
+typedef struct LayerHit {
+    char hit[128];
+    char owner[128];
+    int x, y, w, h;   /* screen box */
+} LayerHit;
+int layer_engine_hit_layers(LayerEngine* engine, LayerHit* out, int max);
 int layer_engine_hit_test(LayerEngine* engine, int x, int y,
                           char* hit, size_t hit_size,
                           char* owner, size_t owner_size);

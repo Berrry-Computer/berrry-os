@@ -1190,10 +1190,16 @@ static JSValue js_tb_input(JSContext *ctx, JSValueConst this_val, int argc, JSVa
         char *tap = tb_str_prop(ctx, o, "tap");
         if (tap) {
             /* Land on the matching zone so touch.x/y point at it. */
+            int found = 0;
             for (int i = engine.hit_zone_count - 1; i >= 0; i--) {
                 HitZone *z = &engine.hit_zones[i];
-                if (strcmp(z->id, tap) == 0) { x = z->x + z->w / 2; y = z->y + z->h / 2; break; }
+                if (strcmp(z->id, tap) == 0) { x = z->x + z->w / 2; y = z->y + z->h / 2; found = 1; break; }
             }
+            /* A retained tree's targets are layers, not zone-table entries. */
+            static LayerHit hits[256];
+            int nh = found || !engine.layers ? 0 : layer_engine_hit_layers(engine.layers, hits, 256);
+            for (int i = nh - 1; i >= 0; i--)
+                if (strcmp(hits[i].hit, tap) == 0) { x = hits[i].x + hits[i].w / 2; y = hits[i].y + hits[i].h / 2; break; }
             snprintf(hit, sizeof(hit), "%s", tap);
             touch_active = 1;
             free(tap);

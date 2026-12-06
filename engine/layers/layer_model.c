@@ -1417,21 +1417,19 @@ static int point_in_layer(const LayerEngine* e, const Layer* l, int x, int y) {
     return lx >= 0 && lx < l->w && ly >= 0 && ly < l->h;
 }
 
-/* The i-th tappable layer, front to back (a hit id, not see-through): its id,
- * route owner and screen box. 0 past the last. For zone dumps (--dump-zones):
- * a retained tree's targets are layers, not the zone table. */
-int layer_engine_hit_layer(LayerEngine* e, int i, char* hit, size_t hit_size,
-                           char* owner, size_t owner_size, int box[4]) {
-    if (!e || i < 0) return 0;
+/* Every tappable layer (a hit id, not see-through), back to front -- the order
+ * they were drawn, so the last one at a point is what a tap lands on -- with
+ * its id, route owner and screen box. Up to max; returns the count. A retained
+ * tree's targets are layers, not zone-table entries: zone dumps and the iOS
+ * accessibility tree read them from here. */
+int layer_engine_hit_layers(LayerEngine* e, LayerHit* out, int max) {
+    if (!e || !out || max <= 0) return 0;
     layer_engine_app_lock(e);
-    int n = layer_order(e), seen = 0;
-    for (int k = n - 1; k >= 0; k--) {
+    int n = layer_order(e), count = 0;
+    for (int k = 0; k < n && count < max; k++) {
         int slot = e->order[k];
         Layer* l = &e->layers[slot];
         if (!l->hit[0] || SOA(e->present_fields, LAYER_FIELD_OPACITY, slot) <= .02f) continue;
-        if (seen++ != i) continue;
-        snprintf(hit, hit_size, "%s", l->hit);
-        snprintf(owner, owner_size, "%s", l->route_owner);
         float xs[4], ys[4];
         project_layer_point(e, slot, 0, 0, &xs[0], &ys[0]);
         project_layer_point(e, slot, (float)l->w, 0, &xs[1], &ys[1]);
@@ -1444,13 +1442,14 @@ int layer_engine_hit_layer(LayerEngine* e, int i, char* hit, size_t hit_size,
             if (ys[c] < y0) y0 = ys[c];
             if (ys[c] > y1) y1 = ys[c];
         }
-        box[0] = (int)lrintf(x0); box[1] = (int)lrintf(y0);
-        box[2] = (int)lrintf(x1); box[3] = (int)lrintf(y1);
-        layer_engine_app_unlock(e);
-        return 1;
+        LayerHit* h = &out[count++];
+        snprintf(h->hit, sizeof(h->hit), "%s", l->hit);
+        snprintf(h->owner, sizeof(h->owner), "%s", l->route_owner);
+        h->x = (int)lrintf(x0); h->y = (int)lrintf(y0);
+        h->w = (int)lrintf(x1) - h->x; h->h = (int)lrintf(y1) - h->y;
     }
     layer_engine_app_unlock(e);
-    return 0;
+    return count;
 }
 
 /* Debug: every layer whose hit id is `hit`, and why a tap at (x, y) does or
