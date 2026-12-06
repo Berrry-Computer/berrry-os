@@ -577,8 +577,14 @@ server on the Mac with a P-384 test CA passed through `--extra-ca`):
   (std's 1.2 has only ECDHE-RSA suites; such a server answers
   `handshake_failure`), client certificates, session resumption (every
   request is a full handshake), revocation (no OCSP/CRL).
-- DOSBox-X: not run for HTTPS. Three starts, three segfaults (exit 139)
-  before the kernel ran, the known startup crash below.
+- DOSBox-X 2026.12.01 (Homebrew, dynamic core, NE2000 ISA + slirp; same
+  test CA, 2026-12-06): all 15 requests right. Handshakes are 10-20x
+  QEMU's: 1.0-1.3 s against the Mac server (TLS 1.3 RSA/ECDSA, TLS 1.2
+  RSA), 1.4-2.0 s for example.com, google.com, api.github.com, httpbin.org;
+  roots parse 65 ms. 1 MiB: 308 KB/s AES-256-GCM (1.3 and 1.2), 429 KB/s
+  ChaCha20. Chunked, 302 redirect, expired leaf (`certificate expired`) and
+  TLS 1.2 + ECDSA leaf (`handshake_failure`) behave as in QEMU. On a
+  redirect the logged `dns` time counts from the first request.
 
 ## The host (host.zig)
 
