@@ -91,7 +91,18 @@ if [ "$BUILD" = 1 ]; then
     sh "$ROOT/tools/baremetal/mk-image.sh" $MKARGS
   fi
 fi
-command -v dosbox-x >/dev/null || { echo "dosbox-x not found (brew install dosbox-x)" >&2; exit 1; }
+# DOSBOX_X picks the binary. Otherwise the official macOS app wins over the
+# Homebrew formula: Homebrew's 2026.01.02 (SDL 2.32.10, arm64) fails to get a
+# GL context on macOS 14 and dies in glGetString before the guest boots
+# (SDL_VIDEODRIVER=dummy only moves the crash to RENDER_EndUpdate). The
+# app (dosbox-x.com, same version) boots this image fine.
+if [ -z "${DOSBOX_X:-}" ]; then
+  for c in /Applications/dosbox-x.app/Contents/MacOS/dosbox-x "$HOME/Applications/dosbox-x.app/Contents/MacOS/dosbox-x"; do
+    [ -x "$c" ] && { DOSBOX_X="$c"; break; }
+  done
+fi
+DOSBOX_X="${DOSBOX_X:-$(command -v dosbox-x || true)}"
+[ -n "$DOSBOX_X" ] || { echo "dosbox-x not found (the app from dosbox-x.com, or brew install dosbox-x)" >&2; exit 1; }
 
 cp "$OUT/disk.img" "$OUT/dosbox-disk.img"
 CONF="$OUT/dosbox-x.conf"
@@ -146,9 +157,9 @@ EOF
 
 set -- -conf "$CONF" -fastlaunch
 [ "$LIMIT" -gt 0 ] && set -- "$@" -time-limit "$LIMIT"
-echo "dosbox-x $*"
+echo "$DOSBOX_X $*"
 if [ -n "$AUDIO_OUT" ]; then
   case "$AUDIO_OUT" in /*) ;; *) AUDIO_OUT="$PWD/$AUDIO_OUT" ;; esac
   export SDL_AUDIODRIVER=disk SDL_DISKAUDIOFILE="$AUDIO_OUT"
 fi
-exec dosbox-x "$@"
+exec "$DOSBOX_X" "$@"

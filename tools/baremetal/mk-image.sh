@@ -250,7 +250,7 @@ if [ -n "$NET_CONF" ]; then printf '%s' "$NET_CONF" > "$STAGE/vibe/net.conf"; fi
 if [ -n "$EXTRA_CA" ]; then cp "$EXTRA_CA" "$STAGE/vibe/ca-extra.pem"; echo "WARNING: test image: extra HTTPS root $EXTRA_CA"; fi
 ROOTTAR="$OUT/root.tar"
 rm -f "$ROOTTAR"
-( cd "$STAGE" && COPYFILE_DISABLE=1 tar --format ustar --no-xattrs --no-mac-metadata -cf "$ROOTTAR" vibe )
+( cd "$STAGE" && COPYFILE_DISABLE=1 tar --format ustar --no-xattrs --no-mac-metadata -cf "$ROOTTAR" vibe $( [ -d "$STAGE/os" ] && echo os ) )
 
 # ---- disk image ----------------------------------------------------------------------
 IMG="$OUT/disk.img"
