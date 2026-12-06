@@ -92,10 +92,10 @@ if [ "$BUILD" = 1 ]; then
   fi
 fi
 # DOSBOX_X picks the binary. Otherwise the official macOS app wins over the
-# Homebrew formula: Homebrew's 2026.01.02 (SDL 2.32.10, arm64) fails to get a
-# GL context on macOS 14 and dies in glGetString before the guest boots
-# (SDL_VIDEODRIVER=dummy only moves the crash to RENDER_EndUpdate). The
-# app (dosbox-x.com, same version) boots this image fine.
+# Homebrew formula: Homebrew's 2026.01.02 (SDL 2.32.10, arm64) failed to get
+# a GL context on macOS 14 and died in glGetString before the guest booted.
+# Tested 2026-12-06 with 2026.12.01: the app and Homebrew (sdl2-compat on
+# SDL3) both boot this image (first frame 585 / 408 ms).
 if [ -z "${DOSBOX_X:-}" ]; then
   for c in /Applications/dosbox-x.app/Contents/MacOS/dosbox-x "$HOME/Applications/dosbox-x.app/Contents/MacOS/dosbox-x"; do
     [ -x "$c" ] && { DOSBOX_X="$c"; break; }
