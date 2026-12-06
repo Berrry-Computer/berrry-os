@@ -24,12 +24,16 @@ function load(env, done) {
   if (done && _waiting.indexOf(done) < 0) _waiting.push(done);
   if (_loading) return;
   _loading = true;
+  // Names are a nicety: never raise the permission dialog for them.
   function finish(c) {
     _contacts = c || []; _loading = false;
     var w = _waiting; _waiting = [];
     for (var i = 0; i < w.length; i++) { try { w[i](); } catch (e) {} }
   }
-  contactsProvider.list(env, { limit: 1000 }).then(finish)['catch'](function() { finish([]); });
+  contactsProvider.checkAccess(env, function(granted) {
+    if (!granted) { _loading = false; return; }
+    contactsProvider.list(env, { limit: 1000 }).then(finish)['catch'](function() { finish([]); });
+  });
 }
 
 function list() { return _contacts; }

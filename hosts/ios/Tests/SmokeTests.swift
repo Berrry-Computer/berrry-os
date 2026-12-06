@@ -239,7 +239,8 @@ final class SmokeTests: XCTestCase {
         let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 10))
         alert.denyButton.tap()
-        XCTAssertTrue(app.buttons["grant"].waitForExistence(timeout: 5))
+        // iOS asks once: after a no, only Settings turns access back on.
+        XCTAssertTrue(app.buttons["cal_settings"].waitForExistence(timeout: 5))
         app.buttons["Back"].tap()
         XCTAssertTrue(app.buttons["Calendar"].waitForExistence(timeout: 5))
     }
@@ -287,7 +288,7 @@ final class SmokeTests: XCTestCase {
         let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 10))
         alert.denyButton.tap()
-        XCTAssertTrue(app.buttons["retry"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["contacts_settings"].waitForExistence(timeout: 5))
         app.buttons["Back"].tap()
         XCTAssertTrue(app.buttons["Contacts"].waitForExistence(timeout: 5))
     }

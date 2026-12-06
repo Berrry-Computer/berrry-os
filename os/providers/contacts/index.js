@@ -36,7 +36,8 @@ function available(env) {
 }
 
 function checkAccess(env, cb) {
-  if (storeManaged(env)) { cb(true); return; }
+  // iOS: list() would raise the dialog, so ask the store without prompting.
+  if (storeManaged(env)) { cb(!env.contacts.status || env.contacts.status() === 'granted'); return; }
   if (!hasJni(env, 'contactsProvider')) { cb(false); return; }
   android.hasContactsPermission(env, env.jni.getActivity(), cb);
 }

@@ -1,3 +1,4 @@
+#import <Contacts/Contacts.h>
 #import "AgentSettings.h"
 #import "NativeServices.h"
 #import "Runtime.h"
@@ -412,6 +413,19 @@ static NSArray<NSArray<NSString *> *> *BerrryAppCatalog(void) {
         return self.location.lastKnown;
     }
     if ([operation isEqual:@"location.providers"]) return @[@"corelocation"];
+    // Reads the grant without asking: only list/add/remove raise the dialog.
+    if ([operation isEqual:@"contacts.status"]) {
+#if DEBUG
+        NSDictionary *testEnv = NSProcessInfo.processInfo.environment;
+        if ([testEnv[@"BERRRY_CONTACTS_FIXTURE"] isEqual:@"1"]) return @"granted";
+#endif
+        switch ([CNContactStore authorizationStatusForEntityType:CNEntityTypeContacts]) {
+            case CNAuthorizationStatusNotDetermined: return @"unknown";
+            case CNAuthorizationStatusDenied:
+            case CNAuthorizationStatusRestricted: return @"denied";
+            default: return @"granted";
+        }
+    }
     if ([operation hasPrefix:@"pcm."]) {
         // Called on the JS thread (call_native), never main: see PCMPlayer.h.
         @synchronized (self) { if (!self.pcm) self.pcm = [BerrryPCMPlayer new]; }
