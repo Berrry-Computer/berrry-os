@@ -71,6 +71,7 @@ sh tools/baremetal/run-dosbox.sh [--no-build] [--core dynamic|full|normal|simple
 sh tools/baremetal/vendor-lwip.sh                    # check vendor/lwip against the signed release
 sh tools/baremetal/vendor-cacert.sh                  # check the embedded Mozilla CA bundle (--update after changing DATE/SHA)
 python3 -I tools/baremetal/e9-frame.py DOSBOX_OUTPUT.log frame.png   # stdout of run-dosbox.sh
+sh tools/baremetal/run-jsdos.sh [--no-build] [--time-limit SEC]   # js-dos (wasm DOSBox-X) under Node -> build/baremetal/jsdos*.png
 ```
 
 The image gets `build/baremetal/zig-out/bin/berrry-boot.elf`: the kernel with only its
