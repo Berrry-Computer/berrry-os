@@ -458,18 +458,24 @@ function handleAgentHandoff(env, s, frame) {
         var agentCmd = buildAgentCommand(agentHandoff);
         var existingTab = sessionTabs[tabKey];
         var existingAlive = existingTab != null && frameTermAlive(frame, env, existingTab);
+        var freeSlot = -1;
+        for (var fi = 0; freeSlot < 0 && fi < MAX_TABS; fi++) if (!frameTermAlive(frame, env, fi)) freeSlot = fi;
         if (existingAlive && agentHandoff.provider !== 'fx') {
             // Teleport — session already running in that tab
             setActiveTab(s, existingTab);
             tab = existingTab;
+        } else if (!existingAlive && freeSlot < 0) {
+            // Every tab is busy: typing the command into the current one would
+            // land in whatever runs there. Park it behind Retry instead.
+            if (!s.failedAgentLaunches) s.failedAgentLaunches = [];
+            s.failedAgentLaunches.push({
+                argv: agentHandoff.provider === 'fx' && env.termExecute ? fxAgentArguments(agentHandoff) : null,
+                cmd: agentCmd, tab: -1
+            });
         } else {
             if (existingTab != null && !existingAlive) delete sessionTabs[tabKey];
             // Fx ask is one request per job. Reuse the tab, but run each new prompt.
-            var slot = existingAlive ? existingTab : -1;
-            for (var ri = 0; slot < 0 && ri < MAX_TABS; ri++) {
-                if (!frameTermAlive(frame, env, ri)) { slot = ri; break; }
-            }
-            if (slot < 0) slot = s.activeTab;  // all full -> use current
+            var slot = existingAlive ? existingTab : freeSlot;
             if (!frameTermAlive(frame, env, slot)) {
                 frameTermStart(frame, env, getShell(s, env), slot);
                 s.tabCount = tabCount(env, frame);
@@ -517,17 +523,35 @@ function handleAgentHandoff(env, s, frame) {
 
 function retryAgentLaunch(env, s, frame) {
     var pending = s.failedAgentLaunches && s.failedAgentLaunches[0];
-    if (!pending || !env.termExecute) return false;
-    setActiveTab(s, pending.tab);
-    if (!frameTermAlive(frame, env, pending.tab)) frameTermStart(frame, env, getShell(s, env), pending.tab);
-    if (env.termExecute(pending.argv, pending.tab)) s.failedAgentLaunches.shift();
+    if (!pending) return false;
+    var tab = pending.tab;
+    // Parked for want of a tab: the first one free now, else the current one
+    // (a deliberate Retry, typically after Ctrl-C freed its shell).
+    for (var i = 0; tab < 0 && i < MAX_TABS; i++) if (!frameTermAlive(frame, env, i)) tab = i;
+    if (tab < 0) tab = s.activeTab || 0;
+    setActiveTab(s, tab);
+    if (!frameTermAlive(frame, env, tab)) {
+        frameTermStart(frame, env, getShell(s, env), tab);
+        s.tabCount = tabCount(env, frame);
+    }
+    if (pending.argv && env.termExecute) {
+        if (env.termExecute(pending.argv, tab)) s.failedAgentLaunches.shift();
+        return true;
+    }
+    // A shell command: same settle as a fresh launch before it is typed.
+    s.failedAgentLaunches.shift();
+    s.pendingResumeCmd = pending.cmd;
+    s.pendingResumeTab = tab;
+    s.pendingResumeAt = Date.now() + RESUME_SETTLE_MS;
+    env.timer(RESUME_SETTLE_MS);
     return true;
 }
 
 function drawAgentLaunchFailure(ctx, env, s, y) {
     if (!s.failedAgentLaunches || !s.failedAgentLaunches.length) return y;
     ctx.setFont(FONT.small);
-    var message = 'Agent not started (' + s.failedAgentLaunches.length + '). Retry when ready.';
+    var waiting = s.failedAgentLaunches[0].tab < 0 ? 'all ' + MAX_TABS + ' tabs busy, free one and Retry' : 'Retry when ready';
+    var message = 'Agent not started (' + s.failedAgentLaunches.length + '): ' + waiting + '.';
     ctx.fillText(truncateText(ctx, message, env.w - PAD * 2), PAD, y + GAP);
     y += FONT.small + GAP * 2;
     var width = (env.w - PAD * 2 - GAP) / 2;

@@ -71,6 +71,7 @@ module.exports = {
       if (handleBack(env)) return true;
       var hit = env.input.hit;
       if (hit === 'open_jobs') { env.navigate('app.jobs@full()'); return true; }
+      if (hit === 'agent_setup') { if (env.agents && env.agents.configure) env.agents.configure(); return true; }
       // The built-in rescue screen (docs/security-modes.md): mode switch,
       // roll back, reset, logs. The host replaces this context with it.
       if (hit === 'open_rescue' && env.system && env.system.rescue) { env.system.rescue('settings'); return true; }
@@ -192,6 +193,8 @@ function settingsTree(env) {
   }
 
   var blocks = items.map(settingBlock);
+  // Fx key + model live in the iOS keychain; the host's own sheet edits them.
+  if (env.agents && env.agents.configure && provs.indexOf('fx') >= 0) blocks.push(linkBlock('Fx setup', 'agent_setup'));
   // Jobs row: what is running in the background (opens app.jobs).
   blocks.push(linkBlock('Jobs', 'open_jobs'));
   // E-ink Tune flips Android system settings over JNI; nowhere else.

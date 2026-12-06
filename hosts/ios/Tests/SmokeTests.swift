@@ -181,8 +181,10 @@ final class SmokeTests: XCTestCase {
             XCTAssertFalse(app.buttons["shutter"].exists)
         }
         app.buttons["open_gallery"].tap()
-        XCTAssertTrue(app.buttons["img_0"].waitForExistence(timeout: 5))
-        app.buttons["img_0"].tap()
+        // Tiles are keyed by path ("img:<hash>"), not by position.
+        let firstImage = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'img:'")).firstMatch
+        XCTAssertTrue(firstImage.waitForExistence(timeout: 5))
+        firstImage.tap()
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.name = "App-owned camera photo in Gallery"; screenshot.lifetime = .keepAlways; add(screenshot)
         app.buttons["Back"].tap()
@@ -897,11 +899,10 @@ final class SmokeTests: XCTestCase {
     func testFxNativeSettings() {
         let app = XCUIApplication()
         app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        // Fx setup is a Settings row (the agent choice moved there).
+        app.launchEnvironment["BERRRY_TEST_SPEC"] = "app.settings@full()"
         app.launch()
-        for _ in 0..<8 {
-            if app.buttons["agent_setup"].exists { break }
-            app.buttons["_page_prev"].tap()
-        }
+        XCTAssertTrue(app.buttons["agent_setup"].waitForExistence(timeout:10))
         app.buttons["agent_setup"].tap()
         XCTAssertTrue(app.alerts["Fx setup"].waitForExistence(timeout:5))
         app.secureTextFields["fx_api_key"].tap()
