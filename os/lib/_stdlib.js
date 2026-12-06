@@ -3801,8 +3801,12 @@ function layersAnimate(env) {
   return !isEinkSlow(env);
 }
 
-// How far a released page drag must have gone to turn the page.
-function _swipeFar(env) { return Math.max(72, Math.round((env.w || 600) * 0.16)); }
+// How far a page that follows the finger must have gone, when the finger
+// lifts without a fling, to turn: past half, as on iOS/Android pagers. At
+// 16% (the e-ink release rule, uiPagerInput) a peek at the next page that
+// stopped and lifted turned it. A flick turns from any distance (the
+// kernel's swipe, the engine's quick/flung rules).
+function _swipeFar(env) { return Math.max(72, Math.round((env.w || 600) * 0.5)); }
 
 // Tell the engine where the live page band is, so a finger moving sideways
 // in it starts the slide on the frame clock even while this JS thread is busy
