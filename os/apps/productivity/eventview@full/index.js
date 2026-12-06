@@ -148,19 +148,12 @@ function rowHeight(ctx, row) {
 // Split rows into pages of height areaH. A page never starts with a gap, and
 // a section label is never left alone at the bottom of a page.
 function paginate(ctx, rows, areaH) {
-  var pages = [[]], used = 0;
-  for (var i = 0; i < rows.length; i++) {
-    var r = rows[i], h = rowHeight(ctx, r);
-    var need = h;
-    if (r.kind === 'label' && rows[i + 1]) need += rowHeight(ctx, rows[i + 1]);
-    if (used + need > areaH && pages[pages.length - 1].length) {
-      pages.push([]); used = 0;
-      if (r.kind === 'gap') continue;
-    }
-    pages[pages.length - 1].push(r);
-    used += h;
-  }
-  return pages;
+  var pages = packPages(rows, areaH, {
+    h: function (r) { return rowHeight(ctx, r); },
+    need: function (r, i, h) { return r.kind === 'label' && rows[i + 1] ? h + rowHeight(ctx, rows[i + 1]) : h; },
+    dropAtBreak: function (r) { return r.kind === 'gap'; }
+  });
+  return pages.length ? pages : [[]];
 }
 
 // Underline each link run (RULE thick, e-ink safe) and make the run plus the

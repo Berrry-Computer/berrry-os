@@ -6,18 +6,10 @@
 //           none          -> flat trip.json
 // Variable-height rows are packed into pages; swipe/arrows/pager flip pages.
 
-function dateKey(env) {
-  var t = env.system && env.system.time;
-  var d = (t instanceof Date) ? t : (typeof t === 'number' ? new Date(t) : new Date());
-  var m = ('0' + (d.getMonth() + 1)).slice(-2);
-  var day = ('0' + d.getDate()).slice(-2);
-  return d.getFullYear() + '-' + m + '-' + day;
-}
-
 function tripFile(env) {
   var p = env.params || {};
   if (p.path) return p.path;
-  if (p.combo) return 'summary/' + (p.date || dateKey(env)) + '/' + p.combo + '/trip.json';
+  if (p.combo) return 'summary/' + (p.date || todayKey(env)) + '/' + p.combo + '/trip.json';
   return 'trip.json';
 }
 
@@ -32,18 +24,6 @@ function loadTrip(env) {
 }
 
 // Greedy word-wrap to pixel width; returns array of lines.
-function wrap(ctx, text, maxW) {
-  var words = String(text).split(/\s+/);
-  var lines = [], cur = '';
-  for (var i = 0; i < words.length; i++) {
-    var t = cur ? cur + ' ' + words[i] : words[i];
-    if (ctx.measureText(t).width <= maxW || !cur) { cur = t; }
-    else { lines.push(cur); cur = words[i]; }
-  }
-  if (cur) lines.push(cur);
-  return lines;
-}
-
 // Row metrics. These were raw pixel constants (20/26/42/38) while the FONT
 // table scales with DPI, so on a 300dpi panel every line was taller than the
 // space reserved for it: titles overlapped their notes, drive legs collided
@@ -159,24 +139,16 @@ function agoStr(ms) {
 function measureRow(ctx, it, cw) {
   if (it.header) return HEADER_H;
   ctx.setFont(FONT.small);
-  it._nl = it.note ? wrap(ctx, it.note, cw) : [];
+  it._nl = it.note ? wrapText(ctx, it.note, cw) : [];
   return (it.drive ? LEG_H : 0) + TITLE_H + it._nl.length * NOTE_LINE + 20;
 }
 
 // Pack rows into pages that fit viewH. Avoids leaving a header orphaned at
 // the bottom of a page.
 function paginate(rows, viewH) {
-  var pages = [], cur = [], used = 0;
-  for (var i = 0; i < rows.length; i++) {
-    var r = rows[i];
-    var orphanHeader = r.it.header && used > 0 && (viewH - used) < HEADER_H + 70;
-    if (cur.length && (used + r.h > viewH || orphanHeader)) {
-      pages.push(cur); cur = []; used = 0;
-    }
-    cur.push(r); used += r.h;
-  }
-  if (cur.length) pages.push(cur);
-  return pages;
+  return packPages(rows, viewH, {
+    need: function (r, i, h) { return r.it.header ? Math.max(h, HEADER_H + 70) : h; }
+  });
 }
 
 module.exports = {
@@ -272,8 +244,8 @@ function tripTree(env) {
   if (trip.subtitle || locLine) {
     mc.setFont(FONT.small);
     var top0 = 4;
-    if (trip.subtitle) { sub = wrap(mc, trip.subtitle, W - PAD * 2); top0 += sub.length * NOTE_LINE; }
-    if (locLine) { ll = wrap(mc, locLine, W - PAD * 2); top0 += ll.length * NOTE_LINE; }
+    if (trip.subtitle) { sub = wrapText(mc, trip.subtitle, W - PAD * 2); top0 += sub.length * NOTE_LINE; }
+    if (locLine) { ll = wrapText(mc, locLine, W - PAD * 2); top0 += ll.length * NOTE_LINE; }
     top = top0 + 6;
   }
   var ruleY = top;

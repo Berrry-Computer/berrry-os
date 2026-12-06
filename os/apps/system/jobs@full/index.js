@@ -131,16 +131,10 @@ function paginate(env, m, all, areaH) {
       blocks.push({ job: all[i], h: m.jobBlockH(all[i]) });
     }
   }
-  var pages = [], cur = [], used = 0;
-  for (var b = 0; b < blocks.length; b++) {
-    var blk = blocks[b];
-    // Keep a section label with its first job when both fit on a fresh page.
-    var need = blk.h + (blk.section && blocks[b + 1] ? blocks[b + 1].h : 0);
-    if (cur.length && used + (blk.section ? need : blk.h) > areaH) { pages.push(cur); cur = []; used = 0; }
-    cur.push(blk);
-    used += blk.h;
-  }
-  if (cur.length) pages.push(cur);
+  // A section label stays with its first job.
+  var pages = packPages(blocks, areaH, {
+    need: function (blk, b, h) { return blk.section && blocks[b + 1] ? h + blocks[b + 1].h : h; }
+  });
   return pages.length ? pages : [[]];
 }
 

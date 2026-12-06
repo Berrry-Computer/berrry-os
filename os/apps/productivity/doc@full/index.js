@@ -201,17 +201,6 @@ function layoutDoc(ctx, env, d) {
   return { rows: rows, blocks: bl, x0: x0, w: w, path: d.path };
 }
 
-function paginate(rows, h) {
-  var pages = [], cur = [], used = 0;
-  rows.forEach(function (r) {
-    var rh = r.first || !cur.length ? r.h : r.h;
-    if (used + rh > h && cur.length) { pages.push(cur); cur = []; used = 0; }
-    cur.push(r); used += rh;
-  });
-  if (cur.length) pages.push(cur);
-  return pages;
-}
-
 // ---- drawing ------------------------------------------------------------
 
 // Inline runs on one line, cut with an ellipsis at maxW (table cells).
@@ -572,7 +561,7 @@ module.exports = {
     }
     if (s.view === 'comments') { drawComments(ctx, env, d, s, y); publish(env, d, s, []); env.timer(2000); return; }
     var L = layoutDoc(ctx, env, d);
-    var pages = paginate(L.rows, env.h - footerH(env, d) - y - GAP);
+    var pages = packPages(L.rows, env.h - footerH(env, d) - y - GAP);
     if (s.gotoLine) {
       for (var pi = 0; pi < pages.length; pi++) if (pages[pi].some(function (r) { return r.b && r.bi >= 0 && r.b.line0 + 1 <= s.gotoLine && r.b.line1 + 1 >= s.gotoLine; })) { s.page = pi; break; }
       s.gotoLine = null;

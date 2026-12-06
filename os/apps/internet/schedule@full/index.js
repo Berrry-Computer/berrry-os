@@ -27,14 +27,6 @@ var _pageCount = 1;
 var _evTargets = {};   // current track page (paginate wide track sets so captions fit)
 
 // Local date key (YYYY-MM-DD) from the device clock; keys the day's query folder.
-function dateKey(env) {
-  var t = env.system && env.system.time;
-  var d = (t instanceof Date) ? t : (typeof t === 'number' ? new Date(t) : new Date());
-  var m = ('0' + (d.getMonth() + 1)).slice(-2);
-  var day = ('0' + d.getDate()).slice(-2);
-  return d.getFullYear() + '-' + m + '-' + day;
-}
-
 // The single sub-directory of `dir`, or null if there are zero or many (then the
 // caller can't disambiguate without an explicit path).
 function soleSubdir(env, dir) {
@@ -65,7 +57,7 @@ function siblingPath(file, name) {
 // The plan's own date (from its summary/<date>/ path), falling back to today.
 function planDate(env) {
   var m = /(\d{4}-\d{2}-\d{2})/.exec(planFile(env) || '');
-  return m ? m[1] : dateKey(env);
+  return m ? m[1] : todayKey(env);
 }
 
 // Live background-refresh progress for this plan's month, written by
@@ -112,8 +104,8 @@ function planFile(env) {
   // -> summary/<today>/east-bay/schedule.json. Optional `date=YYYY-MM-DD`
   // targets a day other than today. Keeps inline-widget box lines short enough
   // that the terminal can't truncate/soft-wrap a long path.
-  if (p.combo) return 'summary/' + (p.date || dateKey(env)) + '/' + p.combo + '/schedule.json';
-  var dir = 'summary/' + dateKey(env);
+  if (p.combo) return 'summary/' + (p.date || todayKey(env)) + '/' + p.combo + '/schedule.json';
+  var dir = 'summary/' + todayKey(env);
   var combo = soleSubdir(env, dir);
   if (combo) return dir + '/' + combo + '/schedule.json';
   return 'schedule.json';
@@ -348,7 +340,7 @@ function clampPage(env) {
 function nowHours(env, pageDate) {
   var nt = env.system && env.system.time;
   var nd = (nt instanceof Date) ? nt : (typeof nt === 'number' ? new Date(nt) : null);
-  if (!nd || pageDate !== dateKey(env)) return null;
+  if (!nd || pageDate !== todayKey(env)) return null;
   var nowH = nd.getHours() + nd.getMinutes() / 60;
   if (nowH < 12) nowH += 24;
   return nowH;

@@ -10,7 +10,6 @@ var jobs = [
   {from:[1650,1010], to:[50,1650], name:'THE LAST TRANSMISSION', desc:'Get the evidence out of the city.', reward:2000}
 ];
 jobs.forEach(function(j,i){j.from=City.jobs[i].from;j.to=City.jobs[i].to;});
-function clamp(x,a,b) { return Math.max(a,Math.min(b,x)); }
 function dist(a,b) { return Math.hypot(a.x-b.x,a.y-b.y); }
 function fresh() {
   var g = {phase:'intro',mapVersion:2,x:City.spawn[0],y:City.spawn[1],a:0, car:-1, hp:100,heat:0,cash:0,

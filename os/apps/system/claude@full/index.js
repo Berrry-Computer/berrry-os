@@ -757,24 +757,10 @@ function drawSessionList(ctx, env, o) {
     var msg = sessions.length === 0
       ? 'No sessions yet. Your agent conversations will show up here.'
       : 'No matches for "' + o.query + '".';
-    var maxW = W - PAD * 2;
-    var words = msg.split(' ');
-    var line = '';
-    var yy = o.listTop;
     var lineH = FONT.small + 4;
-    for (var wi = 0; wi < words.length; wi++) {
-      probe = line ? line + ' ' + words[wi] : words[wi];
-      if (ctx.measureText(probe).width > maxW && line) {
-        ctx.fillText(line, PAD, yy);
-        yy += lineH;
-        line = words[wi];
-      } else {
-        line = probe;
-      }
-    }
-    if (line) ctx.fillText(line, PAD, yy);
+    var yy = drawWrapped(ctx, msg, PAD, o.listTop, W - PAD * 2, lineH);
     probe = o.probe;
-    if (sessions.length === 0 && probe) ctx.fillText(truncateText(ctx, probe, W - PAD * 2), PAD, yy + lineH);
+    if (sessions.length === 0 && probe) ctx.fillText(truncateText(ctx, probe, W - PAD * 2), PAD, yy);
     return;
   }
 

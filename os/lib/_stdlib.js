@@ -2758,8 +2758,9 @@ function buttonWidth(ctx, label) {
 // Word-wrap `text` to fit within maxW px at the current font. Honors explicit
 // newlines and char-splits any single word too long to fit. Returns lines[].
 // Each word is measured once and widths add up (kerning across the space is
-// ignored), so wrapping a whole book costs one measureText per word.
-function wrapText(ctx, text, maxW) {
+// ignored), so wrapping a whole book costs one measureText per word. maxLines:
+// keep that many, the last one ending in an ellipsis when text was cut.
+function wrapText(ctx, text, maxW, maxLines) {
   var out = [], spaceW = ctx.measureText(' ').width;
   var paras = String(text == null ? '' : text).split('\n');
   for (var p = 0; p < paras.length; p++) {
@@ -2784,7 +2785,20 @@ function wrapText(ctx, text, maxW) {
     }
     out.push(line);
   }
+  if (maxLines > 0 && out.length > maxLines) {
+    out.length = maxLines;
+    out[maxLines - 1] = truncateText(ctx, out[maxLines - 1] + '…', maxW);
+  }
   return out;
+}
+
+// Draw `text` wrapped to w at (x, y), lineH apart, at most maxLines (0 = all);
+// returns the y under the last line. Nothing drawn for empty text.
+function drawWrapped(ctx, text, x, y, w, lineH, maxLines) {
+  if (text == null || text === '') return y;
+  var lines = wrapText(ctx, text, w, maxLines);
+  for (var i = 0; i < lines.length; i++) { ctx.fillText(lines[i], x, y); y += lineH; }
+  return y;
 }
 
 // Keep source offsets while wrapping, so drawing and caret placement agree.
@@ -3499,6 +3513,20 @@ function formatWhen(env, ts) {
   return MONTH_ABBR[d.getMonth()] + ' ' + d.getDate();
 }
 
+// "2026-12-05": the local calendar day of Date d, or its UTC day (all-day
+// events are stored at UTC midnight).
+function dayKey(d, utc) {
+  return utc
+    ? d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate())
+    : d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+}
+
+// Today's dayKey by the host clock (env.system.time, which a testbed can pin).
+function todayKey(env) {
+  var t = env.system && env.system.time;
+  return dayKey(t instanceof Date ? t : (typeof t === 'number' ? new Date(t) : new Date()));
+}
+
 // "Developer tools" toggle: hides dev/test tiles on the launcher. Default off.
 function devToolsEnabled(env) {
   var v = readSharedSettings(env).devTools;
@@ -3540,6 +3568,18 @@ function formatSec(totalSec) {
   return pad2(mins) + ':' + pad2(secs);
 }
 
+// The largest font size from maxFS down to minFS (in steps of `step`, default
+// 2) at which text fits maxW; leaves the font set to it and returns it.
+function fitFont(ctx, text, maxW, maxFS, minFS, weight, step) {
+  step = step || 2;
+  for (var fs = maxFS; fs > minFS; fs -= step) {
+    ctx.setFont(fs, weight);
+    if (ctx.measureText(text).width <= maxW) return fs;
+  }
+  ctx.setFont(minFS, weight);
+  return minFS;
+}
+
 function truncateText(ctx, text, maxW) {
   var m = ctx.measureText(text);
   if (m.width <= maxW) return text;
@@ -3555,6 +3595,27 @@ function truncateText(ctx, text, maxW) {
     }
   }
   return text.slice(0, fit) + ellipsis;
+}
+
+// Pack rows into pages no taller than areaH, in order; [] for no rows. A
+// row's height is opts.h(r), default r.h. opts.need(r, i, h): the height that
+// must still fit to start r on this page (a heading kept with the row after
+// it), default h. opts.dropAtBreak(r): true drops a row that would open a new
+// page (a spacer). A row taller than a page gets a page of its own.
+function packPages(rows, areaH, opts) {
+  opts = opts || {};
+  var pages = [], cur = [], used = 0;
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i], h = opts.h ? opts.h(r) : r.h;
+    var need = opts.need ? opts.need(r, i, h) : h;
+    if (cur.length && used + need > areaH) {
+      pages.push(cur); cur = []; used = 0;
+      if (opts.dropAtBreak && opts.dropAtBreak(r)) continue;
+    }
+    cur.push(r); used += h;
+  }
+  if (cur.length) pages.push(cur);
+  return pages;
 }
 
 function clampScroll(scrollY, itemCount, visible) {

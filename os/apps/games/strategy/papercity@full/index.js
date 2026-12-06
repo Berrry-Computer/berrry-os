@@ -87,7 +87,6 @@ var RANKS = [[0, 'Hamlet'], [200, 'Village'], [1000, 'Town'], [4000, 'City'], [1
 
 function idx(c, r) { return r * COLS + c; }
 function inMap(c, r) { return c >= 0 && r >= 0 && c < COLS && r < ROWS; }
-function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 function fmt(n) {
   var neg = n < 0, t = String(Math.abs(Math.round(n)));
   for (var i = t.length - 3; i > 0; i -= 3) t = t.slice(0, i) + ',' + t.slice(i);

@@ -2,16 +2,6 @@
 // params: { title, sub?, foot? }  (title can be \n-split into lines)
 // e-ink: big black type on white, centered, a single rule for structure.
 
-function fitFont(ctx, text, maxSize, maxW) {
-  var s = maxSize;
-  while (s > 16) {
-    ctx.setFont(s, 'bold');
-    if (ctx.measureText(text).width <= maxW) break;
-    s -= 2;
-  }
-  return s;
-}
-
 module.exports = {
   name: 'view.hero',
 
@@ -27,7 +17,7 @@ module.exports = {
     // Measure a title block, vertically centered in the upper 60%.
     var titleSize = 46;
     for (var i = 0; i < lines.length; i++) {
-      titleSize = Math.min(titleSize, fitFont(ctx, lines[i], 46, maxW));
+      titleSize = Math.min(titleSize, fitFont(ctx, lines[i], maxW, 46, 16, 'bold'));
     }
     var lineH = titleSize + 10;
     var blockH = lines.length * lineH;

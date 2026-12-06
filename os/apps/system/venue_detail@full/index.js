@@ -21,18 +21,6 @@ function placeLinks(p) {
   return { website: webLink(p.website) || webLink(p.url), source: webLink(p.src) };
 }
 
-function wrapLines(ctx, text, maxW) {
-  var words = (text || '').split(/\s+/);
-  var lines = [], cur = '';
-  for (var i = 0; i < words.length; i++) {
-    var trial = cur ? cur + ' ' + words[i] : words[i];
-    if (ctx.measureText(trial).width > maxW && cur) { lines.push(cur); cur = words[i]; }
-    else cur = trial;
-  }
-  if (cur) lines.push(cur);
-  return lines;
-}
-
 module.exports = {
   name: 'app.venue_detail',
   // Shown by agents and apps in app.modal_host or inline in the terminal,
@@ -97,7 +85,7 @@ function venueTree(env) {
       // Name (title, wrapped, real bold)
       ctx.setFont(FONT.title, 'bold');
       var titleH = Math.ceil(FONT.title * 1.16);
-      var nameLines = wrapLines(ctx, p.name || 'Venue', maxW);
+      var nameLines = wrapText(ctx, p.name || 'Venue', maxW);
       for (var i = 0; i < nameLines.length; i++) {
         ctx.fillText(nameLines[i], x, y);
         y += titleH;
@@ -108,7 +96,7 @@ function venueTree(env) {
       if (p.label) {
         ctx.setFont(FONT.body);
         var bodyH = Math.ceil(FONT.body * 1.16);
-        var lines = wrapLines(ctx, p.label, maxW);
+        var lines = wrapText(ctx, p.label, maxW);
         for (var j = 0; j < lines.length; j++) { ctx.fillText(lines[j], x, y); y += bodyH; }
         y += GAP;
       }

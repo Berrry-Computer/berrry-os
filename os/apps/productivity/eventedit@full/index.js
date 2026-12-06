@@ -17,7 +17,6 @@ var _deviceTz = null;
 var _saving = false;
 var _generation = 0;
 
-function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 function writableCals() { return _cals.filter(function(c) { return c.writable; }); }
 function calById(id) {
   for (var i = 0; i < _cals.length; i++) if (_cals[i].id === id) return _cals[i];

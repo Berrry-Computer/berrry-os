@@ -41,11 +41,6 @@ function scheduleRerender(env) {
 // midnight (read in UTC); timed events are absolute (read in local). A
 // multi-day event lands under every day in [start, end), so it shows on each
 // spanned cell. setDate/setUTCDate increments are DST-safe.
-function dayKey(d, utc) {
-  return utc
-    ? d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate())
-    : d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
-}
 function eventDayKeys(ev) {
   var utc = !!ev.allDay;
   var endMs = (ev.end != null && ev.end > ev.start) ? ev.end - 1 : ev.start;
