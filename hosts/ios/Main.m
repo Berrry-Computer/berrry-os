@@ -205,6 +205,15 @@ static void trace_step(int kind, double ms) {
             if ([name containsString:testRun]) continue;
             if ([stale numberOfMatchesInString:name options:0 range:NSMakeRange(0, name.length)])
                 [[NSFileManager defaultManager] removeItemAtPath:[documents stringByAppendingPathComponent:name] error:nil];
+            // The import test copies its fixture into Import-<uuid>/ next to it;
+            // those sort ahead of Transfer-* and push it out of the grid too.
+            // Only folders holding nothing but a stale fixture go.
+            if ([name hasPrefix:@"Import-"]) {
+                NSString *folder = [documents stringByAppendingPathComponent:name];
+                NSArray *inside = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:folder error:nil];
+                if (inside.count == 1 && [stale numberOfMatchesInString:inside[0] options:0 range:NSMakeRange(0, [inside[0] length])])
+                    [[NSFileManager defaultManager] removeItemAtPath:folder error:nil];
+            }
         }
         if ([NSProcessInfo.processInfo.environment[@"BERRRY_AUDIO_FIXTURE"] isEqual:@"1"]) {
             // Four seconds of silent 8 kHz PCM for real decoder/UI tests.
