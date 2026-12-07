@@ -833,6 +833,34 @@ fn netPoll() void {
     }
 }
 
+/// The panel changed size or memory under the engine (virtio-gpu fell back
+/// to VBE): re-allocate the raster at the new size, which also inverts the
+/// shadow so the next present rewrites every pixel, and render it all again
+/// (the iOS host's resize path). With no panel left, nothing to do.
+fn panelChanged() void {
+    if (!fb.ok) return;
+    const w: c_int = @intCast(fb.width);
+    const h: c_int = @intCast(fb.height);
+    if (c.raster_alloc(&r, w, h) != 0) {
+        serial.print("gpu: raster {d}x{d}: out of memory\n", .{ w, h });
+        return;
+    }
+    opts.fallback_w = w;
+    opts.fallback_h = h;
+    c.init_screen_metrics(&r, &opts);
+    c.kernel_configure_gestures(ctx, &r, &opts);
+    r.clip_enabled = 0;
+    r.draw_offset_x = 0;
+    r.draw_offset_y = 0;
+    c.dirty_init(&r);
+    c.mark_dirty_all(&r);
+    c.update_env_geometry(ctx, &r, env_obj);
+    touching = false;
+    mouse_x = @min(mouse_x, w - 1);
+    mouse_y = @min(mouse_y, h - 1);
+    r.pending_render = 1;
+}
+
 pub fn run() void {
     initSystem();
     kbd.init();
@@ -883,6 +911,7 @@ pub fn run() void {
             touching = false;
             r.pending_render = 1;
         }
+        if (virtio_gpu.takeFallback()) panelChanged();
         const now: i64 = @intCast(arch.millis());
         if (next_tick > 0 and now >= next_tick) r.pending_render = 1;
         if (r.pending_render != 0) {

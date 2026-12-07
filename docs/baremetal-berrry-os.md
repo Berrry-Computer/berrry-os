@@ -231,6 +231,22 @@ the screen center (400,300).
   failure before SET_SCANOUT (the device is reset, which puts virtio-vga
   back on VGA), leaves the VBE path as it was; DOSBox-X, js-dos and real
   hardware never see a difference.
+  After the switch, a device that stops answering (a control-queue
+  timeout, DEVICE_NEEDS_RESET in its status, 3 error responses in a row,
+  a stuck cursor queue) is reset and the panel falls back at runtime:
+  fb.zig gets the VBE mode saved at init and the software cursor again,
+  and the host re-allocates the raster at the VBE size (`raster_alloc`
+  + screen metrics + `update_env_geometry`, the iOS host's resize path),
+  so a `--gpu-size 600x800` panel re-lays out at 800x600 instead of
+  being cropped. The new shadow is inverted, so the next present writes
+  every pixel to VRAM. One line: `gpu: virtio-gpu no answer on the
+  control queue after N flushes; back to vbe 800x600`. With no VBE mode
+  at boot (`--gpu virtio`), the line ends `no vbe mode to go back to,
+  display off`: `fb.ok` goes false, presents do nothing, and the kernel
+  keeps running. `mk-image.sh --gpu-conf fail_after=N` fakes the death
+  after N flushes; checked in QEMU for virtio-vga at 800x600 and at
+  600x800 (the launcher comes back at 800x600 on VGA, software cursor
+  drawn) and for virtio-gpu-pci (display off, `alive` lines continue).
   Measured in QEMU TCG on a loaded Mac, launcher with a scripted walk
   through the welcome pages (same image, fresh data): present_us median
   3560 (std VGA) vs 3779 (virtio-vga) on frames that changed pixels,

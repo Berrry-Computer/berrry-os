@@ -19,7 +19,7 @@
 #                               [--net-test URL]... [--net-conf LINE]...
 #                               [--extra-ca CA.pem] [--wine] [--wine-apps 'sol notepad']
 #                               [--boot-params JSON] [--no-soundfont]
-#                               [--gpu-size WxH|off]
+#                               [--gpu-size WxH|off] [--gpu-conf LINE]...
 #
 # --net-test URL: list URL in /vibe/nettest for app.nettest@full (dev/),
 # which fetches each with env.http once DHCP is up and logs the results.
@@ -66,6 +66,9 @@
 # --gpu virtio-vga) the panel is WxH instead of the VBE 800x600 (e.g.
 # 600x800, 1236x1648). `off` keeps VBE even when there is a virtio-gpu.
 # Ignored on plain VBE (DOSBox-X, std VGA, real hardware).
+# --gpu-conf LINE: one more gpu.conf line (repeatable): `cursor=sw`, or
+# `fail_after=N` (test only: fake the device dying after N flushes, to see
+# the fall back to VBE).
 #
 # --tz: the display timezone written to /vibe/clock.conf (default: this
 # host's `date +%z`). --rtc-local: the machine's RTC keeps local time
@@ -100,6 +103,7 @@ NET_TEST=""
 NET_CONF=""
 EXTRA_CA=""
 GPU_SIZE=""
+GPU_CONF=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) DEMO=true ;;
@@ -126,6 +130,8 @@ while [ $# -gt 0 ]; do
 "; shift ;;
     --extra-ca) EXTRA_CA="$2"; shift ;;
     --gpu-size) GPU_SIZE="$2"; shift ;;
+    --gpu-conf) GPU_CONF="$GPU_CONF$2
+"; shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -264,10 +270,13 @@ if [ -n "$BLASTER" ]; then printf '%s\n' "$BLASTER" > "$STAGE/vibe/sb16.conf"; f
 if [ -n "$NET_TEST" ]; then printf '%s' "$NET_TEST" > "$STAGE/vibe/nettest"; fi
 case "$GPU_SIZE" in
   "") ;;
-  off) printf 'off\n' > "$STAGE/vibe/gpu.conf" ;;
-  *x*) printf 'size=%s\n' "$GPU_SIZE" > "$STAGE/vibe/gpu.conf" ;;
+  off) GPU_CONF="${GPU_CONF}off
+" ;;
+  *x*) GPU_CONF="${GPU_CONF}size=$GPU_SIZE
+" ;;
   *) echo "--gpu-size: WxH or off" >&2; exit 2 ;;
 esac
+if [ -n "$GPU_CONF" ]; then printf '%s' "$GPU_CONF" > "$STAGE/vibe/gpu.conf"; fi
 if [ -n "$NET_CONF" ]; then printf '%s' "$NET_CONF" > "$STAGE/vibe/net.conf"; fi
 if [ -n "$EXTRA_CA" ]; then cp "$EXTRA_CA" "$STAGE/vibe/ca-extra.pem"; echo "WARNING: test image: extra HTTPS root $EXTRA_CA"; fi
 ROOTTAR="$OUT/root.tar"

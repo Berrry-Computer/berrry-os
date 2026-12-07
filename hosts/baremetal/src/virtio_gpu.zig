@@ -19,6 +19,13 @@
 //!
 //! Any failure before SET_SCANOUT leaves fb.zig on the loader's VBE
 //! framebuffer untouched (DOSBox-X, js-dos and real hardware never get here).
+//! After the switch, a device that stops answering (a timeout, NEEDS_RESET,
+//! 3 error responses in a row, a stuck cursor queue) is reset and fb.zig
+//! goes back to the saved VBE mode with the software cursor; the host
+//! (takeFallback) re-sizes the raster to it and redraws everything. With no
+//! VBE mode at boot there is nothing to go back to: fb.ok goes false and
+//! nothing is presented any more. `fail_after=N` in gpu.conf fakes that
+//! death after N flushes, for testing.
 const std = @import("std");
 const arch = @import("arch.zig");
 const serial = @import("serial.zig");
@@ -57,6 +64,7 @@ const S_ACK = 1;
 const S_DRIVER = 2;
 const S_DRIVER_OK = 4;
 const S_FEATURES_OK = 8;
+const S_NEEDS_RESET = 64;
 const S_FAILED = 128;
 
 const QSIZE = 16; // descriptors per queue; ctrlq uses 2 per command
@@ -138,6 +146,14 @@ var width: u32 = 0;
 var height: u32 = 0;
 var backing: [*]u8 = undefined;
 pub var flushes: u32 = 0;
+var vbe: ?fb.Mode = null; // the loader's mode, to fall back to
+var fallback_pending = false;
+var fail_after: u32 = 0;
+var errors_in_row: u32 = 0;
+// What the last failed kick saw: a timeout, else command -> response type.
+var err_timeout = false;
+var err_cmd: u32 = 0;
+var err_resp: u32 = 0;
 
 /// Queue one ctrlq command (request struct copied into its slot, response
 /// of `resp_len` bytes). Sent by `kick`.
@@ -178,15 +194,13 @@ fn kick() bool {
     @as(*volatile u16, &ctrlq.avail.idx).* = ctrlq.next;
     barrier();
     ctrlq.notify.* = 0;
-    if (!waitUsed(&ctrlq, 0)) {
-        serial.print("gpu: virtio-gpu: no answer on the control queue\n", .{});
-        return false;
-    }
+    err_timeout = !waitUsed(&ctrlq, 0);
+    if (err_timeout) return false;
     for (0..n) |i| {
         const t = std.mem.readInt(u32, resps[i][0..4], .little);
         if (t != RESP_OK_NODATA and t != RESP_OK_DISPLAY_INFO) {
-            const cmd = std.mem.readInt(u32, reqs[i][0..4], .little);
-            serial.print("gpu: virtio-gpu: command {x} -> error {x}\n", .{ cmd, t });
+            err_cmd = std.mem.readInt(u32, reqs[i][0..4], .little);
+            err_resp = t;
             return false;
         }
     }
@@ -196,11 +210,7 @@ fn kick() bool {
 /// Cursor queue: one readable descriptor per command, no response; wait only
 /// when the ring is full.
 fn cursorCmd(cmd: UpdateCursor) void {
-    if (!waitUsed(&cursorq, QSIZE - 1)) {
-        broken = true;
-        serial.print("gpu: virtio-gpu: cursor queue stuck\n", .{});
-        return;
-    }
+    if (!waitUsed(&cursorq, QSIZE - 1)) return fallBack("cursor queue stuck");
     const i = cursorq.next % QSIZE;
     cursor_cmds[i] = cmd;
     cursorq.desc[i] = .{ .addr = @intFromPtr(&cursor_cmds[i]), .len = @sizeOf(UpdateCursor), .flags = 0, .next = 0 };
@@ -279,13 +289,15 @@ fn setupQueue(q: *Vq, index: u16, notify_base: u32, mult: u32) bool {
 }
 
 fn fail(why: []const u8) void {
-    serial.print("gpu: virtio-gpu init failed ({s}); vbe\n", .{why});
+    serial.print("gpu: virtio-gpu init failed ({s}", .{why});
+    if (err_timeout) serial.print(": no answer", .{}) else if (err_resp != 0) serial.print(": command {x} -> {x}", .{ err_cmd, err_resp });
+    serial.print("); vbe\n", .{});
     common.status = S_FAILED;
     common.status = 0; // reset: virtio-vga goes back to showing VGA/VBE
 }
 
-/// `size=WxH`, `cursor=sw`, `off` from /vibe/gpu.conf.
-const Conf = struct { w: u32 = 0, h: u32 = 0, hw_cursor: bool = true, off: bool = false };
+/// `size=WxH`, `cursor=sw`, `off`, `fail_after=N` from /vibe/gpu.conf.
+const Conf = struct { w: u32 = 0, h: u32 = 0, hw_cursor: bool = true, off: bool = false, fail_after: u32 = 0 };
 fn loadConf() Conf {
     var cf: Conf = .{};
     const n = vfs.lookup("/vibe/gpu.conf") orelse return cf;
@@ -294,6 +306,7 @@ fn loadConf() Conf {
         const line = std.mem.trim(u8, line0, " \t");
         if (std.mem.eql(u8, line, "off")) cf.off = true;
         if (std.mem.eql(u8, line, "cursor=sw")) cf.hw_cursor = false;
+        if (std.mem.startsWith(u8, line, "fail_after=")) cf.fail_after = std.fmt.parseInt(u32, line[11..], 10) catch 0;
         if (std.mem.startsWith(u8, line, "size=")) {
             var p = std.mem.tokenizeScalar(u8, line[5..], 'x');
             cf.w = std.fmt.parseInt(u32, p.next() orelse "0", 10) catch 0;
@@ -385,6 +398,8 @@ pub fn init() void {
         return fail("panel resource");
     }
 
+    if (fb.ok) vbe = fb.mode;
+    fail_after = cf.fail_after;
     fb.setup(@intFromPtr(backing), width * 4, width, height, 32, 16, 8, 0);
     fb.flush_hook = flushRect;
     active = true;
@@ -429,9 +444,42 @@ fn flushRect(x: u32, y: u32, w: u32, h: u32) void {
     add(Transfer2d{ .hdr = .{ .type = CMD_TRANSFER_TO_HOST_2D }, .r = r, .offset = @as(u64, y) * width * 4 + x * 4, .resource_id = PANEL_RES }, 24);
     add(Flush{ .hdr = .{ .type = CMD_RESOURCE_FLUSH }, .r = r, .resource_id = PANEL_RES }, 24);
     if (!kick()) {
-        broken = true;
-        serial.print("gpu: virtio-gpu stopped answering; the panel is frozen\n", .{});
+        errors_in_row += 1;
+        if (err_timeout) return fallBack("no answer on the control queue");
+        if (errors_in_row >= 3) return fallBack("3 error responses in a row");
         return;
     }
+    errors_in_row = 0;
     flushes += 1;
+    if (common.status & (S_NEEDS_RESET | S_FAILED) != 0) return fallBack("device status NEEDS_RESET");
+    if (fail_after > 0 and flushes >= fail_after) return fallBack("simulated death (gpu.conf fail_after)");
+}
+
+/// The device died after the switch: reset it (virtio-vga shows VGA again),
+/// put fb.zig back on the saved VBE mode with the software cursor, and let
+/// the host re-size and redraw (takeFallback). One serial line.
+fn fallBack(why: []const u8) void {
+    if (!active) return;
+    active = false;
+    broken = true;
+    common.status = 0;
+    fb.flush_hook = null;
+    fb.cursor_hook = null;
+    fb.flush(); // drop the damage meant for the device
+    if (vbe) |m| {
+        fb.setup(m.addr, m.pitch, m.width, m.height, m.bpp, m.rpos, m.gpos, m.bpos);
+        serial.print("gpu: virtio-gpu {s} after {d} flushes; back to vbe {d}x{d}\n", .{ why, flushes, m.width, m.height });
+    } else {
+        fb.ok = false;
+        serial.print("gpu: virtio-gpu {s} after {d} flushes; no vbe mode to go back to, display off\n", .{ why, flushes });
+    }
+    fallback_pending = true;
+}
+
+/// Once after a fallback: the panel changed under the host (fb.width/height
+/// and fb.ok are the new truth).
+pub fn takeFallback() bool {
+    const was = fallback_pending;
+    fallback_pending = false;
+    return was;
 }

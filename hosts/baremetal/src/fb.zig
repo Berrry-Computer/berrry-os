@@ -18,8 +18,12 @@ var rpos: u5 = 16;
 var gpos: u5 = 8;
 var bpos: u5 = 0;
 pub var ok = false;
+/// setup()'s arguments, so a driver that takes the panel over can restore it.
+pub const Mode = struct { addr: u32, pitch: u32, width: u32, height: u32, bpp: u8, rpos: u8, gpos: u8, bpos: u8 };
+pub var mode: Mode = undefined;
 
 pub fn setup(a: u32, p: u32, w: u32, h: u32, b: u8, rp: u8, gp: u8, bp: u8) void {
+    mode = .{ .addr = a, .pitch = p, .width = w, .height = h, .bpp = b, .rpos = rp, .gpos = gp, .bpos = bp };
     addr = @ptrFromInt(a);
     pitch = p;
     width = w;
