@@ -209,6 +209,7 @@ extern var berrry_layers_perf_us: c_longlong;
 var perf_on = false;
 var perf_present_us: u64 = 0;
 var perf_presents: u32 = 0;
+var perf_present_px: u32 = 0;
 
 fn perfClock() callconv(.c) c_longlong {
     return @intCast(arch.micros());
@@ -275,7 +276,7 @@ fn bytecodeProbe() void {
     }
 }
 
-/// Time one frame and print `perf: kind=... total_us render_us comp_us present_us`.
+/// Time one frame and print `perf: kind=... total_us render_us comp_us present_us present_px`.
 fn perfFrame(kind: []const u8, comptime f: anytype) void {
     if (!perf_on) {
         f();
@@ -284,20 +285,29 @@ fn perfFrame(kind: []const u8, comptime f: anytype) void {
     const t0 = arch.micros();
     const c0 = berrry_layers_perf_us;
     perf_present_us = 0;
+    perf_present_px = 0;
     const f0 = perf_presents;
     f();
     const total = arch.micros() - t0;
     const comp: u64 = @intCast(berrry_layers_perf_us - c0);
     const pres = perf_present_us;
     const rend = total -| comp -| pres;
-    serial.print("perf: kind={s} ms={d} presented={d} total_us={d} render_us={d} comp_us={d} present_us={d}\n", .{ kind, arch.millis(), perf_presents - f0, total, rend, comp, pres });
+    serial.print("perf: kind={s} ms={d} presented={d} total_us={d} render_us={d} comp_us={d} present_us={d} present_px={d}\n", .{ kind, arch.millis(), perf_presents - f0, total, rend, comp, pres, perf_present_px });
 }
 
 fn presentAll(rr: *c.Runner) void {
     const w: u32 = @intCast(rr.width);
     const h: u32 = @intCast(rr.height);
     const t0 = if (perf_on) arch.micros() else 0;
-    fb.present(@ptrCast(rr.base), w, h, 0, 0, w, h);
+    if (rr.shadow != null) {
+        // Only changed pixels: the cursor is not in the shadow, so put the
+        // raster back under it first, then draw it again on top.
+        fb.eraseCursor(@ptrCast(rr.base), w, h);
+        perf_present_px += fb.presentDiff(@ptrCast(rr.base), @ptrCast(rr.shadow), w, h);
+    } else {
+        fb.present(@ptrCast(rr.base), w, h, 0, 0, w, h);
+        perf_present_px += w * h;
+    }
     fb.drawCursor(mouse_x, mouse_y);
     if (perf_on) {
         perf_present_us += arch.micros() - t0;

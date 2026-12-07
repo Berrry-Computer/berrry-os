@@ -510,3 +510,135 @@ pub fn mark(comptime f: []const u8, args: anytype) void {
 pub fn tscPerMs() u64 {
     return tsc_per_ms;
 }
+
+// ---- CPUID, MSRs, write-combining ---------------------------------------------
+
+pub fn cpuid(leaf: u32) [4]u32 {
+    var a: u32 = undefined;
+    var b: u32 = undefined;
+    var c: u32 = undefined;
+    var d: u32 = undefined;
+    asm volatile ("cpuid"
+        : [a] "={eax}" (a),
+          [b] "={ebx}" (b),
+          [c] "={ecx}" (c),
+          [d] "={edx}" (d),
+        : [leaf] "{eax}" (leaf),
+          [sub] "{ecx}" (@as(u32, 0)),
+    );
+    return .{ a, b, c, d };
+}
+
+/// CPUID itself: EFLAGS.ID (bit 21) can be toggled. A 486 without it would
+/// fault on the instruction.
+fn hasCpuid() bool {
+    const changed = asm volatile (
+        \\pushfl
+        \\pushfl
+        \\xorl $0x200000, (%%esp)
+        \\popfl
+        \\pushfl
+        \\popl %[r]
+        \\xorl (%%esp), %[r]
+        \\popfl
+        : [r] "=&r" (-> u32),
+        :
+        : .{ .memory = true });
+    return changed & 0x200000 != 0;
+}
+
+fn rdmsr(msr: u32) u64 {
+    var lo: u32 = undefined;
+    var hi: u32 = undefined;
+    asm volatile ("rdmsr"
+        : [lo] "={eax}" (lo),
+          [hi] "={edx}" (hi),
+        : [msr] "{ecx}" (msr),
+    );
+    return (@as(u64, hi) << 32) | lo;
+}
+
+fn wrmsr(msr: u32, v: u64) void {
+    asm volatile ("wrmsr"
+        :
+        : [msr] "{ecx}" (msr),
+          [lo] "{eax}" (@as(u32, @truncate(v))),
+          [hi] "{edx}" (@as(u32, @truncate(v >> 32))),
+        : .{ .memory = true });
+}
+
+fn cr0Read() u32 {
+    return asm volatile ("mov %%cr0, %[r]"
+        : [r] "=r" (-> u32),
+    );
+}
+
+fn cr0Write(v: u32) void {
+    asm volatile ("mov %[v], %%cr0"
+        :
+        : [v] "r" (v),
+        : .{ .memory = true });
+}
+
+const MTRR_CAP = 0xfe;
+const MTRR_DEF_TYPE = 0x2ff;
+const MTRR_PHYS_BASE0 = 0x200; // MTRR_PHYS_MASK0 = 0x201, then pairs
+const MTRR_TYPE_WC = 1;
+
+/// Make [base, base + size) write-combining with a free variable-range MTRR
+/// (no paging here, so no PAT). The BIOS leaves the linear framebuffer
+/// uncached: every 32-bit store is its own bus write, and a full-screen
+/// present on real hardware ran at a fraction of what the card takes.
+/// Emulators accept the MSRs and ignore the type. Returns what it did, for
+/// the serial log; anything unusual (no MTRRs, no WC, a range that would
+/// overlap an existing one, misalignment) leaves the MTRRs untouched.
+pub fn mtrrWriteCombine(base: u32, size: u32) []const u8 {
+    if (!hasCpuid()) return "no cpuid";
+    if (cpuid(0)[0] < 1) return "no cpuid leaf 1";
+    if (cpuid(1)[3] & (1 << 12) == 0) return "no MTRRs";
+    const cap = rdmsr(MTRR_CAP);
+    if (cap & (1 << 10) == 0) return "no WC type";
+    if (size == 0 or size > 0x4000_0000) return "bad size";
+    var sz: u32 = 4096;
+    while (sz < size) sz <<= 1;
+    if (base & (sz - 1) != 0) return "framebuffer not aligned to its size";
+    const phys_bits: u6 = if (cpuid(0x8000_0000)[0] >= 0x8000_0008)
+        @intCast(@min(cpuid(0x8000_0008)[0] & 0xff, 52))
+    else
+        36;
+    const vcnt: u32 = @intCast(cap & 0xff);
+    var free: ?u32 = null;
+    var i: u32 = 0;
+    while (i < vcnt) : (i += 1) {
+        const mask = rdmsr(MTRR_PHYS_BASE0 + 2 * i + 1);
+        if (mask & (1 << 11) == 0) {
+            if (free == null) free = i;
+            continue;
+        }
+        // A contiguous range: start = base & mask, length = ~mask + 1
+        // (within the physical address width).
+        const m: u64 = (mask & ~@as(u64, 0xfff)) & ((@as(u64, 1) << phys_bits) - 1);
+        const start = rdmsr(MTRR_PHYS_BASE0 + 2 * i) & m;
+        const len = ((@as(u64, 1) << phys_bits) - 1 - m) + 1;
+        if (start < @as(u64, base) + sz and @as(u64, base) < start + len) {
+            return if (rdmsr(MTRR_PHYS_BASE0 + 2 * i) & 0xff == MTRR_TYPE_WC) "already WC" else "overlaps an existing MTRR";
+        }
+    }
+    const slot = free orelse return "no free MTRR";
+    const mask_v: u64 = (((@as(u64, 1) << phys_bits) - 1) & ~@as(u64, sz - 1)) | (1 << 11);
+    // Intel SDM vol. 3, 12.11.7.2: caches off and flushed, MTRRs off while
+    // they change, then back on.
+    const was_on = irqSave();
+    const cr0 = cr0Read();
+    cr0Write((cr0 | (1 << 30)) & ~@as(u32, 1 << 29));
+    asm volatile ("wbinvd" ::: .{ .memory = true });
+    const def = rdmsr(MTRR_DEF_TYPE);
+    wrmsr(MTRR_DEF_TYPE, def & ~@as(u64, 1 << 11));
+    wrmsr(MTRR_PHYS_BASE0 + 2 * slot, @as(u64, base) | MTRR_TYPE_WC);
+    wrmsr(MTRR_PHYS_BASE0 + 2 * slot + 1, mask_v);
+    wrmsr(MTRR_DEF_TYPE, def);
+    asm volatile ("wbinvd" ::: .{ .memory = true });
+    cr0Write(cr0);
+    irqRestore(was_on);
+    return "on";
+}

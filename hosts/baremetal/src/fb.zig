@@ -122,6 +122,39 @@ pub fn present(raster: [*]const u32, rw: u32, rh: u32, x: u32, y: u32, w: u32, h
     }
 }
 
+/// The whole raster to the panel, writing only pixels that differ from
+/// `shadow` (what the panel shows, same layout as the raster; updated here).
+/// Most frames change a fraction of the screen, and panel memory is slow to
+/// write: an emulator traps every store to it (DOSBox-X spent ~half a game
+/// frame here), real hardware without write-combining pays a bus cycle per
+/// pixel. Comparing in RAM is cheaper than either. Returns pixels written.
+pub fn presentDiff(raster: [*]const u32, shadow: [*]u32, rw: u32, rh: u32) u32 {
+    if (!ok) return 0;
+    const x1 = @min(rw, width);
+    const y1 = @min(rh, height);
+    const fast = bpp == 32 and rpos == 16 and gpos == 8 and bpos == 0;
+    var changed: u32 = 0;
+    var yy: u32 = 0;
+    while (yy < y1) : (yy += 1) {
+        const src = raster + yy * rw;
+        const sh = shadow + yy * rw;
+        const dst: [*]volatile u32 = @ptrCast(@alignCast(addr + yy * pitch));
+        var xx: u32 = 0;
+        while (xx < x1) : (xx += 1) {
+            const p = src[xx];
+            if (p == sh[xx]) continue;
+            sh[xx] = p;
+            changed += 1;
+            if (fast) {
+                dst[xx] = ((p & 0xff) << 16) | (p & 0xff00) | ((p >> 16) & 0xff);
+            } else {
+                putPixel(xx, yy, pack(p & 0xff, (p >> 8) & 0xff, (p >> 16) & 0xff));
+            }
+        }
+    }
+    return changed;
+}
+
 // ---- cursor -----------------------------------------------------------------
 
 const cursor_w = 12;

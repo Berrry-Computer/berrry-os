@@ -92,6 +92,7 @@ export fn kmain(magic: u32, info_addr: u32) callconv(.c) noreturn {
     arch.sti();
     arch.mark("arch.init (GDT/IDT/PIC/PIT/x87)", .{});
     serial.print("arch: GDT/IDT/PIC/PIT up, ms={d}\n", .{arch.millis()});
+    if (fb.ok) serial.print("fb: write-combining {s}\n", .{arch.mtrrWriteCombine(@intFromPtr(fb.addr), fb.pitch * fb.height)});
     if (build_options.demo) {
         @import("demo.zig").run();
     } else {
