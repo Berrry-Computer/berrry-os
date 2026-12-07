@@ -542,6 +542,21 @@ typedef struct Runner {
     int kbd_overlay[4];
 } Runner;
 
+/* (int)floor(v) and (int)ceil(v) without the libm call: on the i586
+ * bare-metal build floor/ceil are compiler-rt functions, and the polygon
+ * fill calls them per span (7.5% of a game frame there). Exact for every
+ * value that fits an int; anything else takes the libm path as before. */
+static inline int ifloor(double v) {
+    if (!(v > -2147483648.0 && v < 2147483647.0)) return (int)floor(v);
+    int i = (int)v;
+    return (double)i > v ? i - 1 : i;
+}
+static inline int iceil(double v) {
+    if (!(v > -2147483648.0 && v < 2147483647.0)) return (int)ceil(v);
+    int i = (int)v;
+    return (double)i < v ? i + 1 : i;
+}
+
 /* Widget-local point -> absolute pixel coords: ctx transform, then the
  * child's draw offset. */
 static inline double ctx_tf_x(const Runner *r, double x) { return r->draw_offset_x + r->tf.tx + x * r->tf.sx; }
@@ -552,9 +567,10 @@ static inline double ctx_tf_y(const Runner *r, double y) { return r->draw_offset
  * does. A retained canvas draws under translate(-x, -y) and must match the
  * frame it replaces pixel for pixel. */
 static inline int ctx_tf_identity(const Runner *r) {
+    /* Range first, so the int casts are defined; then whole = floor(v) == v. */
     return r->tf.sx == 1.0 && r->tf.sy == 1.0 &&
-           r->tf.tx == floor(r->tf.tx) && r->tf.ty == floor(r->tf.ty) &&
-           fabs(r->tf.tx) < 1e9 && fabs(r->tf.ty) < 1e9;
+           fabs(r->tf.tx) < 1e9 && fabs(r->tf.ty) < 1e9 &&
+           r->tf.tx == (double)(int)r->tf.tx && r->tf.ty == (double)(int)r->tf.ty;
 }
 
 /* Truncate toward zero like JS ToInt32 (what the int-taking ops always did

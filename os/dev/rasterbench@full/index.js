@@ -77,6 +77,31 @@ function scene(ctx, env) {
     }
   }
   ctx.unclip(); ctx.setAlpha(1); ctx.setAntialias(false);
+  // canvas 2D subset: paths, strokes, images, a scale transform.
+  var img = { width: 13, height: 9, data: new Uint8Array(13 * 9 * 4), format: 'rgba' };
+  for (var p = 0; p < 13 * 9; p++) {
+    img.data[p * 4] = (p * 37) & 255; img.data[p * 4 + 1] = (p * 91) & 255;
+    img.data[p * 4 + 2] = (p * 13) & 255; img.data[p * 4 + 3] = 128 + (p & 127);
+  }
+  for (var q = 0; q < 6; q++) {
+    ctx.save();
+    ctx.setAntialias(!!(q & 1));
+    if (q & 2) { ctx.translate(rnd(40) + 0.5, rnd(40) + 0.25); ctx.scale(1 + rnd(10) / 7, 1 + rnd(10) / 9); }
+    if (q & 4) ctx.setAlpha(0.6);
+    color(ctx); ctx.beginPath(); ctx.arc(rnd(w), rnd(h), 10 + rnd(60), 0, 1 + rnd(6), false); ctx.closePath(); ctx.fill();
+    color(ctx); ctx.beginPath(); ctx.ellipse(rnd(w), rnd(h), 10 + rnd(50), 5 + rnd(30), rnd(3), 0, 6.283, false); ctx.fill('evenodd');
+    color(ctx); ctx.setLineWidth(1 + rnd(6)); ctx.beginPath(); ctx.moveTo(rnd(w), rnd(h));
+    ctx.bezierCurveTo(rnd(w), rnd(h), rnd(w), rnd(h), rnd(w), rnd(h)); ctx.quadraticCurveTo(rnd(w), rnd(h), rnd(w), rnd(h)); ctx.stroke();
+    color(ctx); ctx.setLineDash([4 + rnd(8), 3 + rnd(5)]); ctx.strokePolyline([rnd(w), rnd(h), rnd(w), rnd(h), rnd(w), rnd(h)], q & 1); ctx.setLineDash([]);
+    color(ctx); ctx.beginPath(); ctx.roundRect(rnd(w), rnd(h), 20 + rnd(90), 20 + rnd(90), rnd(25)); ctx.fill();
+    ctx.setImageSmoothing(!(q & 1));
+    ctx.drawImage(img, rnd(w), rnd(h), 20 + rnd(150), 20 + rnd(150));
+    ctx.drawImage(img, 2, 1, 9, 7, rnd(w), rnd(h), 30 + rnd(100), 30 + rnd(100));
+    color(ctx); ctx.fillRect(rnd(w) + 0.5, rnd(h) + 0.3, 10 + rnd(60) + 0.4, 10 + rnd(60));
+    color(ctx); ctx.fillCircle(rnd(w) + 0.5, rnd(h), 5 + rnd(30));
+    color(ctx); ctx.setFont(14 + rnd(10)); ctx.fillTextRotated('rotated ' + q, rnd(w), rnd(h), rnd(628) / 100);
+    ctx.restore();
+  }
 }
 
 module.exports = {

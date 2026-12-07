@@ -1357,8 +1357,8 @@ static void fill_polygon_aa(Runner *r, const double *pts, int n, uint32_t color)
         if (y < miny) miny = y;
         if (y > maxy) maxy = y;
     }
-    int ix0 = (int)floor(minx), ix1 = (int)ceil(maxx);
-    int iy0 = (int)floor(miny), iy1 = (int)ceil(maxy);
+    int ix0 = ifloor(minx), ix1 = iceil(maxx);
+    int iy0 = ifloor(miny), iy1 = iceil(maxy);
     if (ix0 < 0) ix0 = 0;
     if (iy0 < 0) iy0 = 0;
     if (ix1 > r->width) ix1 = r->width;
@@ -1418,7 +1418,7 @@ static void fill_polygon_round(Runner *r, const double *pts, int n, uint32_t col
         if (y < miny) miny = y;
         if (y > maxy) maxy = y;
     }
-    int y0 = (int)ceil(miny - 0.5), y1 = (int)floor(maxy - 0.5);
+    int y0 = iceil(miny - 0.5), y1 = ifloor(maxy - 0.5);
     if (y0 < 0) y0 = 0;
     if (y1 >= r->height) y1 = r->height - 1;
     double *nodes = (double *)malloc((size_t)n * sizeof(double));
@@ -1446,7 +1446,7 @@ static void fill_polygon_round(Runner *r, const double *pts, int n, uint32_t col
         }
         /* Pixels whose centres fall inside the span. */
         for (int i = 0; i + 1 < count; i += 2) {
-            int xa = (int)ceil(nodes[i] - 0.5), xb = (int)ceil(nodes[i + 1] - 0.5);
+            int xa = iceil(nodes[i] - 0.5), xb = iceil(nodes[i + 1] - 0.5);
             if (xb > xa) fill_rect(r, xa, y, xb - xa, 1, color);
         }
     }
@@ -1853,7 +1853,7 @@ void draw_text_rotated(Runner *r, double ax, double ay, double ox, double oy,
                        double angle, const char *s, uint32_t color) {
     double c = cos(angle), sn = sin(angle);
     if (fabs(sn) < 1e-9 && c > 0) {
-        draw_text(r, (int)floor(ax + ox + 0.5), (int)floor(ay + oy + 0.5), s, color);
+        draw_text(r, ifloor(ax + ox + 0.5), ifloor(ay + oy + 0.5), s, color);
         return;
     }
     const int pad = 2;
@@ -1861,7 +1861,7 @@ void draw_text_rotated(Runner *r, double ax, double ay, double ox, double oy,
     uint8_t *mask = ttf_text_mask(r, s, pad, &mw, &mh);
     if (!mask) {
         /* No TrueType face: the bitmap font only draws upright. */
-        draw_text(r, (int)floor(ax + ox + 0.5), (int)floor(ay + oy + 0.5), s, color);
+        draw_text(r, ifloor(ax + ox + 0.5), ifloor(ay + oy + 0.5), s, color);
         return;
     }
     /* Mask pixel (u, v) sits at text-frame (ox - pad + u, oy - pad + v). */
@@ -1875,7 +1875,7 @@ void draw_text_rotated(Runner *r, double ax, double ay, double ox, double oy,
         if (py < miny) miny = py;
         if (py > maxy) maxy = py;
     }
-    int x0 = (int)floor(minx), x1 = (int)ceil(maxx), y0 = (int)floor(miny), y1 = (int)ceil(maxy);
+    int x0 = ifloor(minx), x1 = iceil(maxx), y0 = ifloor(miny), y1 = iceil(maxy);
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > r->width) x1 = r->width;
@@ -1885,7 +1885,7 @@ void draw_text_rotated(Runner *r, double ax, double ay, double ox, double oy,
             /* Inverse-rotate the pixel centre into the mask, then bilinear. */
             double dx = x + 0.5 - ax, dy = y + 0.5 - ay;
             double u = dx * c + dy * sn - u0 - 0.5, v = -dx * sn + dy * c - v0 - 0.5;
-            int iu = (int)floor(u), iv = (int)floor(v);
+            int iu = ifloor(u), iv = ifloor(v);
             if (iu < -1 || iv < -1 || iu >= mw || iv >= mh) continue;
             double fu = u - iu, fv = v - iv, acc = 0.0;
             for (int k = 0; k < 4; k++) {
