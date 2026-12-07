@@ -5,11 +5,11 @@
 //! scene back to front; the card draws base + layers into its back buffer
 //! and swaps.
 //!
-//!   - base: r->base as RGB565 texture tiles (256x256 and the power-of-two
-//!     remainders; 800x600 = 12 tiles, 1000 KB). After a frame that drew
-//!     into base, base is diffed against r->shadow in 16-row bands and
-//!     only the changed span of each band is downloaded; a layer-only
-//!     frame downloads nothing for base.
+//!   - base: r->base as RGB565 texture tiles (256x256, the edges cut into
+//!     power-of-two spans, spans(); 800x600 = 20 tiles, ~1000 KB). After a
+//!     frame that drew into base, base is diffed against r->shadow in
+//!     16-row bands and only the changed span of each band is downloaded;
+//!     a layer-only frame downloads nothing for base.
 //!   - layers: one texture set per (texture_serial), re-downloaded when
 //!     texture_version changes, tiled at 256x256. Format per tile, from
 //!     its pixels: RGB565 when opaque (no blend), ARGB1555 when alpha is
@@ -36,7 +36,7 @@ const c = @import("engine_c");
 
 const MAX_ITEMS = 64;
 const MAX_ENTRIES = 48;
-const MAX_TILES = 16; // 1024 x 1024 texels per layer
+const MAX_TILES = 40; // up to 1024 x 1024 texels per layer, cut by spans()
 
 const Tile = struct {
     tex: voodoo.Tex,
@@ -87,27 +87,46 @@ pub var stats = struct {
     presents: u32 = 0,
     fallbacks: u32 = 0,
     evictions: u32 = 0,
+    culled: u32 = 0, // items skipped because they were off screen
     tex_bytes: u64 = 0, // layer texels downloaded
     base_bytes: u64 = 0, // base texels downloaded
 }{};
 
-/// Tile a w x h image: 256 x 256 tiles, the last row/column the power of
-/// two that holds the rest. False when it needs more than MAX_TILES.
+/// Cut one axis of an image into texture spans: 256 while at least 256 is
+/// left, then the largest power of two that fits, down to a last piece
+/// under 16 that is padded. 172 -> 128 + 32 + 12 (as 16), not one padded
+/// 256: a 172x152 launcher tile takes 56 KB instead of 128 KB.
+fn spans(len: u32, out: *[16][2]u32) usize {
+    var n: usize = 0;
+    var off: u32 = 0;
+    while (off < len and n < out.len) {
+        const rem = len - off;
+        const size: u32 = if (rem >= 256) 256 else if (rem < 16) rem else std.math.floorPowerOfTwo(u32, rem);
+        out[n] = .{ off, size };
+        n += 1;
+        off += size;
+    }
+    return if (off < len) 0 else n; // 0: over 16 spans (3072+ texels)
+}
+
+/// Tile a w x h image into power-of-two textures (see spans). False when
+/// it needs more than MAX_TILES or the memory up to `limit`.
 fn tileImage(w: u32, h: u32, out: *[MAX_TILES]Tile, n: *usize, next: *u32, limit: u32) bool {
     n.* = 0;
-    var y: u32 = 0;
-    while (y < h) : (y += 256) {
-        var x: u32 = 0;
-        while (x < w) : (x += 256) {
+    var xs: [16][2]u32 = undefined;
+    var ys: [16][2]u32 = undefined;
+    const nx = spans(w, &xs);
+    const ny = spans(h, &ys);
+    if (nx == 0 or ny == 0) return false;
+    for (ys[0..ny]) |ysp| {
+        for (xs[0..nx]) |xsp| {
             if (n.* >= MAX_TILES) return false;
-            const tw = @min(256, w - x);
-            const th = @min(256, h - y);
-            const shape = voodoo.texShape(tw, th);
+            const shape = voodoo.texShape(xsp[1], ysp[1]);
             const bytes = voodoo.Tex.bytes(shape[0], shape[1]);
             const addr = std.mem.alignForward(u32, next.*, 16);
             if (addr + bytes > limit) return false;
             next.* = addr + bytes;
-            out[n.*] = .{ .tex = voodoo.Tex.make(addr, shape[0], shape[1], .rgb565), .x = x, .y = y, .w = tw, .h = th };
+            out[n.*] = .{ .tex = voodoo.Tex.make(addr, shape[0], shape[1], .rgb565), .x = xsp[0], .y = ysp[0], .w = xsp[1], .h = ysp[1] };
             n.* += 1;
         }
     }
@@ -254,6 +273,22 @@ fn takeItem(r: *const c.Runner, it: *const c.LayerSceneItem, out: *Item) ?bool {
         clip[3] = @min(clip[3], @as(f32, @floatFromInt(it.clip[3])));
     }
     if (clip[2] <= clip[0] or clip[3] <= clip[1]) return null;
+    // Off screen (a prefetched page parked beside the visible one): nothing
+    // to draw, so no texture memory either. It is downloaded when it moves in.
+    {
+        const fw: f32 = @floatFromInt(tw);
+        const fh: f32 = @floatFromInt(th);
+        const xs = [4]f32{ m.tx, m.a * fw + m.tx, m.c * fh + m.tx, m.a * fw + m.c * fh + m.tx };
+        const ys = [4]f32{ m.ty, m.b * fw + m.ty, m.d * fh + m.ty, m.b * fw + m.d * fh + m.ty };
+        const x0 = @min(@min(xs[0], xs[1]), @min(xs[2], xs[3]));
+        const x1 = @max(@max(xs[0], xs[1]), @max(xs[2], xs[3]));
+        const y0 = @min(@min(ys[0], ys[1]), @min(ys[2], ys[3]));
+        const y1 = @max(@max(ys[0], ys[1]), @max(ys[2], ys[3]));
+        if (x1 <= clip[0] or x0 >= clip[2] or y1 <= clip[1] or y0 >= clip[3]) {
+            stats.culled += 1;
+            return null;
+        }
+    }
     const filter = !(near(m.a, 1) and near(m.d, 1) and m.b == 0 and m.c == 0);
     out.* = .{ .kind = .texture, .m = m, .opacity = @min(it.opacity, 1.0), .clip = clip, .w = tw, .h = th, .filter = filter };
 
@@ -323,6 +358,16 @@ pub fn present(rp: ?*c.Runner, items: [*c]const c.LayerSceneItem, count: c_int) 
     stats.fallbacks += 1;
     if (stats.fallbacks < 8 or stats.fallbacks % 100 == 0)
         serial.print("voodoo: scene of {d} items does not fit {d} KB of textures; software frame ({d} so far)\n", .{ n, (voodoo.tex_mem - dyn_start) / 1024, stats.fallbacks });
+    if (stats.fallbacks == 1) {
+        // What did not fit, once: texture size, where it lands, its texture.
+        for (items[0..n], 0..) |*it, i| {
+            serial.print("voodoo:   item {d}: tex {d}x{d} layer {d}x{d} at {d},{d} serial {d} opacity {d}%\n", .{
+                i,                                              it.tex_w,                      it.tex_h, it.layer_w, it.layer_h,
+                @as(i32, @intFromFloat(it.tx)),                 @as(i32, @intFromFloat(it.ty)), it.texture_serial,
+                @as(u32, @intFromFloat(@min(it.opacity, 1.0) * 100)),
+            });
+        }
+    }
     nscene = 0;
     return 0;
 }

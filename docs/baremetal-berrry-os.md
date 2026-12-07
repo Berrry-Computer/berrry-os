@@ -675,7 +675,7 @@ framebuffer path below).
 
 | What | Texture | Why |
 | --- | --- | --- |
-| base (`r->base`) | 12 RGB565 tiles (256x256 + remainders), 1000 KB | opaque, the panel's own format; base can stay a CPU raster |
+| base (`r->base`) | 20 RGB565 tiles (256x256, edges cut into power-of-two spans), ~1000 KB | opaque, the panel's own format; base can stay a CPU raster |
 | opaque layer tile | RGB565 | no blend, exact up to 565 |
 | layer tile with alpha 0/255 only | ARGB1555 | blended, 5 bits a colour |
 | layer tile with soft alpha | ARGB4444 | the SST-1's only format with more than 1 bit of alpha and 4+ bits of colour |
@@ -696,10 +696,18 @@ framebuffer path below).
   which is bytewise here: ~60 ms a frame under DOSBox-X.)
 - Layers: one texture set per `texture_serial`, downloaded again only when
   `texture_version` changes; per-tile format from the pixels; 48 entries,
-  LRU. Opacity is color0 alpha times texel alpha; the clip rect is done in
+  LRU. A layer is cut into 256x256 tiles and, at its right and
+  bottom edges, power-of-two spans down to 16 (`spans()`: 172 = 128 + 32 +
+  12 padded to 16), not one 256 tile padded around the rest: a 172x152
+  launcher icon takes 56 KB instead of 128 KB, and the launcher's 17-layer
+  page (13 icons, header, section bar, pager) fits the 1049 KB a 2 MB TMU
+  leaves, where it used to fall back to software every frame. An item
+  entirely outside the screen or its clip (a prefetched page parked beside
+  the visible one) is skipped and costs no texture memory until it moves
+  in. Opacity is color0 alpha times texel alpha; the clip rect is done in
   software for axis-aligned items and with the card's clip for rotated
   ones.
-- Texture memory after the base: 1047 KB with 2 MB per TMU, 3095 KB with
+- Texture memory after the base: 1049 KB with 2 MB per TMU, 3095 KB with
   `--voodoo-maxmem`. A bump allocator; when a scene does not fit, every
   layer texture is dropped and the scene downloaded once more, and when it
   still does not fit `layers_present` returns 0 and the engine blends that
