@@ -641,13 +641,104 @@ server on the Mac with a P-384 test CA passed through `--extra-ca`):
   TLS 1.2 + ECDSA leaf (`handshake_failure`) behave as in QEMU. On a
   redirect the logged `dns` time counts from the first request.
 
+## Voodoo Graphics compositor (voodoo.zig, voodoo_layers.zig)
+
+DOSBox-X emulates a 3dfx Voodoo Graphics (SST-1, PCI 121a:0001) next to
+the S3. When one is on the bus, the kernel uses it as the layer engine's
+GPU compositor: `BerrryHost.layers_present` is set (the same external
+presenter contract iOS's Core Animation presenter follows), so the engine
+keeps `r->base` free of layers and hands over the scene, and the card draws
+base + layers + cursor into its back buffer and swaps. QEMU has no Voodoo;
+there, and when the card fails a check, nothing changes (the S3/VBE
+framebuffer path below).
+
+`voodoo.zig` (the driver):
+
+- Init finds the card (PCI scan; `net.zig` reuses it), enables memory
+  access, writes `initEnable`, resets the FBI and TMUs, and sets an RGB565
+  mode that matches the VBE panel: 800x600 (VESA 60 Hz timings) or
+  640x480, double buffered (976 KB a buffer at 800x600, of 2 MB).
+- Before the card takes the monitor over (fbiInit0 VGA pass-through), it
+  checks a fast fill and an LFB write by reading them back, and probes the
+  TMU size: a texture at 2 MB that draws the colour stored at 0 means
+  2 MB, otherwise 4 MB (`--voodoo-maxmem`).
+- One serial line either way:
+  `voodoo: SST-1 at d0000000, 800x600 RGB565 double buffered (976 KB per
+  buffer), TMU0 2 MB` or `voodoo: ...` with the reason it stopped.
+- Fast fill, LFB writes (32-bit, the engine's pixels as they are), LFB
+  reads (RGB565, for `--fbdump`), texture download (one LOD per texture,
+  at most 256x256, 8:1 aspect), textured alpha-blended quads (two
+  triangles, any affine map, bilinear when scaled or rotated) and a swap
+  on vertical retrace. Every wait is bounded (`timeouts()` counts them).
+
+`voodoo_layers.zig` (the compositor):
+
+| What | Texture | Why |
+| --- | --- | --- |
+| base (`r->base`) | 12 RGB565 tiles (256x256 + remainders), 1000 KB | opaque, the panel's own format; base can stay a CPU raster |
+| opaque layer tile | RGB565 | no blend, exact up to 565 |
+| layer tile with alpha 0/255 only | ARGB1555 | blended, 5 bits a colour |
+| layer tile with soft alpha | ARGB4444 | the SST-1's only format with more than 1 bit of alpha and 4+ bits of colour |
+| 1x1 opaque item (swipe backdrop) | none: a fast fill | |
+| incoming swipe page (points into `r->base`) | none: drawn from the base tiles | |
+| mouse cursor | 16x32 ARGB1555 | drawn last |
+
+- Colour in ARGB1555/4444 tiles is ordered-dithered (4x4) toward what
+  the RGB565 base shows, so a layer over paper (#F5F0E6) averages to the
+  base next to it (green 243.5 against 243 over an 8x8 block, full-size
+  dump) instead of a one-step tint band at the tile edge. A half-size
+  `--fbdump` samples only the even texels of the pattern and shows a
+  tint there that the panel does not have: use `fbdump 1`.
+- Base: after a frame that drew into base (a render, or a software layer
+  frame), base is compared with `r->shadow` word by word in 16-row bands,
+  and only the changed span of each band is downloaded. A layer-only frame
+  downloads nothing for base. (The engine's `diff_shadow` uses `memcmp`,
+  which is bytewise here: ~60 ms a frame under DOSBox-X.)
+- Layers: one texture set per `texture_serial`, downloaded again only when
+  `texture_version` changes; per-tile format from the pixels; 48 entries,
+  LRU. Opacity is color0 alpha times texel alpha; the clip rect is done in
+  software for axis-aligned items and with the card's clip for rotated
+  ones.
+- Texture memory after the base: 1047 KB with 2 MB per TMU, 3095 KB with
+  `--voodoo-maxmem`. A bump allocator; when a scene does not fit, every
+  layer texture is dropped and the scene downloaded once more, and when it
+  still does not fit `layers_present` returns 0 and the engine blends that
+  frame in software (correct pixels, CPU speed; logged as `voodoo: scene of
+  N items does not fit ... software frame (K so far)`).
+- `env.capabilities.voodoo` is true and `env.layers.stats().compositor` is
+  `"voodoo"` (`BerrryHost.compositor_name`; NULL = `"host"`).
+- `--fbdump` reads the card's front buffer (RGB565, widened to 8 bits)
+  instead of the VBE framebuffer, in the same E9 format.
+
+Running it: `run-dosbox.sh --voodoo software` (default `off`, which writes
+`voodoo_card=false`: DOSBox-X's own default `auto` puts the card in every
+run), `--voodoo-maxmem` for 4 MB TMUs. `--voodoo opengl` sets
+`output=opengl`, which needs a window: under `SDL_VIDEODRIVER=dummy`
+DOSBox-X exits with `VOODOO: opengl init error` the moment the card takes
+the display (after the kernel's init lines). Headless runs use `software`.
+
+Numbers (DOSBox-X 2026.12.01, dynamic core, `mk-image.sh --perf --boot
+'app.layertest@full()'`, a tap on Step every 2 s from 40 to 90 s, medians
+of the `perf:` lines after 39 s):
+
+| | layer frames in the window | layer frame total | its comp / present | render frame total | its present |
+| --- | --- | --- | --- | --- | --- |
+| CPU (`--voodoo off`) | 136 | 39.0 ms | 19.8 / 19.3 ms | 162.6 ms | 20.9 ms |
+| Voodoo (`software`) | 245 | 15.7 ms | 12.9 ms (card draw + swap) / 0.04 ms | 122.2 ms | 49.3 ms (diff + base download) |
+
+The launcher (`--voodoo software` and `off`, `--fbdump`) matches the CPU
+frame within 4% per channel (RGB565) everywhere but the clock text; the
+layer test differs in 263 of 120000 half-size pixels after 26 steps (the
+rotated card's bilinear edges).
+
 ## The host (host.zig)
 
 `@cImport("engine.h")` gives the Zig side `Runner`, `Options`,
 `BerrryHost`, `GestureTarget` and `BerrryKeyEvent`. The host table:
 
 - `display_open`: framebuffer size.
-- `present`: whole frame plus cursor.
+- `present`: changed pixels plus cursor, or the Voodoo composite.
+- `layers_present`: only with a Voodoo (above).
 - `frame_end`: re-arms the timer.
 - `describe`: capabilities.
 - `battery_percent`, `raster_color=1`, `env_layers=1`, VSYNC cadence.
@@ -655,6 +746,8 @@ server on the Mac with a P-384 test CA passed through `--extra-ca`):
 Capabilities:
 
 - Present: `baremetal`, `framebuffer`, `touch`, `hardwareKeyboard`.
+- `voodoo` when the Voodoo compositor is on (then also
+  `layers_present`, and `env.layers.stats().compositor` is `"voodoo"`).
 - `audio` when a card is detected (and `env.pcm`, above).
 - `network`: true once DHCP binds (see Networking).
 - Off: `overlayKeyboard`, `pty`, `terminal`,
@@ -763,6 +856,9 @@ nicirq=10`) on its built-in slirp backend (libslirp 4.9.1, the same
 probe finds it, the IRQ autoprobe finds 10, DHCP binds and env.http works
 (numbers in the Networking table); `--net none` turns it off.
 
+`--voodoo software|opengl|off` (default off), `--voodoo-maxmem`,
+`--perf` and `--inputtest FILE`: see "Voodoo Graphics compositor".
+
 Options added for the Claude runs: `--mem MB` (default 512; 2048
 tested), `--autoexec LINE` (a DOSBox-X command before `boot c:`, e.g.
 `autotype -w 30 -p 10 h i enter`, the only keyboard a windowless run
@@ -843,6 +939,10 @@ without a window (read the screen with `--fbdump`).
   than faulting. Identity paging with guard pages would catch those
   writes.
 - A PS/2 wheel (IntelliMouse) could map to swipes.
+- Voodoo: 16-bit colour only (the SST-1 has no 32-bit mode); with 2 MB
+  TMUs a full-screen layer scene (the welcome pages, a launcher swipe)
+  does not fit next to the base tiles and falls back to software frames;
+  only TMU0 is used; `--voodoo opengl` untested (needs a window).
 
 ### Plan: std.Io on our drivers
 

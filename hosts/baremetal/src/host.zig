@@ -32,6 +32,8 @@ const pcm_js = @import("pcm_js.zig");
 const net = @import("net.zig");
 const http = @import("http.zig");
 const claude_term = @import("claude_term.zig");
+const voodoo = @import("voodoo.zig");
+const vlayers = @import("voodoo_layers.zig");
 const build_options = @import("build_options");
 // http_js.c: env.http's JS side (the request itself is http.zig on lwIP).
 extern fn bm_js_http(?*c.JSContext, c_int, [*c]c.JSValueConst) callconv(.c) c.JSValue;
@@ -297,9 +299,26 @@ fn perfFrame(kind: []const u8, comptime f: anytype) void {
     serial.print("perf: kind={s} ms={d} presented={d} total_us={d} render_us={d} comp_us={d} present_us={d} present_px={d}\n", .{ kind, arch.millis(), perf_presents - f0, total, rend, comp, pres, perf_present_px });
 }
 
+/// The panel to port 0xE9 (fb.dumpE9's format): the Voodoo's front buffer
+/// when it drives the monitor, else the VBE framebuffer.
+fn dumpPanel(step: u32) void {
+    if (voodoo.active) voodoo.dumpE9(step) else fb.dumpE9(step);
+}
+
 fn presentAll(rr: *c.Runner) void {
     const w: u32 = @intCast(rr.width);
     const h: u32 = @intCast(rr.height);
+    if (vlayers.on()) {
+        // The Voodoo draws base + layers + cursor and swaps (voodoo_layers.zig).
+        const t = vlayers.composite(rr, mouse_x, mouse_y);
+        if (perf_on) {
+            perf_present_us += t.base_us;
+            perf_present_px += t.base_px;
+            berrry_layers_perf_us += @intCast(t.draw_us);
+            perf_presents += 1;
+        }
+        return;
+    }
     const t0 = if (perf_on) arch.micros() else 0;
     if (rr.shadow != null) {
         // Only changed pixels: the cursor is not in the shadow, so put the
@@ -320,6 +339,7 @@ fn presentAll(rr: *c.Runner) void {
 
 fn hostPresent(rp: ?*c.Runner) callconv(.c) void {
     const rr = rp.?;
+    vlayers.base_dirty = true;
     presentAll(rr);
     frames += 1;
 }
@@ -362,6 +382,7 @@ fn hostDescribe(jc: ?*c.JSContext, _: ?*c.Runner, system: c.JSValue, caps: c.JSV
     setBool(jc, caps, "audio", audio.driver != null);
     setBool(jc, caps, "webview", false);
     setBool(jc, caps, "androidJni", false);
+    setBool(jc, caps, "voodoo", vlayers.on()); // layers composited by a 3dfx card
     // terminal@full: an in-kernel line shell + the claude job (claude_term.zig)
     setBool(jc, caps, "pty", true);
     setBool(jc, caps, "terminal", true);
@@ -407,6 +428,10 @@ fn makeHost() void {
     if (build_options.wine) host_table.js_memory_limit = 256 << 20;
     host_table.env_layers = 1;
     host_table.layer_cadence = c.LAYER_CADENCE_VSYNC;
+    if (vlayers.on()) {
+        host_table.layers_present = vlayers.present;
+        host_table.compositor_name = "voodoo";
+    }
     c.berrry_engine_set_host(&host_table);
 }
 
@@ -447,7 +472,11 @@ fn bootSpec(buf: []u8) []const u8 {
 }
 
 fn layerFrame() void {
+    // A Voodoo-presented layer frame returns 0: the scene still needs drawing.
     if (c.berrry_layers_frame(&r) != 0) {
+        vlayers.base_dirty = true; // a software frame: the engine blended into base
+        presentAll(&r);
+    } else if (vlayers.on() and vlayers.dirty) {
         presentAll(&r);
     }
 }
@@ -715,7 +744,9 @@ fn pollInput() void {
         c.drain_jobs(ctx);
         moved = true;
     }
-    if (moved) {
+    if (moved and vlayers.on()) {
+        presentAll(&r);
+    } else if (moved) {
         fb.eraseCursor(@ptrCast(r.base), @intCast(r.width), @intCast(r.height));
         fb.drawCursor(mouse_x, mouse_y);
         fb.flush();
@@ -797,7 +828,7 @@ fn inputScriptStep() void {
             r.pending_render = 1;
         } else if (std.mem.eql(u8, cmd, "fbdump")) {
             // "SEC fbdump 1": full size (default half), for reading text
-            fb.dumpE9(std.fmt.parseInt(u32, it.next() orelse "2", 10) catch 2);
+            dumpPanel(std.fmt.parseInt(u32, it.next() orelse "2", 10) catch 2);
         }
     }
 }
@@ -878,6 +909,10 @@ pub fn run() void {
     arch.mark("sb16.init -> {}", .{sb});
     const card = sb or ac97.init();
     arch.mark("ac97.init (if no sb16) -> {}", .{card});
+    // A Voodoo (DOSBox-X) takes the monitor over from the VBE panel; not
+    // over a virtio-gpu, which already replaced it.
+    if (!virtio_gpu.active and voodoo.init(fb.width, fb.height) and !vlayers.init()) voodoo.shutdown();
+    arch.mark("voodoo.init -> {}", .{vlayers.on()});
     if (!startEngine()) {
         fb.fillRect(0, 0, fb.width, 8, 255, 0, 0);
         fb.flush();
@@ -927,7 +962,7 @@ pub fn run() void {
         if (fbdump_at > 0 and ms >= fbdump_at) {
             fbdump_at = if (fbdump_every > 0) ms + fbdump_every else 0;
             serial.print("fbdump: panel -> port 0xE9 at ms={d}\n", .{ms});
-            fb.dumpE9(2);
+            dumpPanel(2);
         }
         if (ms - last_report >= 10000) {
             last_report = ms;

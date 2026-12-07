@@ -545,6 +545,17 @@ typedef struct Backend {
 - **software**: rasterize into the existing RGBA framebuffer;
   fallback when EGL is broken (Mali `EGL_BAD_ATTRIBUTE`) or no
   usable GPU. Good enough for e-ink (no 60fps need).
+- **Voodoo Graphics (bare metal, DOSBox-X)**: `hosts/baremetal/src/
+  voodoo_layers.zig` on `voodoo.zig`, an external presenter through
+  `BerrryHost.layers_present` like iOS's Core Animation one. Base is
+  12 RGB565 texture tiles re-downloaded only where a frame changed
+  it; layers are 256x256 texture tiles (RGB565 opaque, ARGB1555
+  binary alpha, ARGB4444 soft alpha) re-downloaded on
+  `texture_version`; quads are affine-mapped, alpha = opacity x texel,
+  clip in software or the card's clip. `stats().compositor` =
+  `"voodoo"` (`BerrryHost.compositor_name`). A scene that does not fit
+  texture memory is a software frame. Numbers:
+  `docs/baremetal-berrry-os.md`, "Voodoo Graphics compositor".
 
 ## GLES vs Vulkan
 
