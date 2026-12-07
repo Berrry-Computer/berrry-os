@@ -20,7 +20,9 @@ var PROVIDERS = {
       cwd: '/storage/emulated/0/berry-os'
     },
     // Antigravity CLI (`agy`), native android_arm64 build,
-    // installed with `install.sh --dir $PREFIX/bin`.
+    // installed with `install.sh --dir $PREFIX/bin`. 64-bit only and closed
+    // source (no armv7/i386/iOS build, no modifying it): Android only, on
+    // purpose; no other platform gets an antigravity entry.
     antigravity: {
       sessionsDir: '/sdcard/berry-os/.gemini/antigravity-cli/conversations',
       cwd: '/storage/emulated/0/berry-os',
