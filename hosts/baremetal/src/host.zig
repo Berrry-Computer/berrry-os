@@ -1,6 +1,7 @@
 //! The BerrryHost for bare x86, in Zig: fills the engine's host table
 //! (engine/berrry_host.h) with callconv(.c) hooks and runs the main loop.
-//! Display = the loader's linear framebuffer, touch = the PS/2 mouse (left
+//! Display = the loader's linear framebuffer, or a virtio-gpu resource when
+//! there is one (virtio_gpu.zig), touch = the PS/2 mouse (left
 //! button down/move/up through the input kernel's gesture classifier, the
 //! same path the Kindle and Android hosts take), keys = the PS/2 keyboard
 //! as "kbd:<name>" hits with a full BerrryKeyEvent (Android keycodes).
@@ -26,6 +27,7 @@ const fiber_selftest = @import("fiber_selftest.zig");
 const audio = @import("audio.zig");
 const sb16 = @import("sb16.zig");
 const ac97 = @import("ac97.zig");
+const virtio_gpu = @import("virtio_gpu.zig");
 const pcm_js = @import("pcm_js.zig");
 const net = @import("net.zig");
 const http = @import("http.zig");
@@ -309,6 +311,7 @@ fn presentAll(rr: *c.Runner) void {
         perf_present_px += w * h;
     }
     fb.drawCursor(mouse_x, mouse_y);
+    fb.flush();
     if (perf_on) {
         perf_present_us += arch.micros() - t0;
         perf_presents += 1;
@@ -715,6 +718,7 @@ fn pollInput() void {
     if (moved) {
         fb.eraseCursor(@ptrCast(r.base), @intCast(r.width), @intCast(r.height));
         fb.drawCursor(mouse_x, mouse_y);
+        fb.flush();
     }
 }
 
@@ -837,6 +841,9 @@ pub fn run() void {
     arch.mark("mouse.init", .{});
     loadMouseConf();
     loadPerfConf();
+    // Before display_open: a virtio-gpu replaces the VBE panel (and maybe its size).
+    virtio_gpu.init();
+    arch.mark("virtio_gpu.init (PCI scan + virtio-gpu) -> {}", .{virtio_gpu.active});
     mouse_x = @intCast(fb.width / 2);
     mouse_y = @intCast(fb.height / 2);
     const sb = sb16.init();
@@ -845,6 +852,7 @@ pub fn run() void {
     arch.mark("ac97.init (if no sb16) -> {}", .{card});
     if (!startEngine()) {
         fb.fillRect(0, 0, fb.width, 8, 255, 0, 0);
+        fb.flush();
         return;
     }
     if (card) audioTest();

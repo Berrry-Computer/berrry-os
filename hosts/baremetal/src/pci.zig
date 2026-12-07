@@ -170,6 +170,7 @@ fn log(d: *const Device) void {
 /// without walking bridges.
 pub fn scan() void {
     count = 0;
+    scanned = true;
     if (!present()) {
         serial.write("pci: no configuration mechanism #1 (no PCI bus)\n");
         return;
@@ -193,6 +194,13 @@ pub fn scan() void {
         }
     }
     serial.print("pci: {d} functions in {d} ms\n", .{ count, arch.millis() - t0 });
+}
+
+pub var scanned = false;
+
+/// scan() unless something (the display, before the engine) already did.
+pub fn scanOnce() void {
+    if (!scanned) scan();
 }
 
 pub fn find(vendor: u16, device: u16) ?*const Device {

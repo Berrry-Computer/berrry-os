@@ -126,7 +126,7 @@ fn parseNum(s: []const u8) ?u32 {
 }
 
 pub fn init() void {
-    pci.scan();
+    pci.scanOnce();
     arch.mark("net: pci.scan", .{});
     var isa_io: ?u16 = null;
     var isa_irq: ?u4 = null;

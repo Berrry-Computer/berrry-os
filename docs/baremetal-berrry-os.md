@@ -24,6 +24,7 @@ QEMU / DOSBox-X / a PC BIOS
       arch.zig    GDT, IDT + ISR stubs, 8259 PIC remap, PIT 1 kHz, x87 init, CMOS RTC
       serial.zig  COM1 115200 (all logs, panics with stack traces)
       fb.zig      linear framebuffer present + mouse cursor
+      virtio_gpu.zig  virtio-gpu 2D (1af4:1050) as the panel, when present
       kbd.zig     PS/2 keyboard IRQ1, scancode set 1 -> key names + Android keycodes
       mouse.zig   PS/2 mouse IRQ12, 3-byte packets
       sb16.zig    Sound Blaster 16 (and DSP 2/3): ISA DMA, IRQ-fed double buffer
@@ -59,6 +60,7 @@ sh tools/baremetal/run-qemu.sh --bg --headless       # detached; serial -> build
 sh tools/baremetal/run-qemu.sh --shot out.png --after 15   # boot, wait, screendump, quit
 sh tools/baremetal/run-qemu.sh --net ne2k-isa        # NIC: ne2k-pci (default), ne2k-isa, e1000, none
 sh tools/baremetal/run-qemu.sh --net-dump net.pcap   # also write every frame to a pcap
+sh tools/baremetal/run-qemu.sh --gpu virtio-vga      # display: std (default), virtio-vga, virtio (virtio-gpu-pci, no VGA)
 sh tools/baremetal/qmon.sh "mouse_move 350 -267" "mouse_button 1" "mouse_button 0"
 sh tools/baremetal/qmon.sh "sendkey shift-h" "sendkey esc" "screendump $PWD/x.png -f png"
 
@@ -99,6 +101,7 @@ ELF). That is 2.5 MB instead of 50 MB with DWARF (46.8 MB of it
 | `--blaster 'A220 I5 D1 H5'` | `/vibe/sb16.conf`: a BLASTER string for the SB16 driver, plus `bits=8` (8-bit DMA on an SB16) and `rate=22050` |
 | `--net-test URL` | repeatable; writes `/vibe/nettest`, the URL list `app.nettest@full` fetches (a line `POST URL BODY` posts) |
 | `--net-conf LINE` | writes `/vibe/net.conf`: `off`, or `ne2k=0x300,9` to skip the probe |
+| `--gpu-size WxH\|off` | `/vibe/gpu.conf`: on virtio-gpu (`run-qemu.sh --gpu virtio-vga`) the panel is WxH (e.g. 600x800, 1236x1648) instead of the VBE size; `off` stays on VBE. See "Display: virtio-gpu" |
 | `--wine` | link the Windows guest in and put the `--wine-apps` programs plus the Win98 fonts on the data partition; prints a WARNING: the image then holds third-party Windows programs and is for local testing only, never published (`docs/berrry-wine.md`, "Windows content") |
 
 The first `mk-image.sh` fetches Limine's v8.x binary release into
@@ -201,6 +204,42 @@ the screen center (400,300).
   copies the whole frame to the panel (bytes RGBA to 0x00RRGGBB) and
   redraws a 12x19 arrow cursor. A cursor move re-presents only the
   cursor's old rect.
+- **Display: virtio-gpu (virtio_gpu.zig).** When PCI has a 1af4:1050
+  (QEMU `-device virtio-vga` or `virtio-gpu-pci`; `run-qemu.sh --gpu
+  virtio-vga|virtio`, default `std`), the host switches the panel to it
+  before the engine opens the display. virtio-vga is also a VGA with VBE,
+  so Limine boots in its VBE mode exactly as with std VGA and the screen
+  shows that until SET_SCANOUT. The driver is virtio 1.0 "modern" PCI:
+  vendor capabilities (common, notify, device config in BAR4), VERSION_1
+  only, a 16-entry control queue and cursor queue, no IRQ (the used ring
+  is polled, every wait gives up after 1 s). It creates one B8G8R8X8
+  resource (the byte layout fb.zig's fast path already writes), attaches
+  a heap buffer as its backing and scans it out; `fb.addr` then points
+  at that buffer, so `presentDiff` and the cursor write cached RAM
+  instead of trapped VRAM. Every write grows a damage rect and
+  `fb.flush()` at the end of a present sends one TRANSFER_TO_HOST_2D +
+  RESOURCE_FLUSH pair for its bounding box, nothing when no pixel changed.
+  The pointer is a 64x64 hardware cursor (UPDATE_CURSOR once, MOVE_CURSOR
+  per move), so it never touches the panel; QEMU's `screendump` does not
+  show it. Size: the VBE size Limine set, or `mk-image.sh --gpu-size WxH`
+  (`/vibe/gpu.conf` `size=WxH`, e.g. 600x800 or 1236x1648: the resource
+  and scanout are that size and QEMU resizes its window); with no VBE at
+  all (`--gpu virtio`), the display info's size. `/vibe/gpu.conf` also
+  takes `cursor=sw` (fb.zig's software arrow) and `off` (stay on VBE).
+  Serial: `gpu: virtio-gpu 800x600 scanout 0 (display 1280x800, 2
+  queues, hardware cursor)`, or `gpu: none (vbe)`. No device, or any
+  failure before SET_SCANOUT (the device is reset, which puts virtio-vga
+  back on VGA), leaves the VBE path as it was; DOSBox-X, js-dos and real
+  hardware never see a difference.
+  Measured in QEMU TCG on a loaded Mac, launcher with a scripted walk
+  through the welcome pages (same image, fresh data): present_us median
+  3560 (std VGA) vs 3779 (virtio-vga) on frames that changed pixels,
+  2822 vs 3182 on frames that changed none, so the difference is noise:
+  in QEMU the std VGA framebuffer is plain RAM, and the time is the
+  full-screen shadow compare either way. Screenshots match apart from
+  the clock and the (hardware) cursor. `--gpu virtio` boots too: Limine
+  falls back to text mode, `fb` starts not ok, and virtio-gpu supplies
+  the panel.
 - **Heap.** About 30 size classes from 16 B to 64 KiB, each with its own
   free list, plus a page-rounded first-fit list for large blocks. Every
   block has an 8-byte header, so `free` and `malloc_usable_size` need no

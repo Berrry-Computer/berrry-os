@@ -5,7 +5,7 @@
 #                               [--bg] [--shot OUT.png --after SEC]
 #                               [--audio OUT.wav|none|coreaudio] [--ac97]
 #                               [--net ne2k-pci|ne2k-isa|e1000|none] [--net-dump F.pcap]
-#                               [--mem MB]
+#                               [--mem MB] [--gpu std|virtio-vga|virtio]
 #
 # Foreground (default): QEMU window, serial on this terminal (-serial stdio).
 # --bg: run detached; serial -> build/baremetal/serial.log, pid ->
@@ -22,6 +22,13 @@
 #   host's 127.0.0.1 is 10.0.2.2, DNS 10.0.2.3). Default ne2k-pci (RTL8029);
 #   ne2k-isa is an NE2000 at 0x300 IRQ 9. --net-dump writes a pcap.
 # --mem MB: guest RAM (default 512; Claude Code wants 1536+, docs/baremetal-claude.md).
+# --gpu: the display adapter. std (default): QEMU's std VGA, the kernel draws
+#   on the VBE framebuffer Limine set up. virtio-vga: a VGA with VBE plus
+#   virtio-gpu (1af4:1050); Limine boots in VBE, then the kernel switches to
+#   virtio-gpu 2D (serial `gpu: virtio-gpu WxH scanout 0`; mk-image.sh
+#   --gpu-size WxH picks another size). virtio: virtio-gpu-pci with no VGA at
+#   all, so no VBE mode from the loader: the kernel takes the size from
+#   virtio-gpu's display info. docs/baremetal-berrry-os.md, "Display".
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 OUT="$ROOT/build/baremetal"
@@ -36,6 +43,7 @@ CARD=sb16
 NET=ne2k-pci
 NET_DUMP=""
 MEM=512
+GPU=std
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) MKARGS="$MKARGS --demo" ;;
@@ -50,6 +58,7 @@ while [ $# -gt 0 ]; do
     --net) NET="$2"; shift ;;
     --net-dump) NET_DUMP="$2"; shift ;;
     --mem) MEM="$2"; shift ;;
+    --gpu) GPU="$2"; shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -63,7 +72,13 @@ SOCK="${QEMU_SOCK:-/tmp/berrry-qemu-$(id -u).sock}"
 DISPLAY_ARG=""
 [ "$HEADLESS" = 1 ] && DISPLAY_ARG="-display none"
 # -cpu pentium3: no SSE2 promises; the kernel is i586 + x87 only.
-QEMU_ARGS="-machine pc -cpu pentium3 -m $MEM -drive file=$IMG,format=raw,if=ide -vga std -no-reboot"
+case "$GPU" in
+  std) VGA="-vga std" ;;
+  virtio-vga) VGA="-vga none -device virtio-vga" ;;
+  virtio) VGA="-vga none -device virtio-gpu-pci" ;;
+  *) echo "unknown --gpu $GPU" >&2; exit 2 ;;
+esac
+QEMU_ARGS="-machine pc -cpu pentium3 -m $MEM -drive file=$IMG,format=raw,if=ide $VGA -no-reboot"
 case "$AUDIO" in
   "") ;;
   none|coreaudio) QEMU_ARGS="$QEMU_ARGS -audiodev $AUDIO,id=snd -device $CARD,audiodev=snd" ;;

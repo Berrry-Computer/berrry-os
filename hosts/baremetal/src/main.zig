@@ -115,6 +115,9 @@ pub fn panic(msg: []const u8, _: ?*std.builtin.StackTrace, ret_addr: ?usize) nor
         if (frame[0] <= fp) break;
         fp = frame[0];
     }
-    if (fb.ok) fb.fillRect(0, 0, fb.width, 8, 255, 0, 0);
+    if (fb.ok) {
+        fb.fillRect(0, 0, fb.width, 8, 255, 0, 0);
+        fb.flush();
+    }
     arch.halt();
 }
