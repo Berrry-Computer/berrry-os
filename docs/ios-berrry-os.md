@@ -418,9 +418,11 @@ signed device build pass in `build/ios-fx-resume-host.log` and
 
 On iOS, the agent panel defaults to the bundled Codex (since 2026-11-19; it
 was Fx before). Codex and Fx sessions are listed from `$HOME/.codex/sessions`
-and `$HOME/.fx/sessions` under the HOME commands get (`env.system.homeDirectory`);
-Claude session paths are absent on this platform instead of falling back to
-Android paths. The panel no longer shows the Fx setup button (the native
+and `$HOME/.fx/sessions` under the HOME commands get (`env.system.homeDirectory`).
+Claude sessions (2026-12-07) come from `$HOME/.claude/projects/-Documents-berry-os`
+when `Documents/berry-os` is a git checkout (the terminal starts there), else
+`-home-berrry`; "New Claude" is offered once `Documents/claude/cli.js` exists
+(`os/lib/_agents.js`, `iosClaudeDir`/`iosClaudeBin`). Not yet run on the iPad. The panel no longer shows the Fx setup button (the native
 `env.agents.configure` sheet below still exists, unused). Android and Kindle retain Claude as their default; launch working
 directories now come from their provider descriptors.
 

@@ -9,7 +9,7 @@ var ALPINE_MNT = '/var/tmp/berrry-alpine-root';
 var ALPINE_HOME = ALPINE_MNT + '/root';
 
 var PROVIDERS = {
-  ios: { codex: { sessionsDir: null, cwd: null }, fx: { sessionsDir: null, cwd: null } },
+  ios: { claude: { sessionsDir: null, cwd: null }, codex: { sessionsDir: null, cwd: null }, fx: { sessionsDir: null, cwd: null } },
   android: {
     claude: {
       sessionsDir: '/sdcard/berry-os/.claude/projects/-storage-emulated-0-berry-os',
@@ -34,6 +34,14 @@ var PROVIDERS = {
       bin: '/data/data/com.vibe.os/files/usr/bin/fx'
     }
   },
+  // Bare metal (hosts/baremetal): only Claude, run by the terminal's line
+  // shell with cwd = HOME = /vibe/data/claude-home (claude_term.zig).
+  baremetal: {
+    claude: {
+      sessionsDir: '/vibe/data/claude-home/.claude/projects/-vibe-data-claude-home',
+      cwd: null
+    }
+  },
   kindle: {
     claude: {
       sessionsDir: ALPINE_HOME + '/.claude/projects/-workspace',
@@ -48,7 +56,7 @@ var PROVIDERS = {
 
 function platformOf(env) {
   var p = env && env.system && env.system.platform;
-  return p === 'ios' ? 'ios' : (p === 'kindle' ? 'kindle' : 'android');
+  return p === 'ios' || p === 'kindle' || p === 'baremetal' ? p : 'android';
 }
 
 // descriptor(env, 'claude') -> { sessionsDir, cwd }
@@ -56,10 +64,41 @@ function platformOf(env) {
 // Codex's CODEX_HOME defaults to $HOME/.codex (hosts/ios/CommandCodex.m).
 var IOS_SESSIONS = { codex: '/.codex/sessions', fx: '/.fx/sessions' };
 
+// The real HOME (`<container>/Library/Application Support/home`), or null.
+function iosHome(env) {
+  var home = env && env.system && env.system.homeDirectory;
+  return typeof home === 'string' && home[0] === '/' ? home.replace(/\/+$/, '') : null;
+}
+
+// Claude Code on iOS keeps a project's sessions in
+// ~/.claude/projects/<cwd, every non-alphanumeric as '-'>, and cwds are the
+// virtual names (hosts/ios/CommandClaude.m). The terminal, and so a Claude it
+// starts, opens in /Documents/berry-os once that is a git checkout, else in
+// HOME (/home/berrry): list the project of that directory.
+var IOS_SUFFIX = '/Library/Application Support/home';
+function iosContainer(home) {
+  return home && home.slice(-IOS_SUFFIX.length) === IOS_SUFFIX ? home.slice(0, -IOS_SUFFIX.length) : null;
+}
+
+function iosClaudeDir(env) {
+  var home = iosHome(env);
+  if (!home) return null;
+  var box = iosContainer(home);
+  var repo = box && env.fs && env.fs.stat && env.fs.stat(box + '/Documents/berry-os/.git');
+  return home + '/.claude/projects/' + (repo ? '-Documents-berry-os' : '-home-berrry');
+}
+
+// Where the iOS Claude bundle is installed (CommandClaude.m: Documents/claude/cli.js).
+function iosClaudeBin(env) {
+  var box = iosContainer(iosHome(env));
+  return box ? box + '/Documents/claude/cli.js' : null;
+}
+
 function descriptor(env, provider) {
+  if (platformOf(env) === 'ios' && provider === 'claude') return { sessionsDir: iosClaudeDir(env), cwd: null };
   if (platformOf(env) === 'ios' && IOS_SESSIONS[provider]) {
-    var home = env && env.system && env.system.homeDirectory;
-    return { sessionsDir: typeof home === 'string' && home[0] === '/' ? home.replace(/\/+$/, '') + IOS_SESSIONS[provider] : null, cwd: null };
+    var home = iosHome(env);
+    return { sessionsDir: home ? home + IOS_SESSIONS[provider] : null, cwd: null };
   }
   var normal = platformOf(env) === 'android' && normalHome();
   if (normal) return normalDescriptor(normal, provider);
@@ -78,6 +117,8 @@ function normalDescriptor(home, provider) {
   var cwd = home.replace(/^\/data\/data\//, '/data/user/0/');
   if (provider === 'claude') return { sessionsDir: home + '/.claude/projects/' + cwd.replace(/[^A-Za-z0-9]/g, '-'), cwd: cwd };
   if (provider === 'codex') return { sessionsDir: PROVIDERS.android.codex.sessionsDir, cwd: cwd };
+  // agy keeps its conversations under $HOME, which Normal mode moves.
+  if (provider === 'antigravity') return { sessionsDir: home + '/.gemini/antigravity-cli/conversations', cwd: cwd, bin: PROVIDERS.android.antigravity.bin };
   return PROVIDERS.android[provider] || null;
 }
 
@@ -101,6 +142,7 @@ function launchable(env) {
   var all = PROVIDERS[platformOf(env)] || {}, out = [];
   for (var k in all) {
     var b = all[k].bin;
+    if (k === 'claude' && platformOf(env) === 'ios') b = iosClaudeBin(env) || '/nonexistent';
     if (b && !(env.fileExists && env.fileExists(b))) continue;
     out.push(k);
   }
