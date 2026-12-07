@@ -207,10 +207,14 @@ final class SmokeTests: XCTestCase {
         app.buttons["add_event"].tap()
         XCTAssertTrue(app.buttons["title_input"].waitForExistence(timeout: 5))
         app.buttons["title_input"].tap()
+        XCTAssertTrue(latinKeyboard(app, "t"))
         for letter in ["t", "e", "s", "t"] { app.keyboards.keys[letter].tap() }
         app.buttons["save"].tap()
         XCTAssertTrue(app.buttons["edit_0"].waitForExistence(timeout: 5))
         app.buttons["edit_0"].tap()
+        // A row opens the read-only Event page; its Edit opens the editor.
+        XCTAssertTrue(app.buttons["ev_edit"].waitForExistence(timeout: 5))
+        app.buttons["ev_edit"].tap()
         XCTAssertTrue(app.buttons["title_input"].waitForExistence(timeout: 5))
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.name = "Calendar event editor"; screenshot.lifetime = .keepAlways; add(screenshot)
@@ -218,6 +222,9 @@ final class SmokeTests: XCTestCase {
         app.buttons["save"].tap()
         XCTAssertTrue(app.buttons["edit_0"].waitForExistence(timeout: 5))
         app.buttons["edit_0"].tap()
+        // A row opens the read-only Event page; its Edit opens the editor.
+        XCTAssertTrue(app.buttons["ev_edit"].waitForExistence(timeout: 5))
+        app.buttons["ev_edit"].tap()
         XCTAssertTrue(app.buttons["title_input"].waitForExistence(timeout: 5))
         let updated = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         updated.name = "Updated calendar event"; updated.lifetime = .keepAlways; add(updated)
@@ -261,12 +268,12 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["call_btn"].waitForExistence(timeout: 5))
         app.buttons["Back"].tap()
         app.buttons["add_new"].tap()
-        XCTAssertTrue(app.keyboards.keys["z"].waitForExistence(timeout: 5))
+        XCTAssertTrue(latinKeyboard(app, "z"))
         for letter in ["z", "o", "e"] { app.keyboards.keys[letter].tap() }
         app.buttons["save"].tap()
         XCTAssertTrue(app.buttons["contact:1"].waitForExistence(timeout: 5))
         app.buttons["search"].tap()
-        XCTAssertTrue(app.keyboards.keys["z"].waitForExistence(timeout: 5))
+        XCTAssertTrue(latinKeyboard(app, "z"))
         app.keyboards.keys["z"].tap()
         XCTAssertFalse(app.buttons["contact:1"].exists)
         app.buttons["contact:0"].tap()
@@ -377,7 +384,7 @@ final class SmokeTests: XCTestCase {
         openTile("Messages")
         XCTAssertTrue(app.buttons["compose_body"].waitForExistence(timeout: 5))
         app.buttons["compose_body"].tap()
-        XCTAssertTrue(app.keyboards.keys["h"].waitForExistence(timeout: 5))
+        XCTAssertTrue(latinKeyboard(app, "h"))
         for letter in ["h", "i"] { app.keyboards.keys[letter].tap() }
         app.buttons["compose_send"].tap()
         let sheetCancel = app.buttons.labeled("Cancel", "Скасувати")
@@ -434,11 +441,15 @@ final class SmokeTests: XCTestCase {
         let map = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         map.name = "Map fixture roads and park"; map.lifetime = .keepAlways; add(map)
         app.buttons["search_btn"].tap()
-        XCTAssertTrue(app.keyboards.keys["f"].waitForExistence(timeout: 5))
+        XCTAssertTrue(latinKeyboard(app, "f"))
         for letter in ["f", "i", "x", "t", "u", "r", "e"] { app.keyboards.keys[letter].tap() }
         app.buttons["go"].tap()
         XCTAssertTrue(app.buttons["r:0"].waitForExistence(timeout: 10))
         app.buttons["r:0"].tap()
+        // A result opens its place card, which replaces the zoom controls;
+        // the first Back closes the card, not the map.
+        XCTAssertTrue(app.buttons["card_dir"].waitForExistence(timeout: 5))
+        app.buttons["Back"].tap()
         XCTAssertTrue(app.buttons["zoom_out"].waitForExistence(timeout: 5))
         app.buttons["zoom_out"].tap()
         app.buttons["Back"].tap()
@@ -525,7 +536,7 @@ final class SmokeTests: XCTestCase {
         // Touch hosts open a note to read; a tap in the body raises the keyboard.
         XCTAssertTrue(app.buttons["notes_editor_body"].waitForExistence(timeout: 5))
         app.buttons["notes_editor_body"].tap()
-        XCTAssertTrue(app.keyboards.keys["a"].waitForExistence(timeout: 5))
+        XCTAssertTrue(latinKeyboard(app, "a"))
         app.keyboards.keys["a"].tap()
         let portrait = app.keyboards.keys["a"].frame
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -587,6 +598,27 @@ final class SmokeTests: XCTestCase {
             top.press(forDuration: 0.05, thenDragTo: lower)
         }
         XCTAssertTrue(system.buttons.labeled("Pause", "Призупинити").waitForExistence(timeout: 10))
+        // Control Center pages vertically: the media module can sit on a page
+        // that is not showing (found in the tree ~2000pt off screen, and Control
+        // Center refuses to scroll it into view). Page toward it.
+        let pause = system.buttons.labeled("Pause", "Призупинити")
+        let upper = system.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        let below = system.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        // A drag the wrong way closes Control Center: stop once Pause is gone.
+        for _ in 0..<4 where pause.exists && !pause.isHittable {
+            if pause.frame.minY < 0 { upper.press(forDuration: 0.05, thenDragTo: below) }
+            else { below.press(forDuration: 0.05, thenDragTo: upper) }
+        }
+        if !pause.exists || !pause.isHittable {
+            let offscreen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            offscreen.name = "System media control off screen"
+            offscreen.lifetime = .keepAlways; add(offscreen)
+            // Reading .frame of a button that is gone fails the test outright.
+            print("SYSTEM_AUDIO_OFFSCREEN \(pause.exists ? "\(pause.frame)" : "closed")\n" + system.debugDescription)
+            XCUIDevice.shared.press(.home)
+            app.activate()
+            throw XCTSkip("Control Center keeps Now Playing on a page this test cannot reach; system command dispatch requires device verification")
+        }
         print("SYSTEM_AUDIO_CONTROLS\n" + system.debugDescription)
         system.buttons.labeled("Pause", "Призупинити").tap()
         let play = system.buttons.labeled("Play", "Грати")
@@ -760,7 +792,7 @@ final class SmokeTests: XCTestCase {
         // A touch-only device opens the keyboard with the terminal; wait for it
         // to animate in before deciding to toggle it.
         if !app.keyboards.keys["e"].waitForExistence(timeout: 3) { app.buttons["keyboard_btn"].tap() }
-        XCTAssertTrue(app.keyboards.keys["e"].waitForExistence(timeout: 5))
+        XCTAssertTrue(latinKeyboard(app, "e"))
         for key in ["e", "c", "h", "o", "space", "h", "i", "enter"] {
             app.typeText(key == "space" ? " " : key == "enter" ? "\n" : key)
         }
@@ -818,7 +850,7 @@ final class SmokeTests: XCTestCase {
         // A simulator with its hardware keyboard connected shows no soft keys;
         // typeText then goes through that keyboard (and fails without focus).
         if !app.keyboards.keys["e"].waitForExistence(timeout: 3) { app.buttons["keyboard_btn"].tap() }
-        _ = app.keyboards.keys["e"].waitForExistence(timeout: 5)
+        _ = latinKeyboard(app, "e")
         if flood { app.typeText("js -e 'for(;;)print(\"flood flood flood flood flood flood flood\")'\n") }
         Thread.sleep(forTimeInterval: 3)
         var worst = 0.0
@@ -1395,7 +1427,7 @@ final class SmokeTests: XCTestCase {
         // Touch hosts open a note to read; a tap in the body raises the keyboard.
         XCTAssertTrue(app.buttons["notes_editor_body"].waitForExistence(timeout: 5))
         app.buttons["notes_editor_body"].tap()
-        XCTAssertTrue(app.keyboards.keys["a"].waitForExistence(timeout: 5))
+        XCTAssertTrue(latinKeyboard(app, "a"))
         app.keyboards.keys["a"].tap()
         app.keyboards.keys["b"].tap()
         let editor = XCTAttachment(screenshot: app.screenshot())
@@ -1454,6 +1486,35 @@ private extension XCUIElement {
     var denyButton: XCUIElement {
         buttons.matching(NSPredicate(format: "label BEGINSWITH 'Don' OR label BEGINSWITH 'Заборон' OR label BEGINSWITH 'Не дозвол'")).firstMatch
     }
+}
+
+/// The letter keys these tests tap are the Latin layout's. This iPad cycles
+/// Ukrainian -> Emoji -> Russian, and a plain globe tap stranded the tests on
+/// the emoji keyboard (no globe there, only "letters"). Pick English from the
+/// globe's long-press menu instead; the iPad stays on it for later tests.
+/// False if no installed layout has the key.
+fileprivate func latinKeyboard(_ app: XCUIApplication, _ key: String) -> Bool {
+    if !app.keyboards.firstMatch.waitForExistence(timeout: 5) { return false }
+    let english = app.descendants(matching: .any).matching(NSPredicate(format:
+        "label BEGINSWITH 'English' OR label BEGINSWITH 'Англ' OR label BEGINSWITH 'Анг'")).firstMatch
+    for _ in 0..<4 {
+        if app.keyboards.keys[key].waitForExistence(timeout: 1) { return true }
+        // Latin layout with shift on (auto-capitalized empty field): keys are
+        // "A", not "a". Turn shift off so the test types lower case.
+        let upper = key.uppercased()
+        if upper != key && app.keyboards.keys[upper].exists {
+            let shift = app.keyboards.keys["shift"]
+            if shift.exists { shift.tap(); continue }
+            return false
+        }
+        let letters = app.keyboards.buttons["letters"]
+        if letters.exists { letters.tap(); continue }
+        let globe = app.keyboards.buttons["Next keyboard"]
+        guard globe.exists else { return false }
+        globe.press(forDuration: 1)
+        if english.waitForExistence(timeout: 2) { english.tap() } else { globe.tap() }
+    }
+    return app.keyboards.keys[key].exists
 }
 
 /// One arrow key from the accessory joystick: a quick drag in that direction
