@@ -9,6 +9,9 @@
 //   and after a change and compare the PNGs byte for byte (params.seed
 //   picks another scene).
 //
+//   params {mode: 'math'}: Math.hypot/min/max on edge cases, logged as
+//   `rasterbench: math <name> <hex bits>` to diff hosts' libm, then timings.
+//
 //   hosts/kindle/artifacts/berrry-js-runner-host ... dev/rasterbench@full/index.js
 //   tools/baremetal/mk-image.sh --boot 'app.rasterbench@full()'
 
@@ -104,6 +107,36 @@ function scene(ctx, env) {
   }
 }
 
+function bits(x) {
+  var b = new DataView(new ArrayBuffer(8));
+  b.setFloat64(0, x);
+  return ('00000000' + b.getUint32(0).toString(16)).slice(-8) + ('00000000' + b.getUint32(4).toString(16)).slice(-8);
+}
+
+function math(env) {
+  var v = [0, -0, 1, -1, 3, 4, 0.1, 0.7, 1e-300, 5e-324, 1e300, 1.7976931348623157e308,
+           Infinity, -Infinity, NaN, 123456.789, -2.5, 1 / 3, Math.PI, 2.2250738585072014e-308];
+  for (var i = 0; i < v.length; i++) {
+    for (var j = 0; j < v.length; j++) {
+      env.log('rasterbench: math h ' + i + ' ' + j + ' ' + bits(Math.hypot(v[i], v[j])));
+      env.log('rasterbench: math min ' + i + ' ' + j + ' ' + bits(Math.min(v[i], v[j])));
+      env.log('rasterbench: math max ' + i + ' ' + j + ' ' + bits(Math.max(v[i], v[j])));
+    }
+  }
+  seed = 3;
+  for (var k = 0; k < 2000; k++) {
+    var a = (rnd(2000000) - 1000000) / (1 + rnd(997)), b = (rnd(2000000) - 1000000) / (1 + rnd(991));
+    env.log('rasterbench: math r ' + k + ' ' + bits(Math.hypot(a, b)) + ' ' + bits(Math.hypot(a, b, a / 3)));
+  }
+  var t = Date.now(), acc = 0, n = 0;
+  while (Date.now() - t < 250) { for (var q = 0; q < 100; q++) acc += Math.hypot(q + 0.5, 7.25); n += 100; }
+  env.log('rasterbench: hypot ' + ((Date.now() - t) * 1000 / n).toFixed(2) + ' us');
+  t = Date.now(); n = 0;
+  while (Date.now() - t < 250) { for (var q2 = 0; q2 < 100; q2++) acc += Math.min(q2 + 0.5, 7.25) + Math.max(q2 * 0.5, 3.5); n += 100; }
+  env.log('rasterbench: minmax ' + ((Date.now() - t) * 1000 / n).toFixed(2) + ' us');
+  env.log('rasterbench: done ' + (acc > 0));
+}
+
 module.exports = {
   render: function (ctx, env) {
     var mode = (env.params && env.params.mode) || 'bench';
@@ -111,6 +144,6 @@ module.exports = {
     ctx.clear('#ffffff');
     if (env.scratch('ran')) return;
     env.scratch('ran', 1);
-    bench(ctx, env);
+    if (mode === 'math') math(env); else bench(ctx, env);
   }
 };

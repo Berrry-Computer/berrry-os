@@ -611,8 +611,31 @@ export fn expm1(x: f64) f64 {
 export fn log1p(x: f64) f64 {
     return math.log1p(x);
 }
+// hypot on the x87 registers: the FPU rounds to 53 bits (arch.zig FPU_CW)
+// but keeps its 15-bit exponent, so x*x + y*y cannot overflow or underflow
+// and it is one fsqrt. std's math.hypot scales in f64 and calls a software
+// fma (compiler_rt): 9.5 -> 1.3 us per Math.hypot in QEMU. Measured against
+// the Mac's libm: 97% bit-exact, the rest one ulp (std's: 83%, 37 cases
+// off by 2+), which Math.hypot allows.
 export fn hypot(x: f64, y: f64) f64 {
-    return math.hypot(x, y);
+    if (math.isInf(x) or math.isInf(y)) return math.inf(f64);
+    const a: f80 = x;
+    const b: f80 = y;
+    return @floatCast(@sqrt(a * a + b * b));
+}
+
+// fmin/fmax: compiler_rt's are generic code over the float bits. NaN is
+// tested on the bits first: DOSBox-X's x87 takes an unordered compare as
+// "greater" (see -Dx87_nan_safe).
+export fn fmin(x: f64, y: f64) f64 {
+    if (math.isNan(x)) return y;
+    if (math.isNan(y)) return x;
+    return if (y < x) y else x;
+}
+export fn fmax(x: f64, y: f64) f64 {
+    if (math.isNan(x)) return y;
+    if (math.isNan(y)) return x;
+    return if (y > x) y else x;
 }
 export fn frexp(x: f64, e: *c_int) f64 {
     const r = math.frexp(x);
