@@ -6,7 +6,7 @@
 // asks before handing off to an agent in the terminal. docs/shake-to-edit.md.
 
 var Shake = require('./_shake.js');
-var SKIP = /^app\.(terminal|claude|agent|modal_host|shakeedit)@/;
+var SKIP = /^app\.(claude|agent|modal_host|shakeedit)@/;
 
 // Newest *.routes.json under state/ is the live stack (the root spec comes
 // from vibe/boot, so don't hardcode the launcher).

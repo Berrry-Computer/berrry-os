@@ -2922,7 +2922,7 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
     // Center the visible block of lines (glyph box of the last one, not its
     // leading) so one line sits mid-field like the single-line path.
     var shownLines = Math.max(1, Math.min(mMax, lines.length));
-    var topPad = Math.max(GAP, Math.floor((h - ((shownLines - 1) * mLineH + mH)) / 2));
+    var topPad = opts.verticalAlign === 'top' ? GAP : Math.max(GAP, Math.floor((h - ((shownLines - 1) * mLineH + mH)) / 2));
     var caretLine = 0;
     for (var ci = 0; ci < lines.length; ci++) if (cursor >= lines[ci].start) caretLine = ci;
     // Cache destinations on adjacent visual rows, including offscreen rows.
@@ -2952,7 +2952,8 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
     lines = lines.slice(firstLine, firstLine + mMax);
     caretLine -= firstLine;
     if (!display && placeholder && !focused) {
-      if (isPressed) ctx.fillText(placeholder, x + GAP, y + Math.floor((h - mH) / 2));
+      if (opts.verticalAlign === 'top') drawFieldPlaceholder(ctx, placeholder, x + GAP, y + GAP, w - GAP * 2, mH, { env: env });
+      else if (isPressed) ctx.fillText(placeholder, x + GAP, y + Math.floor((h - mH) / 2));
       else drawFieldPlaceholder(ctx, placeholder, x + GAP, y, w - GAP * 2, h, { env: env });
     } else {
       for (var li = 0; li < lines.length; li++) {
@@ -3424,6 +3425,7 @@ function inputField(ctx, env, state, key, opts) {
     lineWidth: line,
     placeholder: opts.placeholder,
     multiline: opts.multiline,
+    verticalAlign: opts.verticalAlign,
     maxLines: opts.maxLines
   });
   ctx.setLineWidth(1);

@@ -19,6 +19,20 @@ Shake the phone in any app and an agent session opens on that app's source.
 
 ## Reading the sensor
 
+Android currently uses the JNI sensor listener with `lib/_shake_detector.js`,
+disabling the native sample-count detector when JNI is available. Raising the
+native magnitude threshold missed intentional shakes while still allowing
+multiple samples from a footstep to count. The new detector removes estimated
+gravity (400 ms low-pass), requires four impulses of at least 1g of motion,
+and checks that each successive impulse points in the opposite direction
+(dot product <= -0.5), 60–280 ms apart. Cooldown remains 3 seconds.
+This restores per-sample JNI overhead until the directional detector is ported
+to the host. Validate synthetic traces with `node scripts/test-shake.js`;
+physical walking/shaking still needs device testing. Terminal supports
+shake-to-edit like other apps; agent and edit screens ignore shakes.
+
+The native-only path below remains for hosts without JNI:
+
 `lib/_shake.js` calls `env.motion.shake({g, count, windowMs, cooldownMs})`
 when the host has it (`BerrryHost.shake_config`) and listens on `__bus`
 `"shake"`; `env.motion.shake(null)` turns it off. The JS listener below was
@@ -40,9 +54,11 @@ trips, so:
 - every sensor callback returns `false`, so the pump that delivers it does
   not repaint the app on screen (it did: two renders per sample)
 
-Detection: `g = sqrt(x²+y²+z²) / 9.81`. A spike is `g > 2.2`; a shake is 3
-spikes within 800 ms. After a shake, 3 s cooldown. Numbers are tuned on the
-MP01 and kept as constants at the top of `lib/_shake.js`, which hands them to
+Detection: `g = sqrt(x²+y²+z²) / 9.81`. A spike is a reading at `g >= 3.0`;
+a shake is 5 such readings within 800 ms. After a shake, 3 s cooldown.
+The threshold and count were raised from 2.2g / 3 readings to reduce accidental
+triggers. These are sample counts, not distinct changes of direction.
+Numbers are kept as constants at the top of `lib/_shake.js`, which hands them to
 the native detector (it times spikes by sensor timestamp, so a late drain
 still counts the window right).
 
@@ -63,24 +79,30 @@ change). The spec maps back to a directory by globbing the widget tree for
 multi-word names, e.g. `app.home.launcher@full...` -> `home_launcher@full...`),
 then `widgets/`, `controls/`, `dev/`.
 
-Skip list: when the top is `app.terminal@full`, `app.claude@full` or
+Skip list: when the top is `app.claude@full` or
 `app.modal_host@full` or `app.shakeedit@full`, a shake does nothing (you are already editing, or the
 answer would be the host, not the app).
 
 A shake never starts a session by itself: the service pushes
 `app.shakeedit@full()` with params `{spec, dir}`.
 
-1. **Mark.** The app, frozen full size (rendered once `embedded:true` into the
+1. **Describe.** A preview of the app above a request sheet. Enter text in
+   "What would you like to change?", then Edit; annotation is optional.
+   Cancel or Back closes the request. Annotate opens the marking tools,
+   preserving the text request.
+2. **Annotate (optional).** The app, frozen full size (rendered once `embedded:true` into the
    frame and kept with `getImageData`: there is no screenshot API, and a
    `layout()` app would otherwise paint into layers the copy never sees; the
    picture is the app's body, without its own header). Tools in the bottom
    bar: Box (drag, or tap for a square), Pen (free drawing), Text (tap, type
    a note). Every mark is numbered; a new mark or a tap on one opens its
-   comment card (Delete mark / Done). Exit or Back leaves.
-2. **Confirm.** The marked app on top, a sheet below: app card (icon,
-   launcher label, first comment line of `index.js`, source dir, files, last
-   edit), each mark with its comment (tap a row to edit it), "Anything
-   else?", ‹ Marks / Cancel / Edit.
+   comment card (Delete mark / Save note). The toolbar's Back and Done both
+   save any open comment and return to the request with text and marks intact.
+   The hardware Back key closes an open comment first, then returns to the
+   request. Only Cancel on the request sheet abandons the flow (or Back there).
+3. **Review.** The marked app on top, a sheet below: app card (icon,
+   launcher label), each mark with its comment (tap a row to edit it), the text
+   request, Cancel / Annotate / Edit.
 
 Edit draws the marked screen once more at full size, writes it as a
 grayscale PNG to `vibe/data/shake/<time>.png` (JS encoder, stored deflate)

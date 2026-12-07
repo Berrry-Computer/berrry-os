@@ -26,10 +26,11 @@
 var SENSOR_ACCELEROMETER = 1;
 var SENSOR_DELAY_UI = 2;      // ~16 Hz
 var GRAVITY = 9.81;
-var SPIKE_G = 2.2;            // |a| / g above this is a spike
-var SPIKES = 3;               // spikes in WINDOW_MS = a shake
+var SPIKE_G = 3.0;            // |a| / g: require a firmer, deliberate shake
+var SPIKES = 5;               // above-threshold readings in WINDOW_MS
 var WINDOW_MS = 800;
 var COOLDOWN_MS = 3000;
+var createDetector = require('./_shake_detector.js');
 
 function available(env) { return !!(env.motion && env.motion.shake) || hasJni(env); }
 
@@ -106,11 +107,13 @@ function start(env, cb) {
   if (!available(env)) return null;
   // A JNI listener an older context left (e.g. before a .so with env.motion).
   if (hasJni(env)) reapLeftovers(env);
-  var n = startNative(env, cb);
-  if (n) return n;
-  if (!hasJni(env)) return null;
+  // The installed native detector counts samples, not direction changes.
+  // Use the direction-aware JNI path until the host supports that detector.
+  if (!hasJni(env)) return startNative(env, cb);
+  if (env.motion && env.motion.shake) env.motion.shake(null);
   var s = { sm: 0, sensor: 0, listener: 0, values: 0, busy: false,
-            spikes: [], last: 0, stopped: false };
+            stopped: false };
+  var detect = createDetector();
 
   function onValues(str) {
     var m = String(str || '').match(/-?[\d.]+(?:E-?\d+)?/g);
@@ -118,13 +121,7 @@ function start(env, cb) {
     var x = +m[0], y = +m[1], z = +m[2];
     var g = Math.sqrt(x * x + y * y + z * z) / GRAVITY;
     if (!s.seen) { s.seen = true; env.log('shake: first reading ' + g.toFixed(2) + 'g'); }
-    if (g < SPIKE_G) return;
-    var now = Date.now();
-    s.spikes.push(now);
-    while (s.spikes.length && now - s.spikes[0] > WINDOW_MS) s.spikes.shift();
-    if (s.spikes.length >= SPIKES && now - s.last > COOLDOWN_MS) {
-      s.last = now;
-      s.spikes = [];
+    if (detect(x, y, z, Date.now())) {
       try { cb(); } catch (e) { env.log('shake: cb threw ' + e); }
     }
   }

@@ -3,12 +3,13 @@
 // service.shake pushes this with params {spec, dir}. Nothing starts until the
 // user presses Edit; a shake in a pocket only shows this screen.
 //
+//   confirm  starts with a text request; Annotate optionally opens mark mode.
 //   mark     the app, frozen full size. Tools: Box (drag a rectangle), Pen
 //            (free drawing), Text (tap, type a note on the screen). Every
 //            mark is numbered; tapping one opens its comment card.
 //   confirm  the marked app on top, a sheet below: app card (icon, name,
 //            description, source), the marks with their comments, an
-//            overall note, ‹ Marks / Cancel / Edit.
+//            overall note, Cancel / Annotate / Edit.
 //
 // Edit renders the marked screen once more, full size, writes it as a PNG
 // under vibe/data/shake/ and hands the agent a prompt listing every mark by
@@ -43,14 +44,15 @@ function st(env) {
   var s = env.state;
   if (!s.marks) s.marks = [];
   if (!s.tool) s.tool = 'box';
-  if (!s.step) s.step = 'mark';
+  if (!s.step || !s.textFirst) s.step = 'confirm';
+  s.textFirst = true;
   if (s.note == null) s.note = '';
   return s;
 }
 
 function reset(env) {
   var s = env.state;
-  s.marks = []; s.step = 'mark'; s.note = ''; s.open = null; s.cdraft = '';
+  s.marks = []; s.step = 'confirm'; s.note = ''; s.open = null; s.cdraft = '';
   _snap = null; _live = null; _export = false;
 }
 
@@ -292,8 +294,8 @@ function barRect(env) {
 }
 
 function barButtons(env) {
-  var b = barRect(env), ids = ['exit', 'tool:box', 'tool:pen', 'tool:text', 'undo', 'next'];
-  var labels = ['Exit', 'Box', 'Pen', 'Text', 'Undo', 'Next ›'];
+  var b = barRect(env), ids = ['request', 'tool:box', 'tool:pen', 'tool:text', 'undo', 'next'];
+  var labels = ['Back', 'Box', 'Pen', 'Text', 'Undo', 'Done'];
   var g = 6, w = Math.floor((env.w - g * (ids.length + 1)) / ids.length), out = [];
   for (var i = 0; i < ids.length; i++)
     out.push({ id: ids[i], label: labels[i], x: g + i * (w + g), y: b.y + GAP, w: w, h: b.h - GAP * 2 });
@@ -325,10 +327,24 @@ function closeCard(env, s, keep) {
     if (m.t === 'text' && !m.c) s.marks.splice(s.open, 1);   // an empty note is no note
   }
   s.open = null; s.cdraft = '';
+  if (env.hideKeyboard) env.hideKeyboard();
+}
+
+function changeStep(env, s, step) {
+  closeCard(env, s, true);
+  _live = null;
+  s.focus = null;
+  s.step = step;
+  if (env.hideKeyboard) env.hideKeyboard();
 }
 
 function markInput(env, s, ev, inp) {
   var hit = inp.hit, kind = ev && ev.kind;
+
+  // These always return to the request, including while a comment is open.
+  if (hit === 'request' || hit === 'next') {
+    changeStep(env, s, 'confirm'); return true;
+  }
 
   if (s.open != null) {                       // comment card owns the input
     if (hit === 'c_done') { closeCard(env, s, true); return true; }
@@ -340,10 +356,11 @@ function markInput(env, s, ev, inp) {
     return f.repaint;
   }
 
-  if (hit === 'exit') { reset(env); env.back(); return true; }
+  if (inp.key === 'Escape' || inp.key === 'Back' || hit === 'back_btn') {
+    changeStep(env, s, 'confirm'); return claimed();
+  }
   if (hit && hit.indexOf('tool:') === 0) { s.tool = hit.slice(5); return true; }
   if (hit === 'undo') { s.marks.pop(); return true; }
-  if (hit === 'next') { s.step = 'confirm'; return true; }
 
   var bar = barRect(env), dr = inp.drag;
   if ((kind === 'drag' || kind === 'dragend') && dr && dr.startY < bar.y) {
@@ -396,15 +413,15 @@ function markInput(env, s, ev, inp) {
 
 function confirmInput(env, s, ev, inp) {
   var hit = inp.hit;
-  if (hit === 'marks' || inp.key === 'Escape' || inp.key === 'Back' || hit === 'back_btn') {
-    s.step = 'mark';
-    return hit === 'marks' ? true : claimed();
+  if (hit === 'marks') { changeStep(env, s, 'mark'); return true; }
+  if (inp.key === 'Escape' || inp.key === 'Back' || hit === 'back_btn') {
+    reset(env); env.back(); return claimed();
   }
   if (hit === 'cancel') { reset(env); env.back(); return true; }
   if (hit === 'edit') { _export = true; return true; }
-  if (hit && hit.indexOf('row:') === 0) { s.step = 'mark'; openCard(env, s, +hit.slice(4)); return true; }
+  if (hit && hit.indexOf('row:') === 0) { changeStep(env, s, 'mark'); openCard(env, s, +hit.slice(4)); return true; }
   var hw = env.system && env.system.hardwareKeyboard;
-  var f = fieldInput(env, s, 'note', { id: 'note', focused: hw ? true : undefined });
+  var f = fieldInput(env, s, 'note', { id: 'note', focused: hw ? true : undefined, multiline: true, prose: true });
   if (f.submitted) { _export = true; return true; }
   return f.repaint;
 }
@@ -439,14 +456,15 @@ function renderMark(ctx, env, s) {
 
   // what to do, over the app just above the bar
   if (s.open == null) {
-    var hint = s.marks.length ? 'MARKING · tap a mark to comment'
-             : s.tool === 'pen' ? 'MARKING · draw on what to change'
-             : s.tool === 'text' ? 'MARKING · tap where the note goes'
-             : 'MARKING · drag a box or tap a spot';
+    var hint = s.marks.length ? 'Tap a mark to comment · Done returns to request'
+             : s.tool === 'pen' ? 'Draw on what to change · Done returns to request'
+             : s.tool === 'text' ? 'Tap to add a note · Done returns to request'
+             : 'Box what to change · Done returns to request';
     ctx.setFont(FONT.small, 'bold');
     var tw = ctx.measureText(hint).width;
-    ctx.setColor(THEME.ink); ctx.fillRect(env.w - PAD - tw - 16, bar.y - 44, tw + 16, FONT.small + 12);
-    ctx.setColor(THEME.bg); ctx.fillText(hint, env.w - PAD - tw - 8, bar.y - 38);
+    var hintY = bar.y - GAP - FONT.small - 12;
+    ctx.setColor(THEME.ink); ctx.fillRect(env.w - PAD - tw - 16, hintY, tw + 16, FONT.small + 12);
+    ctx.setColor(THEME.bg); ctx.fillText(hint, env.w - PAD - tw - 8, hintY + 6);
     ctx.setColor(THEME.ink);
     return;
   }
@@ -472,7 +490,7 @@ function renderMark(ctx, env, s) {
   var bw = Math.floor((c.w - PAD * 2 - GAP) / 2);
   ctx.setFont(FONT.small, 'bold');
   btn(ctx, env, 'Delete mark', c.x + PAD, y, bw, fh, 'c_del');
-  btn(ctx, env, 'Done', c.x + PAD + bw + GAP, y, bw, fh, 'c_done', true);
+  btn(ctx, env, 'Save note', c.x + PAD + bw + GAP, y, bw, fh, 'c_done', true);
 }
 
 function renderConfirm(ctx, env, s, p) {
@@ -491,21 +509,17 @@ function renderConfirm(ctx, env, s, p) {
   ctx.setColor(THEME.ink); ctx.setFont(FONT.body, 'bold');
   ctx.fillText('Edit ' + info.label, tx, ty, tw); ty += FONT.body + 4;
   ctx.setFont(FONT.small);
-  if (info.desc) { ctx.fillText(info.desc, tx, ty, tw); ty += FONT.small + 4; }
-  ctx.fillText(info.meta, tx, ty, tw); ty += FONT.small + 4;
+  ctx.fillText('Annotations are optional', tx, ty, tw); ty += FONT.small + 4;
   y = Math.max(y + ic, ty) + 10;
 
   // bottom: note + buttons
   var bh = uiTouchSize(env, 56, { min: 52, max: 96 });
-  var by = H - PAD - bh, fy = by - GAP - bh;
+  var by = H - PAD - bh;
+  var minFieldH = Math.max(bh, (FONT.body + 8) * 3 + GAP * 2);
 
   // marks with their comments, as many as fit
-  var rowH = Math.max(40, FONT.body + 20), rows = Math.max(0, Math.floor((fy - GAP - y) / rowH));
-  if (!s.marks.length) {
-    ctx.setFont(FONT.body);
-    ctx.fillText('Nothing marked: the agent will ask.', PAD, y + 8, W - PAD * 2);
-  }
-  var shown = Math.min(s.marks.length, s.marks.length > rows ? rows - 1 : rows);
+  var rowH = Math.max(40, FONT.body + 20), rows = Math.max(0, Math.floor((by - GAP * 2 - minFieldH - y) / rowH));
+  var shown = Math.max(0, Math.min(s.marks.length, s.marks.length > rows ? rows - 1 : rows));
   for (var i = 0; i < shown; i++) {
     var m = s.marks[i], ry = y + i * rowH;
     tag(ctx, String(i + 1), PAD + 2, ry + 6);
@@ -517,27 +531,33 @@ function renderConfirm(ctx, env, s, p) {
     ctx.fillRect(PAD, ry + rowH - 4, W - PAD * 2, 1);
     env.hitZone(PAD, ry, W - PAD * 2, rowH, 'row:' + i);
   }
-  if (shown < s.marks.length) {
+  if (shown < s.marks.length && rows > 0) {
     ctx.setFont(FONT.small, 'bold');
     ctx.fillText('+' + (s.marks.length - shown) + ' more', PAD, y + shown * rowH + 10);
   }
 
+  var usedRows = shown + (shown < s.marks.length && rows > 0 ? 1 : 0);
+  var fy = y + usedRows * rowH + GAP;
+  var fieldH = Math.max(bh, by - GAP - fy);
+
   var hw = env.system && env.system.hardwareKeyboard;
   ctx.setFont(FONT.body);
   inputField(ctx, env, s, 'note', {
-    id: 'note', managed: true, x: PAD, y: fy, w: W - PAD * 2, h: bh,
-    focused: hw ? true : undefined, placeholder: 'Anything else? (optional)'
+    id: 'note', managed: true, x: PAD, y: fy, w: W - PAD * 2, h: fieldH,
+    multiline: true, prose: true, verticalAlign: 'top',
+    maxLines: Math.max(1, Math.floor((fieldH - GAP * 2) / (FONT.body + 8))),
+    focused: hw ? true : undefined, placeholder: 'What would you like to change?'
   });
   var bw = Math.floor((W - PAD * 2 - GAP * 2) / 3);
   ctx.setFont(FONT.small, 'bold');
-  btn(ctx, env, '‹ Marks', PAD, by, bw, bh, 'marks');
-  btn(ctx, env, 'Cancel', PAD + bw + GAP, by, bw, bh, 'cancel');
+  btn(ctx, env, 'Cancel', PAD, by, bw, bh, 'cancel');
+  btn(ctx, env, s.marks.length ? 'Annotations (' + s.marks.length + ')' : 'Annotate', PAD + bw + GAP, by, bw, bh, 'marks');
   btn(ctx, env, 'Edit with ' + providerLabel(provider(env)), PAD + (bw + GAP) * 2, by, bw, bh, 'edit', true);
 }
 
 module.exports = {
   name: 'app.shakeedit',
-  // Exit in the bottom bar is the way out; a fallback key would sit on the
+  // Navigation lives in the bottom bar; a fallback key would sit on the
   // frozen app being marked up (and look like that app's own Back).
   backFallback: false,
 
