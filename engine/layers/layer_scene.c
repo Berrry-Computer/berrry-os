@@ -196,7 +196,10 @@ static int card_items(LayerEngine* e, LayerSceneItem* items, int max, int out,
         int inband = 0;
         if (band && !swipe_linked(e, l)) {
             int box[4];
-            if (layer_screen_box(e, slot, box) && box[3] > band[0] && box[1] < band[1]) {
+            /* Mostly outside, it is chrome reaching in (a footer pager's
+             * touch half, lifted over the page's bottom edge): it stays. */
+            if (layer_screen_box(e, slot, box) && box[3] > band[0] && box[1] < band[1] &&
+                (box[1] + box[3]) / 2 >= band[0] && (box[1] + box[3]) / 2 < band[1]) {
                 if (!band[2] || box[1] < band[0] || box[3] > band[1]) return -1;
                 inband = 1;
             }

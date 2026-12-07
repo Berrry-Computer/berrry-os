@@ -91,7 +91,7 @@ module.exports = {
     var xr = W - PAD - GAP * 2;
     var maxW = W - PAD * 2 - GAP * 4;
 
-    ctx.setFont(fitFont(ctx, s.display, maxW, FONT.jumbo), 'bold');
+    ctx.setFont(fitFont(ctx, s.display, maxW, FONT.jumbo, FONT.body, 'bold', 4), 'bold');
     var resY = y + dispH - GAP * 2 - bigH;
     ctx.fillText(s.display, xr - ctx.measureText(s.display).width, resY + bigH - textHeight(ctx));
 
@@ -200,10 +200,3 @@ function prettyOps(t) {
 
 // The largest size <= max at which text fits maxW (long results shrink
 // instead of running off the display).
-function fitFont(ctx, text, maxW, max) {
-  for (var sz = max; sz > FONT.body; sz -= 4) {
-    ctx.setFont(sz, 'bold');
-    if (ctx.measureText(text).width <= maxW) return sz;
-  }
-  return FONT.body;
-}

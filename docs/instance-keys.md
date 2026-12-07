@@ -38,7 +38,7 @@ the second document opens as the first, and edits land in the first
 document's state file. Widgets that read `env.params` in `init`:
 
 ```
-widgets/view/reader_book      widgets/view/notes_editor
+apps/media/reader (a book)    widgets/view/notes_editor
 widgets/view/sms_convo        widgets/view/contact
 widgets/view/file             widgets/view/gallery_image
 apps/internet/schedule        apps/tools/files

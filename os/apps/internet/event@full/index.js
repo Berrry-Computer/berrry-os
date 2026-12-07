@@ -19,8 +19,7 @@ var intents = require('./_intents.js');
 var _d = null;
 
 var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-           'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+var MON = MONTH_ABBR;
 
 function z2(n) { return ('0' + n).slice(-2); }
 
@@ -142,37 +141,6 @@ module.exports = {
 };
 
 // Minimal word-wrap: draws up to maxLines lines at font size fs, returns new y.
-function wrap(ctx, text, x, y, w, fs, maxLines) {
-  var words = (text || '').split(' ');
-  var line = '', lines = 0;
-  for (var i = 0; i < words.length; i++) {
-    var t = line ? line + ' ' + words[i] : words[i];
-    if (ctx.measureText(t).width > w && line) {
-      ctx.fillText(line, x, y); y += fs + 2; line = words[i];
-      if (++lines >= maxLines - 1) { break; }
-    } else { line = t; }
-  }
-  if (line) { ctx.fillText(truncateText(ctx, line, w), x, y); y += fs + 2; }
-  return y;
-}
-
-// Word-wrap that stops at maxY, ellipsizing the last visible line if it overflows.
-function wrapClip(ctx, text, x, y, w, lineH, maxY) {
-  var words = (text || '').split(/\s+/);
-  var line = '';
-  for (var i = 0; i < words.length; i++) {
-    var t = line ? line + ' ' + words[i] : words[i];
-    if (ctx.measureText(t).width > w && line) {
-      if (y + lineH > maxY) {                        // next line won't fit
-        ctx.fillText(truncateText(ctx, line + '…', w), x, y);
-        return;
-      }
-      ctx.fillText(line, x, y); y += lineH; line = words[i];
-    } else { line = t; }
-  }
-  if (line && y + lineH <= maxY + lineH) ctx.fillText(truncateText(ctx, line, w), x, y);
-}
-
 function eventTree(env) {
   // Always re-read the handoff: this widget is a singleton, so navigating
   // here again (a different tapped block) reuses the instance without a fresh
@@ -230,7 +198,7 @@ function eventTree(env) {
       // Act (large)
       ctx.setColor(THEME.ink);
       ctx.setFont(FONT.title, 'bold');
-      y = wrap(ctx, act, x, y, w, FONT.title, 2) + GAP;
+      y = drawWrapped(ctx, act, x, y, w, FONT.title + 2, 2) + GAP;
 
       // Venue · hood
       if (d.venue) {
@@ -295,7 +263,8 @@ function eventTree(env) {
         ctx.setColor(THEME.ink);
         y = drawRule(ctx, env, y) + GAP * 2;
         ctx.setFont(FONT.small);
-        wrapClip(ctx, d.desc, x, y, w, FONT.small + 4, by - GAP);
+        var descLH = FONT.small + 4;
+        drawWrapped(ctx, d.desc, x, y, w, descLH, Math.max(1, Math.floor((by - GAP - y) / descLH) + 1));
       }
 
       ctx.setColor(THEME.ink);

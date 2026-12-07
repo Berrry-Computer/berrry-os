@@ -16,6 +16,7 @@
 
 var MD = require('_md');
 var FC = require('_filechange');
+var OL = require('_officelist');
 
 var DIR = 'office';
 // Pixel sizes below are for the 600x800 phone; U scales them with the
@@ -201,17 +202,6 @@ function layoutDoc(ctx, env, d) {
   return { rows: rows, blocks: bl, x0: x0, w: w, path: d.path };
 }
 
-function paginate(rows, h) {
-  var pages = [], cur = [], used = 0;
-  rows.forEach(function (r) {
-    var rh = r.first || !cur.length ? r.h : r.h;
-    if (used + rh > h && cur.length) { pages.push(cur); cur = []; used = 0; }
-    cur.push(r); used += rh;
-  });
-  if (cur.length) pages.push(cur);
-  return pages;
-}
-
 // ---- drawing ------------------------------------------------------------
 
 // Inline runs on one line, cut with an ellipsis at maxW (table cells).
@@ -298,8 +288,7 @@ function drawList(ctx, env) {
   ctx.clear(THEME.bg);
   var y = drawHeader(ctx, env, 'Docs', { actions: [{ label: '+ New', id: 'new' }] });
   var files = (env.fs.readDirStat ? env.fs.readDirStat(DIR) : null) || [];
-  files = files.filter(function (f) { return !f.isDir && /\.(md|markdown|txt|docx?)$/i.test(f.name); })
-               .sort(function (a, b) { return b.mtime - a.mtime; });
+  files = files.filter(function (f) { return !f.isDir && /\.(md|markdown|txt|docx?)$/i.test(f.name); });
   if (!files.length) {
     drawEmptyState(ctx, env, y + PAD, {
       title: 'No docs yet',
@@ -308,22 +297,16 @@ function drawList(ctx, env) {
     });
     return;
   }
-  var rowH = u(72), W = env.w;
-  files.slice(0, Math.floor((env.h - y - PAD) / rowH)).forEach(function (f, i) {
-    var ry = y + i * rowH;
-    env.hitZone(0, ry, W, rowH, 'file:' + f.name);
-    ctx.setColor(THEME.ink);
-    ctx.setFont(FONT.body, 'bold');
-    ctx.fillText(f.name.replace(/\.[^.]+$/, ''), PAD, ry + u(12), W - PAD * 2);
-    ctx.setFont(FONT.small);
-    var head = isWord(f.name) ? '(' + f.name.split('.').pop().toLowerCase() + ', read only)' : env.fs.readHead ? (env.fs.readHead(DIR + '/' + f.name, 200) || '') : '';
-    var first = isWord(f.name) ? head : head.split('\n').filter(function (l) { return /\S/.test(l) && !/^#/.test(l); })[0] || '';
-    var when = new Date(f.mtime), now = new Date();
-    var ds = when.toDateString() === now.toDateString() ? pad2(when.getHours()) + ':' + pad2(when.getMinutes())
-           : (when.getMonth() + 1) + '/' + when.getDate();
-    ctx.fillText(ds + (first ? '  ·  ' + first.replace(/[*_`#>]/g, '') : ''), PAD, ry + u(42), W - PAD * 2);
-    ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);
-  });
+  // The first line of text, read only for rows on the page shown.
+  function detail(it, ds) {
+    var name = it.id;
+    var head = isWord(name) ? '(' + name.split('.').pop().toLowerCase() + ', read only)' : env.fs.readHead ? (env.fs.readHead(DIR + '/' + name, 200) || '') : '';
+    var first = isWord(name) ? head : head.split('\n').filter(function (l) { return /\S/.test(l) && !/^#/.test(l); })[0] || '';
+    return ds + (first ? '  ·  ' + first.replace(/[*_`#>]/g, '') : '');
+  }
+  OL.draw(ctx, env, y, files.map(function (f) {
+    return { id: f.name, name: f.name.replace(/\.[^.]+$/, ''), mtime: f.mtime, detail: detail };
+  }), u(72));
 }
 
 function drawFooter(ctx, env, d, s, page, total) {
@@ -538,7 +521,7 @@ module.exports = {
       if (!pathOf(env)) {
         if (hit === 'new') { newDoc(env); return claimed(); }
         if (hit && hit.indexOf('file:') === 0) { env.navigate('app.doc@full()', { path: DIR + '/' + hit.slice(5) }); return claimed(); }
-        return false;
+        return OL.input(env);
       }
       var d = doc(env);
       if (!d) return false;
@@ -572,7 +555,7 @@ module.exports = {
     }
     if (s.view === 'comments') { drawComments(ctx, env, d, s, y); publish(env, d, s, []); env.timer(2000); return; }
     var L = layoutDoc(ctx, env, d);
-    var pages = paginate(L.rows, env.h - footerH(env, d) - y - GAP);
+    var pages = packPages(L.rows, env.h - footerH(env, d) - y - GAP);
     if (s.gotoLine) {
       for (var pi = 0; pi < pages.length; pi++) if (pages[pi].some(function (r) { return r.b && r.bi >= 0 && r.b.line0 + 1 <= s.gotoLine && r.b.line1 + 1 >= s.gotoLine; })) { s.page = pi; break; }
       s.gotoLine = null;

@@ -482,6 +482,9 @@ On Android every key above is effectively true except where the hardware or a ru
 - `verboseLogs(env)` → bool — gate for any `env.log` that would carry user content (typed keys, clipboard text, a typed answer); off unless `env.system.verboseLogs` or `"verboseLogs": true` in the shared settings file. Never log such content without it
 - `pad2(n)` → `"07"`, `formatMs(ms)` → `"02:35"`, `formatHMS(ms)` → `"1:02:35"`, `formatSec(s)` → `"02:35"` or `"1h 02m 35s"`
 - `truncateText(ctx, text, maxW)` → text with `...` if exceeds width
+- `wrapText(ctx, text, maxW[, maxLines])` → lines (honors `\n`, splits over-long words, last kept line ellipsized); `drawWrapped(ctx, text, x, y, w, lineH[, maxLines])` → y below; `fitFont(ctx, text, maxW, maxFS, minFS[, weight, step])` → size (font left set)
+- `packPages(rows, areaH, {h, need, dropAtBreak})` → pages of rows (keep a heading with the next row via `need`)
+- `dayKey(d[, utc])` → `"2026-12-05"`, `todayKey(env)`, `formatWhen(env, ts)` → time today / `"Mar 5"`, `MONTH_ABBR`; `lib/_phonebook.js` = number → contact name (shared list)
 - `clampScroll(scrollY, itemCount, visible)` → clamped scroll offset
 - `fingerDown(env)` → `{hit, x, y, x0, y0, t0, id}` or null — the finger down right now (the zone it landed on, where it is); read it from `render` for controls that act while held (no `onInput` event reports a finger that has not moved). `apps/tools/wine@full/_controls.js` is the reference
 - `spendGesture(env)` / `gestureSpent(env)` — mark the current finger as already handled by this widget; `scrollListInput`/`pageListInput` then report a swipe from that finger as handled without stepping again (a widget running its own drag transition otherwise pages twice)

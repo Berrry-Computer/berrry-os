@@ -10,34 +10,14 @@
 
 var calls = require('./_calls.js');
 var android = require('./_android.js');
-var contactsProvider = require('./contacts');
+var phonebook = require('./_phonebook.js');
 
-var _contacts = null, _contactsLoading = false;
 var _keypad = false, _typed = '';
 var _endedAt = 0, _hadCall = false;
 
 var DIGITS = [['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9'], ['*', '0', '#']];
 
-function digitsOf(s) { return String(s == null ? '' : s).replace(/\D/g, ''); }
-
-function loadContacts(env) {
-  if (_contacts || _contactsLoading || !contactsProvider.available(env)) return;
-  _contactsLoading = true;
-  contactsProvider.list(env, { limit: 1000 }).then(function(c) {
-    _contacts = c || []; _contactsLoading = false;
-  })['catch'](function() { _contacts = []; _contactsLoading = false; });
-}
-
-function nameFor(c) {
-  if (c.name) return c.name;
-  var d = digitsOf(c.number);
-  if (!_contacts || d.length < 6) return '';
-  for (var i = 0; i < _contacts.length; i++) {
-    var p = digitsOf(_contacts[i].phone);
-    if (p.length >= 6 && (p === d || p.slice(-10) === d.slice(-10))) return _contacts[i].name;
-  }
-  return '';
-}
+function nameFor(c) { return c.name || phonebook.nameFor(c.number) || ''; }
 
 // The call this screen is about: a ringing one first (call waiting), else
 // the first live one.
@@ -63,7 +43,7 @@ module.exports = {
   init(env) {
     _endedAt = 0; _hadCall = false; _keypad = false; _typed = '';
     if (!calls.available(env)) return;
-    loadContacts(env);
+    phonebook.load(env);
   },
 
   onInput(events, env) {

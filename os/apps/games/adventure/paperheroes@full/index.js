@@ -1023,7 +1023,7 @@ function drawChoice(ctx, env, s, L) {
   else art.drawLandmark(ctx, p.icon, R.x + GAP * 2 + cs / 2, R.y + GAP * 2 + cs / 2, cs);
   ctx.setColor('#000000'); ctx.setFont(FONT.body, 'bold'); ctx.fillText(p.title, tx, R.y + GAP * 2);
   ctx.setFont(FONT.small);
-  var lines = wrapLines(ctx, p.text, R.x + R.w - tx - GAP * 2, 2);
+  var lines = wrapText(ctx, p.text, R.x + R.w - tx - GAP * 2, 2);
   for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], tx, R.y + GAP * 2 + FONT.body + 4 + i * (FONT.small + 4));
   var by = R.y + R.h - R.rows * (barH() + GAP) - GAP;
   if (R.rows === 1) {
@@ -2290,7 +2290,7 @@ function drawHeroTab(ctx, env, s, y, F) {
   ctx.setFont(FONT.small);
   var names = [];
   for (var j = 0; j < h.arts.length; j++) names.push(ARTS[h.arts[j]].name + ' (' + ARTS[h.arts[j]].desc + ')');
-  var gl = wrapLines(ctx, names.length ? names.join(', ') : 'Find gear in chests and on far guardians.', W - PAD * 2, 1);
+  var gl = wrapText(ctx, names.length ? names.join(', ') : 'Find gear in chests and on far guardians.', W - PAD * 2, 1);
   for (var g = 0; g < gl.length; g++) ctx.fillText(gl[g], PAD, y + g * (FONT.small + 4));
   y += gl.length * (FONT.small + 4) + GAP * 2;
   // spells
@@ -2330,7 +2330,7 @@ function drawQuestTab(ctx, env, s, y, F) {
   art.drawScroll(ctx, PAD + 26, y + 26, 52);
   ctx.setFont(FONT.body, 'bold'); ctx.fillText(truncateText(ctx, st.title, W - PAD * 2 - 70), PAD + 64, y + 2);
   ctx.setFont(FONT.small);
-  var tl = wrapLines(ctx, st.text, W - PAD * 2 - 64, 3);
+  var tl = wrapText(ctx, st.text, W - PAD * 2 - 64, 3);
   for (var i = 0; i < tl.length; i++) ctx.fillText(tl[i], PAD + 64, y + FONT.body + 8 + i * (FONT.small + 4));
   y += Math.max(60, FONT.body + 12 + tl.length * (FONT.small + 4)) + GAP * 2;
   ctx.fillRect(PAD, y, W - PAD * 2, RULE); y += GAP * 2;
@@ -2343,7 +2343,7 @@ function drawQuestTab(ctx, env, s, y, F) {
     for (var k = 0; k < list.length && y < F.msgY - box; k++) {
       drawCheckbox(ctx, env, PAD, y, box, list[k].done);
       ctx.setColor('#000000'); ctx.setFont(FONT.small);
-      var ql = wrapLines(ctx, list[k].title, W - PAD * 2 - box - GAP * 2, 2);
+      var ql = wrapText(ctx, list[k].title, W - PAD * 2 - box - GAP * 2, 2);
       for (var j = 0; j < ql.length; j++) ctx.fillText(ql[j], PAD + box + GAP * 2, y + 3 + j * (FONT.small + 4));
       y += Math.max(box, ql.length * (FONT.small + 4)) + GAP * 2;
     }
@@ -2369,19 +2369,6 @@ function drawStack(ctx, L, st, isCur, isSel) {
     ctx.fillPolygon([sx, sy, sx + ss, sy, sx + ss, sy + ss * 0.6, sx + ss / 2, sy + ss, sx, sy + ss * 0.6]);
     ctx.setColor('#000000');
   }
-}
-
-// Wrap text into at most n lines of width w.
-function wrapLines(ctx, text, w, n) {
-  var words = String(text || '').split(' '), lines = [], cur = '';
-  for (var i = 0; i < words.length; i++) {
-    var t = cur ? cur + ' ' + words[i] : words[i];
-    if (ctx.measureText(t).width <= w || !cur) cur = t;
-    else { lines.push(cur); cur = words[i]; }
-  }
-  if (cur) lines.push(cur);
-  if (lines.length > n) { lines = lines.slice(0, n); lines[n - 1] = truncateText(ctx, lines[n - 1] + '…', w); }
-  return lines;
 }
 
 function drawBattleScreen(ctx, env, s, W, H, skipStacks) {
@@ -2438,7 +2425,7 @@ function drawBattleScreen(ctx, env, s, W, H, skipStacks) {
   // log (2 lines)
   ctx.setColor('#000000'); ctx.setFont(FONT.small);
   var log = b.casting ? SPELLS[b.casting].name + ': tap ' + (SPELLS[b.casting].target === 'foe' ? 'an enemy stack' : 'one of your stacks') + '.' : b.log;
-  var lines = wrapLines(ctx, log, W - PAD * 2, 2);
+  var lines = wrapText(ctx, log, W - PAD * 2, 2);
   for (var li = 0; li < lines.length; li++) ctx.fillText(lines[li], PAD, L.logY + li * (FONT.small + 4));
 
   var canCast = !b.castUsed && cur && cur.side === 0;

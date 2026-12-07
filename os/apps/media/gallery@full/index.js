@@ -70,7 +70,7 @@ function isImageFile(name) {
 
 // ---- date grouping ----------------------------------------------------------
 
-var MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+var MON = MONTH_ABBR;
 
 function startOfDay(t) { var d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); }
 

@@ -63,17 +63,6 @@ function nativeAlarmChange(env, method, args, after) {
 }
 
 
-function fitFont(ctx, text, maxSize, minSize, maxW) {
-  var size = maxSize;
-  while (size > minSize) {
-    ctx.setFont(size);
-    if (ctx.measureText(text).width <= maxW) break;
-    size -= 2;
-  }
-  ctx.setFont(size);
-  return size;
-}
-
 function fontHeight(ctx, size, sample) {
   ctx.setFont(size);
   var m = ctx.measureText(sample || 'Ag');
@@ -434,7 +423,7 @@ function clockTabTree(env, y, kids) {
   // with the time sized to fill it (width permitting) and centered in it;
   // 600x800 and landscape tablets keep the natural layout.
   var days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  var months = MONTH_ABBR;
   var dateStr = days[now.getDay()] + ', ' + months[now.getMonth()] + ' ' + now.getDate();
   var dpH = H * 18 / FONT.body;
   var tall = dpH > 820;
@@ -442,10 +431,10 @@ function clockTabTree(env, y, kids) {
   var heroMax = tall ? Math.max(FONT.jumbo, Math.min(FONT.jumbo * 2.4, Math.round(band * 0.42))) : FONT.jumbo;
   var dateMax = tall ? Math.round(FONT.body * 1.4) : FONT.body;
   var m = measure(env, function(ctx) {
-    var heroSize = fitFont(ctx, display, heroMax, FONT.heading, W - PAD * (tall ? 4 : 2));
+    var heroSize = fitFont(ctx, display, W - PAD * (tall ? 4 : 2), heroMax, FONT.heading);
     ctx.setFont(heroSize, 'bold');
     var tm = ctx.measureText(display);
-    var dateSize = fitFont(ctx, dateStr, dateMax, FONT.small, W - PAD * 2);
+    var dateSize = fitFont(ctx, dateStr, W - PAD * 2, dateMax, FONT.small);
     return { heroSize: heroSize, tm: tm, dateSize: dateSize, dateH: textHeight(ctx),
              zoneRowH: fontHeight(ctx, FONT.body, 'Denver') };
   });
@@ -543,7 +532,7 @@ function drawAlarmForm(ctx, env, y) {
   var digitW = Math.floor((W - PAD * 2 - colonW) / 2);
   var startX = PAD;
   var minX = startX + digitW + colonW;
-  var digitFont = fitFont(ctx, '00', FONT.jumbo, FONT.heading, digitW - GAP * 3);
+  var digitFont = fitFont(ctx, '00', digitW - GAP * 3, FONT.jumbo, FONT.heading);
   ctx.setFont(digitFont, 'bold');
   var digitH = Math.max(uiPx(env, 104), textHeight(ctx) + PAD * 2);
 
@@ -710,7 +699,7 @@ function drawTimerBody(ctx, env, y, btnY) {
     var barH = uiPx(env, 12);
     var barY = btnY - GAP * 4 - barH;
     var timeAreaH = barY - GAP - y;
-    ctx.setFont(fitFont(ctx, timeStr, FONT.jumbo, FONT.heading, W - PAD * 2), 'bold');
+    ctx.setFont(fitFont(ctx, timeStr, W - PAD * 2, FONT.jumbo, FONT.heading), 'bold');
     var runM = ctx.measureText(timeStr);
     ctx.fillText(timeStr, Math.floor((W - runM.width) / 2), y + Math.floor((timeAreaH - runM.height) / 2));
     ctx.setFont(FONT.small);
@@ -731,7 +720,7 @@ function drawTimerBody(ctx, env, y, btnY) {
     var presetH = clockKeyH(env, 52);
     var keyW = Math.floor((W - PAD * 2 - GAP * 2) / 3);
     var dispMaxW = W - PAD * 2 - uiPx(env, 64) * 2;
-    var dispFont = fitFont(ctx, disp, FONT.jumbo, FONT.heading, dispMaxW);
+    var dispFont = fitFont(ctx, disp, dispMaxW, FONT.jumbo, FONT.heading);
     // The typed value is bold; the empty 00:00 placeholder stays regular.
     ctx.setFont(dispFont, hasDigits ? 'bold' : undefined);
     var dispH = textHeight(ctx);
@@ -834,7 +823,7 @@ function stopwatchTabTree(env, y, kids) {
 
   var timeStr = formatHMS(elapsed);
   var tf = measure(env, function(ctx) {
-    var f = fitFont(ctx, timeStr, FONT.jumbo, FONT.heading, W - PAD * 2);
+    var f = fitFont(ctx, timeStr, W - PAD * 2, FONT.jumbo, FONT.heading);
     ctx.setFont(f, 'bold');
     return [f, textHeight(ctx)];
   });
@@ -978,7 +967,7 @@ function renderAlarmRing(ctx, env) {
   drawCaps(ctx, env, label, Math.floor((W - capsWidth(ctx, env, label)) / 2), ly);
 
   var timeStr = a.timer ? formatSec(a.total || 0) : fmtHM(a.hour, a.minute, hour24Pref);
-  ctx.setFont(fitFont(ctx, timeStr, FONT.jumbo, FONT.heading, W - PAD * 2), 'bold');
+  ctx.setFont(fitFont(ctx, timeStr, W - PAD * 2, FONT.jumbo, FONT.heading), 'bold');
   var tm = ctx.measureText(timeStr);
   var ty = ly + FONT.label + GAP * 3;
   ctx.fillText(timeStr, Math.floor((W - tm.width) / 2), ty);
@@ -1107,7 +1096,12 @@ module.exports = {
     }
 
     for (var t = 0; t < TABS.length; t++) {
-      if (hit === 'tab_' + t) { s.tab = t; return true; }
+      if (hit === 'tab_' + t) {
+        // The content under the tab bar slides toward the tab picked.
+        if (t !== s.tab) viewSlide(env, t > s.tab ? 1 : -1,
+          { y: uiHeaderSlots(env, null, tabHeaderOpts(env, s.tab, s.timerRunning, s.swRunning)).top });
+        s.tab = t; return true;
+      }
     }
 
     if (s.addingZone) return this._zonePickerInput(env);

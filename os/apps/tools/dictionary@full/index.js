@@ -49,7 +49,7 @@ module.exports = {
 
       if (s.view === 'result') {
         // Back returns to the search screen instead of leaving the app.
-        if (backPressed(env)) { s.view = 'search'; s.query = ''; s.searchFocus = 'search'; return claimed(); }
+        if (backPressed(env)) { viewSlide(env, -1); s.view = 'search'; s.query = ''; s.searchFocus = 'search'; return claimed(); }
         if (hit === 'retry') { clearResult(env, s.word); return true; }
         var total = env.cache('defTotalPages') || 1;
         var page = s.page || 0;
@@ -378,6 +378,7 @@ function selectWord(env, word) {
   s.query = word;
   s.searchFocus = null;
   s.word = word;
+  if (s.view !== 'result') viewSlide(env, 1);
   s.view = 'result';
   s.page = 0;
   env.hideKeyboard();

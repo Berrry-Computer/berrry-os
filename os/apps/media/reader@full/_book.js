@@ -67,7 +67,8 @@ function reflow(text) {
   return out.join('\n\n');
 }
 
-// Bump when normalizeBook's output changes, to invalidate cached s.bkContent.
+// Bump when normalizeBook's output changes: a book opened before goes back to
+// page 0, since its pages moved.
 var CONTENT_VER = 2;
 
 // Full display normalization applied once when a book is opened.
@@ -79,49 +80,35 @@ function normalizeBook(text) {
   return reflow(out);
 }
 
-function wrapText(ctx, text, maxW, fontSize) {
-  ctx.setFont(fontSize);
-  // Measure each word once and accumulate, instead of re-measuring a growing
-  // "line + word" string on every step. For a full book that's the difference
-  // between one measureText per word and one per word-position — a big win on
-  // the first-open wrap. (Ignores kerning across the space, negligible here.)
-  var spaceW = ctx.measureText(' ').width;
-  var paragraphs = text.split('\n');
-  var lines = [];
-
-  for (var p = 0; p < paragraphs.length; p++) {
-    var para = paragraphs[p];
-    if (para.length === 0) { lines.push(''); continue; }
-    var words = para.split(' ');
-    var line = '';
-    var lineW = 0;
-
-    for (var i = 0; i < words.length; i++) {
-      var w = words[i];
-      var wW = ctx.measureText(w).width;
-      if (line.length === 0) {
-        line = w; lineW = wW;
-      } else if (lineW + spaceW + wW > maxW) {
-        lines.push(line);
-        line = w; lineW = wW;
-      } else {
-        line += ' ' + w; lineW += spaceW + wW;
-      }
-    }
-    if (line.length > 0) lines.push(line);
+// The open book's text, read and normalized once per JS context. It used to
+// live in env.state, which put a whole book (Moby Dick: 1.26 MB) into every
+// state capture and wrote it to disk after every page turn.
+var _text = null; // { path, content }
+function bookText(env, s) {
+  var path = s.bkPath || '';
+  if (_text && _text.path === path) return _text.content;
+  var content = SAMPLE_TEXT;
+  if (path) {
+    // Shelf paths are absolute (VIBE_DATA/books, /mnt/us/documents on
+    // Kindle). env.fs.read prepends the data dir, so absolute paths must go
+    // through readAbs; only a bare relative path uses env.fs.read.
+    var text = path.charAt(0) === '/' ? env.fs.readAbs(path) : env.fs.read(path);
+    content = text ? normalizeBook(stripBoilerplate(text)) : '(Could not read file)';
   }
-  return lines;
+  _text = { path: path, content: content };
+  return content;
 }
 
 // Wrapping a whole book measures every word — for a 1MB text that is far too
 // slow to redo on every render (i.e. every page flip). Cache the wrapped lines
 // and only rewrap when the book, font size, or column width actually changes.
 var _wrapCache = null; // { key, lines }
-function wrappedLines(ctx, s, textW, fontSize) {
-  var key = (s.bkPath || '') + '|' + fontSize + '|' + textW + '|' +
-            (s.bkContent ? s.bkContent.length : 0);
+function wrappedLines(ctx, env, s, textW, fontSize) {
+  var content = bookText(env, s);
+  var key = (s.bkPath || '') + '|' + fontSize + '|' + textW + '|' + content.length;
   if (_wrapCache && _wrapCache.key === key) return _wrapCache.lines;
-  _wrapCache = { key: key, lines: wrapText(ctx, s.bkContent || '', textW, fontSize) };
+  ctx.setFont(fontSize);
+  _wrapCache = { key: key, lines: wrapText(ctx, content, textW) };
   return _wrapCache.lines;
 }
 
@@ -170,34 +157,18 @@ function bookInit(env) {
   var known = Object.prototype.hasOwnProperty.call(s.bkPos, path || '');
   if (s.bkPath !== path || s.bkName == null) {
     s.bkPath = path;
-    s.bkContent = null;
     s.bkVer = null;
     s.bkPage = known ? s.bkPos[path || ''] : 0;
   }
   s.bkName = p.name || 'Reading';
   if (s.bkFont == null) s.bkFont = FONT.body;
   if (!known) migrateOldPosition(env, s);
-  // Content is cached in state; bump CONTENT_VER whenever normalizeBook
-  // changes so already-opened books re-process instead of showing stale text.
-  if (s.bkContent && s.bkVer !== CONTENT_VER && s.bkPath) s.bkContent = null;
-  if (!s.bkContent) {
-    var hadContent = s.bkVer != null;
-    if (s.bkPath) {
-      // Shelf paths are absolute (VIBE_DATA/books, /mnt/us/documents on
-      // Kindle). env.fs.read prepends the data dir, so absolute paths must go
-      // through readAbs; only a bare relative path uses env.fs.read.
-      var text = s.bkPath.charAt(0) === '/'
-        ? env.fs.readAbs(s.bkPath)
-        : env.fs.read(s.bkPath);
-      s.bkContent = text ? normalizeBook(stripBoilerplate(text)) : '(Could not read file)';
-    } else {
-      s.bkContent = SAMPLE_TEXT;
-    }
-    // Re-processed text repaginates; avoid landing mid-nowhere. A first open
-    // keeps a page carried over from the old view.
-    if (hadContent) s.bkPage = 0;
-    s.bkVer = CONTENT_VER;
-  }
+  // State from before the text moved out of it carries the whole book.
+  delete s.bkContent;
+  // Re-processed text repaginates; avoid landing mid-nowhere. A first open
+  // keeps a page carried over from the old view.
+  if (s.bkVer != null && s.bkVer !== CONTENT_VER) s.bkPage = 0;
+  s.bkVer = CONTENT_VER;
 }
 
 function bookInput(env, ev) {
@@ -237,7 +208,7 @@ function bookTree(env) {
   var linesPerPage = Math.max(1, Math.floor((textAreaH - GAP * 2) / lineH));
 
   mc.save();
-  var lines = wrappedLines(mc, s, textW, fontSize);
+  var lines = wrappedLines(mc, env, s, textW, fontSize);
   mc.restore();
   var totalPages = Math.max(1, Math.ceil(lines.length / linesPerPage));
   if (!(s.bkPage >= 0)) s.bkPage = 0;
@@ -252,7 +223,7 @@ function bookTree(env) {
   }, function(p) {
     return ui.canvas({
       key: 'page', x: 0, y: y, w: W, h: textAreaH, origin: 'widget', zones: true,
-      deps: [s.bkPath, s.bkVer, (s.bkContent || '').length, fontSize, textW, lineH,
+      deps: [s.bkPath, s.bkVer, lines.length, fontSize, textW, lineH,
              linesPerPage, p, totalPages, W, y, textAreaH],
       draw: function(ctx) {
         ctx.setColor(THEME.bg);

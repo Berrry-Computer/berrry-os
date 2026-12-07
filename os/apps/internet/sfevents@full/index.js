@@ -3,7 +3,7 @@
 // older than STALE_DAYS is not shown as "this week"; the screen asks for a
 // refresh instead.
 var STALE_DAYS = 7;
-var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+var MONTHS = MONTH_ABBR;
 
 var _data = null;
 var _mtime = 0;

@@ -13,6 +13,7 @@
 
 var DK = require('_deck');
 var FC = require('_filechange');
+var OL = require('_officelist');
 
 var DIR = 'office';
 // Pixel sizes below are for the 600x800 phone; U scales them with the
@@ -75,19 +76,6 @@ function write(env, d) {
 
 // ---- drawing ------------------------------------------------------------
 
-function wrapLines(ctx, text, w) {
-  var out = [];
-  String(text).split('\n').forEach(function (para) {
-    var words = para.split(' '), line = '';
-    words.forEach(function (wd) {
-      var t = line ? line + ' ' + wd : wd;
-      if (ctx.measureText(t).width > w && line) { out.push(line); line = wd; } else line = t;
-    });
-    out.push(line);
-  });
-  return out;
-}
-
 // A slide drawn into rect r at preview size.
 var deckPath = '';   // the open deck, for resolving slide pictures
 
@@ -107,18 +95,18 @@ function drawSlide(ctx, env, page, r, small) {
   }
   if (page.heading) {
     ctx.setFont(hs, 'bold');
-    wrapLines(ctx, page.heading, w).slice(0, small ? 2 : 3).forEach(function (l) { ctx.fillText(l, x, y, w); y += Math.round(hs * 1.35); });
+    wrapText(ctx, page.heading, w).slice(0, small ? 2 : 3).forEach(function (l) { ctx.fillText(l, x, y, w); y += Math.round(hs * 1.35); });
     if (!small) { ctx.fillRect(x, y + u(4), u(60), RULE); y += u(18); } else y += u(4);
   }
   ctx.setFont(bs);
-  if (page.body) wrapLines(ctx, page.body, w).forEach(function (l) { if (y < r.y + r.h - lh) { ctx.fillText(l, x, y, w); y += lh; } });
+  if (page.body) wrapText(ctx, page.body, w).forEach(function (l) { if (y < r.y + r.h - lh) { ctx.fillText(l, x, y, w); y += lh; } });
   (page.bullets || []).forEach(function (b) {
     var m = /^(\s*)([\s\S]*)$/.exec(String(b)), ind = Math.floor(m[1].length / 2) * u(small ? 8 : 20);
     if (small) {
       if (y < r.y + r.h - u(10)) { ctx.fillRect(x + ind, y + u(5), Math.min(w - ind, ctx.measureText(m[2]).width * 0.6), u(3)); y += u(10); }
       return;
     }
-    wrapLines(ctx, m[2], w - ind - u(18)).forEach(function (l, i) {
+    wrapText(ctx, m[2], w - ind - u(18)).forEach(function (l, i) {
       if (y >= r.y + r.h - lh) return;
       if (!i) ctx.fillText('•', x + ind, y);
       ctx.fillText(l, x + ind + u(18), y, w - ind - u(18));
@@ -144,7 +132,6 @@ function drawList(ctx, env) {
       if (st) items.push({ path: p, name: e.name, mtime: st.mtime, kind: 'deck' });
     } else if (/\.pptx?$/i.test(e.name)) items.push({ path: DIR + '/' + e.name, name: e.name.replace(/\.pptx?$/i, ''), mtime: e.mtime, kind: e.name.split('.').pop().toLowerCase() });
   });
-  items.sort(function (a, b) { return b.mtime - a.mtime; });
   if (!items.length) {
     drawEmptyState(ctx, env, y + PAD, {
       title: 'No decks yet',
@@ -153,19 +140,10 @@ function drawList(ctx, env) {
     });
     return;
   }
-  var rowH = u(72), W = env.w;
-  items.slice(0, Math.floor((env.h - y - PAD) / rowH)).forEach(function (it, i) {
-    var ry = y + i * rowH;
-    env.hitZone(0, ry, W, rowH, 'file:' + it.path);
-    ctx.setColor(THEME.ink);
-    ctx.setFont(FONT.body, 'bold');
-    ctx.fillText(it.name, PAD, ry + u(12), W - PAD * 2);
-    ctx.setFont(FONT.small);
-    var when = new Date(it.mtime), now = new Date();
-    var ds = when.toDateString() === now.toDateString() ? pad2(when.getHours()) + ':' + pad2(when.getMinutes()) : (when.getMonth() + 1) + '/' + when.getDate();
-    ctx.fillText((it.kind === 'deck' ? 'deck' : '.' + it.kind + ' (read only)') + '  ·  ' + ds, PAD, ry + u(42), W - PAD * 2);
-    ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);
-  });
+  OL.draw(ctx, env, y, items.map(function (it) {
+    return { id: it.path, name: it.name, mtime: it.mtime,
+             detail: (it.kind === 'deck' ? 'deck' : '.' + it.kind + ' (read only)') + '  ·  ' + OL.stamp(it.mtime) };
+  }), u(72));
 }
 
 function drawEditor(ctx, env, s) {
@@ -343,7 +321,7 @@ module.exports = {
       if (!pathOf(env)) {
         if (hit === 'new') { newDeck(env); return claimed(); }
         if (hit && hit.indexOf('file:') === 0) { env.navigate('app.deck@full()', { path: hit.slice(5) }); return claimed(); }
-        return false;
+        return OL.input(env);
       }
       var d = deck(env);
       if (!d || d.err) return false;

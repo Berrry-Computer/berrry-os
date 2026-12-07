@@ -202,18 +202,6 @@ function fitText(ctx, text, maxW) {
   return str;
 }
 
-// Word-wrap into lines no wider than maxW.
-function wrapLines(ctx, text, maxW) {
-  var words = String(text || '').split(' '), lines = [], cur = '';
-  for (var i = 0; i < words.length; i++) {
-    var next = cur ? cur + ' ' + words[i] : words[i];
-    if (cur && ctx.measureText(next).width > maxW) { lines.push(cur); cur = words[i]; }
-    else cur = next;
-  }
-  if (cur) lines.push(cur);
-  return lines;
-}
-
 // ── Terrain ──
 var T_OCEAN=0, T_COAST=1, T_PLAINS=2, T_GRASS=3, T_FOREST=4,
     T_HILLS=5, T_MOUNTAIN=6, T_DESERT=7, T_SWAMP=8;
@@ -3612,7 +3600,7 @@ function drawLogScreen(ctx, env, s, W, H) {
       ctx.setFont(FONT.small, 'bold');
       ctx.fillText(yearOf(e.t) + ' · turn ' + e.t, x + 4, iy + GAP);
       ctx.setFont(FONT.small);
-      var lines = wrapLines(ctx, e.m, w - 8);
+      var lines = wrapText(ctx, e.m, w - 8);
       for (var k = 0; k < Math.min(2, lines.length); k++) ctx.fillText(lines[k], x + 4, iy + GAP + lh * (k + 1));
       ctx.fillRect(x, iy + rowH - RULE, w, RULE);
     }

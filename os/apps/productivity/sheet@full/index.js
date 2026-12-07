@@ -9,6 +9,7 @@
 
 var SH = require('_sheet');
 var FC = require('_filechange');
+var OL = require('_officelist');
 var F = require('_formula');
 
 var DIR = 'office';
@@ -143,8 +144,7 @@ function drawList(ctx, env) {
   ctx.clear(THEME.bg);
   var y = drawHeader(ctx, env, 'Sheets', { actions: [{ label: '+ New', id: 'new' }] });
   var files = (env.fs.readDirStat ? env.fs.readDirStat(DIR) : null) || [];
-  files = files.filter(function (f) { return !f.isDir && /\.(csv|xlsx|xlsm|xls)$/i.test(f.name); })
-               .sort(function (a, b) { return b.mtime - a.mtime; });
+  files = files.filter(function (f) { return !f.isDir && /\.(csv|xlsx|xlsm|xls)$/i.test(f.name); });
   if (!files.length) {
     drawEmptyState(ctx, env, y + PAD, {
       title: 'No sheets yet',
@@ -153,21 +153,11 @@ function drawList(ctx, env) {
     });
     return;
   }
-  var rowH = u(72), W = env.w;
-  files.slice(0, Math.floor((env.h - y - PAD) / rowH)).forEach(function (f, i) {
-    var ry = y + i * rowH;
-    env.hitZone(0, ry, W, rowH, 'file:' + f.name);
-    ctx.setColor(THEME.ink);
-    ctx.setFont(FONT.body, 'bold');
-    ctx.fillText(f.name.replace(/\.[^.]+$/, ''), PAD, ry + u(12), W - PAD * 2);
-    ctx.setFont(FONT.small);
+  OL.draw(ctx, env, y, files.map(function (f) {
     var ext = f.name.split('.').pop().toLowerCase();
-    var when = new Date(f.mtime), now = new Date();
-    var ds = when.toDateString() === now.toDateString() ? pad2(when.getHours()) + ':' + pad2(when.getMinutes())
-           : (when.getMonth() + 1) + '/' + when.getDate();
-    ctx.fillText('.' + ext + (ext === 'xls' ? ' (old, read only)' : '') + '  ·  ' + ds, PAD, ry + u(42), W - PAD * 2);
-    ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);
-  });
+    return { id: f.name, name: f.name.replace(/\.[^.]+$/, ''), mtime: f.mtime,
+             detail: '.' + ext + (ext === 'xls' ? ' (old, read only)' : '') + '  ·  ' + OL.stamp(f.mtime) };
+  }), u(72));
 }
 
 function drawGrid(ctx, env, b, s, L) {
@@ -465,7 +455,7 @@ module.exports = {
       if (!pathOf(env)) {
         if (hit === 'new') { newSheet(env); return claimed(); }
         if (hit && hit.indexOf('file:') === 0) { env.navigate('app.sheet@full()', { path: DIR + '/' + hit.slice(5) }); return claimed(); }
-        return false;
+        return OL.input(env);
       }
       var b = book(env);
       if (!b || !b.wb) return false;

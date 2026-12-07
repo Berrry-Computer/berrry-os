@@ -1,35 +1,22 @@
 var smsProvider = require('./sms');
-var contactsProvider = require('./contacts');
+var phonebook = require('./_phonebook.js');
 
 var _sending = false;
 var _sendErr = false;     // last send rejected; keep the text + show a notice
 
 // Contacts loaded once; autocomplete filters locally by name or number.
-var _contacts = null;
-var _contactsLoading = false;
-
-function digitsOf(s) { return String(s == null ? '' : s).replace(/\D/g, ''); }
-
-function loadContacts(env) {
-  if (_contacts || _contactsLoading) return;
-  _contactsLoading = true;
-  contactsProvider.list(env, { limit: 1000 }).then(function(c) {
-    _contacts = c || [];
-    _contactsLoading = false;
-  })['catch'](function() { _contacts = []; _contactsLoading = false; });
-}
-
 function matchContacts(query, limit) {
-  if (!_contacts || !_contacts.length) return [];
+  var all = phonebook.list();
+  if (!all || !all.length) return [];
   var qLower = String(query || '').trim().toLowerCase();
-  var qDigits = digitsOf(query);
+  var qDigits = phonebook.digitsOf(query);
   if (!qLower) return [];
   var out = [];
-  for (var i = 0; i < _contacts.length && out.length < limit; i++) {
-    var c = _contacts[i];
+  for (var i = 0; i < all.length && out.length < limit; i++) {
+    var c = all[i];
     if (!c.phone) continue;
     var nameHit = c.name && c.name.toLowerCase().indexOf(qLower) >= 0;
-    var phoneHit = qDigits.length >= 2 && digitsOf(c.phone).indexOf(qDigits) >= 0;
+    var phoneHit = qDigits.length >= 2 && phonebook.digitsOf(c.phone).indexOf(qDigits) >= 0;
     if (nameHit || phoneHit) out.push(c);
   }
   return out;
@@ -61,7 +48,7 @@ module.exports = {
     // Reached only by deep link on a host without the SMS provider; the
     // parent app.sms never navigates here there. Start nothing.
     if (!hasJni(env, 'contentProvider')) return;
-    loadContacts(env);
+    phonebook.load(env);
   },
 
   // All input handling; render() is draw-only. The suggestion list is derived

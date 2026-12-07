@@ -585,10 +585,6 @@ function parseCodexRolloutName(fn) {
     return { id: m[7], ts: ts };
 }
 
-function pad2(n) {
-    return n < 10 ? '0' + n : String(n);
-}
-
 function addCodexDateDir(out, seen, root, ms, utc) {
     var d = new Date(ms);
     if (!d || isNaN(d.getTime())) return;

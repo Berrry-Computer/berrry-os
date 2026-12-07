@@ -1009,15 +1009,6 @@ var KEY_FS  = FONT.jumbo;    // key badge letter (64)
 
 // Largest font in [minFS, maxFS] whose rendered width fits maxW.
 // weight: optional 'bold'. Leaves the font set to the returned size.
-function fitFont(ctx, text, maxW, maxFS, minFS, weight) {
-  for (var fs = maxFS; fs > minFS; fs -= 2) {
-    ctx.setFont(fs, weight);
-    if (ctx.measureText(text).width <= maxW) return fs;
-  }
-  ctx.setFont(minFS, weight);
-  return minFS;
-}
-
 function cellMarkH() { return MARK_FS + 4; }
 function cellNameH() { return NAME_FS + 6; }
 function cellKeysH() { return KEYS_FS + 4; }

@@ -67,5 +67,5 @@ chk 1 weather "batch: root + back_btn -> pops"    "$JS/apps/internet/weather@ful
 # event in the same run, which is also the more honest shape (a burst of taps
 # from the panel arrives exactly like this).
 chk 0 weather "batch: claimed back -> no pop"     "$JS/apps/internet/weather@full/index.js" --batch-hit list_btn,back_btn
-chk 1 -       "batch: converted child + back"     "$JS/widgets/view/reader_book@full/index.js" --batch-hit back_btn
+chk 1 -       "batch: converted child + back"     "$JS/widgets/view/file@full/index.js" --batch-hit back_btn
 echo "back/escape contract holds"

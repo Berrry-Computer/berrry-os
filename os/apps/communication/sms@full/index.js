@@ -1,5 +1,5 @@
 var smsProvider = require('./sms');
-var contactsProvider = require('./contacts');
+var phonebook = require('./_phonebook.js');
 
 var _threads = null;
 var _threadsSig = '';  // what the list rows show, from each load: page version
@@ -129,34 +129,11 @@ function dropObserver(env) {
   _useObserver = false;
 }
 
-// Contact name resolution (loaded once, matched by trailing phone digits).
-var _contacts = null;
-var _contactsLoading = false;
-
-function digitsOf(s) { return String(s == null ? '' : s).replace(/\D/g, ''); }
+// Thread names come from the shared phonebook; a late list re-keys the rows.
+function contactsArrived() { _threadsSig += '+c'; }
 
 function loadContacts(env) {
-  if (!smsAvailable(env)) return;
-  if (_contacts || _contactsLoading) return;
-  _contactsLoading = true;
-  contactsProvider.list(env, { limit: 1000 }).then(function(c) {
-    _contacts = c || [];
-    _contactsLoading = false;
-    _threadsSig += '+c';
-  })['catch'](function() { _contacts = []; _contactsLoading = false; });
-}
-
-function resolveName(addr) {
-  if (!_contacts || !_contacts.length) return null;
-  var d = digitsOf(addr);
-  if (d.length < 6) return null;
-  var tail = d.slice(-10);
-  for (var i = 0; i < _contacts.length; i++) {
-    var p = digitsOf(_contacts[i].phone);
-    if (p.length < 6) continue;
-    if (p === d || p.slice(-10) === tail) return _contacts[i].name;
-  }
-  return null;
+  if (smsAvailable(env)) phonebook.load(env, contactsArrived);
 }
 
 function loadThreads(env) {
@@ -169,22 +146,12 @@ function loadThreads(env) {
     _threads = threads;
     _threadsSig = JSON.stringify((threads || []).map(function(t) {
       return [t.threadId, t.address, t.lastDate, t.unread, t.lastBody];
-    })) + (_contacts ? '+c' : '');
+    })) + (phonebook.list() ? '+c' : '');
     _loading = false;
   })['catch'](function(err) {
     _loadError = err;
     _loading = false;
   });
-}
-
-function formatTime(ts, env) {
-  var d = new Date(ts);
-  var now = Date.now();
-  if (now - ts < 86400000) {
-    return formatClockTime(env, d);
-  }
-  var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-  return months[d.getMonth()] + ' ' + d.getDate();
 }
 
 // Physical keys? env.system.hardwareKeyboard when the host reports it (Android,
@@ -227,7 +194,7 @@ module.exports = {
       if (hit && hit.indexOf('thread_') === 0 && _threads) {
         var t = _threads[parseInt(hit.slice(7), 10)];
         if (t) {
-          var nm = resolveName(t.address) || t.address;
+          var nm = phonebook.nameFor(t.address) || t.address;
           _dirty = true;
           env.cancelTimers();  // stop polling while backgrounded
           env.navigate('view.sms.convo@full()', { threadId: t.threadId, address: t.address, name: nm });
@@ -370,12 +337,12 @@ function listTree(env) {
         var dotR = Math.max(3, Math.round(FONT.small * 0.28));
         if (t.unread > 0) ctx.fillCircle(ix - Math.floor(PAD / 2), top + Math.floor(nameLH / 2), dotR);
 
-        var stamp = formatTime(t.lastDate, env);
+        var stamp = formatWhen(env, t.lastDate);
         ctx.setFont(FONT.small);
         var stampW = ctx.measureText(stamp).width + GAP * 2;
         rightText(ctx, stamp, top + Math.floor((nameLH - capLH) / 2), ix + iw);
 
-        var name = resolveName(t.address) || t.address;
+        var name = phonebook.nameFor(t.address) || t.address;
         ctx.setFont(FONT.body, t.unread > 0 ? 'bold' : undefined);
         ctx.fillText(truncateText(ctx, name, iw - stampW), ix, top);
 

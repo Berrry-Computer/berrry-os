@@ -4,18 +4,6 @@
 // a left accent column fills more segments the further down you go, so the
 // escalation reads at a glance. e-ink: solid fills + rules, no colour.
 
-function wrap(ctx, text, maxW) {
-  var words = String(text || '').split(' ');
-  var lines = [], cur = '';
-  for (var i = 0; i < words.length; i++) {
-    var t = cur ? cur + ' ' + words[i] : words[i];
-    if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = words[i]; }
-    else cur = t;
-  }
-  if (cur) lines.push(cur);
-  return lines;
-}
-
 module.exports = {
   name: 'view.tiers',
 
@@ -72,7 +60,7 @@ module.exports = {
       // detail (wrapped, up to 2 lines)
       if (t.detail) {
         ctx.setFont(FONT.small);
-        var lines = wrap(ctx, t.detail, innerW);
+        var lines = wrapText(ctx, t.detail, innerW, 2);
         var dy = by + GAP + FONT.small + 12 + FONT.body + 6;
         for (var l = 0; l < lines.length && l < 2; l++) {
           ctx.fillText(lines[l], tx, dy + l * (FONT.small + 4));

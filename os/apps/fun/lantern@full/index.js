@@ -74,7 +74,6 @@ var CHAR_ASPECT = { mira: 0.62, fox: 1.5, owl: 0.8 };
 
 // ---- small helpers -----------------------------------------------------------
 
-function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
 
 function rng(seed) {
   var s = seed | 0 || 1;

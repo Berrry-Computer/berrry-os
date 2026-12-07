@@ -41,12 +41,6 @@ function scheduleRerender(env) { if (env && env.timer) env.timer(50); }
 
 // All-day events are stored at UTC midnight, timed ones are absolute — the
 // same split app.calendar makes when bucketing by day.
-function dayKey(d, utc) {
-  return utc
-    ? d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate())
-    : d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
-}
-
 function eventDayKeys(ev) {
   var utc = !!ev.allDay;
   var endMs = (ev.end != null && ev.end > ev.start) ? ev.end - 1 : ev.start;

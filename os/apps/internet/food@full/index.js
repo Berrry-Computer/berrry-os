@@ -12,14 +12,6 @@ var _foodMtime = 0;
 var _menu = null;
 var _gen = 0;   // bumped on every (re)load (tree deps)
 
-function dateKey(env) {
-  var t = env.system && env.system.time;
-  var d = (t instanceof Date) ? t : (typeof t === 'number' ? new Date(t) : new Date());
-  var m = ('0' + (d.getMonth() + 1)).slice(-2);
-  var day = ('0' + d.getDate()).slice(-2);
-  return d.getFullYear() + '-' + m + '-' + day;
-}
-
 function joinPath(a, b) {
   return a ? (a + '/' + b) : b;
 }
@@ -48,7 +40,7 @@ function newestFoodFile(env) {
   }).sort().reverse();
 
   // Prefer today when present, then newest cached day.
-  var today = dateKey(env);
+  var today = todayKey(env);
   for (var ti = 0; ti < dates.length; ti++) {
     if (dates[ti] === today) {
       dates.splice(ti, 1);
@@ -81,7 +73,7 @@ function foodFile(env) {
   var p = env.params || {};
   if (p.path) return p.path;
   if (p.date && p.slug) return 'summary/' + p.date + '/' + p.slug + '/food.json';
-  if (p.slug) return 'summary/' + dateKey(env) + '/' + p.slug + '/food.json';
+  if (p.slug) return 'summary/' + todayKey(env) + '/' + p.slug + '/food.json';
   return newestFoodFile(env);
 }
 

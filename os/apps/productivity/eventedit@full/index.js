@@ -17,7 +17,6 @@ var _deviceTz = null;
 var _saving = false;
 var _generation = 0;
 
-function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 function writableCals() { return _cals.filter(function(c) { return c.writable; }); }
 function calById(id) {
   for (var i = 0; i < _cals.length; i++) if (_cals[i].id === id) return _cals[i];
@@ -279,7 +278,7 @@ function editTree(env) {
   var y = uiHeaderSlots(env, title).top;
   var pressed = env.input.pressed;  // lint-render-input: allow
 
-  var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  var months = MONTH_ABBR;
   // Round 4: the date as a section label, fields and keys at their natural
   // height (tall screens keep them, the rest of the page stays white).
   var dateStr = months[st.m] + ' ' + st.d + ', ' + st.y;

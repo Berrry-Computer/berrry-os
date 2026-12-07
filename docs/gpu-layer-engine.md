@@ -39,7 +39,7 @@ panel cadence (Kindle INK, iOS VSYNC, Android probes for e-ink) and JS reads
 it with `env.layers.cadence()`. Three interactions use the swipe machinery
 without any app code: `pageList` pages (`pageSwipeInput` in `_stdlib.js`:
 `swipe` + `swipeReveal` on the first horizontal drag in the list band,
-`swipeEnd(dir)` on release past max(72px, 16% width) or a fling, `swipeEnd(0)`
+`swipeEnd(dir)` on release past max(72px, half the width) or a fling, `swipeEnd(0)`
 springs back), nav push/pop (`layers_nav_transition` in `layers_env.c`, a
 reveal of the new screen over the old one) and the launcher page swipe. A
 swipe over a page with no layers is a valid scene (`swipe_base_ready` on the
