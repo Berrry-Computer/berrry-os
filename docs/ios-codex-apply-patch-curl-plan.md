@@ -136,6 +136,13 @@ Tarball is 1.6 MB.
   when `Documents/share/curl/ca-certificates.crt` is absent.
 - Keep `berrry_curl_main` as the fallback; update its test and the docs.
 
+**Status (2026-12-08): done.** `"bundle": true` on the curl entry;
+`tools/ios/fetch-bundled-wasi.sh` (from `scripts/build-ios.sh`) checks both
+hashes and copies `wasi-bin/curl.wasm` and `wasi-bin/share/curl/ca-certificates.crt`.
+`berrry_curl_main` runs Documents/bin, then the bundled copy, then installs.
+iPad: `testBundledCurlNeedsNoInstall` (HTTPS with the default CA) and the
+local-server test on the bundled curl pass.
+
 ## 3. Benchmark WASIX curl vs native curl (on the iPad)
 
 Native candidate: ios_system's `curl_ios` project in `build/ios-system`

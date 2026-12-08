@@ -324,14 +324,19 @@ int berrry_pkg_main(int argc, char **argv) {
     }
 }
 
-// `curl`: the WASIX curl from the package list, installed on first use.
-// Agents reach for curl first and read "command not found" as "no network",
-// so the first run does `pkg install curl` (pinned, sha256-checked) itself.
-// Install progress goes to stderr: stdout belongs to curl (`curl url > f`).
+// `curl`: the WASIX curl from the package list. The app bundles it
+// (wasi-bin/curl.wasm, tools/ios/fetch-bundled-wasi.sh); a `pkg install curl`
+// copy in Documents/bin wins. A build without the bundled copy falls back to
+// installing it on first use: agents reach for curl first and read "command
+// not found" as "no network". Install progress goes to stderr: stdout belongs
+// to curl (`curl url > f`).
 __attribute__((visibility("default"), used))
 int berrry_curl_main(int argc, char **argv) {
     @autoreleasepool {
         NSString *wasm = [BerrryWasiUserDirectory() stringByAppendingPathComponent:@"curl.wasm"];
+        NSString *bundled = [BerrryWasiBundledDirectory() stringByAppendingPathComponent:@"curl.wasm"];
+        if (![NSFileManager.defaultManager fileExistsAtPath:wasm] && bundled &&
+            [NSFileManager.defaultManager fileExistsAtPath:bundled]) wasm = bundled;
         if (![NSFileManager.defaultManager fileExistsAtPath:wasm]) {
             fprintf(thread_stderr, "curl: not installed yet, running `pkg install curl`\n");
             FILE *output = thread_stdout;

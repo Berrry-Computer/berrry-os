@@ -36,6 +36,8 @@ fi
 rm -rf build/ios-resources/wasi-bin && mkdir -p build/ios-resources/wasi-bin
 cp tools/ios/wasi-packages.json build/ios-resources/wasi-bin/packages.json
 cp build/wasi-tools/bin/*.wasm build/ios-resources/wasi-bin/ 2>/dev/null || true
+# Prebuilt packages bundled too (curl + its CA bundle), pinned and sha256-checked.
+bash tools/ios/fetch-bundled-wasi.sh build/ios-resources/wasi-bin || echo "warning: bundled WASI packages not fetched: curl installs on first use" >&2
 # Claude host JS runtime (BERRRY_CLAUDE_HOST); never includes Claude Code itself.
 # Claude's Bash tool runs on just-bash (tools/just-bash); build it once (needs network).
 [ -f tools/just-bash/build/jb.cjs ] || sh tools/just-bash/build.sh > /dev/null || echo "warning: just-bash not built: Claude Code will have no shell" >&2

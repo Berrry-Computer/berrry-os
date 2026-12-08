@@ -186,15 +186,18 @@ static int listenLoopback(int *port) {
 }
 
 // A real prebuilt WASIX program: curl from the Wasmer registry (-pthread
-// build: shared imported memory, passive data segments, atomics). Runs when
-// BERRRY_WASIX_CURL names its curl.wasm (the simulator reads Mac paths), e.g.
-// the one `pkg install curl` verifies; see docs/ios-berrry-os.md.
+// build: shared imported memory, passive data segments, atomics). Runs the
+// app's bundled wasi-bin/curl.wasm (tools/ios/fetch-bundled-wasi.sh), or the
+// curl.wasm BERRRY_WASIX_CURL names (the simulator reads Mac paths); see
+// docs/ios-berrry-os.md.
 - (void)testPrebuiltCurlAgainstLocalServer {
     NSString *source = NSProcessInfo.processInfo.environment[@"BERRRY_WASIX_CURL"];
-    if (!source) XCTSkip(@"set BERRRY_WASIX_CURL to a WASIX curl.wasm");
+    NSString *bundled = [BerrryWasiBundledDirectory() stringByAppendingPathComponent:@"curl.wasm"];
+    if (!source && ![NSFileManager.defaultManager fileExistsAtPath:bundled])
+        XCTSkip(@"curl.wasm is not bundled; set BERRRY_WASIX_CURL to a WASIX curl.wasm");
     NSString *curl = [BerrryWasiUserDirectory() stringByAppendingPathComponent:@"curl.wasm"];
     [NSFileManager.defaultManager removeItemAtPath:curl error:nil];
-    XCTAssertTrue([NSFileManager.defaultManager copyItemAtPath:source toPath:curl error:nil]);
+    if (source) XCTAssertTrue([NSFileManager.defaultManager copyItemAtPath:source toPath:curl error:nil]);
     int port = 0, server = listenLoopback(&port);
     XCTAssertGreaterThan(server, 0);
     __block NSString *request;
@@ -265,10 +268,35 @@ static int listenLoopback(int *port) {
     XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:bundle]);
 }
 
-// Bare `curl` before any `pkg install`: the first run installs it, with the
-// progress on stderr so stdout is curl's alone. Network only.
+// The bundled curl: no install, and HTTPS verifies against the bundled CA
+// file, which jobs get as CURL_CA_BUNDLE when Documents has none
+// (CommandJob.m). HTTPS needs the network (BERRRY_WASI_NETWORK_TEST).
+- (void)testBundledCurlNeedsNoInstall {
+    NSString *bundled = BerrryWasiBundledDirectory();
+    if (![NSFileManager.defaultManager fileExistsAtPath:[bundled stringByAppendingPathComponent:@"curl.wasm"]]) XCTSkip(@"curl.wasm is not bundled");
+    XCTAssertTrue([NSFileManager.defaultManager fileExistsAtPath:[bundled stringByAppendingPathComponent:@"share/curl/ca-certificates.crt"]]);
+    int status = -1; NSString *errors;
+    [self run:@[@"pkg", @"remove", @"curl"] status:&status errors:&errors];
+    NSString *output = [self run:@[@"curl", @"--version"] status:&status errors:&errors];
+    XCTAssertEqual(status, 0, @"%@", errors);
+    XCTAssertTrue([output hasPrefix:@"curl "], @"%@", output);
+    XCTAssertFalse([errors containsString:@"pkg install"], @"%@", errors);
+    XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:[BerrryWasiUserDirectory() stringByAppendingPathComponent:@"curl.wasm"]]);
+    output = [self run:@[@"pkg", @"list"] status:&status errors:&errors];
+    XCTAssertTrue([output containsString:@"curl       bundled"], @"%@", output);
+    if (!NSProcessInfo.processInfo.environment[@"BERRRY_WASI_NETWORK_TEST"]) return;
+    output = [self run:@[@"curl", @"-sSI", @"https://example.com/"] status:&status errors:&errors];
+    XCTAssertEqual(status, 0, @"%@", errors);
+    XCTAssertTrue([output hasPrefix:@"HTTP/"], @"%@ %@", output, errors);
+}
+
+// Bare `curl` before any `pkg install`, in a build without the bundled copy:
+// the first run installs it, with the progress on stderr so stdout is curl's
+// alone. Network only.
 - (void)testCurlInstallsItselfOnFirstUse {
     if (!NSProcessInfo.processInfo.environment[@"BERRRY_WASI_NETWORK_TEST"]) XCTSkip(@"set BERRRY_WASI_NETWORK_TEST for network tests");
+    if ([NSFileManager.defaultManager fileExistsAtPath:[BerrryWasiBundledDirectory() stringByAppendingPathComponent:@"curl.wasm"]])
+        XCTSkip(@"curl is bundled: the install-on-first-use fallback does not run");
     int status = -1; NSString *errors;
     [self run:@[@"pkg", @"remove", @"curl"] status:&status errors:&errors];
     NSString *documents = BerrryWasiUserDirectory().stringByDeletingLastPathComponent;

@@ -1346,10 +1346,10 @@ host or Codex (`berrry_process_*`). A WASIX program also gets TCP/UDP sockets
 and DNS.
 
 ```text
-rg -c env.state widgets/        bundled: rg, jaq, sd, hexyl (Resources/wasi-bin)
+rg -c env.state widgets/        bundled: rg, jaq, sd, hexyl, curl (Resources/wasi-bin)
 pkg list                        bundled / installed / available
 pkg install qjs                 pinned in tools/ios/wasi-packages.json, sha256-checked
-pkg install curl                WASIX: sockets, TLS inside the wasm
+curl -sI https://example.com    WASIX: sockets, TLS inside the wasm (bundled)
 pkg install foo URL [SHA256]    any module; unverified without a hash
 pkg remove qjs
 which rg cat                    a .wasm path, or the name for a native command
@@ -1375,6 +1375,12 @@ is one of three kinds:
 - `url` + `sha256`: a raw module.
 - `archive`: a `.tar.gz` whose own hash and the extracted module's hash are
   both checked, plus extra files placed under Documents. curl uses this form.
+
+A `url` entry with `"bundle": true` is also fetched at build time:
+`tools/ios/fetch-bundled-wasi.sh` (run by `scripts/build-ios.sh`) downloads it
+into `build/wasi-downloads/<name>/`, checks both hashes the way `pkg install`
+does, and copies `<name>.wasm` plus the archive's extra files into `wasi-bin`
+(curl: `wasi-bin/curl.wasm`, `wasi-bin/share/curl/ca-certificates.crt`).
 
 **WASIX sockets: why WASIX.** wasip1 has `sock_recv`/`sock_send`/`sock_shutdown`
 but no way to create or connect a socket. WASI preview 2 (`wasi:sockets`) only
@@ -1423,16 +1429,19 @@ fails at that call. Build C programs with `-matomics -mbulk-memory` and
 without `-pthread`. Without those flags, clang places the program's `errno`
 at address 0 while libc writes the real one, so every failure reads errno 0.
 
-**curl.** `pkg install curl` downloads the Wasmer registry's `curl/curl`
-8.4.0+build.05 (curl, OpenSSL 3.2, zlib) and unpacks `curl.wasm` plus
-`Documents/share/curl/ca-certificates.crt`. Its default CA path
+**curl.** The app bundles the Wasmer registry's `curl/curl` 8.4.0+build.05
+(curl, OpenSSL 3.2, zlib; tarball 1.6 MB, `curl.wasm` 3.8 MB) and its CA
+bundle (214 KB) in `wasi-bin` (2026-12-08). `pkg install curl` still works: it
+unpacks `curl.wasm` into `Documents/bin`, where it wins over the bundled one,
+plus `Documents/share/curl/ca-certificates.crt`. curl's default CA path
 (`/openssl/ssl/cert.pem`) does not exist on iOS, so every command job gets
-`CURL_CA_BUNDLE=Documents/share/curl/ca-certificates.crt` unless the
-environment already sets it (`CommandJob.m`).
-A bare `curl` is a native shim (`berrry_curl_main`, `CommandWasi.m`): the
-first run does `pkg install curl` itself, with its progress on stderr, then
-runs `wasm3 curl.wasm args...`. Agents read `curl: command not found` as "no
-network" and gave up (Codex, 2026-12-07).
+`CURL_CA_BUNDLE` (`CommandJob.m`) unless the environment already sets it: the
+Documents bundle when present, else the bundled one.
+A bare `curl` is a native shim (`berrry_curl_main`, `CommandWasi.m`) that runs
+`wasm3 curl.wasm args...` from `Documents/bin`, else `wasi-bin`. In a build
+without the bundled copy, the first run does `pkg install curl` itself, with
+its progress on stderr. Agents read `curl: command not found` as "no network"
+and gave up (Codex, 2026-12-07).
 
 **Tests.** `NativeTests/WasiCommandTests.m` (11) covers:
 - resolution, and native commands winning;
@@ -1442,7 +1451,7 @@ network" and gave up (Codex, 2026-12-07).
 - children of the process bridge, Claude host and Codex;
 - Ctrl-C, `pkg` and timing.
 
-`NativeTests/WasixSocketTests.m` (8) uses `Fixtures/netprobe.wasm`
+`NativeTests/WasixSocketTests.m` (10) uses `Fixtures/netprobe.wasm`
 (`tools/ios/wasix/netprobe.c`, rebuilt by `tools/ios/build-wasix-netprobe.sh`).
 It covers:
 - host DNS;
@@ -1450,8 +1459,11 @@ It covers:
 - `ECONNREFUSED`;
 - an HTTP GET, both as a process and typed in a session piped into `rg`;
 - Ctrl-C of a blocked `recv`, after which the server sees EOF;
-- the prebuilt curl against a local server and over HTTPS;
-- `pkg install curl` end to end.
+- the prebuilt curl (bundled, or `BERRRY_WASIX_CURL`) against a local server
+  and over HTTPS;
+- the bundled curl with no install and the bundled CA file;
+- `pkg install curl` end to end, and the install-on-first-use fallback (skipped
+  when curl is bundled).
 
 The network cases are opt-in through test-runner environment variables:
 - `TEST_RUNNER_BERRRY_WASI_NETWORK_TEST=1`;
