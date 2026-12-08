@@ -1495,7 +1495,14 @@ define('child_process', function () {
     if (!/^(ba)?sh$/.test(String(argv0).replace(/.*\//, '')) || env.BERRRY_JB_SHELL === '0') return null;
     if (jbShell === undefined) {
       var dir = H.hostDirectory + '/just-bash';
-      try { jbShell = H.stat(dir + '/jb.cjs', true, false) ? require(dir + '/jb-shell.js')(require(dir + '/jb.cjs')) : null; }
+      // Host extras (jb-shell.js): <hostDirectory>/bin/<name>.js command
+      // modules (plus $BERRRY_JB_COMMANDS dirs), and just-bash's curl on this
+      // fetch with BERRRY_JB_CURL=1. Neither is there on iOS today.
+      var extra = {}, dirs = [H.hostDirectory + '/bin'].concat((env.BERRRY_JB_COMMANDS || '').split(':'));
+      dirs = dirs.filter(function (d) { try { return d && !!H.stat(d, true, false); } catch (e) { return false; } });
+      if (dirs.length) extra.commandDirs = dirs;
+      if (env.BERRRY_JB_CURL === '1' && typeof G.fetch === 'function') extra.fetch = G.fetch;
+      try { jbShell = H.stat(dir + '/jb.cjs', true, false) ? require(dir + '/jb-shell.js')(require(dir + '/jb.cjs'), extra) : null; }
       catch (e) { H.write(2, 'claude-host: just-bash failed to load: ' + (e && e.stack || e) + '\n', -1); jbShell = null; }
     }
     return jbShell;
