@@ -306,6 +306,11 @@ function runScript(src, filename, opt, io) {
           let r;
           try { r = Reflect.apply(t, self === p ? v : self, a); } catch (e) { if (release) release(); throw e; }
           if (r && typeof r.then === 'function' && typeof r.on !== 'function') track(Promise.resolve(r).catch(() => {}));
+          // a child process (spawn, exec, fork): alive until it closes
+          else if (r && typeof r.once === 'function' && typeof r.kill === 'function' && 'pid' in r) {
+            const rel = hold();
+            r.once('close', rel); r.once('error', rel);
+          }
           return r;
         },
         construct(t, a, nt) { return Reflect.construct(t, a, nt === p ? t : nt); },

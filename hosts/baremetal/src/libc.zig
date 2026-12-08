@@ -883,7 +883,11 @@ export fn close(fd: c_int) c_int {
     if (fd < 3) return 0;
     if (fd >= fds.len or !fds[@intCast(fd)].used) return fail(E.BADF);
     fds[@intCast(fd)].used = false;
-    if (fds[@intCast(fd)].dev) |d| d.close(d.ctx);
+    // a device closes with its last fd (dup shares it)
+    if (fds[@intCast(fd)].dev) |d| {
+        for (fds) |o| if (o.used and o.dev == d) return 0;
+        d.close(d.ctx);
+    }
     return 0;
 }
 fn fdGet(fd: c_int) ?*Fd {
@@ -938,8 +942,35 @@ export fn lseek(fd: c_int, off: i64, whence: c_int) i64 {
 export fn fsync(_: c_int) c_int {
     return 0;
 }
-export fn fcntl(fd: c_int, _: c_int, ...) c_int {
+const F_DUPFD = 0;
+const F_DUPFD_CLOEXEC = 1030;
+export fn fcntl(fd: c_int, cmd: c_int, ...) c_int {
+    if (cmd == F_DUPFD or cmd == F_DUPFD_CLOEXEC) {
+        var ap = @cVaStart();
+        const min = @cVaArg(&ap, c_int);
+        @cVaEnd(&ap);
+        return dupFd(fd, min);
+    }
     return if (fdGet(fd) != null or (fd >= 0 and fd < 3)) 0 else fail(E.BADF);
+}
+/// F_DUPFD: a second fd on the same file or device. There is no shared
+/// open-file description, so a dup of a writable file appends: the dups the
+/// node shim makes for a child's stdout and stderr (toStdioFd) then
+/// interleave like one fd instead of overwriting each other. The stdio fds
+/// 0-2 have no slot and never close, so they dup to themselves.
+fn dupFd(fd: c_int, min: c_int) c_int {
+    if (fd >= 0 and fd < 3) return fd;
+    const f = fdGet(fd) orelse return fail(E.BADF);
+    for (&fds, 0..) |*g, i| {
+        if (i < 3 or i < min or g.used) continue;
+        g.* = f.*;
+        if (g.dev == null and g.flags & O_ACCMODE != 0) g.flags |= O_APPEND;
+        return @intCast(i);
+    }
+    return fail(E.MFILE);
+}
+export fn dup(fd: c_int) c_int {
+    return dupFd(fd, 3);
 }
 export fn ftruncate(fd: c_int, len: i64) c_int {
     const f = fdGet(fd) orelse return fail(E.BADF);

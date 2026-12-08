@@ -26,7 +26,7 @@ terminal@full  --term_write-->  claude_term.zig  --stdin queue-->  claude fiber 
 | `src/claude_net.zig` | TCP streams on the lwIP raw API; TLS through `tls.zig`'s `Conn` (the first write, the whole request, starts the handshake fiber). Events are queued and handed to the host only from the Claude fiber. |
 | `src/claude_term.zig` | `BerrryHost.term_*`: the line shell (`claude [args]`, `help`, `clear`), the output ring behind `master_fd`, ONLCR, the `claude` job, loading from the data partition. |
 | `src/libc_extra.zig` | `getuid`, `readlink`, `symlink`, `utimensat` for the host. |
-| `src/libc.zig` | `openDevice`: an fd backed by callbacks (the terminal's master side). |
+| `src/libc.zig` | `openDevice`: an fd backed by callbacks (the terminal's master side). `fcntl(F_DUPFD)`/`dup`: a dup of a writable file appends (no shared file description). |
 | `src/fat32.zig` | `readFile`: a whole file, consecutive clusters read as one run. |
 | `claude_build.zig` | Adds the host and glue to the engine library. |
 | `tools/baremetal/claude/install.sh` | Puts the runtime and the bytecode on the image's data partition; test setups. |
@@ -76,6 +76,73 @@ QEMU: `run-qemu.sh --mem 2048` (new flag; default stays 512). Peak heap was
 392 MiB, so 512 MiB does not fit; use 1024 or more. Use `QEMU_SOCK=...` when
 another QEMU is up: the default monitor socket path is per user, and a second
 `run-qemu.sh --bg` replaces the first one's.
+
+## Project folder, shell commands, curl, node, git
+
+`mk-image.sh` copies the widget tree into `::/data/berry-os/os` (same
+exclusions as the ramfs; on by default, `--no-project` skips it). An
+existing `::/data/berry-os` is kept on rebuilds, since Claude's edits live
+there; `--refresh-project` replaces it. `claude_term.zig` starts Claude with
+cwd `/vibe/data/berry-os` when that directory exists, else `HOME`
+(`/vibe/data/claude-home`, unchanged).
+
+The line shell also has `sh -c 'CMDS'` (`bash` is the same): just-bash run
+the way the Bash tool runs it, without loading Claude Code
+(`tools/baremetal/claude/sh-main.js`, staged into `::/claude/host`). It
+prints `[sh: exit N, T ms]`. As `claude.autorun` it is the self-test:
+
+```sh
+# ::/data/claude.autorun (one line)
+sh -c 'pwd; ls os/apps | head -3; node -e "console.log(process.version)"; curl -sI https://example.com | head -1; GIT_TIMING=1 git clone --depth 1 https://github.com/octocat/Hello-World /vibe/data/hw'
+```
+
+Command registry (`tools/just-bash/jb-shell.js`, shared with iOS): the
+node shim passes `extra.commandDirs` = `<host>/bin` plus `$BERRRY_JB_COMMANDS`
+(colon-separated) when they exist; each `<name>.js` there becomes a just-bash
+command. A module exports `async (argv, io) => exitCode`, with `io = {name,
+cwd, env, stdin (Buffer), stdout, stderr (.write), signal, fetch, exec}`;
+it is required on first use. iOS has no `bin/` and no env var, so nothing
+changes there. `install.sh --host-only` replaces `::/claude/host` (JS layer,
+`bin/`, `git/`) and keeps `cli.qbc`.
+
+- **curl/wget**: just-bash's own, turned on by `BERRRY_JB_CURL=1` (the
+  terminal sets it): its fetch goes through the shim's `fetch`, so the
+  kernel's HTTP/1.1 + TLS 1.3. `-k`/`--insecure` are dropped by a wrapper;
+  `-o /dev/null` works (just-bash's fs refused it).
+- **node** (`tools/baremetal/claude/bin/node.js`): `node FILE [ARGS]`,
+  `node -e`, `node -p`, `node -` (stdin), `node --version`. In-process on
+  the same QuickJS shim: each run gets its own `process` (argv, env, exit,
+  exitCode, stdout/stderr/stdin wired to the command, `exit`/`beforeExit`),
+  console, timers and module cache; it ends on `process.exit()` or when no
+  timer, fetch, http request or builtin callback is pending. An uncaught
+  error or unhandled rejection exits that run with 1, not Claude.
+- **git** (`tools/baremetal/claude/bin/git.js`, isomorphic-git 1.45.3,
+  bundled by `tools/baremetal/claude/git/build.sh`, pinned by sha256 and
+  `package-lock.json`, NOTICE.md): init, clone [--depth N] [-b BR], status
+  [-s], add, rm, commit [-a] -m, log [--oneline] [-n], diff [--cached],
+  branch, checkout, fetch, pull (fast-forward only), push, remote, config,
+  rev-parse. HTTPS auth: `$GIT_TOKEN`/`$GH_TOKEN`/`$GITHUB_TOKEN` or `git
+  config berrry.token`. init/clone set `core.filemode false` and
+  `core.symlinks false` (FAT32).
+
+**Bash tool output was empty (fixed).** Claude Code gives the shell an
+fd on its output file and closes its own copy; the node shim's
+`toStdioFd` writes the child's output through `H.dup(fd)`, which is
+`fcntl(F_DUPFD)`. The kernel's `fcntl` returned 0 for every command, so
+the "dup" was fd 0 and every byte of Bash output went nowhere (Claude:
+"(No output)"). `libc.zig` now implements `F_DUPFD`/`F_DUPFD_CLOEXEC` and
+`dup`. Verified in QEMU (2026-12-08): one Bash call running `ls os/apps |
+head -3; curl -sI https://example.com | head -1; node -e ...; git -C
+/vibe/data/hw log --oneline -1` returned all four outputs to Claude
+(tool call 57 s guest under host load average ~40; whole turn 3m 9s).
+The node `bin/` command also keeps the run alive until a spawned child
+closes.
+
+Measured in QEMU (TCG, loaded host): `node -e` 16 ms (88 ms under heavy
+load); `curl -sI https://example.com` 1,141 ms incl. TLS handshake;
+`git clone --depth 1` of octocat/Hello-World 11.9 s (isomorphic-git
+bundle parse 565 ms); `sh` cold start ~3.2-6 s (jb.cjs bytecode
+157-271 ms). `git push` is untested (no token configured).
 
 ## Logging in (`/login`)
 
@@ -190,7 +257,10 @@ in `RENDER_EndUpdate` during boot.
 
 ## Not done / limits
 
-- Bash: no processes. Bash runs in-process on just-bash when `/claude/host/just-bash` is installed; everything else that spawns gets ENOSYS. Not exercised in these runs.
+- Bash: no processes. Bash runs in-process on just-bash (`/claude/host/just-bash`); everything else that spawns gets ENOSYS. The only programs are just-bash's builtins plus the `bin/` commands (`node`, `git`) and its `curl`/`wget`.
+- `node` shares Claude Code's process: one cwd, one set of builtins, no `worker_threads`, no native addons; a script that spins forever freezes Claude too.
+- `git`: no merges (pull is fast-forward only), rebase, stash, submodules or ssh remotes; no editor (`commit -m` only).
+- `curl -k` is accepted and ignored: the kernel's TLS always verifies (Mozilla roots).
 - One `claude` at a time (a second terminal tab is refused).
 - Disk reads are 4 MB/s; the ATA READ MULTIPLE + `rep insw` prototype measured 15.9 MB/s and would cut the 17 s load to about 5 s.
 - `c to copy` (clipboard) does nothing.

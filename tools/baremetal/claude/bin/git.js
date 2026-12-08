@@ -8,6 +8,7 @@
 //   rm PATHS  commit [-a] -m MSG  log [-n N] [--oneline]  diff [--cached] [PATHS]
 //   branch [NAME]  checkout BR  fetch [REMOTE]  pull [--ff-only]  push [REMOTE] [BR]
 //   remote [-v] | remote add NAME URL  config [--get] KEY [VALUE]  rev-parse HEAD
+//   global: -C DIR (-c k=v is accepted and ignored)
 //
 // Auth for HTTPS (fetch/pull/push/clone of a private repo): the token in
 // $GIT_TOKEN, $GH_TOKEN or $GITHUB_TOKEN, else `git config berrry.token`,
@@ -40,7 +41,7 @@ function opts(args, spec) {
     if (a.startsWith('--') && eq > 0) { k = a.slice(0, eq); v = a.slice(eq + 1); }
     if (spec[k] === 'bool') o[k] = true;
     else if (spec[k] === 'value') o[k] = v !== undefined ? v : args[++i];
-    else if (/^-n\d+$/.test(a) && spec['-n']) o['-n'] = a.slice(2);
+    else if (/^-n?\d+$/.test(a) && spec['-n']) o['-n'] = a.replace(/^-n?/, '');
     else if (/^-[a-zA-Z]{2,}$/.test(a) && [...a.slice(1)].every((c) => spec['-' + c])) {
       // -am "msg": bool flags, the last one may take the value
       const cs = [...a.slice(1)];
@@ -115,8 +116,14 @@ module.exports = async function git(args, io) {
   const G = ig.git, http = ig.http;
   const say = (s) => io.stdout.write(s);
   const err = (s) => io.stderr.write(s);
-  const cwd = io.cwd;
+  let cwd = io.cwd;
   const env = io.env || {};
+  // global options before the subcommand: -C DIR, -c k=v (ignored)
+  args = args.slice();
+  while (args[0] === '-C' || args[0] === '-c') {
+    if (args[0] === '-C') cwd = path.resolve(cwd, args[1] || '.');
+    args.splice(0, 2);
+  }
 
   async function findRoot(from) {
     try { return await G.findRoot({ fs, filepath: from }); } catch (_) { return null; }

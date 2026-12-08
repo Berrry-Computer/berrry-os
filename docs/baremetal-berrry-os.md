@@ -94,6 +94,7 @@ ELF). That is 2.5 MB instead of 50 MB with DWARF (46.8 MB of it
 | `--cpu pentium\|pentiumpro` | i586 (default) or i686 kernel |
 | `--tiny` | fonts-only ramfs (1.1 MiB instead of 7 MiB), for slow int13 loaders |
 | `--fresh-data` | start the data partition empty (by default it is copied over from the previous `disk.img`) |
+| `--project` / `--no-project` / `--refresh-project` | copy the widget tree to `::/data/berry-os/os` as Claude Code's project folder (default on; an existing copy is kept, `--refresh-project` replaces it). `persist.zig` loads it at boot with the rest of `/data`: 509 files in 16.6 s guest in QEMU |
 | `--data-mb N` | data partition size in MiB (default 512). A bigger size than the old image's grows its volume in place (`fat32-grow.py`: same clusters, bigger FAT, no file leaves the volume); a smaller one copies the files with mtools |
 | `--no-accel` | pointer 1:1 (`/vibe/mouse.conf` `gain=1,1`), for monitor-driven QEMU scripts |
 | `--perf` | `/vibe/perf.conf`: one `perf:` serial line per frame (render/composite/present us), and once the main loop starts, the boot marks (`bootmark:` kmain-relative TSC per step and per file opened; under QEMU TCG on an Apple host the TSC counts ns, the PIT loses ~25% of its ticks) plus `bcprobe:` (QuickJS compile vs bytecode-load time for the stdlib, kernel and launcher) |
