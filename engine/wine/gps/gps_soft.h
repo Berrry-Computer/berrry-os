@@ -12,9 +12,10 @@
  *
  * What it does not draw is skipped and counted, never an error the guest
  * sees: draws with a vertex shader (it advertises no GPS_CAP_VS_IR, so the
- * producers keep T&L on their side), points and lines, cube maps, stencil
- * (the test is ignored), destination-reading logic ops, bump/oDepth shaders.
- * COPY and occlusion fences fail UNSUPPORTED exactly as on GL. */
+ * producers keep T&L on their side), cube maps, stencil (the test is
+ * ignored), bump/oDepth shaders. Points and lines are drawn as 1-px quads.
+ * COPY, occlusion fences and destination-reading logic ops fail UNSUPPORTED
+ * exactly as on GL. */
 #ifndef GPS_SOFT_H
 #define GPS_SOFT_H
 

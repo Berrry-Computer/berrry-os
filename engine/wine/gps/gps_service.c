@@ -281,7 +281,8 @@ static void drain_job(void* arg) {
             void* bk = g_backend->create(on_present, NULL);
             if (bk) {
                 d->exec = gps_exec_new(g_backend->ops, bk);
-                d->bk = bk;
+                if (d->exec) d->bk = bk;
+                else if (g_backend->ops->destroy) g_backend->ops->destroy(bk);
             }
         } else d->exec = gps_exec_new(NULL, NULL);
         if (!d->exec) d->failed = 1;

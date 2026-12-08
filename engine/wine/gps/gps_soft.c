@@ -234,6 +234,12 @@ static int define(GpsSoft* g, const GpsRec* r, uint32_t id, int kind, SRes** out
     return 0;
 }
 
+/* x, y, w, h inside W x H, without int overflow (x + w wraps for x near
+ * INT_MAX and would pass a plain x + w <= W). */
+static int rect_in(int x, int y, int w, int h, int W, int H) {
+    return w >= 1 && h >= 1 && x >= 0 && y >= 0 && w <= W - x && h <= H - y;
+}
+
 static int lw_of(const SRes* t, int l) { int v = t->w >> l; return v > 0 ? v : 1; }
 static int lh_of(const SRes* t, int l) { int v = t->h >> l; return v > 0 ? v : 1; }
 
@@ -309,7 +315,7 @@ static int x_upload(GpsSoft* g, const GpsRec* r, char* err, size_t errlen) {
     if (t->kind == GPS_KIND_CUBE ? face > 5 : face != 0) FAIL("face %u of kind %u", face, t->kind);
     if ((int)level >= t->levels) FAIL("level %u of %d", level, t->levels);
     int lw = lw_of(t, (int)level), lh = lh_of(t, (int)level);
-    if (!(w >= 1 && h >= 1) || x < 0 || y < 0 || x + w > lw || y + h > lh) FAIL("rect %d,%d %dx%d outside %dx%d", x, y, w, h, lw, lh);
+    if (!rect_in(x, y, w, h, lw, lh)) FAIL("rect %d,%d %dx%d outside %dx%d", x, y, w, h, lw, lh);
     if (pitch < (uint32_t)w * 4 || (uint64_t)bytes < (uint64_t)pitch * (h - 1) + (uint64_t)w * 4)
         FAIL("pitch %u / bytes %u too small for %dx%d", pitch, bytes, w, h);
     uint32_t* dst = t->px[face * t->levels + level];
@@ -583,7 +589,7 @@ static int x_viewport(GpsSoft* g, const GpsRec* r, char* err, size_t errlen) {
     const uint8_t* f = r->p;
     int x = (int32_t)gps_rd32(f, GPS_O_VIEWPORT_X), y = (int32_t)gps_rd32(f, GPS_O_VIEWPORT_Y);
     int w = (int32_t)gps_rd32(f, GPS_O_VIEWPORT_W), h = (int32_t)gps_rd32(f, GPS_O_VIEWPORT_H);
-    if (!(x >= 0 && y >= 0 && w >= 1 && h >= 1 && x + w <= g->rt->w && y + h <= g->rt->h))
+    if (!rect_in(x, y, w, h, g->rt->w, g->rt->h))
         FAIL("rect %d,%d %dx%d outside %dx%d", x, y, w, h, g->rt->w, g->rt->h);
     g->has_vp = 1;
     g->vp_x = x; g->vp_y = y; g->vp_w = w; g->vp_h = h;
@@ -634,7 +640,7 @@ static int x_consts(GpsSoft* g, const GpsRec* r, char* err, size_t errlen) {
     uint32_t n = gps_rd32(r->p, GPS_O_CONSTS_COUNT);
     if (stage != GPS_STAGE_PS && stage != GPS_STAGE_VS) FAIL("stage %u", stage);
     if (stage == GPS_STAGE_VS) return 0;   /* no vertex programs here */
-    if (first + n > MAX_PS_CONSTS) UNSUP("constants %u+%u > %u", first, n, MAX_PS_CONSTS);
+    if (first > MAX_PS_CONSTS || n > MAX_PS_CONSTS - first) UNSUP("constants %u+%u > %u", first, n, MAX_PS_CONSTS);
     for (uint32_t i = 0; i < n * 4; i++) g->pc[first * 4 + i] = gps_rdf(r->tail, i * 4);
     return 0;
 }
@@ -1053,6 +1059,9 @@ static void raster_tri(Draw* D, SVert* v0, SVert* v1, SVert* v2) {
     }
     double ymin = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
     double ymax = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+    /* clamp before the int conversion: a huge coordinate is UB as an int */
+    if (ymin < D->top) ymin = D->top;
+    if (ymax > D->bottom) ymax = D->bottom;
     int ys = (int)ceil(ymin), ye = (int)ceil(ymax);
     if (ys < D->top) ys = D->top;
     if (ye > D->bottom) ye = D->bottom;
@@ -1125,6 +1134,10 @@ static int x_draw(GpsSoft* g, const GpsRec* r, char* err, size_t errlen) {
         D.run.smp[n] = s;
     }
     if (!ps->prog->ok) { skip(g, SK_SHADER); return 0; }
+    /* Every stage a texld reads must have a texture (sampler_mask comes
+     * from gps_ir_info, prog->samplers from decode: they should agree). */
+    for (int n = 0; n < MAX_SLOTS; n++)
+        if ((ps->prog->samplers >> n & 1) && (!D.run.tex[n] || !D.run.smp[n])) { skip(g, SK_SHADER); return 0; }
     if (R[GPS_O_RASTER_STENCIL_ENABLE]) g->sk[SK_STENCIL]++;   /* drawn, test ignored */
     const uint8_t *vbytes, *ibytes = NULL;
     uint64_t vlen = (uint64_t)vcount * stride;
@@ -1172,7 +1185,8 @@ static int x_draw(GpsSoft* g, const GpsRec* r, char* err, size_t errlen) {
     for (int k = 0; k < 4; k++) D.fog_col[k] = U8F[(fc >> (8 * k)) & 255];
     if (D.fog_mode == GPS_FOG_TABLE_W) {
         D.fog_tab = find(g, gps_rd32(R, GPS_O_RASTER_FOG_TABLE));
-        if (!D.fog_tab || !D.fog_tab->px) D.fog_mode = 0;
+        /* released and its id reused since RASTER checked it */
+        if (!D.fog_tab || D.fog_tab->kind != GPS_KIND_TEX2D || !D.fog_tab->px || D.fog_tab->w < 64) D.fog_mode = 0;
     }
     uint32_t logic_op = R[GPS_O_RASTER_LOGIC_OP];
     D.logic = gps_glsl_logic_mode((int)logic_op);
@@ -1306,7 +1320,7 @@ static int x_readback(GpsSoft* g, const GpsRec* r, char* err, size_t errlen) {
     int x = (int32_t)gps_rd32(f, GPS_O_READBACK_X), y = (int32_t)gps_rd32(f, GPS_O_READBACK_Y);
     int w = (int32_t)gps_rd32(f, GPS_O_READBACK_W), h = (int32_t)gps_rd32(f, GPS_O_READBACK_H);
     uint32_t pitch = gps_rd32(f, GPS_O_READBACK_PITCH);
-    if (!(w >= 1 && h >= 1) || x < 0 || y < 0 || x + w > rt->w || y + h > rt->h) FAIL("rect %d,%d %dx%d outside %dx%d", x, y, w, h, rt->w, rt->h);
+    if (!rect_in(x, y, w, h, rt->w, rt->h)) FAIL("rect %d,%d %dx%d outside %dx%d", x, y, w, h, rt->w, rt->h);
     if (!r->nrefs) FAIL("readback without a destination");
     for (int row = 0; row < h; row++)
         memcpy(r->refs[0].ptr + (size_t)row * pitch, rt->px[0] + (size_t)(y + row) * rt->w + x, (size_t)w * 4);
@@ -1322,7 +1336,7 @@ static int x_present(GpsSoft* g, const GpsRec* r, char* err, size_t errlen) {
     if (gid && (!lut || lut->kind != GPS_KIND_TEX2D || lut->w != 256 || lut->h != 1)) FAIL("gamma table %u is not a 256x1 TEX2D", gid);
     int x = (int32_t)gps_rd32(f, GPS_O_PRESENT_X), y = (int32_t)gps_rd32(f, GPS_O_PRESENT_Y);
     int w = (int32_t)gps_rd32(f, GPS_O_PRESENT_W), h = (int32_t)gps_rd32(f, GPS_O_PRESENT_H);
-    if (!(w >= 1 && h >= 1) || x < 0 || y < 0 || x + w > rt->w || y + h > rt->h) FAIL("rect %d,%d %dx%d outside %dx%d", x, y, w, h, rt->w, rt->h);
+    if (!rect_in(x, y, w, h, rt->w, rt->h)) FAIL("rect %d,%d %dx%d outside %dx%d", x, y, w, h, rt->w, rt->h);
     if (!g->on_present) return 0;
     GpsPresentInfo info = { gps_rd32(f, GPS_O_PRESENT_SURFACE), gps_rd32(f, GPS_O_PRESENT_STAMP),
                             (int32_t)gps_rd32(f, GPS_O_PRESENT_DST_X), (int32_t)gps_rd32(f, GPS_O_PRESENT_DST_Y), w, h };
