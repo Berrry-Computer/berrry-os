@@ -21,13 +21,14 @@ function navTop(env) {
   if (!best) return null;
   try {
     var r = JSON.parse(env.fs.readAbs(dir + '/' + best.name));
-    return r && r.active && r.active.spec || null;
+    return r && r.active && r.active.spec ? r.active : null;
   } catch (e) { return null; }
 }
 
 function onShake(env) {
-  var spec = navTop(env);
-  if (!spec) { env.log('shake: no nav top'); return; }
+  var route = navTop(env);
+  if (!route) { env.log('shake: no nav top'); return; }
+  var spec = route.spec;
   if (SKIP.test(spec)) { env.log('shake: ignored on ' + spec); return; }
   var dir = Shake.sourceDir(env, spec);
   if (!dir) { env.log('shake: no source dir for ' + spec); return; }
@@ -35,7 +36,7 @@ function onShake(env) {
   var rel = dir.replace(VIBE_ROOT + '/', 'vibe/');
   env.log('shake: confirm ' + spec + ' -> ' + rel);
   // Ask first: a stray shake must not start a session (app.shakeedit).
-  env.navigate('app.shakeedit@full()', { spec: spec, dir: rel });
+  env.navigate('app.shakeedit@full()', { spec: spec, dir: rel, sourceParams: route.params || {} });
 }
 
 var _s = null;

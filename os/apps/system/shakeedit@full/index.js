@@ -241,11 +241,12 @@ function describe(m, n) {
 // screenshot API). It also drops the app's own header, so the picture is the
 // app's body. Its hit zones from that frame sit under ours.
 function snapshot(ctx, env, p) {
-  var key = p.spec + '|' + env.w + 'x' + env.h;
+  var sourceParams = p.sourceParams || {};
+  var key = p.spec + '|' + JSON.stringify(sourceParams) + '|' + env.w + 'x' + env.h;
   if (_snap && _snap.key === key) return;
   ctx.clear(THEME.bg);
   if (p.spec && !/^app\.shakeedit@/.test(p.spec)) {
-    try { env.render(p.spec, { x: 0, y: 0, w: env.w, h: env.h, embedded: true }); }
+    try { env.render(p.spec, { x: 0, y: 0, w: env.w, h: env.h, embedded: true, params: sourceParams }); }
     catch (e) { env.log('shakeedit: snapshot ' + e); }
   }
   _snap = { key: key, img: ctx.getImageData(0, 0, env.w, env.h) };
