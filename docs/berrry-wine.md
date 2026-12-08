@@ -486,7 +486,23 @@ Files:
   to `BerrryHost.gl_worker_post`, the SYNC wait, CLOSE (drain, destroy on
   the GL thread, forget the rings, drop the frames), the frame store,
   `env.wine.gpsStats()`. `BERRRY_GPS=0` turns it off (kick 0),
-  `BERRRY_GPS=null` runs the null executor inline (tests).
+  `BERRRY_GPS=null` runs the null executor inline (tests),
+  `BERRRY_GPS=cpu` the software executor inline (no GL thread needed: bare
+  metal, "Glide on bare metal"). `BERRRY_GPS_DUMP=FILE.gpsd` writes the
+  stream as a GPSD v1 dump (`tools/wine/gps-replay.c` replays it).
+- `gps_soft.c/.h`: the software executor (`GpsBackendOps`, plain C, no
+  host code): RGBA8 targets, 16/24-bit depth (Z and Glide's W buffer),
+  textured / gouraud triangles with perspective, points and lines as
+  1-px quads, the pixel IR interpreted per pixel after copy propagation
+  and dead-store removal (the Glide combiner forms: modulate, decal,
+  blend, chroma texkill, fog table), the blend factors and alpha test,
+  A8B8G8R8 textures with mips (the producers convert at UPLOAD), PRESENT
+  into a frame like the GL executor's. Skipped and counted (never an
+  error): vertex-shader IR, cube maps, IR it cannot decode; stencil draws
+  are drawn with the test ignored (`gpsStats().info`: `cpu px=N vs=N
+  ...`). Destination-reading logic ops, COPY and occlusion queries fail
+  UNSUPPORTED, as on GL. `tools/wine/test-gps.sh`
+  checks its last frame against the GL replay (RMSE <= 0.08).
 
 Hosts give one hook, `gl_worker_post(fn, arg)` (NULL: kick answers 0):
 

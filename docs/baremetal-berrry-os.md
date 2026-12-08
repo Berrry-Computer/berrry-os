@@ -61,10 +61,14 @@ sh tools/baremetal/run-qemu.sh --shot out.png --after 15   # boot, wait, screend
 sh tools/baremetal/run-qemu.sh --net ne2k-isa        # NIC: ne2k-pci (default), ne2k-isa, e1000, none
 sh tools/baremetal/run-qemu.sh --net-dump net.pcap   # also write every frame to a pcap
 sh tools/baremetal/run-qemu.sh --gpu virtio-vga      # display: std (default), virtio-vga, virtio (virtio-gpu-pci, no VGA)
+QEMU=build/qemu-gl/v/bin/qemu-system-i386 QEMU_LIB=build/qemu-gl/v/lib \
+  sh tools/baremetal/run-qemu.sh --gpu virtio-vga-gl  # virgl: capsets + 3D self-test on serial (virgl.zig)
 sh tools/baremetal/qmon.sh "mouse_move 350 -267" "mouse_button 1" "mouse_button 0"
 sh tools/baremetal/qmon.sh "sendkey shift-h" "sendkey esc" "screendump $PWD/x.png -f png"
 
 sh tools/baremetal/run-dosbox.sh [--no-build] [--core dynamic|full|normal|simple] [--fbdump SEC]
+sh tools/baremetal/run-dosbox.sh --voodoo software --voodoo-mem 12 --cycles 300000 --cputype pentium_mmx --memsize 1024
+sh tools/baremetal/gps-bench.sh qemu|dosbox TAG [LIMIT_SEC] [-- run-*.sh args]   # wine GPU stream benchmark
 sh tools/baremetal/run-dosbox.sh --audiotest 'tone 440 1000' --audio-out x.raw   # SB16, record (raw s16le 2ch 44.1k)
 
 sh tools/baremetal/mk-image.sh --audiotest 'tone 440 1000'   # or 'js 440 1000', 'stream 440 10000'
@@ -105,6 +109,7 @@ ELF). That is 2.5 MB instead of 50 MB with DWARF (46.8 MB of it
 | `--net-conf LINE` | writes `/vibe/net.conf`: `off`, or `ne2k=0x300,9` to skip the probe |
 | `--gpu-size WxH\|off` | `/vibe/gpu.conf`: on virtio-gpu (`run-qemu.sh --gpu virtio-vga`) the panel is WxH (e.g. 600x800, 1236x1648) instead of the VBE size; `off` stays on VBE. See "Display: virtio-gpu" |
 | `--wine` | link the Windows guest in and put the `--wine-apps` programs plus the Win98 fonts on the data partition; prints a WARNING: the image then holds third-party Windows programs and is for local testing only, never published (`docs/berrry-wine.md`, "Windows content") |
+| `--gps null\|cpu\|off\|auto` | `/vibe/gps.conf`: the executor of wine's GPU stream (Glide, D3DIM, OpenGL), what `getenv("BERRRY_GPS")` answers (`src/gps_bm.zig`). `null` counts and draws nothing (the guest alone), `cpu` is the software executor `engine/wine/gps/gps_soft.c`, `off` none (Glide then stops at `grSstWinOpen`), `auto` (default) = `cpu`. Results: `docs/berrry-wine.md`, "Glide on bare metal" |
 
 The first `mk-image.sh` fetches Limine's v8.x binary release into
 `build/baremetal/limine/` and builds its `limine` host tool. Nothing fetched
@@ -866,8 +871,20 @@ nicirq=10`) on its built-in slirp backend (libslirp 4.9.1, the same
 probe finds it, the IRQ autoprobe finds 10, DHCP binds and env.http works
 (numbers in the Networking table); `--net none` turns it off.
 
-`--voodoo software|opengl|off` (default off), `--voodoo-maxmem`,
-`--perf` and `--inputtest FILE`: see "Voodoo Graphics compositor".
+The emulated machine, one conf line per flag (values checked against
+DOSBox-X 2026.12.01's own config strings; a bad value stops the script):
+
+| flag | conf line | default | values |
+| --- | --- | --- | --- |
+| `--voodoo` | `[voodoo] voodoo_card` | `off` (writes `false`) | `off`, `software`, `opengl`, `auto` (`opengl`/`auto` also set `output=opengl`, which needs a window) |
+| `--voodoo-mem` | `[voodoo] voodoo_maxmem` | `4` | `4` (2 MB frame buffer + one 2 MB TMU), `12` (4 MB + two 4 MB TMUs); `--voodoo-maxmem` = `12` |
+| `--cycles` | `[cpu] cycles` | `max` | `max`, `auto`, `N` (written `fixed N`: a fixed instruction rate, repeatable on a loaded host) |
+| `--core` | `[cpu] core` | `dynamic` | `dynamic`, `normal`, `full`, `simple` |
+| `--cputype` | `[cpu] cputype` | `pentium_iii` | `pentium`, `pentium_mmx`, `ppro_slow`, `pentium_ii`, `pentium_iii`, `pentium_4` (the kernel needs i586 + x87) |
+| `--mem`, `--memsize` | `[dosbox] memsize` | `512` | MB; a wine image needs 1024 |
+
+`--perf`, `--inputtest FILE` and `--gps NAME` are passed to mk-image.sh;
+the Voodoo itself: "Voodoo Graphics compositor".
 
 Options added for the Claude runs: `--mem MB` (default 512; 2048
 tested), `--autoexec LINE` (a DOSBox-X command before `boot c:`, e.g.

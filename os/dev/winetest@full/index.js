@@ -1723,7 +1723,8 @@ SCENARIOS.gpu = function* () {
 // `enterSec` (default 0 = never) to get past menus into a race. warmSec=N:
 // up to N more seconds (Enter every 5 s) after the first PRESENT before the
 // windows, for an emulated PC still loading the race; it ends early once a
-// 10 s stretch has 2+ PRESENTs of 50+ draws each (in the race).
+// 10 s stretch has 2+ PRESENTs of 50+ draws each (500+ for NFS II SE,
+// whose menus and loading screens draw 60-300: in the race).
 SCENARIOS.gpsbench = function* () {
   var P = T.env.params || {}, sd = P.shotDir;
   var st0 = gpsStats();
@@ -1750,17 +1751,22 @@ SCENARIOS.gpsbench = function* () {
       yield* closeAny(); continue;
     }
     T.env.log('[gpsbench] ' + id + ' first PRESENT after ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s [' + s1.backend + ']');
-    var warmMs = (+P.warmSec || 0) * 1000, wm = gpsStats();
-    for (var w = 0; w < warmMs && guest(); w += 500) {
-      if (!/quake3/.test(id) && w && w % 5000 === 0) key('Enter', '\r');
+    // Enter held for 1.5 s: a key's down and up land in one frame, and a
+    // guest that polls the keyboard state once per 3 s frame (NFS 3's menus
+    // under QEMU TCG) never saw it down.
+    var warmMs = (+P.warmSec || 0) * 1000, wm = gpsStats(), held = 0, wt0 = Date.now();
+    for (var w = 0; Date.now() - wt0 < warmMs && guest(); w += 500) {
+      if (held && Date.now() - held >= 1500) { guest().key(0x0D, false, 0, false); held = 0; }
+      if (!/quake3/.test(id) && w && w % 5000 === 0 && !held) { guest().key(0x0D, true, 0x0D, false); held = Date.now(); }
       if (w && w % 10000 === 0) {
         var wn = gpsStats(), wp = wn.presents - wm.presents;
-        if (wp >= 2 && (wn.draws - wm.draws) / wp >= 50) break;
+        if (wp >= 2 && (wn.draws - wm.draws) / wp >= (/nfs2/.test(id) ? 500 : 50)) break;
         wm = wn;
       }
       yield 500;
     }
-    T.env.log('[gpsbench] ' + id + ' warm ' + Math.round(w / 1000) + ' s');
+    if (held && guest()) guest().key(0x0D, false, 0, false);
+    T.env.log('[gpsbench] ' + id + ' warm ' + Math.round((Date.now() - wt0) / 1000) + ' s');
     var lastEnter = Date.now(), rows = [];
     for (var r = 0; r < reps && guest(); r++) {
       var m0 = gpsStats(), w0 = Date.now();

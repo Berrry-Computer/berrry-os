@@ -14,7 +14,8 @@
 # emulator it started, and leaves in build/gps-bench/TAG/: serial.log, the
 # [gpsbench] JSON lines (bench.jsonl), the load average at the start and the
 # end, and the executor's last frames copied off the data partition as PNGs
-# (bench-<id>-<rep>.png; needs magick, else the PPMs).
+# (bench-<id>-<rep>.png; needs magick, else the PPMs), and in QEMU a
+# screendump per bench row (screen-N.png).
 # Images contain third-party programs: local only, never publish.
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
@@ -30,7 +31,7 @@ mkdir -p "$RES"
 uptime > "$RES/load.txt"
 case "$EMU" in
   qemu)
-    QEMU_OUT="$RES" QEMU_SOCK="${QEMU_SOCK:-/tmp/bq-a91e.sock}" \
+    QEMU_OUT="$RES" QEMU_SOCK="${QEMU_SOCK:-/tmp/berrry-gpsbench-$(id -u).sock}" \
       sh "$ROOT/tools/baremetal/run-qemu.sh" --no-build --bg --headless --mem 1536 --net none "$@"
     SERIAL="$RES/serial.log"
     PID="$(cat "$RES/qemu.pid")"
@@ -49,8 +50,16 @@ case "$EMU" in
 esac
 echo "pid $PID, serial $SERIAL, limit ${LIMIT}s"
 t=0
+rows=0
 while [ "$t" -lt "$LIMIT" ]; do
   if grep -q 'done pass=' "$SERIAL" 2>/dev/null; then break; fi
+  # QEMU: the screen as each bench row lands (the null executor keeps no
+  # frame of its own, and the data partition's copy needs a clean stop).
+  n=$(grep -ac '\[gpsbench\] {' "$SERIAL" 2>/dev/null || true)
+  if [ "$EMU" = qemu ] && [ "${n:-0}" -gt "$rows" ]; then
+    rows=$n
+    QEMU_SOCK="${QEMU_SOCK:-/tmp/berrry-gpsbench-$(id -u).sock}" sh "$ROOT/tools/baremetal/qmon.sh" "screendump $RES/screen-$rows.png -f png" >/dev/null 2>&1 || true
+  fi
   kill -0 "$PID" 2>/dev/null || break
   # (a background script: the wait is the point)
   sleep 5

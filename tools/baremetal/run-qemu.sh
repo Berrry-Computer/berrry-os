@@ -33,7 +33,10 @@
 #   cocoa window (`-display cocoa,gl=es`; QEMU_DISPLAY overrides): needs a
 #   QEMU built with virglrenderer and its libraries, e.g.
 #     QEMU=build/qemu-gl/v/bin/qemu-system-i386 \
-#     DYLD_FALLBACK_LIBRARY_PATH=build/qemu-gl/v/lib run-qemu.sh --gpu virtio-vga-gl
+#     QEMU_LIB=build/qemu-gl/v/lib run-qemu.sh --gpu virtio-vga-gl
+#   (QEMU_LIB becomes QEMU's DYLD_FALLBACK_LIBRARY_PATH here: macOS drops
+#   DYLD_* variables on the way through /bin/sh, so setting that one
+#   outside does not reach QEMU.)
 #   The kernel logs the host's capsets and a 3D self-test (`virgl:` lines,
 #   hosts/baremetal/src/virgl.zig). --bg runs it in the background without
 #   -daemonize (cocoa needs the main thread); screendump of a GL display is
@@ -84,6 +87,7 @@ IMG="$OUT/disk.img"
 # unix socket paths are limited to 104 bytes: keep it short
 SOCK="${QEMU_SOCK:-/tmp/berrry-qemu-$(id -u).sock}"
 QEMU="${QEMU:-qemu-system-i386}"
+if [ -n "${QEMU_LIB:-}" ]; then DYLD_FALLBACK_LIBRARY_PATH="$QEMU_LIB"; export DYLD_FALLBACK_LIBRARY_PATH; fi
 RUN="${QEMU_OUT:-$OUT}"
 mkdir -p "$RUN"
 DISPLAY_ARG=""
