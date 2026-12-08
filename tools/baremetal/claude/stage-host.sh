@@ -22,6 +22,14 @@ fi
 # bin/<name>.js is a just-bash command (node, git, ...). Bare-metal only.
 mkdir -p "$OUT/bin"
 cp "$ROOT/tools/baremetal/claude/bin/"*.js "$OUT/bin/"
+# `git` (bin/git.js) needs the isomorphic-git bundle; skipped if it is not built.
+if [ -f "$ROOT/build/baremetal-git/isomorphic-git.cjs" ] || sh "$ROOT/tools/baremetal/claude/git/build.sh" >/dev/null; then
+  mkdir -p "$OUT/git"
+  cp "$ROOT/build/baremetal-git/isomorphic-git.cjs" "$ROOT/build/baremetal-git/isomorphic-git.LICENSE.md" "$OUT/git/"
+else
+  echo "stage-host: isomorphic-git bundle not built: no git" >&2
+  rm -f "$OUT/bin/git.js"
+fi
 # `sh ARGS` in the line shell (claude_term.zig): just-bash without Claude.
 cp "$ROOT/tools/baremetal/claude/sh-main.js" "$OUT/"
 test ! -e "$OUT/cli.js"
