@@ -3,7 +3,7 @@
 // The main conversation request (it carries the Bash tool) is answered by the
 // last user message:
 //   ... BENCHPING ...      -> text "BENCH_PONG"
-//   ... BENCHBASH ...      -> tool_use Bash {command: "ls | wc -l"}
+//   ... BENCHBASH ...      -> tool_use Bash {command: "ls | wc -l"} (BASH_CMD env: another command)
 //   a tool_result          -> text "BENCH_TOOL_DONE <result>"
 // Side requests (titles, topic checks, quota probes) get a small JSON text.
 // Every request and the end of every reply goes to EVENTS as one JSON line
@@ -12,6 +12,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 
 const EVENTS = process.env.EVENTS || '/dev/null';
+const BASH_CMD = process.env.BASH_CMD || 'ls | wc -l';
 const log = (o) => fs.appendFileSync(EVENTS, JSON.stringify({ t: Date.now(), ...o }) + '\n');
 const sse = (e, d) => `event: ${e}\ndata: ${JSON.stringify(d)}\n\n`;
 const usage = { input_tokens: 10, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
@@ -43,7 +44,7 @@ function reply(body) {
     if (tr !== null) return { kind: 'tool_result', blocks: [{ type: 'text', text: 'BENCH_TOOL_DONE ' + tr.replace(/\s+/g, ' ').slice(0, 40) }], stop: 'end_turn' };
     const tx = textOf(u);
     if (tx.includes('BENCHBASH'))
-      return { kind: 'tool_use', blocks: [{ type: 'tool_use', id: 'toolu_bench' + ++seq, name: 'Bash', input: { command: 'ls | wc -l', description: 'Count entries' } }], stop: 'tool_use' };
+      return { kind: 'tool_use', blocks: [{ type: 'tool_use', id: 'toolu_bench' + ++seq, name: 'Bash', input: { command: BASH_CMD, description: 'Count entries' } }], stop: 'tool_use' };
     if (tx.includes('BENCHPING')) return { kind: 'ping', blocks: [{ type: 'text', text: 'BENCH_PONG' }], stop: 'end_turn' };
     return { kind: 'main_other', blocks: [{ type: 'text', text: 'ok' }], stop: 'end_turn' };
   }

@@ -10,10 +10,11 @@
 # here in one commit.
 #
 # alpine-minirootfs-armv7: hash from Alpine's own .sha256 next to the tarball.
-# claude-code-linux-arm64: hash of the 2.1.302 ELF as downloaded over HTTPS on
-#   2026-10-16 and used on the Kindle since; cross-check a bump against
-#   https://downloads.claude.ai/claude-code-releases/<version>/manifest.json
-#   (platforms.linux-arm64.checksum).
+# claude-code-linux-arm64: hash of the 2.1.337 ELF as downloaded over HTTPS on
+#   2026-12-08, equal to platforms.linux-arm64.checksum in
+#   https://downloads.claude.ai/claude-code-releases/2.1.337/manifest.json.
+#   2.1.337 is the last release with JS in it (2.1.339+ are Bun AOT builds,
+#   which unpack-claude.js refuses). Before: 2.1.302 (2bd4f4e5...), 2026-10-16.
 
 alpine-minirootfs-armv7 3.24.1 50942d567e6ee422c16cb46d5c282ed9d8adc9007c2a483faf4148a18c64ce32 https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/armv7/alpine-minirootfs-3.24.1-armv7.tar.gz
-claude-code-linux-arm64 2.1.302 2bd4f4e5ed5cb09955b490098f745321cb5491e7ea8c752ba1e3bb010cdadb10 https://downloads.claude.ai/claude-code-releases/2.1.302/linux-arm64/claude
+claude-code-linux-arm64 2.1.337 1159d8c5981163c3c988f8f543f0314ae2decee19d9c97926bad203ce93fb5ca https://downloads.claude.ai/claude-code-releases/2.1.337/linux-arm64/claude

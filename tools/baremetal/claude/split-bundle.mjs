@@ -4,7 +4,9 @@
 // compile.
 //
 // Why: the flat bundle is one CommonJS body with 103,834 top-level bindings
-// (2.1.310: 46,112 var + 57,722 function declarations). QuickJS keeps a
+// (2.1.310: 46,112 var + 57,722 function declarations; 2.1.337: 146,863 in
+// 7 chunks). Flat format 1 (no wrapper) and 2 (CommonJS wrapper on line 2)
+// both work. QuickJS keeps a
 // function's locals and a script's global bindings in 16-bit indexes
 // (JS_MAX_LOCAL_VARS 65534), so as one function it fails with "too many local
 // variables" and as one global script with "too many closure variables".
@@ -52,9 +54,30 @@ if (!fs.existsSync(pkg) || JSON.parse(fs.readFileSync(pkg, 'utf8')).version !== 
 const acorn = createRequire(pkg)('acorn');
 
 const t0 = Date.now();
-const src = fs.readFileSync(inFile, 'latin1'); // the flat bundle is pure ASCII
+let src = fs.readFileSync(inFile, 'latin1'); // the flat bundle is pure ASCII
+// Format 2 (flatten-claude-bundle.mjs since the iOS mmap work, so every
+// bundle built with it, 2.1.337 included): line 1 is the marker, line 2 opens
+// the CommonJS wrapper and the file ends in `\n})\n`. Blank the wrapper's
+// open and close with spaces (offsets stay put) so the body parses as the
+// same top-level statements format 1 had. Its last statement,
+// `(globalThis.__ccDeferEntry||function(f){f()})(main)`, runs the entry
+// directly on this host (nothing sets __ccDeferEntry). `program` bundles
+// (--program) have no wrapper and parse as they are.
+const WRAP = '(function (exports, require, module, __filename, __dirname) {';
+let format = 1;
+{
+  const nl = src.indexOf('\n');
+  const m = src.slice(0, nl).match(/^\/\/ berrry-claude-ios-flat (\d+) /);
+  if (m && m[1] === '2' && !/ program$/.test(src.slice(0, nl))) {
+    if (src.slice(nl + 1, nl + 1 + WRAP.length) !== WRAP) throw new Error('format 2 bundle without the CommonJS wrapper on line 2');
+    const end = src.lastIndexOf('\n})');
+    if (end < 0 || src.slice(end).trim() !== '})') throw new Error('format 2 bundle does not end in \\n})');
+    src = src.slice(0, nl + 1) + ' '.repeat(WRAP.length) + src.slice(nl + 1 + WRAP.length, end) + '\n';
+    format = 2;
+  } else if (m) format = +m[1];
+}
 const ast = acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true });
-console.error(`parsed ${src.length} bytes, ${ast.body.length} top-level statements in ${Date.now() - t0} ms`);
+console.error(`parsed ${src.length} bytes (flat format ${format}), ${ast.body.length} top-level statements in ${Date.now() - t0} ms`);
 
 // Identifier names a statement mentions (an over-approximation of the
 // globals it binds or references: locals with the same name count too).

@@ -161,6 +161,95 @@
   define(IterProto, 'every', function (fn) { var r = true; each(this, function (v, i) { if (!fn(v, i)) { r = false; return false; } }); return r; });
   define(IterProto, 'find', function (fn) { var r; each(this, function (v, i) { if (fn(v, i)) { r = v; return false; } }); return r; });
 
+  // --- Explicit resource management (TC39 stage 3; not in JSC or QuickJS
+  // 2026-06-04). Claude Code 2.1.33x does `await using s = new
+  // AsyncDisposableStack()` in the Bash tool (12 sites); without these every
+  // Bash call fails with "AsyncDisposableStack is not defined". Symbol.dispose
+  // and Symbol.asyncDispose come from bootstrap.js. ---
+  if (typeof G.SuppressedError === 'undefined') {
+    var SuppressedError = function SuppressedError(error, suppressed, message) {
+      var e = new Error(message === undefined ? 'An error was suppressed during disposal' : String(message));
+      Object.setPrototypeOf(e, SuppressedError.prototype);
+      Object.defineProperty(e, 'error', { value: error, writable: true, configurable: true });
+      Object.defineProperty(e, 'suppressed', { value: suppressed, writable: true, configurable: true });
+      return e;
+    };
+    SuppressedError.prototype = Object.create(Error.prototype, {
+      constructor: { value: SuppressedError, writable: true, configurable: true },
+      name: { value: 'SuppressedError', writable: true, configurable: true },
+    });
+    define(G, 'SuppressedError', SuppressedError);
+  }
+  function makeStack(isAsync) {
+    var DISPOSE = isAsync ? Symbol.asyncDispose : Symbol.dispose;
+    function Stack() {
+      if (!(this instanceof Stack)) throw new TypeError('Constructor requires new');
+      this._s = [];
+      this._done = false;
+    }
+    function live(st) { if (st._done) throw new ReferenceError((isAsync ? 'AsyncDisposableStack' : 'DisposableStack') + ' already disposed'); }
+    Object.defineProperty(Stack.prototype, 'disposed', { get: function () { return this._done; }, configurable: true });
+    Stack.prototype.use = function (value) {
+      live(this);
+      if (value == null) return value;
+      if (typeof value !== 'object' && typeof value !== 'function') throw new TypeError('Object expected');
+      var fn = isAsync ? (value[Symbol.asyncDispose] || value[Symbol.dispose]) : value[Symbol.dispose];
+      if (typeof fn !== 'function') throw new TypeError('Object not disposable');
+      this._s.push(function () { return fn.call(value); });
+      return value;
+    };
+    Stack.prototype.adopt = function (value, onDispose) {
+      live(this);
+      if (typeof onDispose !== 'function') throw new TypeError('onDispose is not a function');
+      this._s.push(function () { return onDispose(value); });
+      return value;
+    };
+    Stack.prototype.defer = function (onDispose) {
+      live(this);
+      if (typeof onDispose !== 'function') throw new TypeError('onDispose is not a function');
+      this._s.push(function () { return onDispose(); });
+    };
+    Stack.prototype.move = function () {
+      live(this);
+      var next = new Stack();
+      next._s = this._s;
+      this._s = [];
+      this._done = true;
+      return next;
+    };
+    // Dispose in reverse order; a second error becomes a SuppressedError.
+    function fold(err, has, e) { return has ? new G.SuppressedError(e, err) : e; }
+    if (isAsync) {
+      Stack.prototype.disposeAsync = async function () {
+        if (this._done) return;
+        this._done = true;
+        var s = this._s, err, has = false;
+        this._s = [];
+        for (var i = s.length - 1; i >= 0; i--) {
+          try { await s[i](); } catch (e) { err = fold(err, has, e); has = true; }
+        }
+        if (has) throw err;
+      };
+      Stack.prototype[DISPOSE] = Stack.prototype.disposeAsync;
+    } else {
+      Stack.prototype.dispose = function () {
+        if (this._done) return;
+        this._done = true;
+        var s = this._s, err, has = false;
+        this._s = [];
+        for (var i = s.length - 1; i >= 0; i--) {
+          try { s[i](); } catch (e) { err = fold(err, has, e); has = true; }
+        }
+        if (has) throw err;
+      };
+      Stack.prototype[DISPOSE] = Stack.prototype.dispose;
+    }
+    if (Symbol.toStringTag) Object.defineProperty(Stack.prototype, Symbol.toStringTag, { value: isAsync ? 'AsyncDisposableStack' : 'DisposableStack', configurable: true });
+    return Stack;
+  }
+  define(G, 'DisposableStack', makeStack(false));
+  define(G, 'AsyncDisposableStack', makeStack(true));
+
   // --- RegExp.escape (ES2025: iOS 18.2) ---
   define(RegExp, 'escape', function (s) {
     return String(s).replace(/[\\^$.*+?()[\]{}|\/]/g, '\\$&').replace(/^[0-9A-Za-z]/, function (c) {

@@ -186,6 +186,10 @@ const head = fs.readFileSync(entry, 'latin1').slice(0, 4000);
 const version = (head.match(/\/\/ Version: (\S+)/) || [])[1] || 'unknown';
 
 const EXECPATH_RE = /(getEnvironmentOverrides\([^)]*\)\{[^;]{0,60};if\([\w$]+\[[\w$]+\]=)process\.execPath/g;
+// 2.1.33x moved it into a helper getEnvironmentOverrides calls:
+//   function NNa(){let e={};return e[_M4]=process.execPath,e}  with _M4="CLAUDE_CODE_EXECPATH"
+// (the key's variable is checked against its declaration in the same chunk).
+const EXECPATH_FN_RE = /(function [\w$]+\(\)\{let ([\w$]+)=\{\};return \2\[([\w$]+)\]=)process\.execPath(?=,\2\})/g;
 const EXECPATH_SUB = '$1(process.env.VIBE_CC_EXECPATH||"")';
 let execpathHits = 0;
 
@@ -196,6 +200,11 @@ function rewrite(src) {
   let out = src.replace(/^\/\/ @bun[^\n]*\n/, '');
   out = out.replace(/([^\w$."'`])import\.meta\.require\((?=["']\/\$bunfs\/root\/[^"']+\.js["']\))/g, '$1require(');
   out = out.replace(EXECPATH_RE, (...m) => { execpathHits++; return m[1] + '(process.env.VIBE_CC_EXECPATH||"")'; });
+  out = out.replace(EXECPATH_FN_RE, (all, pre, obj, key) => {
+    if (!new RegExp('(^|[^\\w$])' + key.replace(/\$/g, '\\$') + '="CLAUDE_CODE_EXECPATH"').test(out)) return all;
+    execpathHits++;
+    return pre + '(process.env.VIBE_CC_EXECPATH||"")';
+  });
   return out;
 }
 

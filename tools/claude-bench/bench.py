@@ -241,7 +241,8 @@ def main():
         open(os.path.join(a.work, 'proj', 'file%d.txt' % n), 'w').close()
     cf = configs(a)
     mock = subprocess.Popen(['node', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mock-api.mjs')],
-                            env={'PORT': str(a.port), 'EVENTS': os.path.join(a.work, 'events.jsonl'), 'PATH': os.environ['PATH']},
+                            env={'PORT': str(a.port), 'EVENTS': os.path.join(a.work, 'events.jsonl'), 'PATH': os.environ['PATH'],
+                                 'BASH_CMD': os.environ.get('BASH_CMD', 'ls | wc -l')},
                             stderr=subprocess.PIPE)
     mock.stderr.readline()
     results = {}

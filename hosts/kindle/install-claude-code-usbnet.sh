@@ -179,13 +179,14 @@ case "$ACTION" in
     fetch
     remote_sh prepare
     # launch.cjs and the shims come from the repo, the bundle from the ELF.
-    # 2.1.28x+ is a ~43MB code-split bundle/; older releases a single cli.js.
+    # 2.1.28x+ is a code-split bundle/ (2.1.302 55MB, 2.1.337 87MB); older
+    # releases a single cli.js.
     # The remote shell re-parses these lines, so the paths go in quoted.
     case "$MNT$DST" in /?*/?*) ;; *) die "refusing install dir '$MNT$DST'" ;; esac
     RDST="$(shq "$MNT$DST")"
     ssh_base "$USER@$HOST" "rm -rf -- $RDST/bundle $RDST/cli.js"
     if [ -d "$STAGE/out/bundle" ]; then
-      echo "pushing bundle/ (~43MB over usbnet)"
+      echo "pushing bundle/ ($(du -sh "$STAGE/out/bundle" | cut -f1) over usbnet)"
       tar -C "$STAGE/out" -cf - bundle | ssh_base "$USER@$HOST" "cd $RDST && tar -xf -"
     else
       echo "pushing cli.js (~22MB over usbnet)"

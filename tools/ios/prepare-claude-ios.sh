@@ -1,6 +1,7 @@
 #!/bin/sh
-# Prepare the latest Claude Code for the iOS Claude host (hosts/ios/ClaudeHost)
-# on the Mac, and print the command that uploads it to the iPad.
+# Prepare Claude Code for the iOS Claude host (hosts/ios/ClaudeHost) on the
+# Mac, and print the command that uploads it to the iPad. The same cli.js is
+# the input of the bare-metal bytecode (docs/baremetal-claude.md).
 #
 # 2.1.28x+ ships as a Bun standalone ESM code-split bundle (~2500 modules).
 # System JavaScriptCore has no public ESM loader, so this:
@@ -14,12 +15,14 @@
 # app bundle. It goes to the app's Documents/claude/cli.js on the device.
 #
 # Usage:
-#   sh tools/ios/prepare-claude-ios.sh            # latest release
+#   sh tools/ios/prepare-claude-ios.sh            # the pin (CLAUDE_CODE_PIN below)
 #   CLAUDE_CODE_VERSION=2.1.310 sh tools/ios/prepare-claude-ios.sh
 #   sh tools/ios/prepare-claude-ios.sh --upload   # also run ios-deploy
 #
 # Environment:
-#   CLAUDE_CODE_VERSION   pin a release (default: whatever /latest reports)
+#   CLAUDE_CODE_VERSION   another release than the pin; `latest` = what /latest
+#                         reports (2.1.339+ are Bun AOT builds with no JS:
+#                         unpack-claude.js refuses them)
 #   CLAUDE_IOS_OUT        output dir (default: build/claude-ios)
 #   ESBUILD_DIR           esbuild install prefix (default: ~/.cache/berrry/esbuild)
 #   IOS_DEVICE_ID         ios-deploy --id (default: $IPAD_UDID, tools/devices.env)
@@ -28,6 +31,9 @@ set -eu
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 RELEASES="https://downloads.claude.ai/claude-code-releases"
+# The last release with JS in it: from 2.1.339 the binaries are Bun
+# --compile --aot machine code (docs/claude-code-on-device.md).
+CLAUDE_CODE_PIN=2.1.337
 ESBUILD_VERSION=0.25.11
 ESBUILD_DIR=${ESBUILD_DIR:-$HOME/.cache/berrry/esbuild}
 OUT=${CLAUDE_IOS_OUT:-$ROOT/build/claude-ios}
@@ -42,7 +48,10 @@ command -v node >/dev/null || die "node is required"
 node -e 'require("zlib").zstdDecompressSync || process.exit(1)' 2>/dev/null \
   || die "node with zlib.zstdDecompressSync (22.15+) is required"
 
-version=${CLAUDE_CODE_VERSION:-$(curl -fsSL "$RELEASES/latest")} || die "could not reach $RELEASES/latest"
+version=${CLAUDE_CODE_VERSION:-$CLAUDE_CODE_PIN}
+if [ "$version" = latest ]; then
+  version=$(curl -fsSL "$RELEASES/latest") || die "could not reach $RELEASES/latest"
+fi
 case "$version" in *[!0-9.]*|"") die "unexpected version '$version'";; esac
 dir="$OUT/$version"
 cli="$dir/cli.js"
