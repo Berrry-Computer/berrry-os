@@ -160,3 +160,13 @@ Native candidate: ios_system's `curl_ios` project in `build/ios-system`
   row is simulator-only: 0.08 s native Mac vs 0.95 s wasm3 -O2).
 - The result decides between: bundle WASIX curl (item 2), ship native
   `curl_ios`, or keep both.
+
+**Status (2026-12-08): measured; the decision is open.** Native curl is 7-14x
+faster warm on network work and 29x on startup (table in `ios-berrry-os.md`,
+"curl on the iPad"). WASIX curl stays bundled (item 2). Shipping native
+`curl_ios` needs a decision, plus: the tool reads the process environment, so
+it must get the job's `CURL_CA_BUNDLE` (or a default CA path) another way, and
+openssl + libssh2 frameworks (+4.8 MB) go into the app. Benchmark-only scripts:
+`tools/ios/build-curl-native-framework.sh`, `tools/ios/embed-curl-native.sh`;
+test: `NativeTests/CurlBenchmarkTests.m` (skips without
+`BERRRY_CURL_BENCH` and the embedded framework).

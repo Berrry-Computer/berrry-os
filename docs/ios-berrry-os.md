@@ -1489,6 +1489,33 @@ time includes loading and lazily compiling the module, every run.
 | `hexyl` 200 KB | 0.0098 s | 0.60 s | 0.17 s | 17x |
 | curl HTTPS `HEAD` example.com (TLS in wasm) | 0.08 s | 3.9 s | 0.95 s | 12x |
 
+**curl on the iPad: WASIX vs native (2026-12-08).** iPad Air 5 (iOS 16.5.1),
+Wi-Fi. The bundled WASIX curl (wasm3 -O2) against a native `curl_ios.framework`
+(Apple's curl 8.1.2 fork from ios_system with OpenSSL 1.1.1w, as a-Shell ships)
+that only a benchmark build embeds: `tools/ios/build-curl-native-framework.sh`,
+then `tools/ios/embed-curl-native.sh` on the built app, then
+`TEST_RUNNER_BERRRY_CURL_BENCH=1` and `-only-testing:BerrryNativeTests/CurlBenchmarkTests`
+(`scratch/ipad-curl-bench.log`). Cold is the first run in the process, warm the
+best of 5 after it. In parentheses: curl's own `%{time_total}`; for wasm, wall
+minus that is module load, lazy compile and startup. Downloads come from
+`speed.cloudflare.com/__down`.
+
+| Workload | wasm cold | wasm warm | native cold | native warm | Slowdown (warm) |
+| --- | --- | --- | --- | --- | --- |
+| `curl --version` (no network) | 0.061 s | 0.058 s | 0.002 s | 0.002 s | 29x |
+| HTTPS `HEAD` example.com | 0.93 s (0.81) | 0.91 s (0.79) | 0.075 s (0.073) | 0.063 s (0.061) | 14x |
+| HTTPS GET 1 MB | 1.12 s (0.99) | 1.11 s (0.96) | 0.17 s (0.17) | 0.16 s (0.16) | 7x |
+| HTTPS GET 20 MB | 5.15 s (5.00) | 5.15 s (4.98) | 0.48 s (0.48) | 0.45 s (0.44) | 11x |
+| 10 sequential HEADs | 9.35 s (8.11) | 9.19 s (7.96) | 0.82 s (0.74) | 0.78 s (0.71) | 12x |
+
+Load and compile are about 0.06-0.13 s a run; the rest is the TLS handshake
+(about 0.7 s of interpreted OpenSSL per connection) and interpreted crypto on
+the body (about 4 MB/s vs 45 MB/s native). The native build reads the process
+environment, so a job's `CURL_CA_BUNDLE` never reaches it; the benchmark passes
+`--cacert` with the bundled CA file's real path. Shipping it would need that
+fixed, plus the openssl and libssh2 frameworks (0.7 MB curl, 2.8 MB
+OpenSSL, 2.0 MB libssh2 with its arm64e slice), against 3.8 MB of curl.wasm.
+
 The frameworks used to build at `-O0` (Debug), which made the interpreter 3-4x
 slower. `build-command-frameworks.sh` now builds the Debug configuration with
 `GCC_OPTIMIZATION_LEVEL=2`; set `BERRRY_COMMANDS_OPT=0` to step through it.
