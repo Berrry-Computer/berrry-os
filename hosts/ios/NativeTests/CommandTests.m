@@ -38,7 +38,11 @@ static NSString *readOutput(FILE *stream) {
         ftruncate(fileno(output), 0); rewind(output);
         XCTAssertEqual(ios_system("echo hello-ipad | js -e 'print(readStdin().trim().toUpperCase())' | cat"), 0);
         XCTAssertEqualObjects(readOutput(output), @"HELLO-IPAD\n");
-        NSString *wasm = [[NSBundle bundleForClass:self.class] pathForResource:@"copy" ofType:@"wasm"];
+        // writeStdout is bytes only; a string gets an error that names print().
+        ftruncate(fileno(output), 0); rewind(output);
+        XCTAssertEqual(ios_system("js -e 'try{writeStdout(\"x\")}catch(e){print(e.name+\": \"+e.message)}'"), 0);
+        XCTAssertTrue([readOutput(output) hasPrefix:@"TypeError: writeStdout takes an ArrayBuffer; for text use print()"], @"%@", readOutput(output));
+        NSString *wasm =[[NSBundle bundleForClass:self.class] pathForResource:@"copy" ofType:@"wasm"];
         XCTAssertNotNil(wasm);
         if (wasm) {
             ftruncate(fileno(output), 0); rewind(output);

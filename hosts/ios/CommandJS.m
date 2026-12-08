@@ -95,7 +95,11 @@ static JSValue commandReadStdinChunk(JSContext *ctx, JSValueConst self, int argc
     return result;
 }
 static JSValue commandWriteBytes(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv, int stream) {
-    if (!argc) return JS_ThrowTypeError(ctx, "write requires an ArrayBuffer");
+    // Bytes only (strings are print()'s job), but say so: agents write
+    // `writeStdout(text)` first and the bare TypeError told them nothing.
+    if (!argc || JS_IsString(argv[0]))
+        return JS_ThrowTypeError(ctx, "%s takes an ArrayBuffer; for text use print() (adds a newline) or encode it",
+                                 stream ? "writeStderr" : "writeStdout");
     size_t length = 0;
     uint8_t *bytes = JS_GetArrayBuffer(ctx, &length, argv[0]);
     if (!bytes) return JS_EXCEPTION;

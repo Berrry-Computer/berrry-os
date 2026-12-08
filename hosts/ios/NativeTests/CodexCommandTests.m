@@ -238,11 +238,44 @@
                                  @[@"codex", @"-m", @"gpt-5", @"hi"], @[@"codex", @"--", @"exec"]])
         XCTAssertTrue(BerrryCodexArgumentsUseTerminal(arguments), @"%@", arguments);
     for (NSArray *arguments in @[@[@"codex", @"exec", @"hi"], @[@"codex", @"--version"], @[@"codex", @"-h"],
-                                 @[@"codex", @"login", @"status"], @[@"codex", @"mcp", @"list"], @[@"codex", @"resume", @"--help"]])
+                                 @[@"codex", @"login", @"status"], @[@"codex", @"mcp", @"list"], @[@"codex", @"resume", @"--help"],
+                                 @[@"codex", @"--codex-run-as-apply-patch", @"*** Begin Patch\n*** End Patch"]])
         XCTAssertFalse(BerrryCodexArgumentsUseTerminal(arguments), @"%@", arguments);
     XCTAssertEqualObjects(BerrryCodexNoDaemonArguments(@[@"codex", @"resume"]), (@[@"codex", @"--no-daemon", @"resume"]));
     XCTAssertEqualObjects(BerrryCodexNoDaemonArguments(@[@"codex", @"--no-daemon"]), (@[@"codex", @"--no-daemon"]));
     XCTAssertEqualObjects(BerrryCodexNoDaemonArguments(@[@"codex", @"--remote", @"ws://x"]), (@[@"codex", @"--remote", @"ws://x"]));
+}
+
+// Codex's apply_patch on a file named by its virtual path (/Documents/...),
+// as the model writes it from the session cwd. Codex on the iPad failed with
+// "Failed to read file to update /Documents/...: No such file" (2026-12-07).
+// Runs the arg0 entry point, the same codex_apply_patch code without a model.
+- (void)testApplyPatchOnVirtualDocumentsPath {
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *dir = [documents stringByAppendingPathComponent:[@"patch-test-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *file = [dir stringByAppendingPathComponent:@"a.js"];
+    [@"one\ntwo\n" writeToFile:file atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSString *virtualDir = [@"/Documents" stringByAppendingPathComponent:dir.lastPathComponent];
+    NSString *home = [@"CODEX_HOME=" stringByAppendingString:self.codexHome];
+    for (NSArray *edit in @[@[[virtualDir stringByAppendingPathComponent:@"a.js"], @"two", @"TWO"], @[@"a.js", @"TWO", @"three"]]) {
+        NSString *patch = [NSString stringWithFormat:@"*** Begin Patch\n*** Update File: %@\n@@\n-%@\n+%@\n*** End Patch", edit[0], edit[1], edit[2]];
+        NSError *error;
+        BerrryCommandJob *job = BerrryStartCodexCommandWithSize(@[@"codex", @"--codex-run-as-apply-patch", patch], virtualDir,
+            @{@"PATH": @"/usr/bin:/bin", @"CODEX_HOME": self.codexHome}, nil, 80, 24, &error);
+        XCTAssertNotNil(job, @"%@", error); if (!job) continue;
+        [job finishInput];
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:60];
+        while (!job.finished && deadline.timeIntervalSinceNow > 0)
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        int status = job.finished ? job.exitStatus : -1;
+        NSString *output = [[[NSString alloc] initWithData:job.readOutput encoding:NSUTF8StringEncoding] stringByAppendingString:
+                            [[NSString alloc] initWithData:job.readError encoding:NSUTF8StringEncoding] ?: @""];
+        NSLog(@"APPLY-PATCH %@ (status %d): %@", edit[0], status, output);
+        XCTAssertEqual(status, 0, @"%@: %@", edit[0], output);
+    }
+    XCTAssertEqualObjects([NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil], @"one\nthree\n");
+    [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
 }
 
 - (NSString *)read:(BerrryTerminalSession *)terminal until:(NSString *)needle timeout:(NSTimeInterval)timeout {

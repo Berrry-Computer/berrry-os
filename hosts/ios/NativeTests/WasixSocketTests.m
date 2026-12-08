@@ -255,12 +255,34 @@ static int listenLoopback(int *port) {
     output = [self run:@[@"curl", @"-sSI", @"https://example.com/"] environment:@[variable] status:&status errors:&errors];
     XCTAssertEqual(status, 0, @"%@", errors);
     XCTAssertTrue([output hasPrefix:@"HTTP/"], @"%@ %@", output, errors);
-    // Without a CA bundle the TLS verification fails (exit 77: CA file problem, or 60).
-    output = [self run:@[@"curl", @"-sSI", @"https://example.com/"] status:&status errors:&errors];
+    // Without a usable CA bundle the TLS verification fails (exit 77: CA file
+    // problem, or 60). Jobs get the installed bundle by default (CommandJob.m),
+    // so name a missing one.
+    output = [self run:@[@"curl", @"-sSI", @"https://example.com/"] environment:@[@"CURL_CA_BUNDLE=/nonexistent/ca.crt"] status:&status errors:&errors];
     XCTAssertNotEqual(status, 0, @"%@", output);
     output = [self run:@[@"pkg", @"remove", @"curl"] status:&status errors:&errors];
     XCTAssertEqual(status, 0, @"%@", errors);
     XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:bundle]);
+}
+
+// Bare `curl` before any `pkg install`: the first run installs it, with the
+// progress on stderr so stdout is curl's alone. Network only.
+- (void)testCurlInstallsItselfOnFirstUse {
+    if (!NSProcessInfo.processInfo.environment[@"BERRRY_WASI_NETWORK_TEST"]) XCTSkip(@"set BERRRY_WASI_NETWORK_TEST for network tests");
+    int status = -1; NSString *errors;
+    [self run:@[@"pkg", @"remove", @"curl"] status:&status errors:&errors];
+    NSString *documents = BerrryWasiUserDirectory().stringByDeletingLastPathComponent;
+    NSString *variable = [@"CURL_CA_BUNDLE=" stringByAppendingString:[documents stringByAppendingPathComponent:@"share/curl/ca-certificates.crt"]];
+    NSString *output = [self run:@[@"curl", @"-sSI", @"https://example.com/"] environment:@[variable] status:&status errors:&errors];
+    XCTAssertEqual(status, 0, @"%@", errors);
+    XCTAssertTrue([output hasPrefix:@"HTTP/"], @"stdout must be curl's only: %@", output);
+    XCTAssertTrue([errors containsString:@"Installed curl"], @"%@", errors);
+    // Installed now: the second run is curl alone.
+    output = [self run:@[@"curl", @"--version"] status:&status errors:&errors];
+    XCTAssertEqual(status, 0, @"%@", errors);
+    XCTAssertTrue([output hasPrefix:@"curl "], @"%@", output);
+    XCTAssertFalse([errors containsString:@"pkg install"], @"%@", errors);
+    [self run:@[@"pkg", @"remove", @"curl"] status:&status errors:&errors];
 }
 
 // Manual check against a server on the Mac (the simulator shares its

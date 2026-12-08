@@ -1429,6 +1429,10 @@ at address 0 while libc writes the real one, so every failure reads errno 0.
 (`/openssl/ssl/cert.pem`) does not exist on iOS, so every command job gets
 `CURL_CA_BUNDLE=Documents/share/curl/ca-certificates.crt` unless the
 environment already sets it (`CommandJob.m`).
+A bare `curl` is a native shim (`berrry_curl_main`, `CommandWasi.m`): the
+first run does `pkg install curl` itself, with its progress on stderr, then
+runs `wasm3 curl.wasm args...`. Agents read `curl: command not found` as "no
+network" and gave up (Codex, 2026-12-07).
 
 **Tests.** `NativeTests/WasiCommandTests.m` (11) covers:
 - resolution, and native commands winning;
