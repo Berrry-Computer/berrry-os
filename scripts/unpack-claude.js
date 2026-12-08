@@ -35,6 +35,17 @@ function readModuleTable(buf) {
   const byteCount = Number(buf.readBigUInt64LE(o));
   const modOff = buf.readUInt32LE(o + 8), modLen = buf.readUInt32LE(o + 12);
   const entry = buf.readUInt32LE(o + 16);
+  const flags = buf.readUInt32LE(o + 28);
+  // Flags::HAS_COMPILED_PROGRAM (1 << 14, Bun 1.4.6+): built with `bun compile`
+  // (= --compile --aot). The program is aarch64/x64 machine code in the .bun
+  // section; module records keep only names (contents and bytecode are 0 bytes)
+  // and there is no JS left to unpack. Claude Code 2.1.339+ ships this way.
+  if (flags & (1 << 14)) {
+    console.error('unpack-claude: this binary was built with Bun ahead-of-time compilation (`bun compile`,\n' +
+      'Offsets.flags HAS_COMPILED_PROGRAM): the program is machine code, not JS. Nothing to unpack;\n' +
+      'use Claude Code <= 2.1.337 (the last JS build).');
+    process.exit(2);
+  }
   if (modLen % 52 !== 0) throw new Error(`module table length ${modLen} is not a multiple of 52`);
   let base = -1;
   for (let k = -64; k <= 64; k++) {
