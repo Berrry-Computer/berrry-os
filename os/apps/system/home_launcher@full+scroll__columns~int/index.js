@@ -631,6 +631,9 @@ module.exports = {
     if (env.cache) env.cache('_ui.textures', null);
     if (s.page == null) s.page = 0;
     if (!s.recent) s.recent = [];
+    // A panel tap is a one-shot: one left in the saved state by a frame that
+    // never came must not launch a session on the next boot.
+    s.agentPanelAction = null;
     // Tiles are laid out in this order, one section after another (see
     // _gridPages): Essentials on grid page 1, More after it, then Games.
     // `section` names the group; an empty section (everything filtered out
@@ -986,6 +989,9 @@ module.exports = {
   layout(env) {
     this._searchReturn(env);
     if (!this._treeMode(env)) return null;
+    // Before the panel lays out in this same frame: from render() (after the
+    // tree) a tap ran a frame late, and on INK the next frame is the next tap.
+    if (env.state.page === -1) this._agentPanelSync(env);
     var c = env._ctx;
     c.save();
     var m = this._model(env, c);
@@ -1335,7 +1341,7 @@ module.exports = {
   // instance (JS reload, cold title scan, a leaked state file) on every
   // keystroke. Focus-aware hosts deliver keys to the panel (seeded with
   // focus), which owns its prompt; legacy hosts need the parent-owned query
-  // mirrored down. Runs before the panel renders (tree: after render()).
+  // mirrored down. Runs before the panel lays out (tree: from layout()).
   _agentPanelSync(env) {
     if (!env.hasFocus) env.cacheShared('agentQuery', env.state.agentQuery || '');
     if (env.state.agentPanelAction) {

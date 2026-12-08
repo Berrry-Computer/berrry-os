@@ -312,6 +312,16 @@ status=1
     chmod 0755 "$BIN"
     ls -l "$BIN" 2>&1 || true
     echo
+    # Mount the Alpine chroot up front (idempotent; Terminal would mount it on
+    # first open anyway): the Agent app lists sessions and finds the
+    # claude/codex/fx binaries through /var/tmp/berrry-alpine-root.
+    if [ -f "$ROOT/alpine/alpine.img" ]; then
+      if sh "$ROOT/bin/berrry-alpine-shell" mount >/dev/null 2>&1; then
+        echo "alpine_mount=ok"
+      else
+        echo "alpine_mount=failed"
+      fi
+    fi
     echo "== js output =="
     if [ -n "$TERMINAL_PROFILE" ]; then
       export BERRRY_TERMINAL_PROFILE="$TERMINAL_PROFILE"

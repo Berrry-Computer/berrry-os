@@ -44,14 +44,25 @@ var PROVIDERS = {
       cwd: null
     }
   },
+  // All three run inside the Alpine chroot, which the KUAL launcher
+  // (hosts/kindle/berrry-os-kual.sh) mounts before the runner starts, so the
+  // binaries and session dirs are readable from the first frame.
   kindle: {
     claude: {
       sessionsDir: ALPINE_HOME + '/.claude/projects/-workspace',
-      cwd: '/workspace'
+      cwd: '/workspace',
+      bin: ALPINE_MNT + '/usr/local/bin/claude'
     },
     codex: {
       sessionsDir: ALPINE_HOME + '/.codex/sessions',
-      cwd: '/workspace'
+      cwd: '/workspace',
+      bin: ALPINE_MNT + '/usr/local/bin/codex'
+    },
+    // docs/kindle-fx.md: /usr/local/bin/fx, profile in /root/.fx.
+    fx: {
+      sessionsDir: ALPINE_HOME + '/.fx/sessions',
+      cwd: '/workspace',
+      bin: ALPINE_MNT + '/usr/local/bin/fx'
     }
   }
 };

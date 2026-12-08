@@ -17,6 +17,8 @@ WORKSPACE_SRC="${BERRRY_ALPINE_WORKSPACE:-$ROOT}"
 WORKSPACE_DST="$MNT/workspace"
 KINDLE_STORAGE_SRC="${BERRRY_ALPINE_KINDLE_STORAGE:-/mnt/us}"
 KINDLE_STORAGE_DST="$MNT/kindle"
+# Shell functions for codex/fx (berrry-alpine-agents.sh), seen from inside.
+AGENTS_RC=/workspace/bin/berrry-alpine-agents.sh
 
 die() {
   echo "berrry-alpine-shell: $*" >&2
@@ -270,11 +272,11 @@ enter_shell() {
   if [ -x "$MNT/bin/bash" ]; then
     chroot "$MNT" /usr/bin/env -i \
       HOME=/root USER=root LOGNAME=root TERM="$term" PATH="$path" BERRRY_OS=kindle-alpine \
-      /bin/bash -lc 'cd /workspace && exec /bin/bash -l'
+      /bin/bash -lc 'cd /workspace && exec /bin/bash --rcfile "$0" -i' "$AGENTS_RC"
   else
     chroot "$MNT" /usr/bin/env -i \
       HOME=/root USER=root LOGNAME=root TERM="$term" PATH="$path" BERRRY_OS=kindle-alpine \
-      /bin/sh -lc 'cd /workspace && exec /bin/sh'
+      ENV="$AGENTS_RC" /bin/sh -lc 'cd /workspace && exec /bin/sh'
   fi
 }
 
@@ -296,16 +298,9 @@ enter_codex() {
       printf "\033c\033[2J\033[H"
       printf "Berrry Codex on Kindle\n"
       printf "cwd=%s\n\n" "$(pwd)"
-      # Kindle ships only codex, not codex-code-mode-host; default to a direct-tools model.
-      # Its kernel also cannot create the user namespaces needed by the Codex Linux sandbox.
-      exec /usr/local/bin/codex \
-        -c "model=$BERRRY_CODEX_MODEL" \
-        -c "approval_policy=\"never\"" \
-        -c "sandbox_mode=\"danger-full-access\"" \
-        -c features.code_mode=false \
-        -c features.code_mode_host=false \
-        -c features.code_mode_only=false \
-        "$@"
+      # codex() adds --no-daemon and the Kindle model/sandbox overrides.
+      . /workspace/bin/berrry-alpine-agents.sh
+      codex "$@"
     ' sh "$@"
 }
 

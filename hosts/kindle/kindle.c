@@ -1428,6 +1428,16 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
             layer_wait = berrry_layers_wait_ms(r);
         }
         if (services_tick(ctx)) r->pending_render = 1;
+        /* A navigate queued while a frame rendered (a child's layout acting
+         * on a tap its parent forwarded: the home Agent panel) would wait for
+         * the next input; Android drains this every loop tick too. */
+        int nav_rc = handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                               active_specp, active_widget_pathp, route_stack);
+        if (nav_rc < 0) {
+            close_input_fd(fd, grabbed);
+            return -1;
+        }
+        if (nav_rc > 0) r->pending_render = 1;
         /* A layer settle asked for a JS repaint (whenIdle). */
         if (r->pending_render && !touch_started && input_batch.count == 0) {
             r->pending_render = 0;
@@ -1441,6 +1451,8 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                 return -1;
             }
             layer_wait = berrry_layers_wait_ms(r);
+            /* The frame may have set a timer (a screen just navigated to). */
+            next_timer = r->timer_ms > 0 ? monotonic_ms() + r->timer_ms : 0;
         }
         /* Reap/advance the display worker at an idle-loop boundary. This may
          * copy and submit the latest coalesced dirty regions, but never renders

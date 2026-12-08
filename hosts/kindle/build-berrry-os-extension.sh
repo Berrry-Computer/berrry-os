@@ -31,6 +31,7 @@ mkdir -p \
 
 cp "$ROOT/hosts/kindle/berrry-os-menu.json" "$EXT/menu.json"
 cp "$ROOT/hosts/kindle/berrry-alpine-shell" "$EXT/bin/berrry-alpine-shell"
+cp "$ROOT/hosts/kindle/berrry-alpine-agents.sh" "$EXT/bin/berrry-alpine-agents.sh"
 cp "$ROOT/hosts/kindle/berrry-codex-shell" "$EXT/bin/berrry-codex-shell"
 cp "$ROOT/hosts/kindle/berrry-claude-shell" "$EXT/bin/berrry-claude-shell"
 cp "$ROOT/hosts/kindle/berrry-fx-shell" "$EXT/bin/berrry-fx-shell"
@@ -78,7 +79,9 @@ if [ -f "$ROOT/testbed/fonts/fallback.conf" ]; then
 fi
 
 SRC_ROOT="$ROOT/os"
-for rel in $(cd "$SRC_ROOT" && find apps controls dev widgets lib data -name '*.js' -type f | sort); do
+# providers/ and services/ too: modules.c resolves require('<provider>') under
+# providers/, and engine/services.c starts services/* (claude_bridge = BCP).
+for rel in $(cd "$SRC_ROOT" && find apps controls dev widgets lib data providers services -name '*.js' -type f | sort); do
   mkdir -p "$EXT/$(dirname "$rel")"
   cp "$SRC_ROOT/$rel" "$EXT/$rel"
 done

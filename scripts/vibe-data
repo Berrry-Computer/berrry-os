@@ -909,7 +909,7 @@ async function fetchBridgeInfo(args) {
     // --dev kindle: the token file the Kindle host writes into its data dir
     // (engine/bridge_net.c), read over the USBNet ssh the kindle tools use.
     try {
-      const out = run(path.join(REPO, 'tools', 'kindle', 'ssh-kindle-usbnet.sh'),
+      const out = run(path.join(REPO, 'hosts', 'kindle', 'ssh-kindle-usbnet.sh'),
         ['cat /mnt/us/extensions/berrry-os/data/bridge.json']);
       return JSON.parse(out);
     } catch { return null; }
