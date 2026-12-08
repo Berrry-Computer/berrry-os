@@ -11,6 +11,9 @@ or later:
 
 - `0001-agy-ldapr-exit-hwcap.patch`: LDAPR, guest exit status, exit hang, lock
   starvation, opt-in `ISH_HWCAP`, Darwin `posix_spawn` fix.
+- `0002-asbestos-timer-exit-after-chain.patch`: the timer exit that chained
+  blocks leave at cycle % 1024 was lost, so a looping thread never dropped the
+  mem read lock and mmap waited forever (with 0001's writer wait: hang -> 0.13 s).
 - `berrry_linuxkit.c`: boots the linuxkit kernel inside the Berrry app and
   runs guest commands on Berrry terminal jobs.
 

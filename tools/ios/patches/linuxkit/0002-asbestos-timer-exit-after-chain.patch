@@ -1,0 +1,36 @@
+asbestos: take the timer exit that inline_chain leaves at cycle % 1024
+
+inline_chain counts chained branches in cpu.cycle and leaves the fiber
+with INT_NONE at a multiple of 1024; the loop incremented first, so the
+exit was lost and a thread looping in chained blocks never returned from
+cpu_run_to_interrupt() or dropped the mem read lock. With the
+writers_waiting wait in 0001, mmap-busy-threads (4 spinning threads +
+a mapping main thread) goes from a hang (killed at 60 s) to 0.13 s.
+Filed upstream as an issue draft (mem-lock writer starvation).
+---
+diff --git a/asbestos/asbestos.c b/asbestos/asbestos.c
+index bdeb9a72..28c54335 100644
+--- a/asbestos/asbestos.c
++++ b/asbestos/asbestos.c
+@@ -1320,8 +1320,19 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
+                 __atomic_load_n(frame->cpu.poked_ptr, __ATOMIC_RELAXED) &&
+                 __atomic_exchange_n(frame->cpu.poked_ptr, false, __ATOMIC_ACQUIRE))
+             interrupt = INT_TIMER;
+-        if (interrupt == INT_NONE && (++frame->cpu.cycle & ((1 << 10) - 1)) == 0)
+-            interrupt = INT_TIMER;
++        // inline_chain counts chained branches in the same counter and leaves
++        // the fiber with INT_NONE when it reaches a multiple of 1024. Turn
++        // that exit into the timer interrupt; incrementing first would skip
++        // it, and a thread looping in chained blocks would never leave
++        // cpu_run_to_interrupt() or drop the mem read lock.
++        if (interrupt == INT_NONE) {
++            if ((frame->cpu.cycle & ((1 << 10) - 1)) == 0) {
++                frame->cpu.cycle++;
++                interrupt = INT_TIMER;
++            } else if ((++frame->cpu.cycle & ((1 << 10) - 1)) == 0) {
++                interrupt = INT_TIMER;
++            }
++        }
+     }
+     // _poked is owned by the live poked_ptr channel. Do not restore the stale
+     // snapshot captured when this fiber frame was entered.
