@@ -98,7 +98,8 @@ var _playHeadFrame = 0, _playHeadAtMs = 0;
 
 var Tone = require('_tone');
 var _out = Tone.stream({ sampleRate: SR, minBufferBytes: STREAM_BUFFER_BYTES,
-                         pool: AUDIO_BUFFER_POOL, tag: 'audio', timing: true });
+                         pool: AUDIO_BUFFER_POOL, tag: 'audio', timing: true,
+                         preferTrack: true });
 
 function audioAvailable(env) {
   return !!env && _out.available(env);
@@ -1202,6 +1203,22 @@ var PROGS = [
     style: { stagger: 0.022, ring: 1.7, decay: 3.4, amp: 0.56, bassAmp: 0.34, accents: [1.12, 0.8, 1.0, 0.86, 0.8, 1.06, 0.86, 0.98] },
     chords: ['F#m', 'A', 'E', 'C#7', 'F#m'], beats: [8, 8, 4, 4, 8],
     notes: 'Black Pumas. All my favorite colors. 2-2-1-1-2 bars; simplified groove. E# = F on keys.'
+  },
+  {
+    // Caamp: https://www.e-chords.com/chords/caamp/by-and-by
+    // Open G shapes; capo 2 sounds in A. Simplified accompaniment.
+    name: 'By and By',
+    key: 'G', bpm: 100, pattern: 'D-D--UDU',
+    style: { stagger: 0.018, ring: 1.35, decay: 4.0, amp: 0.54, accents: [1.12, 0.8, 1.05, 0.8, 0.8, 0.86, 1.0, 0.86] },
+    chords: ['G', 'D', 'Em', 'C'], beats: [4, 4, 4, 4],
+    notes: 'Caamp. Verse/chorus practice loop; 1 bar each. Set Capo to 2 for recording key A. Bridge next page.'
+  },
+  {
+    name: 'By and By: bridge',
+    key: 'G', bpm: 100, pattern: 'D-D--UDU',
+    style: { stagger: 0.018, ring: 1.35, decay: 4.0, amp: 0.54, accents: [1.12, 0.8, 1.05, 0.8, 0.8, 0.86, 1.0, 0.86] },
+    chords: ['Am', 'D', 'G', 'Em'], beats: [4, 4, 4, 4],
+    notes: 'Caamp. Simplified bridge loop; 1 bar each. Finish Am-D-G. Capo 2 for recording key A.'
   }
 ];
 
@@ -1502,7 +1519,11 @@ module.exports = {
         } else {
           var renderStart = clockMs(env);
           var chordU8 = renderChord(cn, s.capo || 0, cbpm, cp.pattern, cp.style, touchBeats);
+          var sampleView = new Int16Array(chordU8.buffer, chordU8.byteOffset, chordU8.length / 2);
+          var samplePeak = 0;
+          for (var pi = 0; pi < sampleView.length; pi++) samplePeak = Math.max(samplePeak, Math.abs(sampleView[pi]));
           env.log('audio one-shot render chord=' + cn + ' bytes=' + chordU8.length +
+                  ' peak=' + samplePeak + ' native=' + !!_native +
                   ' ms=' + (clockMs(env) - renderStart).toFixed(1));
           var chordStart = clockMs(env);
           audioPlay(env, chordU8, function() {

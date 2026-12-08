@@ -3,6 +3,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
+const Tone = require('../os/lib/_tone.js');
+const android = { jni: {}, pcm: {} };
+assert.equal(Tone.stream().kind(android), 'pcm');
+assert.equal(Tone.stream({ preferTrack: true }).kind(android), 'track');
+assert.equal(Tone.stream({ preferTrack: true }).kind({ pcm: {} }), 'pcm');
+assert.equal(Tone.stream({ preferTrack: true }).kind({ capabilities: { audio: false } }), null);
 const ctx = { module: { exports: {} }, FONT: { body: 18, hero: 42, title: 22 },
   require(name) { assert.equal(name, '_tone'); return { stream() { return {}; } }; } };
 vm.createContext(ctx);
