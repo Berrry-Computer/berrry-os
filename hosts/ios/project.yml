@@ -42,6 +42,9 @@ settings:
     BERRRY_WINE_LDFLAGS: ''
     # 1 = the GPL flavor with the Linux guest (scripts/build-ios.sh BERRRY_LINUXKIT=1).
     BERRRY_LINUXKIT: '0'
+    # 0 = no native curl (curl_ios + openssl + libssh2); `curl` then runs the
+    # bundled WASIX curl (scripts/build-ios.sh BERRRY_CURL_NATIVE=0).
+    BERRRY_CURL_NATIVE: '1'
   configs:
     Debug:
       GCC_PREPROCESSOR_DEFINITIONS:
@@ -220,6 +223,27 @@ targets:
           else
             codesign --force --sign - --timestamp=none "$dest"
           fi
+      # Native curl (tools/ios/build-curl-native-framework.sh), which `curl`
+      # runs first (CommandWasi.m). Missing or BERRRY_CURL_NATIVE=0: none is
+      # embedded and `curl` runs the bundled WASIX curl.
+      - name: Embed native curl
+        basedOnDependencyAnalysis: false
+        script: |
+          frameworks="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+          src="$SRCROOT/../../build/curl-native-products/Debug-$PLATFORM_NAME"
+          for name in curl_ios openssl libssh2; do rm -rf "$frameworks/$name.framework"; done
+          if [ "${BERRRY_CURL_NATIVE:-1}" = 0 ]; then exit 0; fi
+          if [ ! -f "$src/curl_ios.framework/curl_ios" ]; then
+            echo "warning: no native curl in $src (tools/ios/build-curl-native-framework.sh); curl runs WASIX"; exit 0
+          fi
+          mkdir -p "$frameworks"
+          identity=-
+          if [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then identity="$EXPANDED_CODE_SIGN_IDENTITY"; fi
+          for name in curl_ios openssl libssh2; do
+            cp -R "$src/$name.framework" "$frameworks/"
+            rm -rf "$frameworks/$name.framework/Headers" "$frameworks/$name.framework/Modules"
+            codesign --force --sign "$identity" --timestamp=none "$frameworks/$name.framework"
+          done
     info:
       path: Info.plist
       properties:

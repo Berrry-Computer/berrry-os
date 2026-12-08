@@ -48,8 +48,10 @@ static int listenLoopback(int *port) {
 - (NSString *)run:(NSArray<NSString *> *)arguments environment:(NSArray<NSString *> *)extra status:(int *)status errors:(NSString **)errorText {
     const char *argv[16];
     for (NSUInteger i = 0; i < arguments.count; i++) argv[i] = arguments[i].UTF8String;
-    const char *environment[8] = {"PATH=/usr/bin:/bin"};
-    for (NSUInteger i = 0; i < extra.count && i < 6; i++) environment[i + 1] = extra[i].UTF8String;
+    // BERRRY_CURL=wasm: `curl` here is the WASIX one, not the native curl
+    // the default build also embeds (CurlNativeTests).
+    const char *environment[9] = {"PATH=/usr/bin:/bin", "BERRRY_CURL=wasm"};
+    for (NSUInteger i = 0; i < extra.count && i < 6; i++) environment[i + 2] = extra[i].UTF8String;
     BerrryProcess process;
     if (berrry_process_start((int)arguments.count, argv, environment, NSTemporaryDirectory().fileSystemRepresentation, &process)) return nil;
     close(process.input_fd);

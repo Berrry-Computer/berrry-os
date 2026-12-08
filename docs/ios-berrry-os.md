@@ -1574,11 +1574,11 @@ time includes loading and lazily compiling the module, every run.
 | curl HTTPS `HEAD` example.com (TLS in wasm) | 0.08 s | 3.9 s | 0.95 s | 12x |
 
 **curl on the iPad: WASIX vs native (2026-12-08).** iPad Air 5 (iOS 16.5.1),
-Wi-Fi. The bundled WASIX curl (wasm3 -O2) against a native `curl_ios.framework`
-(Apple's curl 8.1.2 fork from ios_system with OpenSSL 1.1.1w, as a-Shell ships)
-that only a benchmark build embeds: `tools/ios/build-curl-native-framework.sh`,
-then `tools/ios/embed-curl-native.sh` on the built app, then
-`TEST_RUNNER_BERRRY_CURL_BENCH=1` and `-only-testing:BerrryNativeTests/CurlBenchmarkTests`
+Wi-Fi. The bundled WASIX curl (wasm3 -O2) against the native
+`curl_ios.framework` (Apple's curl 8.1.2 fork from ios_system, OpenSSL 1.1.1w
+TLS, libssh2 for scp/sftp, as a-Shell ships it), measured
+with `TEST_RUNNER_BERRRY_CURL_BENCH=1` and
+`-only-testing:BerrryNativeTests/CurlBenchmarkTests`
 (`scratch/ipad-curl-bench.log`). Cold is the first run in the process, warm the
 best of 5 after it. In parentheses: curl's own `%{time_total}`; for wasm, wall
 minus that is module load, lazy compile and startup. Downloads come from
@@ -1594,11 +1594,25 @@ minus that is module load, lazy compile and startup. Downloads come from
 
 Load and compile are about 0.06-0.13 s a run; the rest is the TLS handshake
 (about 0.7 s of interpreted OpenSSL per connection) and interpreted crypto on
-the body (about 4 MB/s vs 45 MB/s native). The native build reads the process
-environment, so a job's `CURL_CA_BUNDLE` never reaches it; the benchmark passes
-`--cacert` with the bundled CA file's real path. Shipping it would need that
-fixed, plus the openssl and libssh2 frameworks (0.7 MB curl, 2.8 MB
-OpenSSL, 2.0 MB libssh2 with its arm64e slice), against 3.8 MB of curl.wasm.
+the body (about 4 MB/s vs 45 MB/s native).
+
+**Native curl ships (2026-12-08).** The default build embeds
+`curl_ios.framework` + `openssl.framework` + `libssh2.framework`
+(`tools/ios/build-curl-native-framework.sh iphoneos|iphonesimulator`, run by
+`scripts/build-ios.sh`; a post-compile phase copies and signs them). `curl`
+(`berrry_curl_main`, `CommandWasi.m`) loads the framework on first use and
+runs it as `curl-native`; when the frameworks are missing
+(`BERRRY_CURL_NATIVE=0 scripts/build-ios.sh`) or the job sets `BERRRY_CURL=wasm`
+it runs the bundled WASIX curl as before. Native curl reads the process
+environment, not the job's, so the job's `CURL_CA_BUNDLE` (virtual path) never
+reaches it: `curl` maps it to a real path (else the bundled
+`wasi-bin/share/curl/ca-certificates.crt`) and passes it as `--cacert`, unless
+the command line has its own `--cacert`, `--capath` or `-k`/`--insecure`.
+App size: +4.4 MB (curl_ios 0.7 MB, OpenSSL 2.7 MB, libssh2 1.0 MB after
+`lipo -thin arm64`); the 3.8 MB `curl.wasm` stays as the fallback. iPad
+(2026-12-08): the WASI, WASIX, Command and CommandJob suites pass with native
+curl as the default; HTTPS HEAD through a real job 0.10 s native vs 1.0 s
+WASIX (`CurlNativeTests`).
 
 The frameworks used to build at `-O0` (Debug), which made the interpreter 3-4x
 slower. `build-command-frameworks.sh` now builds the Debug configuration with

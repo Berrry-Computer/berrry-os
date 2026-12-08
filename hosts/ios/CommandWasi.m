@@ -3,6 +3,7 @@
 #import "VirtualPaths.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <ios_system/ios_system.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -324,15 +325,86 @@ int berrry_pkg_main(int argc, char **argv) {
     }
 }
 
-// `curl`: the WASIX curl from the package list. The app bundles it
-// (wasi-bin/curl.wasm, tools/ios/fetch-bundled-wasi.sh); a `pkg install curl`
-// copy in Documents/bin wins. A build without the bundled copy falls back to
-// installing it on first use: agents reach for curl first and read "command
-// not found" as "no network". Install progress goes to stderr: stdout belongs
-// to curl (`curl url > f`).
+// Native curl (curl_ios.framework, tools/ios/build-curl-native-framework.sh;
+// the default build embeds it with openssl and libssh2): 7-14x faster than
+// the WASIX curl on HTTPS. Loaded on first use, registered as `curl-native`.
+static BOOL nativeCurlLoaded(void) {
+    static BOOL loaded;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *path = [NSBundle.mainBundle.privateFrameworksPath
+                          stringByAppendingPathComponent:@"curl_ios.framework/curl_ios"];
+        if (!path || ![NSFileManager.defaultManager fileExistsAtPath:path]) return;
+        // RTLD_GLOBAL: ios_system looks the command function up by name.
+        if (!dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL)) {
+            NSLog(@"berrry: curl_ios.framework: %s", dlerror());
+            return;
+        }
+        replaceCommand(@"curl-native", @"curl_main", false);
+        loaded = YES;
+    });
+    return loaded;
+}
+
+// Does the command line choose its own trust (or none)?
+static BOOL curlChoosesTrust(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) {
+        const char *arg = argv[i];
+        if (!strcmp(arg, "--")) break;
+        if (!strcmp(arg, "--cacert") || !strcmp(arg, "--capath") || !strcmp(arg, "--insecure") ||
+            !strcmp(arg, "-k")) return YES;
+        if (arg[0] == '-' && arg[1] && arg[1] != '-') {
+            // A short-option cluster (-sSk): flags up to the first one that
+            // takes an argument; -k among them means insecure.
+            for (const char *c = arg + 1; *c; c++) {
+                if (*c == 'k') return YES;
+                if (strchr("AbcCdDeEFHKmoPQrtTuUwxXyYz", *c)) break;
+            }
+        }
+    }
+    return NO;
+}
+
+// The CA file for native curl, as a real path: its TLS code opens it
+// directly, and the job's CURL_CA_BUNDLE (virtual, CommandJob.m) never reaches
+// it because curl reads the process environment, not the job's.
+// A bundle the job names but that does not exist is passed anyway (curl then
+// fails, as the WASIX curl does), except the default `pkg install curl` path
+// CommandJob.m sets when nothing is installed.
+static NSString *nativeCurlCABundle(void) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    const char *fromJob = ios_getenv("CURL_CA_BUNDLE");
+    if (fromJob && *fromJob) {
+        NSString *real = BerrryRealPath(@(fromJob)) ?: @(fromJob);
+        if ([files fileExistsAtPath:real] || ![real hasSuffix:@"/Documents/share/curl/ca-certificates.crt"]) return real;
+    }
+    NSString *bundled = [BerrryWasiBundledDirectory() stringByAppendingPathComponent:@"share/curl/ca-certificates.crt"];
+    return bundled && [files fileExistsAtPath:bundled] ? bundled : nil;
+}
+
+// `curl`: native curl when the app embeds it, else the WASIX curl from the
+// package list. BERRRY_CURL=wasm in the job's environment picks the WASIX one.
+// The app bundles that (wasi-bin/curl.wasm, tools/ios/fetch-bundled-wasi.sh);
+// a `pkg install curl` copy in Documents/bin wins. A build without the bundled
+// copy falls back to installing it on first use: agents reach for curl first
+// and read "command not found" as "no network". Install progress goes to
+// stderr: stdout belongs to curl (`curl url > f`).
 __attribute__((visibility("default"), used))
 int berrry_curl_main(int argc, char **argv) {
     @autoreleasepool {
+        const char *choice = ios_getenv("BERRRY_CURL");
+        if (!(choice && !strcmp(choice, "wasm")) && nativeCurlLoaded()) {
+            NSString *cacert = curlChoosesTrust(argc, argv) ? nil : nativeCurlCABundle();
+            const char **args = calloc(argc + 3, sizeof(char *));
+            if (!args) return 1;
+            int n = 0;
+            args[n++] = "curl-native";
+            if (cacert) { args[n++] = "--cacert"; args[n++] = cacert.fileSystemRepresentation; }
+            for (int i = 1; i < argc; i++) args[n++] = argv[i];
+            int status = ios_run_argv_nested(n, args, thread_stdin, thread_stdout, thread_stderr);
+            free(args);
+            return status;
+        }
         NSString *wasm = [BerrryWasiUserDirectory() stringByAppendingPathComponent:@"curl.wasm"];
         NSString *bundled = [BerrryWasiBundledDirectory() stringByAppendingPathComponent:@"curl.wasm"];
         if (![NSFileManager.defaultManager fileExistsAtPath:wasm] && bundled &&

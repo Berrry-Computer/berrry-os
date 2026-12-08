@@ -22,6 +22,14 @@ if [[ "${BERRRY_LINUXKIT:-0}" == 1 ]]; then
   bash tools/ios/build-linuxkit-framework.sh "$sdk"
   linuxkit_args=("BERRRY_LINUXKIT=1")
 fi
+# Native curl (curl_ios + openssl + libssh2), which `curl` runs first;
+# BERRRY_CURL_NATIVE=0 leaves it out and `curl` runs the bundled WASIX curl.
+curl_args=()
+if [[ "${BERRRY_CURL_NATIVE:-1}" == 0 ]]; then
+  curl_args=("BERRRY_CURL_NATIVE=0")
+else
+  bash tools/ios/build-curl-native-framework.sh "$sdk"
+fi
 node tools/ios/prepare-command-resources.mjs
 # Download/build the existing, pinned engine dependency if absent.
 if [[ ! -f hosts/kindle/artifacts/quickjs-2026-06-04/quickjs.c ]]; then
@@ -79,4 +87,5 @@ xcodebuild -project hosts/ios/Berrry.xcodeproj -scheme Berrry -configuration Deb
   ${wine_args[@]+"${wine_args[@]}"} \
   ${store_args[@]+"${store_args[@]}"} \
   ${linuxkit_args[@]+"${linuxkit_args[@]}"} \
+  ${curl_args[@]+"${curl_args[@]}"} \
   CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD 2>/dev/null || echo 1)" "$@" build

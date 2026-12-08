@@ -7,9 +7,8 @@
 #include <unistd.h>
 
 // Benchmark, not a regression test: the bundled WASIX curl (wasm3) against a
-// native curl_ios.framework (Apple's curl 8.1.2 fork, Secure Transport) that
-// only a benchmark build embeds (tools/ios/build-curl-native-framework.sh,
-// then tools/ios/embed-curl-native.sh on the built app). Runs with
+// native curl_ios.framework (Apple's curl 8.1.2 fork, OpenSSL TLS) that
+// the default build embeds (tools/ios/build-curl-native-framework.sh). Runs with
 // TEST_RUNNER_BERRRY_CURL_BENCH=1 and the network. Prints one CURL-BENCH line
 // per workload: wall time and curl's own %{time_total}, cold (first run) and
 // warm (best of 5). For wasm, wall - time_total is load + compile + startup.
@@ -24,7 +23,8 @@ extern void replaceCommand(NSString *commandName, NSString *functionName, bool a
 - (NSString *)run:(NSArray<NSString *> *)arguments status:(int *)status errors:(NSString **)errorText {
     const char *argv[32];
     for (NSUInteger i = 0; i < arguments.count && i < 31; i++) argv[i] = arguments[i].UTF8String;
-    const char *environment[] = {"PATH=/usr/bin:/bin", NULL};
+    // `curl` is the WASIX curl here; the native one runs as `curl-native`.
+    const char *environment[] = {"PATH=/usr/bin:/bin", "BERRRY_CURL=wasm", NULL};
     BerrryProcess process;
     if (berrry_process_start((int)arguments.count, argv, environment, NSTemporaryDirectory().fileSystemRepresentation, &process)) return nil;
     close(process.input_fd);
