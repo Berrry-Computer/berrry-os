@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""A/B benchmark of Claude Code on the two JS hosts (same Mac, same bundle,
+same staged JS layer): JavaScriptCore (hosts/ios/ClaudeHost via the macOS
+harness tools/ios/claude-host-mac.m) and QuickJS (engine/claude_host,
+claude-qjs). Never talks to the real API: a local mock (mock-api.mjs) and a
+fake key, fresh temp HOME per run.
+
+  python3 -I tools/claude-bench/bench.py --work DIR --cli-js cli.js \
+      --cli-qbc cli.qbc --cli-chunks cli.chunks --host-dir HOST \
+      --jsc BIN --qjs BIN [--runs 5] [--configs a,b] [--phases load,session]
+
+tools/claude-bench/run.sh builds the inputs and calls this. Prints one
+table (best / median over runs) and writes DIR/results.json.
+
+load:    `claude --version` with --timing: time to evaluate the bundle
+         ("cli.js top level done"), wall + CPU of the process, peak RSS.
+session: interactive `claude` under a pty: time to the prompt, one prompt
+         round trip (BENCHPING -> BENCH_PONG on screen), one Bash tool call
+         through just-bash (mock tool_use `ls | wc -l`; tool_use sent ->
+         tool_result request received, from the mock's clock), peak RSS.
+"""
+import argparse, fcntl, json, os, re, select, signal, statistics, struct, subprocess, sys, termios, time
+
+ANSI = re.compile(rb'\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[=>78DEHMc]')
+READY = re.compile(r'\u276f|for shortcuts')
+FAKE_KEY = 'sk-ant-bench-not-a-real-key'
+
+
+def configs(a):
+    q = [a.qjs, '--host-dir', a.host_dir]
+    j = [a.jsc, '--host-dir', a.host_dir]
+    return {
+        'jsc-jit': (j + ['--cli', a.cli_js], {}),
+        'jsc-nodfg': (j + ['--cli', a.cli_js], {'JSC_useDFGJIT': 'false'}),
+        'jsc-nojit': (j + ['--cli', a.cli_js], {'JSC_useJIT': 'false'}),
+        'qjs-qbc': (q + ['--cli', a.cli_qbc], {}),
+        'qjs-src': (q + ['--cli', a.cli_chunks], {}),
+    }
+
+
+def fresh_home(a, tag):
+    home = os.path.join(a.work, 'homes', tag)
+    subprocess.run(['rm', '-rf', home], check=True)
+    os.makedirs(os.path.join(home, '.claude'))
+    cwd = os.path.realpath(os.path.join(a.work, 'proj'))
+    with open(os.path.join(home, '.claude.json'), 'w') as f:
+        json.dump({'hasCompletedOnboarding': True, 'theme': 'dark', 'numStartups': 5, 'autoUpdates': False,
+                   'lastReleaseNotesSeen': '99.0.0', 'hasSeenTasksHint': True, 'hasSeenAutoDefaultNudge': True,
+                   'projects': {cwd: {'hasTrustDialogAccepted': True, 'hasCompletedProjectOnboarding': True,
+                                      'allowedTools': []}},
+                   'customApiKeyResponses': {'approved': [FAKE_KEY[-20:]], 'rejected': []}}, f)
+    with open(os.path.join(home, '.claude', 'settings.json'), 'w') as f:
+        json.dump({'permissions': {'allow': ['Bash'], 'defaultMode': 'default'}}, f)
+    return home
+
+
+def env_for(a, home, extra):
+    e = {'HOME': home, 'PATH': os.path.join(a.work, 'emptybin'), 'TERM': 'xterm-256color', 'LANG': 'en_US.UTF-8',
+         'USER': 'bench', 'SHELL': '/bin/bash',
+         'ANTHROPIC_BASE_URL': 'http://127.0.0.1:%d' % a.port, 'ANTHROPIC_API_KEY': FAKE_KEY,
+         'DISABLE_AUTOUPDATER': '1', 'DISABLE_TELEMETRY': '1', 'DISABLE_ERROR_REPORTING': '1',
+         'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1'}
+    e.update(extra)
+    return e
+
+
+def reap(pid, deadline):
+    while True:
+        r = os.wait4(pid, os.WNOHANG)
+        if r[0]:
+            return r
+        if time.monotonic() > deadline:
+            os.kill(pid, signal.SIGKILL)
+            return os.wait4(pid, 0)
+        select.select([], [], [], 0.05)
+
+
+def run_load(a, name, argv, extra, i):
+    home = fresh_home(a, '%s-load-%d' % (name, i))
+    cmd = argv + ['--timing', '--', '--version']
+    t0 = time.monotonic()
+    p = subprocess.Popen(cmd, env=env_for(a, home, extra), cwd=os.path.join(a.work, 'proj'),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out, err = p.stdout.read(), p.stderr.read()
+    _, status, ru = reap(p.pid, time.monotonic() + 300)
+    wall = time.monotonic() - t0
+    m = re.findall(rb'top level done t=(\d+)ms', err)
+    c = re.findall(rb'compiled t=(\d+)ms', err)
+    if b'Claude Code' not in out:
+        print('  %s load %d failed: %r %r' % (name, i, out[-200:], err[-400:]), file=sys.stderr)
+        return None
+    return {'eval_ms': int(m[-1]) if m else None, 'compiled_ms': int(c[-1]) if c else None, 'wall_ms': wall * 1000,
+            'cpu_ms': (ru.ru_utime + ru.ru_stime) * 1000, 'rss_mb': ru.ru_maxrss / 1048576}
+
+
+class Pty:
+    def __init__(self, cmd, env, cwd, log):
+        self.master, slave = os.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 120, 0, 0))
+        self.p = subprocess.Popen(cmd, env=env, cwd=cwd, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+        os.close(slave)
+        self.buf = b''
+        self.log = open(log, 'wb', buffering=0)
+
+    def pump(self, timeout):
+        r, _, _ = select.select([self.master], [], [], timeout)
+        if r:
+            try:
+                d = os.read(self.master, 65536)
+            except OSError:
+                d = b''
+            self.buf += d
+            self.log.write(d)
+            return len(d) > 0
+        return True
+
+    def text(self, start=0):
+        return ANSI.sub(b'', self.buf[start:]).decode('utf-8', 'replace')
+
+    def wait_for(self, pat, timeout, start=0):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if re.search(pat, self.text(start)):
+                return time.monotonic()
+            if not self.pump(0.02):
+                return None
+        return None
+
+    def write(self, s):
+        os.write(self.master, s.encode())
+
+
+def cpu_ms(pid):
+    # CPU time so far of a live child (ps TIME, 10 ms resolution): robust
+    # against a loaded machine, unlike wall time
+    out = subprocess.run(['ps', '-o', 'time=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
+    sec = 0.0
+    for part in out.split(':'):
+        sec = sec * 60 + float(part)
+    return sec * 1000
+
+
+def events(path):
+    try:
+        with open(path) as f:
+            return [json.loads(l) for l in f if l.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def run_session(a, name, argv, extra, i):
+    tag = '%s-session-%d' % (name, i)
+    home = fresh_home(a, tag)
+    evpath = os.path.join(a.work, 'events.jsonl')
+    open(evpath, 'w').close()
+    t0 = time.monotonic()
+    pty = Pty(argv + ['--'], env_for(a, home, extra), os.path.join(a.work, 'proj'), os.path.join(a.work, 'logs', tag + '.log'))
+    res = {}
+    try:
+        t = pty.wait_for(READY, 180)
+        if t is None:
+            raise RuntimeError('no prompt')
+        res['tui_ms'] = (t - t0) * 1000
+        res['tui_cpu_ms'] = cpu_ms(pty.p.pid)
+        # let startup side work settle a little (still pumping output)
+        pty.wait_for(r'$^', 2.0)
+        mark = len(pty.buf)
+        pty.write('BENCHPING')
+        pty.wait_for(r'BENCHPING', 10, mark)
+        mark = len(pty.buf)
+        c1 = cpu_ms(pty.p.pid)
+        t1 = time.monotonic()
+        pty.write('\r')
+        t = pty.wait_for(r'BENCH_PONG', 120, mark)
+        if t is None:
+            raise RuntimeError('no pong')
+        res['roundtrip_ms'] = (t - t1) * 1000
+        res['roundtrip_cpu_ms'] = cpu_ms(pty.p.pid) - c1
+        pty.wait_for(r'$^', 0.5)
+        mark = len(pty.buf)
+        pty.write('BENCHBASH')
+        pty.wait_for(r'BENCHBASH', 10, mark)
+        mark = len(pty.buf)
+        c1 = cpu_ms(pty.p.pid)
+        t1 = time.monotonic()
+        pty.write('\r')
+        t = pty.wait_for(r'BENCH_TOOL_DONE', 180, mark)
+        if t is None:
+            raise RuntimeError('no tool result')
+        res['tool_turn_ms'] = (t - t1) * 1000
+        res['tool_turn_cpu_ms'] = cpu_ms(pty.p.pid) - c1
+        ev = events(evpath)
+        sent = [e['t'] for e in ev if e['ev'] == 'sent' and e['kind'] == 'tool_use']
+        got = [e['t'] for e in ev if e['ev'] == 'req' and e['kind'] == 'tool_result']
+        if sent and got:
+            res['tool_ms'] = got[0] - sent[0]
+        m = re.search(r'BENCH_TOOL_DONE\s*(\d+)', pty.text(mark))
+        res['tool_out'] = m.group(1) if m else None
+    except RuntimeError as e:
+        print('  %s: %s (log %s)' % (tag, e, pty.log.name), file=sys.stderr)
+        res = None
+    pty.write('\x03')
+    pty.wait_for(r'$^', 0.3)
+    pty.write('\x03')
+    end = time.monotonic() + 10
+    w = os.wait4(pty.p.pid, os.WNOHANG)
+    while not w[0] and time.monotonic() < end:
+        pty.pump(0.05)
+        w = os.wait4(pty.p.pid, os.WNOHANG)
+    _, status, ru = w if w[0] else reap(pty.p.pid, time.monotonic())
+    pty.log.close()
+    os.close(pty.master)
+    if res is not None:
+        res['rss_mb'] = ru.ru_maxrss / 1048576
+        res['cpu_ms'] = (ru.ru_utime + ru.ru_stime) * 1000
+    return res
+
+
+def summarize(rows):
+    out = {}
+    for k in sorted({k for r in rows for k, v in r.items() if isinstance(v, (int, float)) and v is not None}):
+        vs = [r[k] for r in rows if isinstance(r.get(k), (int, float))]
+        if vs:
+            out[k] = {'best': min(vs), 'median': statistics.median(vs), 'n': len(vs)}
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    for k in ('work', 'cli-js', 'cli-qbc', 'cli-chunks', 'host-dir', 'jsc', 'qjs'):
+        ap.add_argument('--' + k, required=True)
+    ap.add_argument('--runs', type=int, default=5)
+    ap.add_argument('--port', type=int, default=18791)
+    ap.add_argument('--configs', default='jsc-jit,jsc-nojit,qjs-qbc,qjs-src')
+    ap.add_argument('--phases', default='load,session')
+    ap.add_argument('--session-configs', default='jsc-jit,jsc-nojit,qjs-qbc')
+    a = ap.parse_args()
+    for d in ('proj', 'emptybin', 'logs', 'homes'):
+        os.makedirs(os.path.join(a.work, d), exist_ok=True)
+    for n in range(7):
+        open(os.path.join(a.work, 'proj', 'file%d.txt' % n), 'w').close()
+    cf = configs(a)
+    mock = subprocess.Popen(['node', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mock-api.mjs')],
+                            env={'PORT': str(a.port), 'EVENTS': os.path.join(a.work, 'events.jsonl'), 'PATH': os.environ['PATH']},
+                            stderr=subprocess.PIPE)
+    mock.stderr.readline()
+    results = {}
+    try:
+        phases = a.phases.split(',')
+        names = a.configs.split(',')
+        # interleave configs run by run so machine load drifts hit all alike
+        for i in range(a.runs):
+            for name in names:
+                argv, extra = cf[name]
+                if 'load' in phases:
+                    r = run_load(a, name, argv, extra, i)
+                    results.setdefault(name, {}).setdefault('load', []).append(r)
+                    print('load    %-10s %d %s' % (name, i, r), flush=True)
+                if 'session' in phases and name in a.session_configs.split(','):
+                    r = run_session(a, name, argv, extra, i)
+                    results.setdefault(name, {}).setdefault('session', []).append(r)
+                    print('session %-10s %d %s' % (name, i, r), flush=True)
+    finally:
+        os.kill(mock.pid, signal.SIGTERM)
+        mock.wait()
+    summary = {n: {ph: summarize([r for r in rows if r]) for ph, rows in v.items()} for n, v in results.items()}
+    with open(os.path.join(a.work, 'results.json'), 'w') as f:
+        json.dump({'runs': results, 'summary': summary}, f, indent=1)
+    print()
+    for n, v in summary.items():
+        for ph, s in v.items():
+            print('%-10s %-8s ' % (n, ph) + '  '.join('%s %.0f/%.0f' % (k, x['best'], x['median']) for k, x in s.items()))
+
+
+if __name__ == '__main__':
+    main()

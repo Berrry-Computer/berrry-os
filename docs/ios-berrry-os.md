@@ -5340,3 +5340,101 @@ over start vs 29 MB). For step 6 that favors moving Android onto
 QuickJS. The cost is porting hosts/android/jni to a host of engine/; speed and RAM
 are not reasons to keep JSC. (Done: Android runs QuickJS and the JSC stack
 was deleted in October 2026.)
+
+### Claude Code on JSC vs QuickJS (real workload, Mac)
+
+The micro-benchmark above is micro only. `tools/claude-bench/` runs the real
+Claude Code bundle on both Claude hosts, on one Mac: JavaScriptCore
+(`hosts/ios/ClaudeHost` through the macOS harness `tools/ios/claude-host-mac.m`)
+and QuickJS (`engine/claude_host`, the `claude-qjs` that bare metal runs). Both
+hosts use the same staged JS layer and the same 2.1.310 bundle: `cli.js`
+for JSC, the same bundle as `cli.qbc` bytecode for QuickJS. The QuickJS host
+loads just-bash from `jb.cjs.qbc`; JSC parses `jb.cjs`.
+
+```sh
+CLI_JS=build/claude-ios/2.1.310/cli.js sh tools/claude-bench/run.sh [WORKDIR] --runs 5 \
+  --configs jsc-jit,jsc-nodfg,jsc-nojit,qjs-qbc,qjs-src \
+  --session-configs jsc-jit,jsc-nodfg,jsc-nojit,qjs-qbc
+```
+
+- `run.sh` builds both hosts at -O2, stages the host (`stage-host.sh`) and
+  compiles the bytecode. It then runs `bench.py` against `mock-api.mjs`, a
+  local mock Messages API. The key is fake (`sk-ant-bench-not-a-real-key`)
+  and every run gets a fresh temp `HOME`, seeded with onboarding done, trust
+  granted, `permissions.allow: ["Bash"]` and `hasSeenAutoDefaultNudge`.
+  Configs run interleaved, one process per run.
+- `PATH` is an empty directory, so on both hosts the only shell is just-bash
+  (the JSC harness would otherwise `posix_spawn` real `git`).
+- Mac JSC JITs only when the binary has `com.apple.security.cs.allow-jit`
+  under the hardened runtime. A plain ad-hoc build runs at interpreter speed
+  whether `JSC_useJIT` is set or not, so `run.sh` codesigns the harness.
+  Check: a 3e7-iteration loop takes 0.44 s with the JIT and 4.1 s with
+  `JSC_useJIT=false`. `jsc-nojit` (`JSC_useJIT=false`) is the iOS
+  situation, `jsc-nodfg` is `JSC_useDFGJIT=false`.
+
+Metrics:
+
+- load: `claude --version --timing` until "cli.js top level done".
+- tui: spawn to the `❯` prompt under a 120x40 pty.
+- round trip: Enter on `BENCHPING` until the mock's `BENCH_PONG` is on screen.
+- Bash tool: the mock answers `BENCHBASH` with a `tool_use` Bash `ls | wc -l`.
+  The time is from that reply's end to the `tool_result` request arriving
+  (mock clock). The output, 7, was right in every run.
+- RSS: `wait4` `ru_maxrss`.
+- CPU: `ps` TIME of the live process, per step.
+
+The Mac was heavily loaded during the run (load average 30-340, 4.4 GB of
+swap in use), so wall times are noisy. The CPU columns are the stable signal.
+
+M1, macOS 14.8.5, 2026-12-08, best / median of 5 (ms, MB):
+
+```text
+                         jsc-jit      jsc-nodfg    jsc-nojit    qjs (qbc)
+load: eval bundle      1489/1942    1142/2296    1164/2133     426/510
+load: CPU              1298/1677    1089/1812    1123/1771     371/450
+load: peak RSS          239/335      253/334      275/316      198/201
+to prompt (tui)        1908/3599    1944/4068    2065/3232     751/972
+  CPU to prompt        2000/3220    1890/3180    2000/2790     640/790
+prompt round trip       347/1003     445/893      462/615      288/388
+  CPU                   460/800      450/680      470/620      240/320
+Bash tool_use->result   203/385      308/491      296/384      172/256
+  CPU of the tool turn  520/810      490/710      440/550      300/410
+session CPU total      3895/6047    3608/5890    4072/5447    1593/1936
+session peak RSS        474/559      443/489      447/490      239/273
+```
+
+QuickJS parsing the JS source instead of bytecode (`qjs-src`, the same
+bundle as `cli.chunks`) takes 57.1/82.9 s to load (49.7/58.4 s CPU, 272 MB),
+about 130x the bytecode load. Bytecode is what makes QuickJS fast here: the
+QuickJS parser is about 50x slower than JSC's on this 57 MB bundle.
+Compiling `cli.qbc` takes about 65 s of CPU on the M1, once per Claude Code
+version.
+
+Reading it:
+
+- The JIT does nothing for this workload. jsc-jit, jsc-nodfg and jsc-nojit
+  are within noise of each other: Claude Code's CPU goes to parsing and
+  running the bundle's cold top-level code, where only the interpreter runs.
+  The Mac's no-JIT column should therefore match the iPad, where JSC has no
+  JIT.
+- QuickJS with bytecode uses about 3x less CPU to load and to reach the
+  prompt. It uses about 2x less per turn (round trip and Bash tool), 2.5x
+  less over the whole session, and about half the peak RSS (239-273 vs
+  443-559 MB).
+
+Moving iOS to the QuickJS host (one C binding layer instead of
+`ClaudeHost.m` plus `engine/claude_host`) looks like a win on speed and on
+memory. The risks:
+
+- iOS would need `cli.qbc` per Claude Code version, compiled on the Mac
+  (`prepare-claude-ios.sh` plus `--compile`) or on the device (expect minutes).
+  The bytecode is tied to the QuickJS version and is 69 MB, against 57 MB of JS.
+- QuickJS fills its gaps (Intl, `Error.captureStackTrace`) in `qjs-prelude.js`.
+  JSC brings those natively.
+- The QuickJS host has no child processes (`spawn` is ENOSYS) and no
+  listening sockets. iOS would have to add its command registry and the
+  OAuth loopback to `ClaudePlatform`.
+- On iOS, NSURLSession HTTPS would become `claude_http.c` plus a TLS
+  backend in the platform.
+- These are Mac numbers. Before switching, confirm them on the iPad:
+  QuickJS on A-series and JSC's interpreter on iOS 16.
