@@ -20,7 +20,9 @@ var SHAPES = {
   'Dm7':   [-1, -1, 0, 2, 1, 1],
   'G7':    [3, 2, 0, 0, 0, 1],
   'Am':    [-1, 0, 2, 2, 1, 0],
-  'F':     [1, 3, 3, 2, 1, 1]
+  'F':     [1, 3, 3, 2, 1, 1],
+  'F#m':   [2, 4, 4, 2, 2, 2],
+  'C#7':   [-1, 4, 3, 4, 2, -1] // compact four-finger voicing; fifth omitted
 };
 
 // Keys: notes to press, root first.
@@ -29,7 +31,7 @@ var KEYS = {
   'E': 'E G# B',    'A': 'A C# E',    'B': 'B D# F#',    'Em7': 'E G B D',
   'A7': 'A C# E G', 'D7': 'D F# A C', 'E7': 'E G# B D',  'Bm': 'B D F#',
   'Cmaj7': 'C E G B', 'Dm7': 'D F A C', 'G7': 'G B D F', 'Am': 'A C E',
-  'F': 'F A C'
+  'F': 'F A C', 'F#m': 'F# A C#', 'C#7': 'C# E# G# B'
 };
 
 var DIAG_W = 66;     // fret-grid width
@@ -43,7 +45,8 @@ var CELL_GAP = 10;
 var NOTE_NAME = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 var NOTE_IDX = {
   'C': 0, 'C#': 1, 'Db': 1, 'D': 2, 'D#': 3, 'Eb': 3, 'E': 4, 'F': 5,
-  'F#': 6, 'Gb': 6, 'G': 7, 'G#': 8, 'Ab': 8, 'A': 9, 'A#': 10, 'Bb': 10, 'B': 11
+  'F#': 6, 'Gb': 6, 'G': 7, 'G#': 8, 'Ab': 8, 'A': 9, 'A#': 10, 'Bb': 10, 'B': 11,
+  'E#': 5
 };
 
 function transposeNote(note, semi) {
@@ -321,6 +324,17 @@ function voiceChord(notes, baseOct) {
   return freqs;
 }
 
+// Keep sounding strings and highlights faithful to the displayed fingering.
+function guitarVoices(chord, capo) {
+  var tuning = [40, 45, 50, 55, 59, 64], shape = SHAPES[chord], out = [];
+  if (!shape) return out;
+  for (var i = 0; i < shape.length; i++) {
+    if (shape[i] >= 0) out.push({ string: i,
+      freq: 440 * Math.pow(2, (tuning[i] + shape[i] + (capo || 0) - 69) / 12) });
+  }
+  return out;
+}
+
 function styleValue(style, key, fallback) {
   return style && style[key] != null ? style[key] : fallback;
 }
@@ -442,6 +456,7 @@ function synthMake(prog, capo, bpm, page) {
     chordEnd: 0,
     nextSlot: 0,
     slot: 0,
+    arpIndex: 0,
     voices: [],
     visualEvents: []
   };
@@ -470,8 +485,8 @@ function addVisualEvent(syn, atFrame, durFrames, chord, slot, stringIdx, kind) {
 
 function synthAddStrum(syn, atFrame, chord, slot, dir, muted) {
   var style = syn.prog.style;
-  var freqs = voiceChord(chordNotes(chord, syn.capo), 3);
-  var order = dir === 'U' ? freqs.slice().reverse() : freqs.slice();
+  var order = guitarVoices(chord, syn.capo);
+  if (dir === 'U') order.reverse();
   var stag = Math.round(SR * (muted ? styleValue(style, 'mutedStagger', 0.010)
                                       : styleValue(style, 'stagger', 0.020)));
   var ampBase = muted ? styleValue(style, 'mutedAmp', 0.34) : styleValue(style, 'amp', 0.6);
@@ -488,7 +503,7 @@ function synthAddStrum(syn, atFrame, chord, slot, dir, muted) {
       start: st,
       end: st + ring,
       phase: 0,
-      step: order[i] * WT_SIZE / SR,
+      step: order[i].freq * WT_SIZE / SR,
       env: 1,
       envMul: envMul,
       attack: attack,
@@ -496,7 +511,7 @@ function synthAddStrum(syn, atFrame, chord, slot, dir, muted) {
       amp: amp
     });
     addVisualEvent(syn, st, Math.max(Math.round(SR * 0.12), stag * 2), chord, slot,
-                   visualStringIndex(i, order.length, dir), muted ? 'muted' : 'strum');
+                   order[i].string, muted ? 'muted' : 'strum');
   }
 }
 
@@ -533,8 +548,8 @@ function synthAddArp(syn, atFrame, chord, slot) {
   var notes = chordNotes(chord, syn.capo);
   if (!notes.length) return;
   var seq = style.arpSeq || [0, 2, 1, 2, 0, 2, 1, 2];
-  var idx = seq[slot % seq.length] % notes.length;
-  var freq = noteFreq(notes[idx], styleValue(style, 'arpOct', 4));
+  var idx = seq[syn.arpIndex++ % seq.length] % notes.length;
+  var freq = voiceChord(notes, styleValue(style, 'arpOct', 4))[idx];
   synthAddVoice(syn, atFrame, freq, styleValue(style, 'arpAmp', 0.34) * slotAccent(style, slot),
                 styleValue(style, 'arpRing', 0.9), styleValue(style, 'arpDecay', 3.2), false);
   addVisualEvent(syn, atFrame, Math.round(SR * 0.14), chord, slot,
@@ -559,13 +574,15 @@ function synthAddRiff(syn, atFrame, chord, slot) {
 
 function synthScheduleTo(syn, endFrame) {
   var pat = syn.prog.pattern || 'D-------';
-  while (syn.nextSlot < endFrame) {
-    while (syn.nextSlot >= syn.chordEnd) {
+  if (syn.stopFrame != null) endFrame = Math.min(endFrame, syn.stopFrame);
+  while (Math.round(syn.nextSlot) < endFrame) {
+    while (Math.round(syn.nextSlot) >= syn.chordEnd) {
       syn.chordIdx = (syn.chordIdx + 1) % syn.prog.chords.length;
       syn.chordStart = syn.chordEnd;
       synthSetChordWindow(syn);
       syn.nextSlot = syn.chordStart;
       syn.slot = 0;
+      syn.arpIndex = 0;
     }
     var ch = pat.charAt(syn.slot % pat.length);
     if (ch !== '-' && ch !== ' ') {
@@ -967,9 +984,13 @@ function leaveScreen(env, s) {
 // Strum a single chord using the selected progression's genre feel.
 function renderChord(name, capo, bpm, pattern, style, beats) {
   var beatFrames = SR * (60 / (bpm || 90));
-  var dur = Math.max(Math.round(SR * 1.8), Math.round(beatFrames * (beats || 4)) + Math.round(beatFrames * 1.5));
+  var held = Math.round(beatFrames * (beats || 4));
+  var tail = Math.max(styleValue(style, 'ring', 1.6), styleValue(style, 'mutedRing', 0.18),
+                     styleValue(style, 'arpRing', 0.9), styleValue(style, 'bassRing', 0.55));
+  var dur = held + Math.round(SR * (tail + 6 * styleValue(style, 'stagger', 0.02)));
   var prog = { chords: [name], pattern: pattern || 'D-------', style: style || {}, beats: [beats || 4], bpm: bpm || 90 };
   var syn = synthMake(prog, capo || 0, bpm || 90, 0);
+  syn.stopFrame = held;
   return synthRenderFrames(syn, dur, false);
 }
 
@@ -1133,7 +1154,6 @@ var PROGS = [
     key: 'A', bpm: 84, pattern: 'B-DRF-D-',     // shuffle comp with blues third riff
     style: { swing: 1.32, stagger: 0.018, ring: 1.15, decay: 4.8, amp: 0.56, bassAmp: 0.38, bassRing: 0.42, riff: [0, 3, 4, 7], riffStep: 0.16, riffAmp: 0.2, riffRing: 0.18, riffDecay: 9.5, accents: [1.28, 0.78, 1.0, 0.72, 1.18, 0.78, 1.0, 0.72] },
     chords: ['A7', 'D7', 'A7', 'E7', 'D7', 'A7'], beats: [16, 8, 8, 4, 4, 8],
-    playBeats: [4, 4, 4, 4, 4, 4],
     notes: '12-bar shuffle. Keys comp, guitar leads.'
   },
   {
@@ -1148,36 +1168,40 @@ var PROGS = [
     key: 'C', bpm: 120, pattern: 'B-D-',        // bass then compact comped stab
     style: { stagger: 0.006, ring: 0.58, decay: 8.5, amp: 0.5, bassAmp: 0.34, bassRing: 0.28, accents: [1.18, 0.7, 0.86, 0.72] },
     chords: ['Cmaj7', 'A7', 'Dm7', 'G7'], beats: [2, 2, 2, 2],
-    notes: 'ii-V-I, two beats each.'
+    notes: 'I-vi7-ii7-V7. Two beats each.'
   },
   {
     name: 'Moody Anthem',
     key: 'Am', bpm: 76, pattern: 'A-A-A-A-',    // slow broken chord pulse
     style: { stagger: 0.030, ring: 2.2, decay: 2.5, amp: 0.5, arpSeq: [0, 2, 1, 2, 0, 2, 1, 2], arpOct: 4, arpAmp: 0.36, arpRing: 1.15, arpDecay: 2.4, accents: [1.18, 0.82, 0.8, 0.82, 1.02, 0.78, 0.8, 0.78] },
     chords: ['Am', 'F', 'C', 'G'],
-    notes: 'vi-IV-I-V. Cinematic.'
+    notes: 'i-VI-III-VII in Am. Cinematic.'
   },
   {
-    // Visions of Atlantis, "Master the Hurricane" (The Deep & the Dark, 2018).
-    // Album key is Eb minor (guitars tuned 1/2 step down); these open Em-shape
-    // fingerings sound Ebm-Db-B-Gb at that tuning, so play as written in
-    // standard tuning or drop 1/2 step to match the record.
+    // Visions of Atlantis, "Master the Hurricane" (Pirates, 2022).
+    // Generic practice arrangement; no verified recording-key/tuning claim.
     name: 'Master the Hurricane',
     key: 'Em', bpm: 100, pattern: 'B-DU-DUD',   // epic symphonic-metal anthem
     style: { stagger: 0.02, ring: 1.7, decay: 3.4, amp: 0.6, bassAmp: 0.42, bassRing: 0.5, arpAmp: 0.2, arpRing: 1.0, accents: [1.26, 0.84, 1.04, 0.9, 0.82, 1.06, 0.9, 1.0] },
     chords: ['Em', 'D', 'C', 'G'],
-    notes: 'Visions of Atlantis. i-VII-VI-III. Album key Ebm (tune 1/2 step down).'
+    notes: 'Visions of Atlantis. Em practice arrangement; recording riffs not transcribed.'
   },
   {
-    // Metallica, "Master of Puppets" (1986). Key Em, standard tuning, all
-    // downpicked palm-muted power chords ~212 bpm. The main riff pedals E5 and
-    // descends E-D-C#-C; dropping the unshapeable C#5, these open shapes trace
-    // the i-VII-VI-V skeleton that resolves on the B cadence.
+    // Metallica-inspired downpicking exercise, not the recorded riff chart.
     name: 'Master of Puppets',
     key: 'Em', bpm: 212, pattern: 'dddDdddD',   // relentless downpicked chug
     style: { stagger: 0.005, ring: 0.42, mutedRing: 0.07, decay: 10, mutedDecay: 26, amp: 0.62, bassAmp: 0.48, bassRing: 0.28, mutedAmp: 0.46, accents: [1.36, 0.66, 0.72, 1.1, 1.28, 0.66, 0.72, 1.06] },
     chords: ['Em', 'D', 'C', 'B'],
-    notes: 'Metallica. i-VII-VI-V in Em. Downpicked, ~212 bpm.'
+    notes: 'Metallica-inspired practice loop. Downpicked eighths; recording riffs not transcribed.'
+  },
+  {
+    // Black Pumas, "Colors" ("All my favorite colors"). Simplified soul comp.
+    // Chart: https://www.rendevuke.com/uploads/songs/Black%20Pumas%20-%20Colors_1064.pdf
+    name: 'Colors',
+    key: 'F#m', bpm: 90, pattern: 'B-DU-UDU',
+    style: { stagger: 0.022, ring: 1.7, decay: 3.4, amp: 0.56, bassAmp: 0.34, accents: [1.12, 0.8, 1.0, 0.86, 0.8, 1.06, 0.86, 0.98] },
+    chords: ['F#m', 'A', 'E', 'C#7', 'F#m'], beats: [8, 8, 4, 4, 8],
+    notes: 'Black Pumas. All my favorite colors. 2-2-1-1-2 bars; simplified groove. E# = F on keys.'
   }
 ];
 
@@ -1185,6 +1209,17 @@ function measureFont(ctx, size, sample) {
   ctx.setFont(size);
   var m = ctx.measureText(sample || 'Ag');
   return Math.max(size, m.height || 0);
+}
+
+function rhythmLegend(pattern) {
+  var labels = { D: 'D down', U: 'U up', d: 'd muted down', u: 'u muted up',
+    x: 'x muted down', B: 'B bass', F: 'F fifth', A: 'A arpeggio', R: 'R fill', '-': '- rest' };
+  var seen = {}, parts = [];
+  for (var i = 0; i < pattern.length; i++) {
+    var ch = pattern.charAt(i);
+    if (!seen[ch] && labels[ch]) { seen[ch] = true; parts.push(labels[ch]); }
+  }
+  return parts.join(' / ');
 }
 
 // Draw one full progression page into the box at (x, y, w) with availH height.
@@ -1265,6 +1300,15 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing, act
 
   // The fingerings start below the badge, or below the text if it runs longer.
   var detailY = Math.max(by + badgeH, ty) + Math.max(12, Math.round(GAP * 1.5));
+  ctx.setFont(FONT.small);
+  var rhythm = 'Eighths: ' + p.pattern.split('').join(' ') +
+               (p.style && p.style.swing ? ' (shuffle)' : ' (straight)');
+  var rhythmLines = wrapText(ctx, rhythm + '\n' + rhythmLegend(p.pattern), w);
+  for (var rl = 0; rl < rhythmLines.length; rl++) {
+    ctx.fillText(rhythmLines[rl], fl(x), fl(detailY));
+    detailY += noH + 2;
+  }
+  detailY += GAP;
 
   // Row of guitar/keys fingerings, scaled to fill the remaining space.
   var uniq = uniqueChords(p.chords);
