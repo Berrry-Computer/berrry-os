@@ -1720,7 +1720,10 @@ SCENARIOS.gpu = function* () {
 // present (inline executors run on the guest's thread, so they add up).
 // shotDir=<dir>: the executor's frame after each window as
 // <dir>/bench-<id>-<rep>.ppm. Input after the first PRESENT: Enter every
-// `enterSec` (default 0 = never) to get past menus into a race.
+// `enterSec` (default 0 = never) to get past menus into a race. warmSec=N:
+// up to N more seconds (Enter every 5 s) after the first PRESENT before the
+// windows, for an emulated PC still loading the race; it ends early once a
+// 10 s stretch has 2+ PRESENTs of 50+ draws each (in the race).
 SCENARIOS.gpsbench = function* () {
   var P = T.env.params || {}, sd = P.shotDir;
   var st0 = gpsStats();
@@ -1747,6 +1750,17 @@ SCENARIOS.gpsbench = function* () {
       yield* closeAny(); continue;
     }
     T.env.log('[gpsbench] ' + id + ' first PRESENT after ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s [' + s1.backend + ']');
+    var warmMs = (+P.warmSec || 0) * 1000, wm = gpsStats();
+    for (var w = 0; w < warmMs && guest(); w += 500) {
+      if (!/quake3/.test(id) && w && w % 5000 === 0) key('Enter', '\r');
+      if (w && w % 10000 === 0) {
+        var wn = gpsStats(), wp = wn.presents - wm.presents;
+        if (wp >= 2 && (wn.draws - wm.draws) / wp >= 50) break;
+        wm = wn;
+      }
+      yield 500;
+    }
+    T.env.log('[gpsbench] ' + id + ' warm ' + Math.round(w / 1000) + ' s');
     var lastEnter = Date.now(), rows = [];
     for (var r = 0; r < reps && guest(); r++) {
       var m0 = gpsStats(), w0 = Date.now();

@@ -45,6 +45,7 @@ fi
 [ $# -gt 0 ] || set -- "$ROOT"/build/gps-dumps/*.gpsd
 fail=0
 for d in "$@"; do
+  case "$d" in /*) ;; *) d="$PWD/$d" ;; esac   # step 1 runs node from $WA
   base="$(basename "$d" .gpsd)"
   # 1. null
   "$OUT/gps-replay" "$d" > "$OUT/$base.c.json" || true

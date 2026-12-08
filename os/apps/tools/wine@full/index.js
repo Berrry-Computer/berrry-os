@@ -1182,6 +1182,11 @@ function runGuest(env) {
   // frame yet, sound on) at 6-7 ms ran 18 kblocks/s instead of ~100 and
   // never showed the table.
   if (guest.drawEma > 10 && guest.moving && !(a && a.active())) budget = Math.max(6, Math.round(22 - guest.drawEma));
+  // An emulated PC (bare metal under QEMU TCG / DOSBox-X) draws a frame in
+  // 70-100 ms: a 6-12 ms slice there left the guest ~10% of the CPU (NFS II
+  // SE: one PRESENT per 20 s). Past 40 ms the slice is twice the draw, so
+  // the guest keeps 2/3; real phones (<= 20 ms) never get here.
+  if (guest.drawEma > 40) budget = Math.min(250, Math.round(guest.drawEma * 2));
   if (a && a.playing()) {
     var forced = +(env.params && env.params.slice), starved = a.starvedTotal ? a.starvedTotal() : 0;
     if (starved > (guest.starvedSeen || 0)) guest.longSliceUntil = Date.now() + 5000;

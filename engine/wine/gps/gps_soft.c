@@ -362,6 +362,63 @@ static int mk_src(SProg* p, int legacy, Op o, SSrc* s) {
 static const float SHIFT[16] = { 1, 2, 4, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.125f, 0.25f, 0.5f };
 
 /* Returns NULL with p->ok set, or why it cannot run here. */
+/* The Glide combiner IR is mostly register moves (NFS II SE: 15
+ * instructions for texld + modulate). Copy propagation then dead-store
+ * removal leave what changes the pixel; the interpreter runs per pixel, so
+ * this is most of the software executor's time on such programs. */
+static int is_copy(const SIns* x) {
+    return x->op == 1 && !x->coissue_next && x->mask == 15 && !x->sat && x->scale == 1 && x->s[0].mod == 0 &&
+           x->s[0].swz[0] == 0 && x->s[0].swz[1] == 1 && x->s[0].swz[2] == 2 && x->s[0].swz[3] == 3 && x->s[0].reg != x->dst;
+}
+
+static void optimize(SProg* p) {
+    int copyof[NREGS];
+    for (int r = 0; r < NREGS; r++) copyof[r] = -1;
+    for (int i = 0; i < p->n; i++) {
+        int pair = p->ins[i].coissue_next && i + 1 < p->n;   /* both read before either writes */
+        for (int j = i; j <= i + pair; j++) {
+            SIns* y = &p->ins[j];
+            if (y->op == 65) { if (copyof[y->dst] >= 0) y->dst = (uint8_t)copyof[y->dst]; continue; }
+            for (int k = 0; k < y->nsrc; k++) if (copyof[y->s[k].reg] >= 0) y->s[k].reg = (uint8_t)copyof[y->s[k].reg];
+        }
+        for (int j = i; j <= i + pair; j++) {
+            SIns* y = &p->ins[j];
+            if (y->op == 65) continue;
+            int w = y->dst;
+            copyof[w] = -1;
+            for (int r = 0; r < NREGS; r++) if (copyof[r] == w) copyof[r] = -1;
+            if (is_copy(y)) copyof[w] = y->s[0].reg;
+        }
+        i += pair;
+    }
+    uint8_t live[NREGS];
+    memset(live, 0, sizeof live);
+    live[REG_R] = 15;
+    uint8_t* keep = (uint8_t*)calloc((size_t)p->n + 1, 1);
+    if (!keep) return;
+    for (int i = p->n - 1; i >= 0; i--) {
+        int first = i > 0 && p->ins[i - 1].coissue_next ? i - 1 : i;
+        int any = 0;
+        for (int j = first; j <= i; j++) {
+            const SIns* y = &p->ins[j];
+            if (y->op == 65 || first != i || (y->mask & live[y->dst])) { keep[j] = 1; any = 1; }
+        }
+        if (any) {
+            for (int j = first; j <= i; j++) if (p->ins[j].op != 65) live[p->ins[j].dst] &= (uint8_t)~p->ins[j].mask;
+            for (int j = first; j <= i; j++) {
+                const SIns* y = &p->ins[j];
+                if (y->op == 65) { live[y->dst] = 15; continue; }
+                for (int k = 0; k < y->nsrc; k++) live[y->s[k].reg] = 15;
+            }
+        }
+        i = first;
+    }
+    int m = 0;
+    for (int i = 0; i < p->n; i++) if (keep[i]) p->ins[m++] = p->ins[i];
+    p->n = m;
+    free(keep);
+}
+
 static const char* decode(SProg* p, const uint8_t* ir, uint32_t bytes) {
     if (bytes < 32) return "header";
     uint32_t count = ird(ir + 16), flags = ird(ir + 28);
@@ -441,6 +498,7 @@ static const char* decode(SProg* p, const uint8_t* ir, uint32_t bytes) {
         p->n++;
     }
     p->temps |= 1;
+    optimize(p);
     p->ok = 1;
     return NULL;
 }
@@ -463,6 +521,11 @@ static int x_shader(GpsSoft* g, const GpsRec* r, char* err, size_t errlen) {
     if (!d->prog) FAIL("out of memory");
     const char* why = decode(d->prog, r->tail, n);
     if (why) { d->prog->ok = 0; snprintf(d->prog->why, sizeof d->prog->why, "%s", why); }
+#ifdef GPS_SOFT_DEBUG
+    fprintf(stderr, "ps %u: %d ins, temps %x tex_in %x color_in %x:", gps_rd32(f, GPS_O_SHADER_ID), d->prog->n, d->prog->temps, d->prog->tex_in, d->prog->color_in);
+    for (int i = 0; i < d->prog->n; i++) { const SIns* x = &d->prog->ins[i]; fprintf(stderr, " %u(d%u m%x s%u%s|%u.%u,%u.%u,%u.%u)", x->op, x->dst, x->mask, x->sat, x->coissue_next ? "+" : "", x->s[0].reg, x->s[0].mod, x->s[1].reg, x->s[1].mod, x->s[2].reg, x->s[2].mod); }
+    fprintf(stderr, "\n");
+#endif
     return 0;
 }
 
@@ -586,7 +649,12 @@ typedef struct {
 } Slot;
 
 static inline int addr(int i, int n, int mode) {
-    if (mode == GPS_ADDR_WRAP) { i %= n; return i < 0 ? i + n : i; }
+    if ((unsigned)i < (unsigned)n) return i;
+    if (mode == GPS_ADDR_WRAP) {
+        if (!(n & (n - 1))) return i & (n - 1);
+        i %= n;
+        return i < 0 ? i + n : i;
+    }
     if (mode == GPS_ADDR_MIRROR) {
         int p = 2 * n, m = i % p;
         if (m < 0) m += p;
@@ -728,12 +796,20 @@ static int run_ps(const PsRun* run, float (*R)[4]) {
 
 /* ---- draw ---- */
 
+/* q = m * 2^x, m in [0.5, 1): ceil(-log2 q) - 1 = -x and q * 2^(-x + 13)
+ * = m * 8192, so no log2f / exp2f per pixel. */
 static float wdepth(float q) {
     if (q >= 1.0f) return 0.0f;
     if (q <= 1.0f / 65536.0f) return 65535.0f;
-    float e = ceilf(-log2f(q)) - 1.0f;
+    uint32_t u, mu;
+    memcpy(&u, &q, 4);   /* normal here: q in (2^-16, 1); frexpf by hand (bare metal has no libm) */
+    int x = (int)((u >> 23) & 255) - 126;
+    mu = (u & 0x7fffffu) | 0x3f000000u;
+    float m;
+    memcpy(&m, &mu, 4);
+    float e = (float)-x;
     if (e < 0) e = 0;
-    float v = e * 4096.0f + 8192.0f - floorf(q * exp2f(e + 13.0f));
+    float v = e * 4096.0f + 8192.0f - floorf(m * 8192.0f);
     return v < 0 ? 0 : v > 65535.0f ? 65535.0f : v;
 }
 
@@ -778,6 +854,7 @@ typedef struct {
     int f_srgb, f_drgb, f_sa, f_da, op_rgb, op_a;
     float depth_bias;
     float consts[16][4];
+    float Rf[NREGS][4];   /* the register file: constants set once per draw */
     int nocull;   /* lines and points are drawn as quads of either winding */
 } Draw;
 
@@ -866,7 +943,7 @@ static void shade(Draw* D, int px, int py, float z, float q, float* att) {
         }
         if (!pass) return;
     }
-    float R[NREGS][4];
+    float (*R)[4] = D->Rf;
     const SProg* p = D->run.p;
     for (int k = 0; k < 32; k++) if (p->temps >> k & 1) R[REG_R + k][0] = R[REG_R + k][1] = R[REG_R + k][2] = R[REG_R + k][3] = 0;
     for (int k = 0; k < 2; k++) {
@@ -878,7 +955,6 @@ static void shade(Draw* D, int px, int py, float z, float q, float* att) {
         if (D->off_t[k] >= 0) memcpy(R[REG_T + k], att + D->off_t[k], 16);
         else { R[REG_T + k][0] = R[REG_T + k][1] = R[REG_T + k][2] = 0; R[REG_T + k][3] = 1; }
     }
-    memcpy(R[REG_C], D->consts, sizeof D->consts);
     if (!run_ps(&D->run, R)) return;
     g->pixels++;
     float c[4];
@@ -1111,6 +1187,7 @@ static int x_draw(GpsSoft* g, const GpsRec* r, char* err, size_t errlen) {
     for (int k = 0; k < 16; k++)
         for (int m = 0; m < 4; m++)
             D.consts[k][m] = (ps->prog->const_def >> k & 1) ? ps->prog->defs[k][m] : k < 8 ? g->pc[k * 4 + m] : 0.0f;
+    memcpy(D.Rf[REG_C], D.consts, sizeof D.consts);
     /* varyings this program reads */
     int nv = 0;
     D.off_c[0] = D.off_c[1] = D.off_fogz = -1;
