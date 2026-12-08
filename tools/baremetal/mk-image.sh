@@ -413,6 +413,19 @@ else
   mmd -i "$D" ::/state ::/data
 fi
 echo "data partition: $DATA_NOTE"
+# --project: the widget tree as Claude Code's project folder (see the top).
+if [ "$PROJECT" = true ]; then
+  if [ "$REFRESH_PROJECT" = true ]; then mdeltree -i "$D" ::/data/berry-os >/dev/null 2>&1 || true; fi
+  if mdir -i "$D" ::/data/berry-os >/dev/null 2>&1; then
+    echo "project: ::/data/berry-os kept (Claude's copy; --refresh-project replaces it)"
+  elif [ -d "$STAGE/os" ]; then
+    mmd -i "$D" ::/data/berry-os
+    mcopy -i "$D" -s -m -Q "$STAGE/os" ::/data/berry-os/
+    echo "project: widget tree -> ::/data/berry-os/os ($(du -sh "$STAGE/os" | cut -f1))"
+  else
+    echo "project: no widget tree staged (--tiny), ::/data/berry-os not made" >&2
+  fi
+fi
 # The GM SoundFont (see the top): same URL, size and sha256 as SOUNDFONT in
 # os/lib/_wine_apps.js and the NOTICE.md entry.
 SF_URL=https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/97049183643d5fc5a9322a69c5b09efb667c6c3a/GeneralUser-GS.sf2
