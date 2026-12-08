@@ -522,3 +522,10 @@ left alone until there's a reason worth a migration for.
 MIT — see [LICENSE](LICENSE). Third-party components, including
 QuickJS, stb, and the fonts, keep their own licenses; see
 [NOTICE.md](NOTICE.md).
+
+One exception, opt-in and off by default: the iOS GPL flavor
+(`BERRRY_LINUXKIT=1 scripts/build-ios.sh`) links ios-linuxkit (an AArch64
+Linux guest, GPLv3) into the app, so that build as a whole is GPL-3.0. The
+default build fetches and contains none of it. Our patches and glue for it live
+in `tools/ios/patches/linuxkit/`, the repo's only GPL directory (see its
+`LICENSE.md`).

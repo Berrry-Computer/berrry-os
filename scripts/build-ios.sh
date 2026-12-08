@@ -13,6 +13,15 @@ bash tools/ios/build-codex-framework.sh "$sdk"
 [[ "${BERRRY_RG:-1}" == 0 ]] || bash tools/ios/build-ripgrep-framework.sh "$sdk"
 [[ "${BERRRY_LG2:-1}" == 0 ]] || bash tools/ios/build-lg2-framework.sh "$sdk"
 [[ "${BERRRY_GH:-1}" == 0 ]] || bash tools/ios/build-gh-framework.sh "$sdk"
+# BERRRY_LINUXKIT=1: the GPL flavor. Links ios-linuxkit (an AArch64 Linux
+# guest, GPLv3) into the app as LinuxkitEmbedded.framework for `linux` and
+# `agy`; the whole build is then GPL (tools/ios/patches/linuxkit/LICENSE.md).
+# The default (0) fetches nothing from linuxkit and embeds none of it.
+linuxkit_args=()
+if [[ "${BERRRY_LINUXKIT:-0}" == 1 ]]; then
+  bash tools/ios/build-linuxkit-framework.sh "$sdk"
+  linuxkit_args=("BERRRY_LINUXKIT=1")
+fi
 node tools/ios/prepare-command-resources.mjs
 # Download/build the existing, pinned engine dependency if absent.
 if [[ ! -f hosts/kindle/artifacts/quickjs-2026-06-04/quickjs.c ]]; then
@@ -28,6 +37,11 @@ rsync -a --delete --exclude='data/wine/' --include='*/' --include='*.js' --inclu
 # Our license and the third-party notices, in the bundle under legal/.
 rm -rf build/ios-resources/legal && mkdir -p build/ios-resources/legal
 cp LICENSE NOTICE.md build/ios-resources/legal/
+if [[ "${BERRRY_LINUXKIT:-0}" == 1 ]]; then
+  cp tools/ios/patches/linuxkit/LICENSE.md build/ios-resources/legal/LINUXKIT-GPL.md
+  cp build/linuxkit-src/LICENSE.md build/ios-resources/legal/LINUXKIT-LICENSE.md
+  cp build/linuxkit-src/LICENSE.IOS build/ios-resources/legal/LINUXKIT-LICENSE.IOS
+fi
 node tools/ios/prepare-font-resources.mjs
 # WASI tools run by wasm3 as ordinary commands; built once, then reused.
 if [[ ! -d build/wasi-tools/bin ]]; then
@@ -61,7 +75,8 @@ xcodegen generate --spec hosts/ios/project.yml
 arch_args=()
 [[ "$sdk" == iphonesimulator ]] && arch_args=(ARCHS=arm64)
 xcodebuild -project hosts/ios/Berrry.xcodeproj -scheme Berrry -configuration Debug \
-  -sdk "$sdk" -derivedDataPath build/ios ${arch_args[@]+"${arch_args[@]}"} \
+  -sdk "$sdk" -derivedDataPath "${BERRRY_IOS_DERIVED_DATA:-build/ios}" ${arch_args[@]+"${arch_args[@]}"} \
   ${wine_args[@]+"${wine_args[@]}"} \
   ${store_args[@]+"${store_args[@]}"} \
+  ${linuxkit_args[@]+"${linuxkit_args[@]}"} \
   CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD 2>/dev/null || echo 1)" "$@" build

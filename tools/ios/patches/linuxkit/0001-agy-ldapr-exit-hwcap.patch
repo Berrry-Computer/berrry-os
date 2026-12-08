@@ -1,0 +1,174 @@
+diff --git a/asbestos/guest-arm64/gen.c b/asbestos/guest-arm64/gen.c
+index af6c272..54704fe 100644
+--- a/asbestos/guest-arm64/gen.c
++++ b/asbestos/guest-arm64/gen.c
+@@ -2991,6 +2991,25 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
+         uint32_t rt = insn & 0x1f;
+         uint32_t op = (insn >> 12) & 0xf;
+ 
++        // LDAPR (FEAT_LRCPC): o3:opc=1100, A=1, R=0, Rs=11111.
++        // RCpc acquire is weaker than LDAR, so LDAR's load+DMB is correct.
++        if (op == 0xc && A && !R && rs == 31) {
++            void (*load_gadget)(void) = NULL;
++            switch (size) {
++            case 0: load_gadget = gadget_load8; break;
++            case 1: load_gadget = gadget_load16; break;
++            case 2: load_gadget = gadget_load32; break;
++            case 3: load_gadget = gadget_load64; break;
++            }
++            gen(state, (unsigned long) gadget_calc_addr_imm);
++            gen(state, rn | (0ULL << 8));
++            gen(state, (unsigned long) load_gadget);
++            gen(state, (unsigned long) gadget_dmb);
++            gen(state, (unsigned long) gadget_store_reg);
++            gen(state, rt);
++            return 1;
++        }
++
+         // Supported ops: 0-8 (LDADD, LDCLR, LDEOR, LDSET, LDSMAX, LDSMIN, LDUMAX, LDUMIN, SWP)
+         if (op > 0x8) {
+             gen_interrupt(state, INT_UNDEFINED);
+diff --git a/kernel/exec.c b/kernel/exec.c
+index bdb26fa..a62f48f 100644
+--- a/kernel/exec.c
++++ b/kernel/exec.c
+@@ -149,6 +149,18 @@ static addr_t find_hole_for_elf(exec_elf_header *header, exec_prg_header *ph) {
+     return pt_find_hole(current->mem, size) << PAGE_BITS;
+ }
+ 
++// Default FP|ASIMD. ISH_HWCAP=0x... (host environment) overrides it, e.g.
++// 0x1fb = FP|ASIMD|AES|PMULL|SHA1|SHA2|CRC32|ATOMICS, all implemented by gadgets.
++static unsigned long guest_hwcap(void) {
++    static unsigned long cached = 0;
++    if (cached == 0) {
++        const char *e = getenv("ISH_HWCAP");
++        cached = e ? strtoul(e, NULL, 0) : 0x003;
++        if (cached == 0) cached = 0x003;
++    }
++    return cached;
++}
++
+ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, struct exec_args envp) {
+     int err = 0;
+ 
+@@ -346,7 +358,7 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
+         // The internal VDSO supplies sigreturn trampolines, but it is not a
+         // complete aarch64 Linux VDSO for userspace dynamic loaders to parse.
+         {AX_SYSINFO_EHDR, 0},
+-        {AX_HWCAP, 0x003}, // FP|ASIMD only. Keep optional crypto/LSE features hidden until helper coverage is clean.
++        {AX_HWCAP, guest_hwcap()}, // FP|ASIMD by default; ISH_HWCAP (host env) may expose crypto/LSE.
+         {AX_PAGESZ, PAGE_SIZE},
+         {AX_CLKTCK, 0x64},
+         {AX_PHDR, load_addr + header.prghead_off},
+diff --git a/kernel/exit.c b/kernel/exit.c
+index 0a444c4..73a23c6 100644
+--- a/kernel/exit.c
++++ b/kernel/exit.c
+@@ -160,6 +160,11 @@ noreturn void do_exit(int status) {
+     // reparent children
+     struct task *new_parent = find_new_parent(current);
+     struct task *child, *tmp;
++    // While init (pid 1) exits with live children, do_exit_group() has already
++    // made its leader a zombie, so pid_get_task(1) is NULL here. Dereferencing
++    // it with SIGSEGV blocked (above) spun forever. The guest halts once init
++    // is gone, so leave the children alone.
++    if (new_parent != NULL && new_parent != current)
+     list_for_each_entry_safe(&current->children, child, tmp, siblings) {
+         child->parent = new_parent;
+         list_remove(&child->siblings);
+@@ -173,7 +178,11 @@ noreturn void do_exit(int status) {
+ 
+         // notify parent that we died
+         struct task *parent = leader->parent;
+-        if (parent == NULL && current->pid != 1) {
++        // Test the group leader, not current: when the last thread of init's
++        // group is not tid 1 (Go exit_group from another M), pid_get_task(1)
++        // is the leader itself, init became its own parent, the exit hook was
++        // skipped and the host exited 0 when the last pthread ended.
++        if (parent == NULL && leader->pid != 1) {
+             // Non-init process with no parent - try to find one
+             // This can happen during reparenting or if parent exited first
+             parent = pid_get_task(1); // Reparent to init
+@@ -186,7 +195,7 @@ noreturn void do_exit(int status) {
+             printk("GUEST_SHUTDOWN: pid=%d leader=%d status=%d (no parent)\n",
+                    current->pid, leader->pid, status);
+             if (exit_hook != NULL)
+-                exit_hook(current, status);
++                exit_hook(leader, status); // leader: a thread's ->parent is its creator, so the hook ignored it
+             halt_system();
+         } else {
+             leader->zombie = true;
+diff --git a/kernel/native_offload.c b/kernel/native_offload.c
+index c0ec909..bfb1e88 100644
+--- a/kernel/native_offload.c
++++ b/kernel/native_offload.c
+@@ -868,7 +868,11 @@ static int exec_posix_spawn(const char *native_path, const char *guest_file,
+             SPAWN_CHECK(posix_spawn_file_actions_addopen(&actions, i + 1, "/dev/null", O_WRONLY, 0));
+         }
+     }
++#if defined(__APPLE__)
++    if (host_cwd) SPAWN_CHECK(posix_spawn_file_actions_addchdir_np(&actions, host_cwd));
++#else
+     if (host_cwd) SPAWN_CHECK(posix_spawn_file_actions_addchdir(&actions, host_cwd));
++#endif
+     pid_t native_pid;
+     SPAWN_CHECK(posix_spawn(&native_pid, native_path, &actions, &attrs, native_argv, native_envp));
+ #undef SPAWN_CHECK
+diff --git a/kernel/task.c b/kernel/task.c
+index 29e4338..7917fff 100644
+--- a/kernel/task.c
++++ b/kernel/task.c
+@@ -227,6 +227,17 @@ void task_run_current() {
+             pthread_exit(NULL);
+         }
+         struct mem *mem = self->mem;
++        // Busy guest threads drop and retake the read lock every quantum, so
++        // with 3+ of them the overlapping readers kept a spinning writer
++        // (mmap, munmap) out for good: Go at GOMAXPROCS=4 with spinning
++        // goroutines hung in mmap. Give a waiting writer a short, bounded
++        // window (at most ~2 ms) before re-entering; bounded, so a writer that
++        // waits on this thread cannot deadlock it.
++        for (int spins = 0; spins < 200 &&
++                atomic_load_explicit(&mem->lock.writers_waiting, memory_order_relaxed) > 0; spins++) {
++            const struct timespec pause = { .tv_sec = 0, .tv_nsec = 10000 };
++            nanosleep(&pause, NULL);
++        }
+         read_wrlock(&mem->lock);
+ #ifdef GUEST_ARM64
+         tlb_attach(tlb, &mem->mmu);
+diff --git a/util/sync.h b/util/sync.h
+index beead16..73dbb60 100644
+--- a/util/sync.h
++++ b/util/sync.h
+@@ -114,6 +114,7 @@ typedef struct {
+     // -1: write-locked
+     // >0: read-locked with this many readers
+     atomic_int val;
++    atomic_int writers_waiting; // writers spinning in __write_wrlock (hint for readers)
+     const char *file;
+     int line;
+     int pid;
+@@ -128,6 +129,7 @@ static inline void wrlock_init(wrlock_t *lock) {
+ #endif
+     if (pthread_rwlock_init(&lock->l, pattr)) __builtin_trap();
+     lock->val = lock->line = lock->pid = 0;
++    lock->writers_waiting = 0;
+     lock->file = NULL;
+ }
+ 
+@@ -170,12 +172,15 @@ static inline void __write_wrlock(wrlock_t *lock, const char *file, int line) {
+     // eventually win a trylock. Back off from 1us to a steady 100us sleep;
+     // never fall back to blocking pthread_rwlock_wrlock().
+     long pause_ns = 1000;
++    bool announced = false;
+     while (pthread_rwlock_trywrlock(&lock->l) != 0) {
++        if (!announced) { atomic_fetch_add(&lock->writers_waiting, 1); announced = true; }
+         const struct timespec pause = { .tv_sec = 0, .tv_nsec = pause_ns };
+         nanosleep(&pause, NULL);
+         if (pause_ns < 100000)
+             pause_ns *= 2;
+     }
++    if (announced) atomic_fetch_sub(&lock->writers_waiting, 1);
+     assert(lock->val == 0);
+     lock->val = -1;
+     lock->file = file;

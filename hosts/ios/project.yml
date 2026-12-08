@@ -40,6 +40,8 @@ settings:
     # (tools/wine/build-wine-ios.sh, docs/berrry-wine.md).
     OTHER_LDFLAGS: ['$(inherited)', '-lSystem', '$(BERRRY_WINE_LDFLAGS)']
     BERRRY_WINE_LDFLAGS: ''
+    # 1 = the GPL flavor with the Linux guest (scripts/build-ios.sh BERRRY_LINUXKIT=1).
+    BERRRY_LINUXKIT: '0'
   configs:
     Debug:
       GCC_PREPROCESSOR_DEFINITIONS:
@@ -196,6 +198,24 @@ targets:
       - path: ../../build/ios-resources/legal
         type: folder
         buildPhase: resources
+    # GPL flavor only (BERRRY_LINUXKIT=1, scripts/build-ios.sh): embed and sign
+    # LinuxkitEmbedded.framework (ios-linuxkit, GPL; tools/ios/patches/linuxkit/
+    # LICENSE.md). The default build skips this and contains no linuxkit code.
+    postCompileScripts:
+      - name: Embed linuxkit (GPL flavor)
+        basedOnDependencyAnalysis: false
+        script: |
+          dest="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/LinuxkitEmbedded.framework"
+          if [ "${BERRRY_LINUXKIT:-0}" != 1 ]; then rm -rf "$dest"; exit 0; fi
+          src="$SRCROOT/../../build/ios-linuxkit-products/Debug-$PLATFORM_NAME/LinuxkitEmbedded.framework"
+          [ -f "$src/LinuxkitEmbedded" ] || { echo "error: $src missing (tools/ios/build-linuxkit-framework.sh)"; exit 1; }
+          mkdir -p "$(dirname "$dest")"
+          rm -rf "$dest" && cp -R "$src" "$dest"
+          if [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ] && [ "$EXPANDED_CODE_SIGN_IDENTITY" != "-" ]; then
+            codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$dest"
+          else
+            codesign --force --sign - --timestamp=none "$dest"
+          fi
     info:
       path: Info.plist
       properties:
