@@ -1,0 +1,534 @@
+QuickJS 2026-06-04: take the quadratic paths out of the compiler. Compiling
+Claude Code's 55 MB bundle (cli.chunks, five global scripts of 0.3-23 MB,
+each one minified line) took 59 s user at --strip 1 and 27 s at --strip 2
+on the dev Mac; with this patch 4.2 s and 3.7 s (just-bash's jb.cjs: 1.3 s
+-> 0.4 s), and the .qbc files are byte-identical.
+
+1. get_line_col_cached() (pc2line info): a lookup scanned every byte between
+   the cached position and the target, and a backward move across a newline
+   rescanned to the line start, so on a megabyte line each lookup was
+   O(line). Now a move of more than GLC_STEP (1 KB) goes through a table of
+   line/col checkpoints every GLC_STEP bytes, built lazily once per parse and
+   freed after js_create_function(); no lookup scans more than 2 KB.
+2. Name lookups by atom: JSFunctionDef gets hash indexes (JSNameIndex) of
+   vars (all vars with a name, newest first), global_vars and closure_var
+   (first element with a name), built once an array has 64 elements and
+   synced lazily from the array at lookup time. Used by find_var,
+   find_var_in_child_scope, find_global_var, find_closure_var, the
+   closure-variable scan of a global/eval function in resolve_scope_var and
+   instantiate_hoisted_definitions (the global var x closure var loop). The
+   last two jump straight to the first match only when no _var_/_arg_var_/
+   _with_ closure variable exists (those emit code on the way); otherwise
+   they scan as before. Every lookup returns the same element as the scan it
+   replaces.
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -21854,6 +21854,11 @@
+     int line_num;
+     int col_num;
+     const uint8_t *buf_start;
++    /* line/col checkpoints every GLC_STEP source bytes, built lazily:
++       ckpt[2*k], ckpt[2*k+1] = line, col at buf_start + k * GLC_STEP */
++    int *ckpt;
++    int ckpt_count;
++    int ckpt_size;
+ } GetLineColCache;
+ 
+ typedef enum JSParseFunctionEnum {
+@@ -21903,6 +21908,28 @@
+        0) */
+     int func_pool_idx;
+ } JSVarDef;
++
++/* Hash index of a JSFunctionDef name array (vars, global_vars,
++   closure_var) by atom, so the compiler's name lookups stop scanning
++   the whole array: a minified bundle has functions with tens of
++   thousands of names. Built once the array reaches
++   NAME_INDEX_MIN_COUNT elements and synced lazily at lookup time from
++   the array itself, so every append path is covered. Lookups through
++   it return the same element as the linear scans they replace. */
++typedef struct JSNameIndexEntry {
++    JSAtom atom;
++    int idx; /* -1 = empty slot */
++} JSNameIndexEntry;
++
++typedef struct JSNameIndex {
++    JSNameIndexEntry *htab; /* newest (chained) or first element per atom */
++    int *next; /* chained index: next older element with the same atom */
++    int hash_size; /* power of 2, 0 = not built */
++    int count; /* elements [0, count) are indexed */
++    int distinct;
++    int next_size;
++    int n_special; /* indexed elements named _var_, _arg_var_ or _with_ */
++} JSNameIndex;
+ 
+ typedef struct JSFunctionDef {
+     JSContext *ctx;
+@@ -22017,6 +22044,10 @@
+ 
+     JSModuleDef *module; /* != NULL when parsing a module */
+     BOOL has_await; /* TRUE if await is used (used in module eval) */
++
++    JSNameIndex vars_index; /* chained: all vars with a name, newest first */
++    JSNameIndex global_vars_index; /* first global var with a name */
++    JSNameIndex closure_var_index; /* first closure var with a name */
+ } JSFunctionDef;
+ 
+ typedef struct JSToken {
+@@ -22208,10 +22239,71 @@
+     return line_num;
+ }
+ 
+-static int get_line_col_cached(GetLineColCache *s, int *pcol_num, const uint8_t *ptr)
++/* Bound on the bytes one get_line_col_cached() call scans. A minified
++   bundle is one line of megabytes: without checkpoints a backward move
++   rescanned to the line start, and every move scanned the whole
++   distance. */
++#define GLC_STEP 1024
++
++/* line/col of buf_start + off from the checkpoint table, extending it
++   as needed. Same values as get_line_col(buf_start, off). */
++static int get_line_col_ckpt(JSContext *ctx, GetLineColCache *s, int *pcol_num,
++                             size_t off)
++{
++    size_t k = off / GLC_STEP;
++    int line_num, col_num, l, c;
++
++    if (k >= s->ckpt_count) {
++        if (k >= INT32_MAX / 2 - 1)
++            goto slow;
++        if (k + 1 > s->ckpt_size) {
++            int new_size = max_int(k + 1, s->ckpt_size * 3 / 2);
++            int *new_tab = js_realloc_rt(ctx->rt, s->ckpt,
++                                         sizeof(s->ckpt[0]) * 2 * new_size);
++            if (!new_tab)
++                goto slow;
++            s->ckpt = new_tab;
++            s->ckpt_size = new_size;
++        }
++        if (s->ckpt_count == 0) {
++            s->ckpt[0] = 0;
++            s->ckpt[1] = 0;
++            s->ckpt_count = 1;
++        }
++        while (s->ckpt_count <= k) {
++            int n = s->ckpt_count;
++            l = get_line_col(&c, s->buf_start + (size_t)(n - 1) * GLC_STEP,
++                             GLC_STEP);
++            if (l == 0) {
++                s->ckpt[2 * n] = s->ckpt[2 * n - 2];
++                s->ckpt[2 * n + 1] = s->ckpt[2 * n - 1] + c;
++            } else {
++                s->ckpt[2 * n] = s->ckpt[2 * n - 2] + l;
++                s->ckpt[2 * n + 1] = c;
++            }
++            s->ckpt_count = n + 1;
++        }
++    }
++    line_num = s->ckpt[2 * k];
++    col_num = s->ckpt[2 * k + 1];
++    l = get_line_col(&c, s->buf_start + k * GLC_STEP, off - k * GLC_STEP);
++    if (l == 0) {
++        col_num += c;
++    } else {
++        line_num += l;
++        col_num = c;
++    }
++    *pcol_num = col_num;
++    return line_num;
++ slow:
++    return get_line_col(pcol_num, s->buf_start, off);
++}
++
++static int get_line_col_cached(JSContext *ctx, GetLineColCache *s,
++                               int *pcol_num, const uint8_t *ptr)
+ {
+     int line_num, col_num;
+-    if (ptr >= s->ptr) {
++    if (ptr >= s->ptr && ptr - s->ptr <= GLC_STEP) {
+         line_num = get_line_col(&col_num, s->ptr, ptr - s->ptr);
+         if (line_num == 0) {
+             s->col_num += col_num;
+@@ -22219,28 +22311,24 @@
+             s->line_num += line_num;
+             s->col_num = col_num;
+         }
++    } else if (ptr < s->ptr && s->ptr - ptr <= GLC_STEP &&
++               (line_num = get_line_col(&col_num, ptr, s->ptr - ptr)) == 0) {
++        s->col_num -= col_num;
+     } else {
+-        line_num = get_line_col(&col_num, ptr, s->ptr - ptr);
+-        if (line_num == 0) {
+-            s->col_num -= col_num;
+-        } else {
+-            const uint8_t *p;
+-            s->line_num -= line_num;
+-            /* find the absolute column position */
+-            col_num = 0;
+-            for(p = ptr - 1; p >= s->buf_start; p--) {
+-                if (*p == '\n') {
+-                    break;
+-                } else if (*p < 0x80 || *p >= 0xc0) {
+-                    col_num++;
+-                }
+-            }
+-            s->col_num = col_num;
+-        }
++        s->line_num = get_line_col_ckpt(ctx, s, &s->col_num,
++                                        ptr - s->buf_start);
+     }
+     s->ptr = ptr;
+     *pcol_num = s->col_num;
+     return s->line_num;
++}
++
++static void get_line_col_cache_free(JSContext *ctx, GetLineColCache *s)
++{
++    js_free_rt(ctx->rt, s->ckpt);
++    s->ckpt = NULL;
++    s->ckpt_count = 0;
++    s->ckpt_size = 0;
+ }
+ 
+ /* 'ptr' is the position of the error in the source */
+@@ -23907,8 +23995,146 @@
+     emit_op(s, OP_push_const);
+     emit_u32(s, idx);
+     return 0;
++}
++
++#define NAME_INDEX_MIN_COUNT 64
++
++static void name_index_free(JSContext *ctx, JSNameIndex *ni)
++{
++    js_free_rt(ctx->rt, ni->htab);
++    js_free_rt(ctx->rt, ni->next);
++    memset(ni, 0, sizeof(*ni));
++}
++
++static inline uint32_t name_index_hash(JSAtom atom, int hash_size)
++{
++    uint32_t h = atom * 0x9E3779B1u;
++    return (h ^ (h >> 16)) & (hash_size - 1);
++}
++
++/* Index elements [ni->count, count) of the array 'base' (element size
++   'stride', atom at offset 0 of the 'name_offset' field). Return FALSE
++   if the index cannot be used: the caller scans linearly. */
++static BOOL name_index_sync(JSContext *ctx, JSNameIndex *ni, const void *base,
++                            size_t stride, size_t name_offset, int count,
++                            BOOL chained)
++{
++    int i, j;
++
++    if (count < ni->count) {
++        /* array was reset */
++        name_index_free(ctx, ni);
++    }
++    if (ni->hash_size == 0 && (count == 0 || count < NAME_INDEX_MIN_COUNT))
++        return FALSE;
++    if (count == ni->count)
++        return TRUE;
++    if (chained && count > ni->next_size) {
++        int new_size = max_int(count, ni->next_size * 3 / 2);
++        int *new_next = js_realloc_rt(ctx->rt, ni->next, sizeof(ni->next[0]) * new_size);
++        if (!new_next)
++            goto fail;
++        ni->next = new_next;
++        ni->next_size = new_size;
++    }
++    if ((ni->distinct + (count - ni->count)) * 2 > ni->hash_size) {
++        /* grow and re-index everything */
++        int new_size = max_int(ni->hash_size, 64);
++        JSNameIndexEntry *new_htab;
++        while (count * 2 > new_size)
++            new_size *= 2;
++        new_size *= 2;
++        new_htab = js_malloc_rt(ctx->rt, sizeof(new_htab[0]) * new_size);
++        if (!new_htab)
++            goto fail;
++        for(j = 0; j < new_size; j++) {
++            new_htab[j].atom = JS_ATOM_NULL;
++            new_htab[j].idx = -1;
++        }
++        js_free_rt(ctx->rt, ni->htab);
++        ni->htab = new_htab;
++        ni->hash_size = new_size;
++        ni->count = 0;
++        ni->distinct = 0;
++        ni->n_special = 0;
++    }
++    for(i = ni->count; i < count; i++) {
++        JSAtom atom = *(const JSAtom *)((const uint8_t *)base + i * stride +
++                                        name_offset);
++        uint32_t h;
++        if (atom == JS_ATOM__var_ || atom == JS_ATOM__arg_var_ ||
++            atom == JS_ATOM__with_)
++            ni->n_special++;
++        if (chained)
++            ni->next[i] = -1;
++        if (atom == JS_ATOM_NULL)
++            continue; /* never looked up through the index */
++        h = name_index_hash(atom, ni->hash_size);
++        for(;;) {
++            JSNameIndexEntry *e = &ni->htab[h];
++            if (e->idx < 0) {
++                e->atom = atom;
++                e->idx = i;
++                ni->distinct++;
++                break;
++            }
++            if (e->atom == atom) {
++                if (chained) {
++                    ni->next[i] = e->idx;
++                    e->idx = i;
++                }
++                break;
++            }
++            h = (h + 1) & (ni->hash_size - 1);
++        }
++    }
++    ni->count = count;
++    return TRUE;
++ fail:
++    /* out of memory: forget the index, the linear scans still work */
++    name_index_free(ctx, ni);
++    return FALSE;
+ }
+ 
++/* newest (chained) or first element named 'atom', or -1 */
++static int name_index_find(JSNameIndex *ni, JSAtom atom)
++{
++    uint32_t h = name_index_hash(atom, ni->hash_size);
++    for(;;) {
++        JSNameIndexEntry *e = &ni->htab[h];
++        if (e->idx < 0)
++            return -1;
++        if (e->atom == atom)
++            return e->idx;
++        h = (h + 1) & (ni->hash_size - 1);
++    }
++}
++
++static BOOL vars_index_sync(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
++{
++    return name != JS_ATOM_NULL &&
++        name_index_sync(ctx, &fd->vars_index, fd->vars, sizeof(fd->vars[0]),
++                        offsetof(JSVarDef, var_name), fd->var_count, TRUE);
++}
++
++static BOOL global_vars_index_sync(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
++{
++    return name != JS_ATOM_NULL &&
++        name_index_sync(ctx, &fd->global_vars_index, fd->global_vars,
++                        sizeof(fd->global_vars[0]),
++                        offsetof(JSGlobalVar, var_name),
++                        fd->global_var_count, FALSE);
++}
++
++static BOOL closure_var_index_sync(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
++{
++    return name != JS_ATOM_NULL &&
++        name_index_sync(ctx, &fd->closure_var_index, fd->closure_var,
++                        sizeof(fd->closure_var[0]),
++                        offsetof(JSClosureVar, var_name),
++                        fd->closure_var_count, FALSE);
++}
++
+ /* return the variable index or -1 if not found,
+    add ARGUMENT_VAR_OFFSET for argument variables */
+ static int find_arg(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
+@@ -23924,6 +24150,14 @@
+ static int find_var(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
+ {
+     int i;
++    if (vars_index_sync(ctx, fd, name)) {
++        for(i = name_index_find(&fd->vars_index, name); i >= 0;
++            i = fd->vars_index.next[i]) {
++            if (fd->vars[i].scope_level == 0)
++                return i;
++        }
++        return find_arg(ctx, fd, name);
++    }
+     for(i = fd->var_count; i-- > 0;) {
+         if (fd->vars[i].var_name == name && fd->vars[i].scope_level == 0)
+             return i;
+@@ -23964,6 +24198,18 @@
+                                    JSAtom name, int scope_level)
+ {
+     int i;
++    if (vars_index_sync(ctx, fd, name)) {
++        /* the chain is newest first: keep the oldest match */
++        int ret = -1;
++        for(i = name_index_find(&fd->vars_index, name); i >= 0;
++            i = fd->vars_index.next[i]) {
++            JSVarDef *vd = &fd->vars[i];
++            if (vd->scope_level == 0 &&
++                is_child_scope(ctx, fd, vd->scope_next, scope_level))
++                ret = i;
++        }
++        return ret;
++    }
+     for(i = 0; i < fd->var_count; i++) {
+         JSVarDef *vd = &fd->vars[i];
+         if (vd->var_name == name && vd->scope_level == 0) {
+@@ -23976,9 +24222,13 @@
+ }
+ 
+ 
+-static JSGlobalVar *find_global_var(JSFunctionDef *fd, JSAtom name)
++static JSGlobalVar *find_global_var(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
+ {
+     int i;
++    if (global_vars_index_sync(ctx, fd, name)) {
++        i = name_index_find(&fd->global_vars_index, name);
++        return i >= 0 ? &fd->global_vars[i] : NULL;
++    }
+     for(i = 0; i < fd->global_var_count; i++) {
+         JSGlobalVar *hf = &fd->global_vars[i];
+         if (hf->var_name == name)
+@@ -23988,9 +24238,9 @@
+ 
+ }
+ 
+-static JSGlobalVar *find_lexical_global_var(JSFunctionDef *fd, JSAtom name)
++static JSGlobalVar *find_lexical_global_var(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
+ {
+-    JSGlobalVar *hf = find_global_var(fd, name);
++    JSGlobalVar *hf = find_global_var(ctx, fd, name);
+     if (hf && hf->is_lexical)
+         return hf;
+     else
+@@ -24010,7 +24260,7 @@
+     }
+ 
+     if (fd->is_eval && fd->eval_type == JS_EVAL_TYPE_GLOBAL) {
+-        if (find_lexical_global_var(fd, name))
++        if (find_lexical_global_var(ctx, fd, name))
+             return GLOBAL_VAR_OFFSET;
+     }
+     return -1;
+@@ -24265,7 +24515,7 @@
+ 
+         if (fd->is_global_var) {
+             JSGlobalVar *hf;
+-            hf = find_global_var(fd, name);
++            hf = find_global_var(ctx, fd, name);
+             if (hf && is_child_scope(ctx, fd, hf->scope_level,
+                                      fd->scope_level)) {
+                 return js_parse_error(s, "invalid redefinition of global identifier");
+@@ -24313,7 +24563,7 @@
+         }
+         if (fd->is_global_var) {
+             JSGlobalVar *hf;
+-            hf = find_global_var(fd, name);
++            hf = find_global_var(ctx, fd, name);
+             if (hf && hf->is_lexical && hf->scope_level == fd->scope_level &&
+                 fd->eval_type == JS_EVAL_TYPE_MODULE) {
+                 goto invalid_lexical_redefinition;
+@@ -32117,6 +32367,10 @@
+         JS_FreeAtom(ctx, cv->var_name);
+     }
+     js_free(ctx, fd->closure_var);
++
++    name_index_free(ctx, &fd->vars_index);
++    name_index_free(ctx, &fd->global_vars_index);
++    name_index_free(ctx, &fd->closure_var_index);
+ 
+     if (fd->scopes != fd->def_scope_array)
+         js_free(ctx, fd->scopes);
+@@ -32636,6 +32890,8 @@
+                             JSAtom var_name)
+ {
+     int i;
++    if (closure_var_index_sync(ctx, s, var_name))
++        return name_index_find(&s->closure_var_index, var_name);
+     for(i = 0; i < s->closure_var_count; i++) {
+         JSClosureVar *cv = &s->closure_var[i];
+         if (cv->var_name == var_name)
+@@ -33100,8 +33356,16 @@
+     if (!fd)
+         fd = s;
+     if (var_idx < 0 && fd->is_eval) {
+-        int idx1;
+-        for (idx1 = 0; idx1 < fd->closure_var_count; idx1++) {
++        int idx1, idx_start = 0;
++        if (closure_var_index_sync(ctx, fd, var_name) &&
++            fd->closure_var_index.n_special == 0) {
++            /* no _var_/_arg_var_/_with_ entries: nothing before the
++               first match emits code, start there */
++            idx_start = name_index_find(&fd->closure_var_index, var_name);
++            if (idx_start < 0)
++                idx_start = fd->closure_var_count;
++        }
++        for (idx1 = idx_start; idx1 < fd->closure_var_count; idx1++) {
+             JSClosureVar *cv = &fd->closure_var[idx1];
+             if (var_name == cv->var_name) {
+                 if (fd != s) {
+@@ -33963,11 +34227,20 @@
+         JSGlobalVar *hf = &s->global_vars[i];
+         BOOL has_var_obj = FALSE;
+         BOOL force_init = hf->force_init;
++        int idx_start = 0;
+         /* we are in an eval, so the closure contains all the
+            enclosing variables */
+         /* If the outer function has a variable environment,
+            create a property for the variable there */
+-        for(idx = 0; idx < s->closure_var_count; idx++) {
++        if (closure_var_index_sync(ctx, s, hf->var_name) &&
++            s->closure_var_index.n_special == 0) {
++            /* no _var_/_arg_var_ entries: the first match is the
++               first entry the loop stops at */
++            idx_start = name_index_find(&s->closure_var_index, hf->var_name);
++            if (idx_start < 0)
++                idx_start = s->closure_var_count;
++        }
++        for(idx = idx_start; idx < s->closure_var_count; idx++) {
+             JSClosureVar *cv = &s->closure_var[idx];
+             if (cv->var_name == hf->var_name) {
+                 force_init = FALSE;
+@@ -34486,7 +34759,7 @@
+         const uint8_t *buf_start = s->get_line_col_cache->buf_start;
+         js_dbuf_init(s->ctx, &s->pc2line);
+ 
+-        last_line_num = get_line_col_cached(s->get_line_col_cache,
++        last_line_num = get_line_col_cached(s->ctx, s->get_line_col_cache,
+                                             &last_col_num,
+                                             buf_start + s->source_pos);
+         dbuf_put_leb128(&s->pc2line, last_line_num); /* line number minus 1 */
+@@ -34503,7 +34776,7 @@
+             if (diff_pc < 0)
+                 continue;
+ 
+-            line_num = get_line_col_cached(s->get_line_col_cache, &col_num,
++            line_num = get_line_col_cached(s->ctx, s->get_line_col_cache, &col_num,
+                                            buf_start + source_pos);
+             diff_line = line_num - last_line_num;
+             diff_col = col_num - last_col_num;
+@@ -36480,7 +36753,7 @@
+     if (fd->is_eval && fd->eval_type == JS_EVAL_TYPE_MODULE &&
+         (func_type == JS_PARSE_FUNC_STATEMENT || func_type == JS_PARSE_FUNC_VAR)) {
+         JSGlobalVar *hf;
+-        hf = find_global_var(fd, func_name);
++        hf = find_global_var(ctx, fd, func_name);
+         /* XXX: should check scope chain */
+         if (hf && hf->scope_level == fd->scope_level) {
+             js_parse_error(s, "invalid redefinition of global identifier in module code");
+@@ -36506,7 +36779,7 @@
+             /* avoid creating a lexical variable in the global
+                scope. XXX: check annex B */
+             JSGlobalVar *hf;
+-            hf = find_global_var(fd, func_name);
++            hf = find_global_var(ctx, fd, func_name);
+             /* XXX: should check scope chain */
+             if (hf && hf->scope_level == fd->scope_level) {
+                 js_parse_error(s, "invalid redefinition of global identifier");
+@@ -37191,6 +37464,7 @@
+ 
+     /* create the function object and all the enclosed functions */
+     fun_obj = js_create_function(ctx, fd);
++    get_line_col_cache_free(ctx, &s->get_line_col_cache);
+     if (JS_IsException(fun_obj))
+         goto fail1;
+     /* Could add a flag to avoid resolution if necessary */

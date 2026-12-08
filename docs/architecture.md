@@ -596,6 +596,26 @@ Kept as they are, and why: child state is stored per screen
 one env.timer slot (the visible screen's) where JSC had one per widget, so a
 covered screen's timer is parked, not run.
 
+## Our QuickJS patches
+
+Every build extracts QuickJS 2026-06-04 into `hosts/kindle/artifacts/` and
+runs `hosts/kindle/patch-quickjs.sh`, which applies `hosts/kindle/quickjs-*.patch`
+in name order, once each (a `.applied-<name>` stamp in the tree). Each patch
+explains itself in its header:
+
+```
+  quickjs-own-exception.patch      backtrace OOM no longer frees the error it decorates
+  quickjs-x87-nan-safe.patch       NaN compares on a broken x87 (-DCONFIG_X87_NAN_SAFE only)
+  quickjs-zz-compile-lookups.patch compiler: line/col checkpoints + name hash indexes;
+                                   Claude Code's 55 MB bundle compiles in 4 s instead of
+                                   59 s, byte-identical bytecode
+```
+
+A new patch is made against the tree with the earlier ones applied and named
+to sort last. Check a compiler change by compiling `cli.chunks` (`claude-qjs
+--compile`, `--strip 1` and `--strip 2`) and `jb.cjs` before and after and
+`cmp`ing the `.qbc` files.
+
 ## The Android host (step 6)
 
 `make ndk` builds `libvibe.so` from `engine/*.c`, QuickJS (fetched once into

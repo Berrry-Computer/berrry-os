@@ -12,7 +12,11 @@ for p in "$HERE"/quickjs-*.patch; do
   stamp="$QJS_DIR/.applied-$(basename "$p" .patch)"
   [ -f "$stamp" ] && continue
   # Only flags toybox patch (the on-device one) has too: no -N / -f.
-  if patch -d "$QJS_DIR" -p1 -R --dry-run -s < "$p" >/dev/null 2>&1; then
+  # Without -f, Apple's and GNU's patch take a reverse dry run of a patch
+  # that is NOT applied as "Unreversed patch detected! Ignore -R?": Apple's
+  # answers yes and exits 0, so that message means "not applied".
+  if out=$(patch -d "$QJS_DIR" -p1 -R --dry-run -s < "$p" 2>&1) &&
+     ! printf '%s' "$out" | grep -q 'nreversed'; then
     : # already in the tree
   else
     patch -d "$QJS_DIR" -p1 -s < "$p"
