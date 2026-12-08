@@ -435,6 +435,10 @@ static JSValue js_wine_gps_stats(JSContext *ctx, JSValueConst this_val, int argc
     JS_SetPropertyStr(ctx, o, "busyMs", JS_NewFloat64(ctx, (double)s.busy_us / 1000.0));
     JS_SetPropertyStr(ctx, o, "syncWaitMs", JS_NewFloat64(ctx, (double)s.sync_wait_us / 1000.0));
     JS_SetPropertyStr(ctx, o, "uploadBytes", JS_NewFloat64(ctx, (double)s.upload_bytes));
+    /* An inline backend (gps_soft.c, bare metal's virgl / Voodoo): records
+     * it skipped (counted, not failed) and its status line. */
+    JS_SetPropertyStr(ctx, o, "skipped", JS_NewUint32(ctx, s.skipped));
+    if (s.info[0]) JS_SetPropertyStr(ctx, o, "info", JS_NewString(ctx, s.info));
     /* ops: {NAME: [records, GL ms]} for every op seen. */
     JSValue ops = JS_NewObject(ctx);
     for (int i = 0; i < GPS_STATS_OPS; i++) {

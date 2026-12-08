@@ -27,15 +27,6 @@ extern "C" {
 
 typedef struct GpsGles GpsGles;
 
-typedef struct {
-    uint32_t surface;      /* PRESENT.surface: the guest hwnd */
-    uint32_t stamp;
-    int32_t dst_x, dst_y;  /* where in the window's client area */
-    int w, h;
-} GpsPresentInfo;
-
-typedef void (*GpsPresentFn)(void* user, const GpsPresentInfo* info, const uint8_t* rgba_topdown);
-
 int gps_gles_available(void);
 /* Needs the GL context current. NULL when there is no usable GL. */
 GpsGles* gps_gles_new(void);

@@ -3,6 +3,7 @@
 #include "gps_exec.h"
 #include "gps_gles.h"
 #include "gps_layout.h"
+#include "gps_soft.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -23,6 +24,8 @@ typedef struct Device {
     uint8_t* mem;
     uint64_t mem_bytes;
     GpsExec* exec;
+    void* bk;                     /* mode 3: the inline backend (exec owns it) */
+    uint32_t skipped_seen;
     int backend_tried;
     int queued;
     uint64_t want, done;
@@ -39,16 +42,32 @@ static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
 static Device g_dev[MAX_DEVICES];
 static GpsPostFn g_post;
-static int g_mode = -1;           /* 0 off, 1 GL, 2 null */
+static int g_mode = -1;           /* 0 off, 1 GL, 2 null, 3 inline backend */
 static Frame g_frames[MAX_FRAMES];
 static uint32_t g_serial;
 static GpsServiceStats g_st;
 
+#define MAX_INLINE 4
+static const GpsInlineBackend* g_inline[MAX_INLINE] = { &gps_soft_backend };
+static const GpsInlineBackend* g_backend;   /* mode 3 */
+
+void gps_service_add_backend(const GpsInlineBackend* b) {
+    pthread_mutex_lock(&g_mu);
+    for (int i = 0; i < MAX_INLINE; i++)
+        if (!g_inline[i] || !strcmp(g_inline[i]->name, b->name)) { g_inline[i] = b; break; }
+    g_mode = -1;
+    pthread_mutex_unlock(&g_mu);
+}
+
 static void pick_mode(void) {
     if (g_mode >= 0) return;
     const char* e = getenv("BERRRY_GPS");
+    g_backend = NULL;
+    for (int i = 0; e && i < MAX_INLINE; i++)
+        if (g_inline[i] && !strcmp(e, g_inline[i]->name)) g_backend = g_inline[i];
     if (e && !strcmp(e, "0")) g_mode = 0;
     else if (e && !strcmp(e, "null")) g_mode = 2;
+    else if (g_backend) g_mode = 3;
     else g_mode = g_post ? 1 : 0;
 }
 
@@ -65,7 +84,8 @@ void gps_service_configure(GpsPostFn post) {
     g_post = post;
     g_mode = -1;
     pick_mode();
-    snprintf(g_st.backend, sizeof g_st.backend, "%s", g_mode == 1 ? "gles (pending)" : g_mode == 2 ? "null" : "none");
+    snprintf(g_st.backend, sizeof g_st.backend, "%s", g_mode == 1 ? "gles (pending)" : g_mode == 2 ? "null"
+             : g_mode == 3 ? g_backend->name : "none");
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -80,6 +100,48 @@ static inline uint32_t ld(uint8_t* mem, uint32_t h, uint32_t off) {
 }
 
 /* ---- frames (GL thread writes, JS thread reads) ---- */
+
+/* BERRRY_GPS_DUMP=FILE: every executed record (and the arena bytes it read)
+ * appended as a 'GPSD' v1 dump, the format gps_exec_replay and
+ * tools/wine/gps-replay.c read: a stream captured on one host replays on
+ * any executor (null / GL / soft) on another. One device per file. */
+static FILE* g_dump;
+
+static void dump_u32(uint32_t v) {
+    uint8_t b[4] = { (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24) };
+    fwrite(b, 1, 4, g_dump);
+}
+
+static void dump_record(void* user, const GpsRec* r) {
+    static const uint8_t zero[8] = { 0 };
+    (void)user;
+    if (!g_dump) return;
+    uint32_t padded = (r->size + 7) & ~7u;
+    dump_u32(padded);
+    fwrite(r->raw, 1, r->size, g_dump);
+    fwrite(zero, 1, padded - r->size, g_dump);
+    uint32_t nb = 0;
+    for (int k = 0; k < r->nrefs; k++) if (r->refs[k].input && r->refs[k].ptr) nb++;
+    dump_u32(nb);
+    for (int k = 0; k < r->nrefs; k++) {
+        if (!r->refs[k].input || !r->refs[k].ptr) continue;
+        dump_u32(r->refs[k].pos);
+        dump_u32(r->refs[k].len);
+        fwrite(r->refs[k].ptr, 1, r->refs[k].len, g_dump);
+        fwrite(zero, 1, ((r->refs[k].len + 3) & ~3u) - r->refs[k].len, g_dump);
+    }
+    if (r->op == GPS_OP_PRESENT) fflush(g_dump);
+}
+
+static void dump_attach(GpsExec* x) {
+    const char* path = getenv("BERRRY_GPS_DUMP");
+    if (!x || !path || !path[0] || g_dump) return;
+    g_dump = fopen(path, "wb");
+    if (!g_dump) return;
+    fwrite("GPSD", 1, 4, g_dump);
+    dump_u32(1);
+    gps_exec_on_record(x, dump_record, NULL);
+}
 
 static void on_present(void* user, const GpsPresentInfo* p, const uint8_t* rgba) {
     (void)user;
@@ -177,6 +239,8 @@ static void note_stats(Device* d, int n) {
     g_st.records += s->records - o->records;
     g_st.draws += s->draws - o->draws;
     g_st.upload_bytes += s->upload_bytes - o->upload_bytes;
+    /* The null executor hands no frame over: count its PRESENTs here. */
+    if (g_mode == 2) g_st.presents += s->presents - o->presents;
     for (int i = 0; i < GPS_STATS_OPS && i < GPS_OP_COUNT; i++) {
         g_st.counts[i] += s->counts[i] - o->counts[i];
         g_st.op_us[i] += s->op_us[i] - o->op_us[i];
@@ -213,8 +277,15 @@ static void drain_job(void* arg) {
                 snprintf(g_st.backend, sizeof g_st.backend, "gles: %s", gps_gles_renderer(gl));
                 pthread_mutex_unlock(&g_mu);
             }
+        } else if (g_mode == 3) {
+            void* bk = g_backend->create(on_present, NULL);
+            if (bk) {
+                d->exec = gps_exec_new(g_backend->ops, bk);
+                d->bk = bk;
+            }
         } else d->exec = gps_exec_new(NULL, NULL);
         if (!d->exec) d->failed = 1;
+        dump_attach(d->exec);
     }
     if (d->exec) {
         uint64_t t0 = now_us();
@@ -224,10 +295,17 @@ static void drain_job(void* arg) {
         pthread_mutex_lock(&g_mu);
         g_st.busy_us += dt;
         note_stats(d, n);
+        if (d->bk && g_backend && g_backend->status) {
+            uint32_t sk = 0;
+            g_backend->status(d->bk, &sk, g_st.info, sizeof g_st.info);
+            g_st.skipped += sk - d->skipped_seen;
+            d->skipped_seen = sk;
+        }
         pthread_mutex_unlock(&g_mu);
         if (closing) {
             gps_exec_free(d->exec);
             d->exec = NULL;
+            d->bk = NULL;
             if (g_mode == 1) gps_gles_unbind(NULL);
         }
     }
@@ -277,15 +355,17 @@ uint32_t gps_service_kick(uint8_t* mem, uint64_t mem_bytes, uint32_t ring, uint3
     if (!d || d->failed) { pthread_mutex_unlock(&g_mu); return 0; }
     if (mode == GPS_KICK_CLOSE) d->closing = 1;
     uint64_t want = ++d->want;
-    if (g_mode == 2) {
-        /* Null: inline on the kicking thread, one drain at a time. */
+    if (g_mode == 2 || g_mode == 3) {
+        /* Null or an inline backend: on the kicking thread, one drain at a
+         * time. A backend that could not start answers 0 (no executor). */
         static pthread_mutex_t null_mu = PTHREAD_MUTEX_INITIALIZER;
         d->queued = 1;
         pthread_mutex_unlock(&g_mu);
         pthread_mutex_lock(&null_mu);
         drain_job(d);
+        int failed = d->used && d->failed;
         pthread_mutex_unlock(&null_mu);
-        return 1;
+        return failed ? 0 : 1;
     }
     if (!d->queued) {
         d->queued = 1;

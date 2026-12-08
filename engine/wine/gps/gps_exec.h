@@ -59,6 +59,30 @@ typedef struct {
     uint64_t op_us[GPS_OP_COUNT];   /* backend time per op (wall clock) */
 } GpsStats;
 
+/* A PRESENT handed to the host: the presented rect, top-down RGBA. */
+typedef struct {
+    uint32_t surface;      /* PRESENT.surface: the guest hwnd */
+    uint32_t stamp;
+    int32_t dst_x, dst_y;  /* where in the window's client area */
+    int w, h;
+} GpsPresentInfo;
+
+typedef void (*GpsPresentFn)(void* user, const GpsPresentInfo* info, const uint8_t* rgba_topdown);
+
+/* An executor that runs inline on the kicking thread, with no GL thread
+ * (gps_service.c mode "inline"): the software rasteriser (gps_soft.c) or a
+ * host GPU driven from the guest's own thread (bare metal: virgl, Voodoo).
+ * BERRRY_GPS=<name> selects it. */
+typedef struct {
+    const char* name;
+    /* NULL when the device is unusable (the kick then answers 0). */
+    void* (*create)(GpsPresentFn present, void* user);
+    const GpsBackendOps* ops;
+    /* Optional: records the backend skipped (could not draw, counted, no
+     * error) and a short status line. */
+    void (*status)(void* b, uint32_t* skipped, char* info, size_t n);
+} GpsInlineBackend;
+
 typedef struct GpsExec GpsExec;
 
 /* ops NULL = the null executor. */

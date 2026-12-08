@@ -133,7 +133,7 @@ if [ "${WINE_GEN_ONLY:-0}" = "1" ]; then
 fi
 GPS="$ROOT/engine/wine/gps"
 for src in "$OUT/wine_bind.c" "$ROOT/engine/wine/wine_env.c" "$ROOT/engine/wine/wine_threads.c" "$ROOT/engine/wine/wine_audio.c" "$ROOT/engine/wine/wine_fs.c" "$ROOT/engine/wine/berrry_wasm_atomics.c" "$W2C/wasm-rt-impl.c" "$W2C/wasm-rt-mem-impl.c" \
-           "$GPS/gps_service.c" "$GPS/gps_exec.c" "$GPS/gps_gles.c" "$GPS/gps_ir_glsl.c"; do
+           "$GPS/gps_service.c" "$GPS/gps_exec.c" "$GPS/gps_gles.c" "$GPS/gps_ir_glsl.c" "$GPS/gps_soft.c"; do
   obj="$OBJ/$(basename "$src" .c).o"
   # wa.h too: wine_env.c allocates sizeof(w2c_wa), which changes with the wasm.
   stale=0

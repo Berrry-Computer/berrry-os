@@ -12,7 +12,15 @@
  *   no poster (Kindle, a host without GL), BERRRY_GPS=0  -> kick returns 0:
  *       D3DIM / OpenGL keep their software paths, Glide has none.
  *   BERRRY_GPS=null  -> the null executor, inline on the kicking thread
- *       (validates and counts; draws nothing). Tests only.
+ *       (validates and counts; draws nothing). Tests, and the guest-alone
+ *       benchmark on bare metal.
+ *   BERRRY_GPS=cpu   -> the software rasteriser (gps_soft.c), inline.
+ *   BERRRY_GPS=<name> of a backend the host added (gps_service_add_backend:
+ *       bare metal's virgl and Voodoo), inline.
+ *   BERRRY_GPS=gl, or unset with a poster -> the GL thread.
+ *
+ * An inline backend runs records on the kicking thread with no GL thread
+ * and no SYNC wait: what it costs is the guest's time (busy_us says how much).
  *
  * A device is the set of rings sharing a seq_counter; CLOSE drains it,
  * destroys its executor on the GL thread and forgets its rings (the guest
@@ -26,6 +34,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "gps_exec.h"
+
 #define GPS_STATS_OPS 34   /* = GPS_OP_COUNT (gps_exec.h) */
 
 #ifdef __cplusplus
@@ -36,6 +46,9 @@ typedef void (*GpsPostFn)(void (*fn)(void* arg), void* arg);
 
 /* Before the guest runs: post = the host's gl_worker_post (or NULL). */
 void gps_service_configure(GpsPostFn post);
+/* An inline backend BERRRY_GPS can name (at most 4; the pointer is kept).
+ * "cpu" (gps_soft.c) is built in. */
+void gps_service_add_backend(const GpsInlineBackend* b);
 /* GpsRing header address `ring` in mem. mode GPS_KICK_*. */
 uint32_t gps_service_kick(uint8_t* mem, uint64_t mem_bytes, uint32_t ring, uint32_t mode);
 /* 1 when kicks run (an executor, or BERRRY_GPS=null), 0 when they are refused. */
@@ -66,7 +79,9 @@ typedef struct {
     uint64_t busy_us, sync_wait_us, upload_bytes;
     uint32_t counts[GPS_STATS_OPS];   /* records per op (gps_op_name) */
     uint64_t op_us[GPS_STATS_OPS];    /* GL time per op */
+    uint32_t skipped;                 /* inline backend: records it could not draw */
     char backend[96];
+    char info[96];                    /* inline backend's status line */
     char error[200];
 } GpsServiceStats;
 void gps_service_stats(GpsServiceStats* out);

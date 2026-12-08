@@ -1711,6 +1711,70 @@ SCENARIOS.gpu = function* () {
   }
 };
 
+// gpsbench: the executor benchmark (docs/berrry-wine.md "Glide on bare
+// metal"). Per program: launch, Enter every 5 s until the first PRESENT
+// (firstSec, default 300: an emulated PC is slow), then `reps` windows of
+// benchSec (default 15) seconds, each logged as one line
+//   [gpsbench] {"id":..,"rep":..,"pps":..,"guestMs":..,"drawMs":..,"dpp":..,"errors":..,"skipped":..}
+// guestMs = (wall - executor time) / present, drawMs = executor time /
+// present (inline executors run on the guest's thread, so they add up).
+// shotDir=<dir>: the executor's frame after each window as
+// <dir>/bench-<id>-<rep>.ppm. Input after the first PRESENT: Enter every
+// `enterSec` (default 0 = never) to get past menus into a race.
+SCENARIOS.gpsbench = function* () {
+  var P = T.env.params || {}, sd = P.shotDir;
+  var st0 = gpsStats();
+  if (!st0 || st0.backend === 'none') { check('gpsbench', true, 'skipped: no GPU executor (' + (st0 ? st0.backend : 'none') + ')'); return; }
+  var apps = P.gpuApps ? String(P.gpuApps).split(',') : ['nfs2se_glide_demo', 'nfs3_glide_demo'];
+  var firstMs = (+P.firstSec || 300) * 1000, winMs = (+P.benchSec || 15) * 1000, reps = +P.reps || 3, enterMs = (+P.enterSec || 0) * 1000;
+  for (var i = 0; i < apps.length; i++) {
+    var id = apps[i], name = 'gpsbench.' + id, exe = /\./.test(id);
+    if (exe ? !T.env.fs.stat('wine/' + id) : !installedApp(id)) { check(name, true, 'skipped: not ' + (exe ? 'staged' : 'fetched')); continue; }
+    var a = gpsStats();
+    if (!(yield* launch(id, null, 60000))) { check(name, false, 'no window'); yield* closeAny(); continue; }
+    var t0 = Date.now(), first = false;
+    for (var t = 0; t < firstMs && guest(); t += 500) {
+      var s = gpsStats();
+      if (s.presents > a.presents || (exe && s.draws > a.draws)) { first = true; break; }
+      if (s.errors > a.errors) break;
+      if (!/quake3/.test(id) && t && t % 5000 === 0) key('Enter', '\r');
+      yield 500;
+    }
+    var s1 = gpsStats();
+    if (!first) {
+      check(name, false, (guest() ? 'no PRESENT in ' + Math.round((Date.now() - t0) / 1000) + ' s' : 'program ended') +
+        ' (' + s1.backend + ', draws ' + (s1.draws - a.draws) + (s1.error ? ', error: ' + s1.error : '') + ')');
+      yield* closeAny(); continue;
+    }
+    T.env.log('[gpsbench] ' + id + ' first PRESENT after ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s [' + s1.backend + ']');
+    var lastEnter = Date.now(), rows = [];
+    for (var r = 0; r < reps && guest(); r++) {
+      var m0 = gpsStats(), w0 = Date.now();
+      while (Date.now() - w0 < winMs && guest()) {
+        if (enterMs && Date.now() - lastEnter >= enterMs) { key('Enter', '\r'); lastEnter = Date.now(); }
+        yield 250;
+      }
+      var m1 = gpsStats(), sec = (Date.now() - w0) / 1000, pres = m1.presents - m0.presents;
+      var busy = (m1.busyMs || 0) - (m0.busyMs || 0);
+      var row = {
+        id: id, rep: r, sec: +sec.toFixed(1), presents: pres, pps: +(pres / sec).toFixed(2),
+        guestMs: pres ? +((sec * 1000 - busy) / pres).toFixed(1) : null,
+        drawMs: pres ? +(busy / pres).toFixed(1) : null,
+        dpp: pres ? +((m1.draws - m0.draws) / pres).toFixed(1) : 0,
+        dps: +((m1.draws - m0.draws) / sec).toFixed(1),
+        errors: m1.errors - a.errors, skipped: (m1.skipped || 0) - (a.skipped || 0),
+        backend: m1.backend, info: m1.info || '', error: m1.error || ''
+      };
+      rows.push(row);
+      T.env.log('[gpsbench] ' + JSON.stringify(row));
+      if (sd) { var f = gpuFrame(); if (f) gpuFramePpm(f, sd + '/bench-' + id.toLowerCase() + '-' + r + '.ppm'); }
+    }
+    var ok = rows.length && rows.every(function (x) { return x.errors === 0; }) && rows.some(function (x) { return x.presents > 0 || x.dps > 0; });
+    check(name, ok, rows.map(function (x) { return x.pps + '/s ' + x.dpp + 'd'; }).join(', ') + ' [' + (rows[0] ? rows[0].backend : '?') + ']');
+    yield* closeAny();
+  }
+};
+
 // The executor's picture of the biggest GPU stream frame: {w, h, px} rgba.
 function gpuFrame() {
   var W = T.env.wine, fr = W && W.gpsFrames ? W.gpsFrames() : [], best = null;

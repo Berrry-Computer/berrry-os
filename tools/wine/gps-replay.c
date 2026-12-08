@@ -4,12 +4,14 @@
  * lib/gpu-stream.js NullExecutor.stats() form so tools/wine/test-gps.sh can
  * compare them with `node tools/gpu-stream.js stats FILE --json`.
  *
- *   gps-replay [--gl] [--png-dir DIR] FILE...
+ *   gps-replay [--gl | --soft] [--png-dir DIR] FILE...
  *
  * --gl replays on the GLES executor (gps_gles.c) in an offscreen context the
  * host provides (gl_worker_cgl.c on the Mac) and, with --png-dir, writes the
  * last PRESENT as DIR/<base>.png (every one with --png-all, <base>-<n>.png).
- * Without --gl the null executor runs. */
+ * --soft replays on the software executor (gps_soft.c; builds with
+ * GPS_REPLAY_SOFT or GPS_REPLAY_GL), same pictures, plus its skip counts.
+ * Without either the null executor runs. */
 #include "gps_exec.h"
 #include "gps_layout.h"
 
@@ -17,11 +19,17 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef GPS_REPLAY_GL
-#include "gps_gles.h"
+#if defined(GPS_REPLAY_GL) || defined(GPS_REPLAY_SOFT)
+#define GPS_REPLAY_SHOTS 1
+#include "gps_soft.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "../../hosts/android/jni/stb_image_write.h"
+#endif
+#ifdef GPS_REPLAY_GL
+#include "gps_gles.h"
 int gps_replay_gl_context(void); /* gl_worker_cgl.c: make a context current here */
+#endif
+#ifdef GPS_REPLAY_SHOTS
 
 typedef struct {
     const char* dir;
@@ -83,36 +91,51 @@ static uint8_t* slurp(const char* path, size_t* len) {
 }
 
 int main(int argc, char** argv) {
-    int gl = 0, rc = 0, png_all = 0;
+    int gl = 0, soft = 0, rc = 0, png_all = 0;
     const char* png_dir = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--gl")) { gl = 1; continue; }
+        if (!strcmp(argv[i], "--soft")) { soft = 1; continue; }
         if (!strcmp(argv[i], "--png-all")) { png_all = 1; continue; }
         if (!strcmp(argv[i], "--png-dir") && i + 1 < argc) { png_dir = argv[++i]; continue; }
         size_t len;
         uint8_t* b = slurp(argv[i], &len);
         if (!b) { fprintf(stderr, "%s: cannot read\n", argv[i]); rc = 1; continue; }
         GpsExec* x = NULL;
-#ifdef GPS_REPLAY_GL
+#ifdef GPS_REPLAY_SHOTS
         Shots shots;
         memset(&shots, 0, sizeof shots);
-        if (gl) {
-            if (!gps_replay_gl_context()) { fprintf(stderr, "no GL context\n"); return 2; }
-            GpsGles* g = gps_gles_new();
-            if (!g) { fprintf(stderr, "gps_gles_new failed\n"); return 2; }
-            fprintf(stderr, "renderer: %s\n", gps_gles_renderer(g));
+        {
             shots.dir = png_dir;
             shots.all = png_all;
             const char* b0 = strrchr(argv[i], '/');
             snprintf(shots.base, sizeof shots.base, "%s", b0 ? b0 + 1 : argv[i]);
             char* dot = strrchr(shots.base, '.');
             if (dot) *dot = 0;
+        }
+        GpsSoft* sw = NULL;
+        if (soft) {
+            sw = gps_soft_new(on_present, &shots);
+            x = gps_exec_new(&gps_soft_ops, sw);
+            gps_exec_on_record(x, on_record, &shots);
+        }
+#else
+        if (soft) { fprintf(stderr, "built without the software executor\n"); return 2; }
+#endif
+#ifdef GPS_REPLAY_GL
+        if (gl) {
+            if (!gps_replay_gl_context()) { fprintf(stderr, "no GL context\n"); return 2; }
+            GpsGles* g = gps_gles_new();
+            if (!g) { fprintf(stderr, "gps_gles_new failed\n"); return 2; }
+            fprintf(stderr, "renderer: %s\n", gps_gles_renderer(g));
             gps_gles_on_present(g, on_present, &shots);
             x = gps_exec_new(&gps_gles_ops, g);
             gps_exec_on_record(x, on_record, &shots);
         }
 #else
         if (gl) { fprintf(stderr, "built without GL\n"); return 2; }
+#endif
+#ifndef GPS_REPLAY_SHOTS
         (void)png_dir; (void)png_all;
 #endif
         if (!x) x = gps_exec_new(NULL, NULL);
@@ -130,8 +153,14 @@ int main(int argc, char** argv) {
         printf("},\"records\":%u,\"bytes\":%llu,\"hash\":\"%08x\",\"presents\":%u,\"draws\":%u,\"vertices\":%u}\n",
                s->records, (unsigned long long)s->bytes, s->hash, s->presents, s->draws, s->vertices);
         if (n < 0) rc = 1;
-#ifdef GPS_REPLAY_GL
-        if (shots.last) {
+#ifdef GPS_REPLAY_SHOTS
+        if (sw) {
+            char info[160];
+            uint32_t sk = 0;
+            gps_soft_status(sw, &sk, info, sizeof info);
+            fprintf(stderr, "soft: skipped %u (%s)\n", sk, info);
+        }
+        if (shots.last && shots.dir) {
             char path[1024];
             snprintf(path, sizeof path, "%s/%s.png", shots.dir, shots.base);
             stbi_write_png(path, shots.last_w, shots.last_h, 4, shots.last, shots.last_w * 4);

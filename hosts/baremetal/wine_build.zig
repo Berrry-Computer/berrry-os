@@ -57,7 +57,7 @@ pub fn add(
     wmod.addCSourceFiles(.{ .root = b.path("../../engine/wine"), .files = &.{
         "wine_env.c",           "wine_threads.c",     "wine_audio.c",       "wine_fs.c",
         "berrry_wasm_atomics.c", "gps/gps_service.c", "gps/gps_exec.c",     "gps/gps_gles.c",
-        "gps/gps_ir_glsl.c",
+        "gps/gps_ir_glsl.c",    "gps/gps_soft.c",
     }, .flags = &flags });
     wmod.addCSourceFiles(.{ .root = b.path(w2c), .files = &.{ "wasm-rt-impl.c", "wasm-rt-mem-impl.c" }, .flags = &flags });
     const lib = b.addLibrary(.{ .name = "berrry-wine", .linkage = .static, .root_module = wmod });
