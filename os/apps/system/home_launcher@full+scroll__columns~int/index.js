@@ -1006,6 +1006,9 @@ module.exports = {
   // before render runs. Everything else draws the same nodes by hand.
   _treeMode(env) {
     if (isEmbedded(env) && env.params && env.params.modal === 'box_tracks') return false;
+    // Snapshot/inline parents copy framebuffer pixels, not retained cards.
+    // Use the immediate node renderer unless the parent opted into layers.
+    if (isEmbedded(env) && !env.retained) return false;
     return !!(env.ui && env.layers && env.layers.card && env.layers.paint && env._ctx);
   },
 

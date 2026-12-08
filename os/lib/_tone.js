@@ -29,6 +29,8 @@
 // one-shot timing line), mix (true = the sound must mix over other apps'
 // audio, e.g. ticks over the radio: host streams that pause other audio are
 // skipped, so 'track', or a host env.pcm that sets `mixes` (bare metal)).
+// preferTrack uses Android AudioTrack when JNI is available, retaining PCM
+// on hosts without JNI. Useful for device-specific AAudio output problems.
 //
 // Backends:
 //   iOS      env.pcm.{start,write,status,stop} (hosts/ios/PCMPlayer.m)
@@ -47,6 +49,7 @@ function audioOff(env) { return !!(env.capabilities && env.capabilities.audio ==
 
 function kindOf(env, opts) {
   if (!env || audioOff(env)) return null;
+  if (opts && opts.preferTrack && env.jni) return 'track';
   if (env.pcm && (!(opts && opts.mix) || env.pcm.mixes)) return 'pcm';
   if (env.jni) return 'track';
   return null;

@@ -215,6 +215,7 @@ function drawMore(ctx, env, n, y) {
   var more = '+ ' + n + ' more';
   var m = ctx.measureText(more);
   ctx.fillText(more, env.w - PAD - m.width, y);
+  return m.height;
 }
 
 module.exports = {
@@ -268,13 +269,25 @@ module.exports = {
     // ── Split the remaining height between the two sections ──
     var rowH = uiTouchSize(env, 46, { min: 44, max: 68 });
     var heads = headHeight() * 2 + GAP * 2;
-    var totalRows = Math.max(2, Math.floor((bottom - y - heads) / rowH));
+    var totalRows = Math.max(0, Math.floor((bottom - y - heads) / rowH));
     var evWant = Math.max(1, agenda.left.length);
     var taskWant = Math.max(1, tasks.length);
     // Halve, then hand each section whatever the other one did not need.
-    var evRows = Math.min(evWant, Math.max(1, Math.ceil(totalRows / 2)));
-    var taskRows = Math.min(taskWant, Math.max(1, totalRows - evRows));
-    evRows = Math.min(evWant, Math.max(1, totalRows - taskRows));
+    ctx.setFont(FONT.small);
+    var moreH = ctx.measureText('Mg').height;
+    var evRows, taskRows;
+    // Overflow captions consume height too. Rebalance until complete rows
+    // AND their captions fit, including a compact home dashboard slot.
+    do {
+      evRows = Math.min(evWant, Math.ceil(totalRows / 2));
+      taskRows = Math.min(taskWant, totalRows - evRows);
+      evRows = Math.min(evWant, totalRows - taskRows);
+      var used = (evRows + taskRows) * rowH +
+        (agenda.left.length > evRows ? moreH : 0) +
+        (tasks.length > taskRows ? moreH : 0);
+      if (used <= bottom - y - heads || totalRows === 0) break;
+      totalRows--;
+    } while (true);
 
     // ── Today ──
     var passed = agenda.all.length - agenda.left.length;
@@ -344,8 +357,7 @@ module.exports = {
     }
     y += shown * rowH;
     if (agenda.left.length > shown) {
-      drawMore(ctx, env, agenda.left.length - shown, y);
-      y += FONT.small;
+      y += drawMore(ctx, env, agenda.left.length - shown, y);
     }
     return y;
   },
@@ -371,8 +383,7 @@ module.exports = {
     }
     y += shown * rowH;
     if (tasks.length > shown) {
-      drawMore(ctx, env, tasks.length - shown, y);
-      y += FONT.small;
+      y += drawMore(ctx, env, tasks.length - shown, y);
     }
     return y;
   },
