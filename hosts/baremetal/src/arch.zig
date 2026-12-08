@@ -128,6 +128,8 @@ fn hasErrCode(v: usize) bool {
     };
 }
 
+const has_sse = std.Target.x86.featureSetHas(@import("builtin").cpu.features, .sse);
+
 // One tiny entry stub per vector (exceptions 0-31, IRQs 32-47), a common
 // save/restore path, and a table of the stub addresses. Global asm: there is
 // no .S file in the build.
@@ -138,9 +140,29 @@ comptime {
         \\isr_common:
         \\  pusha
         \\  cld
+        \\
+    ++ (if (has_sse)
+        // SSE builds: the compiler uses XMM registers in integer code too
+        // (struct copies, memcpy), so a handler must not clobber the
+        // interrupted code's. 512-byte FXSAVE area, 16-byte aligned.
+        \\  mov %esp, %ebp
+        \\  sub $512, %esp
+        \\  and $0xfffffff0, %esp
+        \\  fxsave (%esp)
+        \\  push %ebp
+        \\  push %ebp
+        \\  call isr_dispatch
+        \\  add $4, %esp
+        \\  pop %ebp
+        \\  fxrstor (%esp)
+        \\  mov %ebp, %esp
+        \\
+    else
         \\  push %esp
         \\  call isr_dispatch
         \\  add $4, %esp
+        \\
+    ) ++
         \\  popa
         \\  add $8, %esp
         \\  iret
@@ -395,6 +417,15 @@ fn fpuInit() void {
         : [cw] "r" (&fpu_cw),
         : .{ .eax = true, .memory = true }
     );
+    if (has_sse) {
+        // CR4.OSFXSR (FXSAVE + SSE on) and CR4.OSXMMEXCPT; MXCSR keeps its
+        // reset value 0x1f80 (all masked, round to nearest).
+        asm volatile (
+            \\mov %%cr4, %%eax
+            \\or $0x600, %%eax
+            \\mov %%eax, %%cr4
+            ::: .{ .eax = true, .memory = true });
+    }
 }
 
 // ---- CMOS RTC -----------------------------------------------------------------

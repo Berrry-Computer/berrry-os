@@ -33,7 +33,7 @@ fn zigLib(sub: []const u8) std.Build.LazyPath {
 }
 
 pub fn build(b: *std.Build) void {
-    const cpu_name = b.option([]const u8, "cpu", "pentium (default, i586) or pentiumpro (i686: CMOV)") orelse "pentium";
+    const cpu_name = b.option([]const u8, "cpu", "pentium (default, i586), pentiumpro (i686: CMOV) or pentium4 (SSE2: QEMU only)") orelse "pentium";
     const target = b.resolveTargetQuery(.{
         .cpu_arch = .x86,
         .os_tag = .freestanding,
@@ -42,7 +42,9 @@ pub fn build(b: *std.Build) void {
         // (normal/full: "Unhandled opcode 34d"; dynamic: mis-executes it,
         // the kernel looped in its first formatted print), and LLVM emits
         // it all over for i686. -Dcpu=pentiumpro for an i686 build.
-        .cpu_model = .{ .explicit = if (std.mem.eql(u8, cpu_name, "pentiumpro")) &std.Target.x86.cpu.pentiumpro else &std.Target.x86.cpu.pentium },
+        // -Dcpu=pentium4: doubles in SSE2 instead of x87 (QEMU TCG runs x87 as
+        // 80-bit softfloat). DOSBox-X has no SSE2: QEMU images only.
+        .cpu_model = .{ .explicit = if (std.mem.eql(u8, cpu_name, "pentiumpro")) &std.Target.x86.cpu.pentiumpro else if (std.mem.eql(u8, cpu_name, "pentium4")) &std.Target.x86.cpu.pentium4 else &std.Target.x86.cpu.pentium },
     });
     const optimize = b.option(std.builtin.Optimize, "optimize", "Zig code optimize mode") orelse .safe;
     const demo = b.option(bool, "demo", "Driver bring-up screen without the engine") orelse false;

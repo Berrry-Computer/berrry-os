@@ -12,7 +12,7 @@
 #   is one (--fresh-data starts it empty).
 #
 #   tools/baremetal/mk-image.sh [--demo] [--boot SPEC] [--overlay-keyboard] [--tiny]
-#                               [--tz +HHMM] [--rtc-local] [--cpu pentium|pentiumpro]
+#                               [--tz +HHMM] [--rtc-local] [--cpu pentium|pentiumpro|pentium4]
 #                               [--fbdump SEC] [--fresh-data] [--no-accel] [--perf]
 #                               [--inputtest FILE]
 #                               [--audiotest 'tone|js HZ MS'] [--blaster 'A220 I5 D1 H5']
