@@ -2,6 +2,7 @@
 #import "CommandJob.h"
 #import "Runtime.h"
 #import <ios_system/ios_system.h>
+#import <UIKit/UIKit.h>
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -49,6 +50,18 @@ void BerrryRegisterLinuxCommands(void) {
 #if DEBUG
         // Test hook (LinuxkitBackgroundTests): a guest command started at
         // launch, outside any terminal, its output in Documents/linux/probe-bg.log.
+        // A launch from the home-screen icon has no environment, so the same
+        // variables can come from Documents/linux/probe-bg.env (KEY=VALUE
+        // lines; the process environment wins).
+        NSString *conf = [BerrryLinuxRoot().stringByDeletingLastPathComponent stringByAppendingPathComponent:@"probe-bg.env"];
+        NSString *text = [NSString stringWithContentsOfFile:conf encoding:NSUTF8StringEncoding error:nil];
+        for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+            NSRange eq = [line rangeOfString:@"="];
+            if (eq.location == NSNotFound || eq.location == 0) continue;
+            NSString *value = [[line substringFromIndex:eq.location + 1]
+                               stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            setenv([line substringToIndex:eq.location].UTF8String, value.UTF8String, 0);
+        }
         const char *probe = getenv("BERRRY_LINUX_PROBE_BG");
         if (probe && *probe) startProbe(@(probe));
 #endif
@@ -198,17 +211,26 @@ static void startProbe(NSString *command) {
                                                      environment:nil columns:80 rows:24 error:&error];
         [NSFileManager.defaultManager createFileAtPath:log contents:nil attributes:nil];
         NSFileHandle *out = [NSFileHandle fileHandleForWritingAtPath:log];
-        void (^note)(NSString *) = ^(NSString *text) {
+        void (^note)(NSString *) = ^(NSString *text) { @synchronized (out) {
             NSString *line = [NSString stringWithFormat:@"%.3f %@\n", NSDate.date.timeIntervalSince1970, text];
             [out writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
             [out synchronizeFile];
-        };
+        } };
         if (!job) { note([NSString stringWithFormat:@"start failed: %@", error]); return; }
         @synchronized ([BerrryCommandJob class]) {
             if (!probeJobs) probeJobs = [NSMutableArray array];
             [probeJobs addObject:job];
         }
         note([@"started: " stringByAppendingString:command]);
+        // When the app goes to the background and comes back, for
+        // linuxkit-background-probe.sh --attach (it times the probes from here).
+        static NSMutableArray *observers;
+        observers = [NSMutableArray array];
+        for (NSNotificationName name in @[UIApplicationDidEnterBackgroundNotification, UIApplicationWillEnterForegroundNotification]) {
+            NSString *what = name == UIApplicationDidEnterBackgroundNotification ? @"app: background" : @"app: foreground";
+            [observers addObject:[NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil
+                                                                            usingBlock:^(NSNotification *n) { note(what); }]];
+        }
         while (!job.finished) {
             NSData *data = [job readOutput];
             if (data.length) note([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"<bytes>");

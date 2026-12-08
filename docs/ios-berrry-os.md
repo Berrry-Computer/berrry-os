@@ -1408,16 +1408,19 @@ Measured on Vlad's iPad Air 5 (M1, iOS 16.5.1), typed into a Berrry terminal
   | --- | --- | --- | --- | --- |
   | before: XCUITest, detached, keepalive 0 or 1 | dead | dead | dead | stops at Home |
   | after: devicectl probe, keepalive 1 | OK 3 ms | OK 10 ms | OK (alive at +38 min) | none |
-  | after: devicectl probe, keepalive 0 | not measured (iPad locked) | | | |
+  | after: devicectl probe, keepalive 0 | dead | dead | dead | stops at Home (RunningBoard: running-suspended) |
 
-  Caveat: RunningBoard logs the devicectl-launched process as
-  `not-manged-process` / "not managed", so it is exempt from suspension the
-  same way a debugged app is. These numbers show the guest and the keepalive
-  path do not freeze by themselves; they do not yet prove a home-screen
-  launch survives. That needs a launch from the icon (keepalive 0 and 1)
-  with the same probe; open. Store builds (`BERRRY_STORE=1`) get no silent
-  audio, only the ~30 s background task, so a guest server there stops
-  shortly after Home.
+  RunningBoard logs the devicectl-launched app as "not managed", but it is
+  still suspended (keepalive 0: `taskState 3`, `running-suspended-NotVisible`),
+  so the keepalive 1 row is the keepalive working, not a launch exemption.
+  A launch from the home-screen icon is measured with
+  `linuxkit-background-probe.sh --attach KEEPALIVE OUT`: it writes
+  `Documents/linux/probe-bg.env` (the Debug app reads it when launched without
+  an environment), waits for a person to tap the icon and press Home, and
+  times the probes from the app's own `app: background` line in
+  `Documents/linux/probe-bg.log`. Store builds (`BERRRY_STORE=1`) get no
+  silent audio, only the ~30 s background task, so a guest server there
+  stops shortly after Home.
 Logs: `build/linuxkit-logs/` (build, `test-*.log`, `detach-*.txt`).
 
 ## Parity work in progress
