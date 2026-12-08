@@ -5754,6 +5754,61 @@ index cfef435d78..28df5854a3 100644
      events: mpsc::Sender<DriverEvent>,
      cancellation: CancellationToken,
  ) -> Result<(), String> {
+diff --git a/codex-rs/exec-server/src/no_follow/unix.rs b/codex-rs/exec-server/src/no_follow/unix.rs
+index 330a316ab0..2d85796828 100644
+--- a/codex-rs/exec-server/src/no_follow/unix.rs
++++ b/codex-rs/exec-server/src/no_follow/unix.rs
+@@ -38,6 +38,39 @@ fn directory_access_flags() -> OFlags {
+     OFlags::RDONLY
+ }
+ 
++// Berrry OS: paths here are virtual ("/Documents/..."). The libc shim
++// (tools/ios/vfs) maps whole paths in open/openat, but this walk opens "/" and
++// then each component relative to it, so "Documents" never matches. Map the
++// whole path to the real container path before walking it. The shim keeps
++// container roots without "/private", and "/var" is a symlink, which a
++// no-follow walk refuses, so put "/private" back.
++#[cfg(target_os = "ios")]
++fn host_path(path: &Path) -> io::Result<PathBuf> {
++    use std::ffi::CStr;
++    use std::ffi::CString;
++    use std::os::unix::ffi::OsStrExt;
++    use std::os::unix::ffi::OsStringExt;
++    unsafe extern "C" {
++        fn berrry_vfs_in(path: *const libc::c_char, buf: *mut libc::c_char) -> *const libc::c_char;
++    }
++    let virtual_path = CString::new(path.as_os_str().as_bytes())
++        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains a NUL byte"))?;
++    let mut buffer = vec![0 as libc::c_char; libc::PATH_MAX as usize];
++    // SAFETY: both pointers are valid; buffer holds PATH_MAX bytes as the shim expects.
++    let real = unsafe { berrry_vfs_in(virtual_path.as_ptr(), buffer.as_mut_ptr()) };
++    if real.is_null() {
++        return Err(io::Error::last_os_error());
++    }
++    // SAFETY: the shim returns a NUL-terminated string (the input or buffer).
++    let real = unsafe { CStr::from_ptr(real) }.to_bytes();
++    let real = if real.starts_with(b"/var/") {
++        [b"/private".as_slice(), real].concat()
++    } else {
++        real.to_vec()
++    };
++    Ok(PathBuf::from(OsString::from_vec(real)))
++}
++
+ fn components(path: &Path) -> io::Result<Vec<OsString>> {
+     if !path.is_absolute() {
+         return Err(io::Error::new(
+@@ -45,6 +78,10 @@ fn components(path: &Path) -> io::Result<Vec<OsString>> {
+             "no-follow filesystem operations require an absolute path",
+         ));
+     }
++    #[cfg(target_os = "ios")]
++    let host = host_path(path)?;
++    #[cfg(target_os = "ios")]
++    let path = host.as_path();
+     path.components()
+         .filter_map(|component| match component {
+             Component::RootDir => None,
 diff --git a/codex-rs/exec/src/lib.rs b/codex-rs/exec/src/lib.rs
 index a5b9eb2e68..914d7b9cfd 100644
 --- a/codex-rs/exec/src/lib.rs

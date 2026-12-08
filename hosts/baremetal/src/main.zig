@@ -68,6 +68,22 @@ comptime {
         \\  mov $0xff, %al
         \\  outb %al, $0x21
         \\  outb %al, $0xa1
+        \\
+    ++ (if (std.Target.x86.featureSetHas(@import("builtin").cpu.features, .sse))
+        // SSE builds (-Dcpu=pentium4): kmain itself already uses XMM
+        // registers, so FPU/SSE must be on before the first Zig code runs:
+        // CR0.EM off, CR0.MP on, CR4.OSFXSR + OSXMMEXCPT. arch.fpuInit
+        // repeats this later and sets the x87 control word.
+        \\  mov %cr0, %eax
+        \\  and $0xfffffffb, %eax
+        \\  or $0x22, %eax
+        \\  mov %eax, %cr0
+        \\  fninit
+        \\  mov %cr4, %eax
+        \\  or $0x600, %eax
+        \\  mov %eax, %cr4
+        \\
+    else "") ++
         \\  call kmain
         \\1:
         \\  cli

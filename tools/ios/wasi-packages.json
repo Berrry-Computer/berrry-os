@@ -1,5 +1,5 @@
 {
-  "comment": "WASI (wasm32-wasip1) tools for the iOS shell. 'build' entries are compiled by tools/ios/build-wasi-tools.sh and bundled as wasi-bin/<name>.wasm; 'url' entries are downloaded by `pkg install <name>` into Documents/bin and must match sha256. Add every package to NOTICE.md.",
+  "comment": "WASI (wasm32-wasip1) tools for the iOS shell. 'build' entries are compiled by tools/ios/build-wasi-tools.sh and bundled as wasi-bin/<name>.wasm; 'url' entries are downloaded by `pkg install <name>` into Documents/bin and must match sha256; 'url' entries with \"bundle\": true are also fetched at build time by tools/ios/fetch-bundled-wasi.sh into wasi-bin/ (same hashes). Add every package to NOTICE.md.",
   "packages": {
     "rg": {
       "description": "ripgrep: recursive regex search",
@@ -39,12 +39,13 @@
       "description": "curl 8.4.0 + OpenSSL 3.2 (WASIX build from the Wasmer registry; uses the WASIX socket imports)",
       "license": "curl AND Apache-2.0 (OpenSSL) AND Zlib; CA bundle MPL-2.0",
       "homepage": "https://wasmer.io/curl/curl",
+      "bundle": true,
       "url": "https://cdn.wasmer.io/packages/curl/curl/curl-8.4.0build.05-f6f41130-2151-44ae-8278-6bb9139846cb.tar.gz",
       "sha256": "fdf0f2916f48a65d6e2bcf2bcdaa72e819d4027a6628b85185803f26fcdd8765",
       "archive": {"format": "tar.gz", "wasm": "curl.wasm",
                   "wasm_sha256": "c077491fb436aa9824a2a698ab746e3c2f91a08913906bfbec803f07cbdc4d45",
                   "files": {"share/curl/ca-certificates.crt": "openssl/ssl/certs/ca-certificates.crt"}},
-      "note": "HTTPS needs the CA bundle: export CURL_CA_BUNDLE=$DOCUMENTS/share/curl/ca-certificates.crt (or pass --cacert)."
+      "note": "Bundled in the app (wasi-bin/curl.wasm + its CA bundle); `pkg install curl` puts a copy in Documents/bin that wins. Commands get CURL_CA_BUNDLE set to Documents/share/curl/ca-certificates.crt when present, else the bundled one."
     }
   }
 }

@@ -34,7 +34,12 @@ extern fn bm_claude_cancel() callconv(.c) void;
 
 const HOST_DIR = "/claude/host";
 const SCRIPT = "/claude/cli.qbc";
+/// `sh ARGS`: just-bash on the same host, without Claude Code (stage-host.sh).
+const SH_SCRIPT = HOST_DIR ++ "/sh-main.js";
 const HOME = "/vibe/data/claude-home";
+/// The project folder Claude starts in when there is one (mk-image.sh
+/// --project: the widget tree, on the data partition); else HOME.
+const PROJECT = "/vibe/data/berry-os";
 const ENV_FILE = "/vibe/data/claude.env";
 const AUTORUN = "/vibe/data/claude.autorun";
 const PROMPT = "\x1b[1mberrry\x1b[0m$ ";
@@ -275,13 +280,16 @@ fn run(t: *Tty, line: []const u8) void {
     const cmd = args.items[0];
     if (std.mem.eql(u8, cmd, "help")) {
         put(t, "claude [args]   Claude Code (claude --help for its flags)\r\n" ++
+            "sh -c 'CMDS'    run CMDS in just-bash (Claude's Bash tool shell)\r\n" ++
             "clear           clear the screen\r\n" ++
             "No other programs: there is no shell, so Claude Code's Bash tool\r\n" ++
             "runs just-bash (in-process) when it is installed, else refuses.\r\n");
     } else if (std.mem.eql(u8, cmd, "clear")) {
         put(t, "\x1b[H\x1b[2J");
     } else if (std.mem.eql(u8, cmd, "claude")) {
-        startJob(t, args.items[1..]);
+        startJob(t, args.items[1..], false);
+    } else if (std.mem.eql(u8, cmd, "sh") or std.mem.eql(u8, cmd, "bash")) {
+        startJob(t, args.items[1..], true);
     } else {
         print(t, "{s}: command not found (try help)\r\n", .{cmd});
     }
@@ -299,6 +307,8 @@ const Job = struct {
     status: c_int = 0,
     t0: u64 = 0,
     prompt_seen: bool = false,
+    /// `sh`: the host runs SH_SCRIPT (no Claude Code bytecode).
+    shell: bool = false,
 
     fn own(j: *Job, s: []const u8) ![*:0]const u8 {
         const z = try gpa.dupeSentinel(u8, s, 0);
@@ -317,11 +327,11 @@ const Job = struct {
 var job: ?*Job = null;
 pub var stats: struct { load_ms: u64 = 0, load_bytes: usize = 0, runs: u32 = 0 } = .{};
 
-fn startJob(t: *Tty, args: []const [:0]u8) void {
+fn startJob(t: *Tty, args: []const [:0]u8, shell: bool) void {
     if (job != null) return put(t, "claude: already running in another terminal\r\n");
     if (!fat32.mounted) return put(t, "claude: no data partition (FAT32 partition 2)\r\n");
     const j = gpa.create(Job) catch return put(t, "claude: out of memory\r\n");
-    j.* = .{ .tty = t, .t0 = arch.millis() };
+    j.* = .{ .tty = t, .t0 = arch.millis(), .shell = shell };
     buildArgs(j, args) catch {
         j.deinit();
         gpa.destroy(j);
@@ -352,7 +362,7 @@ fn heapFreeMiB() usize {
 }
 
 fn buildArgs(j: *Job, args: []const [:0]u8) !void {
-    try j.argv.append(gpa, try j.own("claude"));
+    try j.argv.append(gpa, try j.own(if (j.shell) "sh" else "claude"));
     for (args) |a| try j.argv.append(gpa, try j.own(a));
     try j.argv.append(gpa, null);
     const defaults = [_][]const u8{
@@ -368,6 +378,12 @@ fn buildArgs(j: *Job, args: []const [:0]u8) !void {
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
         "DISABLE_TELEMETRY=1",
         "DISABLE_ERROR_REPORTING=1",
+        // The official plugin marketplace is ~30 MB in 1,163 files: on first
+        // login it filled the 128 MB data partition (cli.qbc is 69 MB).
+        "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1",
+        // just-bash's own curl/wget on the host's fetch (jb-shell.js): there
+        // is no curl binary to spawn here.
+        "BERRRY_JB_CURL=1",
     };
     for (defaults) |d| try j.envp.append(gpa, try j.own(d));
     platform.mirror_serial = false;
@@ -419,13 +435,14 @@ fn loadHostDir(_: void, path: []const u8, _: *const fat32.Entry, bytes: ?[]const
     } else _ = vfs.mkdirP(path) catch return;
 }
 
-fn load(t: *Tty) bool {
-    if (vfs.lookup(SCRIPT) != null and vfs.lookup(HOST_DIR ++ "/js/bootstrap.js") != null) return true;
+fn load(t: *Tty, shell: bool) bool {
+    if ((shell or vfs.lookup(SCRIPT) != null) and vfs.lookup(HOST_DIR ++ "/js/bootstrap.js") != null) return true;
     const t0 = arch.micros();
     put(t, "loading Claude Code from the data partition...\r\n");
     yieldMs(5); // let the screen show it: the disk reads below do not yield
     _ = vfs.mkdirP(HOST_DIR) catch {};
-    fat32.walk(HOST_DIR, {}, loadHostDir) catch |e| {
+    // (`sh` may have loaded the JS layer already)
+    if (vfs.lookup(HOST_DIR ++ "/js/bootstrap.js") == null) fat32.walk(HOST_DIR, {}, loadHostDir) catch |e| {
         print(t, "claude: reading {s}: {s}\r\n", .{ HOST_DIR, @errorName(e) });
         return false;
     };
@@ -434,6 +451,7 @@ fn load(t: *Tty) bool {
             "Run tools/baremetal/claude/install.sh on the dev machine.\r\n");
         return false;
     }
+    if (shell) return true;
     const r = fat32.readFile(SCRIPT) catch |e| {
         print(t, "claude: reading {s}: {s} (install.sh puts it there)\r\n", .{ SCRIPT, @errorName(e) });
         return false;
@@ -460,7 +478,7 @@ fn jobMain(arg: *const anyopaque) void {
     // fiber.spawn hands start a pointer to its copy of ctx
     const j: *Job = @ptrCast(@alignCast(@constCast(@as(*const *const anyopaque, @ptrCast(@alignCast(arg))).*)));
     const t = j.tty;
-    if (!load(t)) {
+    if (!load(t, j.shell)) {
         j.status = 127;
         return;
     }
@@ -469,7 +487,8 @@ fn jobMain(arg: *const anyopaque) void {
     platform.reset();
     const t0 = arch.micros();
     serial.print("claude-term: run, heap live {d} MiB free {d} MiB\n", .{ heap.stats().live >> 20, heapFreeMiB() });
-    j.status = bm_claude_run(HOST_DIR, SCRIPT, HOME, @intCast(j.argv.items.len - 1), j.argv.items.ptr, j.envp.items.ptr, @intFromBool(j.timing));
+    const cwd: [*:0]const u8 = if (vfs.lookup(PROJECT) != null) PROJECT else HOME;
+    j.status = bm_claude_run(HOST_DIR, if (j.shell) SH_SCRIPT else SCRIPT, cwd, @intCast(j.argv.items.len - 1), j.argv.items.ptr, j.envp.items.ptr, @intFromBool(j.timing));
     serial.print("claude-term: exit {d} after {d} ms, heap live {d} MiB peak {d} MiB, yields {d}, net opened {d} rx {d} B tx {d} B, fiber stack peak {d} KB\n", .{
         j.status,                    (arch.micros() - t0) / 1000, heap.stats().live >> 20, heap.stats().peak >> 20,
         platform.stats.yields,       claude_net.stats.opened,     claude_net.stats.rx_bytes, claude_net.stats.tx_bytes,

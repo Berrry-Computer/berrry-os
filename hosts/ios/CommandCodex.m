@@ -84,6 +84,9 @@ BOOL BerrryCodexArgumentsUseTerminal(NSArray<NSString *> *arguments) {
             @"migrate-rollouts", @"migrate-nfs-db", @"unarchive", @"responses-api-proxy", @"stdio-to-uds",
             @"exec-server", @"features", @"help"]];
     });
+    // Codex's own helper entry points (`--codex-run-as-apply-patch PATCH`,
+    // ...) dispatch on argv[1]: no TUI, and nothing inserted before them.
+    if (arguments.count > 1 && [arguments[1] hasPrefix:@"--codex-run-as-"]) return NO;
     NSString *command = nil;
     for (NSUInteger i = 1; i < arguments.count; i++) {
         NSString *argument = arguments[i];

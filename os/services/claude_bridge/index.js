@@ -252,6 +252,9 @@ function terminalHandoff(env, params) {
   var sessionId = params.sessionId == null ? '' : String(params.sessionId);
   if (!SESSION_ID.test(sessionId)) throw new Error('bad sessionId');
   if (provider === 'shell' && typeof params.command !== 'string') throw new Error('shell needs command');
+  // Only an agent this host can start (iOS has no agy, bare metal only Claude).
+  if (provider !== 'shell' && AGENTS.launchable(env).indexOf(provider) < 0)
+    throw failWith('unavailable', provider + ' is not available on this host');
   var h = AGENTS.handoff(env, {
     provider: provider, action: action, sessionId: sessionId,
     prompt: params.prompt == null ? '' : String(params.prompt),

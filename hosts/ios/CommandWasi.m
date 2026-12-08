@@ -324,10 +324,42 @@ int berrry_pkg_main(int argc, char **argv) {
     }
 }
 
+// `curl`: the WASIX curl from the package list. The app bundles it
+// (wasi-bin/curl.wasm, tools/ios/fetch-bundled-wasi.sh); a `pkg install curl`
+// copy in Documents/bin wins. A build without the bundled copy falls back to
+// installing it on first use: agents reach for curl first and read "command
+// not found" as "no network". Install progress goes to stderr: stdout belongs
+// to curl (`curl url > f`).
+__attribute__((visibility("default"), used))
+int berrry_curl_main(int argc, char **argv) {
+    @autoreleasepool {
+        NSString *wasm = [BerrryWasiUserDirectory() stringByAppendingPathComponent:@"curl.wasm"];
+        NSString *bundled = [BerrryWasiBundledDirectory() stringByAppendingPathComponent:@"curl.wasm"];
+        if (![NSFileManager.defaultManager fileExistsAtPath:wasm] && bundled &&
+            [NSFileManager.defaultManager fileExistsAtPath:bundled]) wasm = bundled;
+        if (![NSFileManager.defaultManager fileExistsAtPath:wasm]) {
+            fprintf(thread_stderr, "curl: not installed yet, running `pkg install curl`\n");
+            FILE *output = thread_stdout;
+            thread_stdout = thread_stderr;
+            int status = install(@"curl", nil, nil);
+            thread_stdout = output;
+            if (status) return 127;
+        }
+        const char **args = calloc(argc + 2, sizeof(char *));
+        if (!args) return 1;
+        args[0] = "wasm3"; args[1] = wasm.fileSystemRepresentation;
+        for (int i = 1; i < argc; i++) args[i + 1] = argv[i];
+        int status = ios_run_argv_nested(argc + 1, args, thread_stdin, thread_stdout, thread_stderr);
+        free(args);
+        return status;
+    }
+}
+
 void BerrryRegisterWasiCommands(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         replaceCommand(@"which", @"berrry_which_main", false);
         replaceCommand(@"pkg", @"berrry_pkg_main", false);
+        replaceCommand(@"curl", @"berrry_curl_main", false);
     });
 }

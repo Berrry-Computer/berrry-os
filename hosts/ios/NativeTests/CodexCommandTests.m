@@ -3,6 +3,9 @@
 #import "../CommandCodex.h"
 #import "TerminalScreen.h"
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 // Embedded OpenAI Codex CLI (CodexEmbedded.framework). Skipped when the
 // framework is not part of this build. No credentials: nothing here reaches a
@@ -238,11 +241,184 @@
                                  @[@"codex", @"-m", @"gpt-5", @"hi"], @[@"codex", @"--", @"exec"]])
         XCTAssertTrue(BerrryCodexArgumentsUseTerminal(arguments), @"%@", arguments);
     for (NSArray *arguments in @[@[@"codex", @"exec", @"hi"], @[@"codex", @"--version"], @[@"codex", @"-h"],
-                                 @[@"codex", @"login", @"status"], @[@"codex", @"mcp", @"list"], @[@"codex", @"resume", @"--help"]])
+                                 @[@"codex", @"login", @"status"], @[@"codex", @"mcp", @"list"], @[@"codex", @"resume", @"--help"],
+                                 @[@"codex", @"--codex-run-as-apply-patch", @"*** Begin Patch\n*** End Patch"]])
         XCTAssertFalse(BerrryCodexArgumentsUseTerminal(arguments), @"%@", arguments);
     XCTAssertEqualObjects(BerrryCodexNoDaemonArguments(@[@"codex", @"resume"]), (@[@"codex", @"--no-daemon", @"resume"]));
     XCTAssertEqualObjects(BerrryCodexNoDaemonArguments(@[@"codex", @"--no-daemon"]), (@[@"codex", @"--no-daemon"]));
     XCTAssertEqualObjects(BerrryCodexNoDaemonArguments(@[@"codex", @"--remote", @"ws://x"]), (@[@"codex", @"--remote", @"ws://x"]));
+}
+
+// Codex's apply_patch on a file named by its virtual path (/Documents/...),
+// as the model writes it from the session cwd. Codex on the iPad failed with
+// "Failed to read file to update /Documents/...: No such file" (2026-12-07).
+// Runs the arg0 entry point, the same codex_apply_patch code without a model.
+- (void)testApplyPatchOnVirtualDocumentsPath {
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *dir = [documents stringByAppendingPathComponent:[@"patch-test-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *file = [dir stringByAppendingPathComponent:@"a.js"];
+    [@"one\ntwo\n" writeToFile:file atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSString *virtualDir = [@"/Documents" stringByAppendingPathComponent:dir.lastPathComponent];
+    NSString *home = [@"CODEX_HOME=" stringByAppendingString:self.codexHome];
+    for (NSArray *edit in @[@[[virtualDir stringByAppendingPathComponent:@"a.js"], @"two", @"TWO"], @[@"a.js", @"TWO", @"three"]]) {
+        NSString *patch = [NSString stringWithFormat:@"*** Begin Patch\n*** Update File: %@\n@@\n-%@\n+%@\n*** End Patch", edit[0], edit[1], edit[2]];
+        NSError *error;
+        BerrryCommandJob *job = BerrryStartCodexCommandWithSize(@[@"codex", @"--codex-run-as-apply-patch", patch], virtualDir,
+            @{@"PATH": @"/usr/bin:/bin", @"CODEX_HOME": self.codexHome}, nil, 80, 24, &error);
+        XCTAssertNotNil(job, @"%@", error); if (!job) continue;
+        [job finishInput];
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:60];
+        while (!job.finished && deadline.timeIntervalSinceNow > 0)
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        int status = job.finished ? job.exitStatus : -1;
+        NSString *output = [[[NSString alloc] initWithData:job.readOutput encoding:NSUTF8StringEncoding] stringByAppendingString:
+                            [[NSString alloc] initWithData:job.readError encoding:NSUTF8StringEncoding] ?: @""];
+        NSLog(@"APPLY-PATCH %@ (status %d): %@", edit[0], status, output);
+        XCTAssertEqual(status, 0, @"%@: %@", edit[0], output);
+    }
+    XCTAssertEqualObjects([NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil], @"one\nthree\n");
+    [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
+}
+
+// A whole `codex exec` turn against a local stand-in for the Responses API
+// that answers with apply_patch calls, under workspace-write as on the iPad.
+// iOS has no platform sandbox, so a workspace-write patch needs an approval
+// (the iPad's on-request session asked the user); exec has no user, so the
+// auto reviewer approves here, answered by the same stand-in. An approved
+// patch then runs unsandboxed with follow_symlinks off, through codex's
+// no-follow walk (open "/", then openat per component), which missed the
+// virtual /Documents mapping: "Failed to read file to update /Documents/...:
+// No such file" (2026-12-07). The arg0 test above follows symlinks and never
+// saw it.
+- (void)testExecTurnAppliesPatchUnderWorkspaceWrite {
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *dir = [documents stringByAppendingPathComponent:[@"patch-session-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *file = [dir stringByAppendingPathComponent:@"a.js"];
+    [@"one\ntwo\n" writeToFile:file atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSString *virtualDir = [@"/Documents" stringByAppendingPathComponent:dir.lastPathComponent];
+    NSString *(^patch)(NSString *, NSString *, NSString *) = ^(NSString *path, NSString *from, NSString *to) {
+        return [NSString stringWithFormat:@"*** Begin Patch\n*** Update File: %@\n@@\n-%@\n+%@\n*** End Patch", path, from, to];
+    };
+    NSArray<NSString *> *patches = @[patch([virtualDir stringByAppendingPathComponent:@"a.js"], @"two", @"TWO"),
+                                     patch(@"a.js", @"TWO", @"three")];
+    NSMutableArray<NSString *> *requests = [NSMutableArray array];
+    int port = 0;
+    int listener = [self startResponsesServer:patches requests:requests port:&port];
+    XCTAssertGreaterThan(listener, 0); if (listener <= 0) return;
+
+    NSString *provider = [NSString stringWithFormat:@"model_providers.mock={name=\"mock\",base_url=\"http://127.0.0.1:%d/v1\","
+                          "wire_api=\"responses\",requires_openai_auth=false,supports_websockets=false}", port];
+    NSError *error;
+    BerrryCommandJob *job = BerrryStartCodexCommandWithSize(
+        @[@"codex", @"exec", @"--skip-git-repo-check", @"-s", @"workspace-write",
+          @"-c", @"approval_policy=\"on-request\"", @"-c", @"approvals_reviewer=\"auto_review\"",
+          @"-c", @"model_provider=\"mock\"", @"-c", provider, @"edit a.js"],
+        virtualDir, @{@"PATH": @"/usr/bin:/bin", @"CODEX_HOME": self.codexHome, @"CODEX_API_KEY": @"dummy"},
+        nil, 80, 24, &error);
+    XCTAssertNotNil(job, @"%@", error);
+    if (job) {
+        [job finishInput];
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:180];
+        while (!job.finished && deadline.timeIntervalSinceNow > 0)
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        NSString *output = [[[NSString alloc] initWithData:job.readOutput encoding:NSUTF8StringEncoding] ?: @""
+                            stringByAppendingString:[[NSString alloc] initWithData:job.readError encoding:NSUTF8StringEncoding] ?: @""];
+        NSLog(@"EXEC-APPLY-PATCH (status %d): %@", job.finished ? job.exitStatus : -1, output);
+        XCTAssertTrue(job.finished, @"%@", output);
+        XCTAssertEqual(job.exitStatus, 0, @"%@", output);
+        NSString *sent;
+        @synchronized (requests) { sent = [requests componentsJoinedByString:@"\n"]; }
+        XCTAssertTrue([sent containsString:@"apply_patch"], @"unreadable request bodies: %@", sent);
+        XCTAssertFalse([sent containsString:@"patch rejected"], @"%@", sent);
+        XCTAssertFalse([sent containsString:@"Failed to read"], @"%@", sent);
+        XCTAssertFalse([sent containsString:@"No such file"], @"%@", sent);
+    }
+    close(listener);
+    XCTAssertEqualObjects([NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil], @"one\nthree\n");
+    [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
+}
+
+// Serves POST .../responses on 127.0.0.1: the n-th turn request gets an
+// apply_patch call for patches[n], then a bare completion; an auto-review
+// request (its output schema names "risk_level") gets an allow. Turn request
+// bodies are kept (they carry the tool outputs). Anything else is a 404.
+// Closing the returned socket ends the accept loop.
+- (int)startResponsesServer:(NSArray<NSString *> *)patches requests:(NSMutableArray<NSString *> *)requests port:(int *)port {
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in address = {.sin_len = sizeof address, .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t length = sizeof address;
+    if (listener < 0 || bind(listener, (struct sockaddr *)&address, sizeof address) || listen(listener, 8) ||
+        getsockname(listener, (struct sockaddr *)&address, &length)) return -1;
+    *port = ntohs(address.sin_port);
+    NSString *(^event)(NSDictionary *) = ^(NSDictionary *body) {
+        NSData *json = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+        return [NSString stringWithFormat:@"event: %@\ndata: %@\n\n", body[@"type"],
+                [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]];
+    };
+    [NSThread detachNewThreadWithBlock:^{
+        NSUInteger turn = 0;
+        for (;;) {
+            int client = accept(listener, NULL, NULL);
+            if (client < 0) return;
+            NSMutableData *data = [NSMutableData data];
+            NSRange headerEnd = {NSNotFound, 0};
+            NSInteger contentLength = 0;
+            char bytes[65536]; ssize_t count;
+            while ((count = read(client, bytes, sizeof bytes)) > 0) {
+                [data appendBytes:bytes length:count];
+                if (headerEnd.location == NSNotFound) {
+                    headerEnd = [data rangeOfData:[@"\r\n\r\n" dataUsingEncoding:NSUTF8StringEncoding] options:0 range:NSMakeRange(0, data.length)];
+                    if (headerEnd.location == NSNotFound) continue;
+                    NSString *head = [[NSString alloc] initWithData:[data subdataWithRange:NSMakeRange(0, headerEnd.location)] encoding:NSUTF8StringEncoding];
+                    for (NSString *line in [head componentsSeparatedByString:@"\r\n"])
+                        if ([line.lowercaseString hasPrefix:@"content-length:"]) contentLength = [line substringFromIndex:15].integerValue;
+                }
+                if ((NSInteger)data.length >= (NSInteger)NSMaxRange(headerEnd) + contentLength) break;
+            }
+            NSString *request = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+            NSString *firstLine = [request componentsSeparatedByString:@"\r\n"].firstObject;
+            NSString *response;
+            if ([firstLine hasPrefix:@"POST "] && [firstLine containsString:@"/responses"] && [request containsString:@"\"risk_level\""]) {
+                NSData *verdict = [NSJSONSerialization dataWithJSONObject:@{@"risk_level": @"low", @"user_authorization": @"high",
+                    @"outcome": @"allow", @"rationale": @"Test patch inside the workspace."} options:0 error:nil];
+                NSMutableString *stream = [event(@{@"type": @"response.created", @"response": @{@"id": @"resp_review"}}) mutableCopy];
+                [stream appendString:event(@{@"type": @"response.output_item.done", @"item": @{@"type": @"message", @"role": @"assistant",
+                    @"id": @"msg_review", @"content": @[@{@"type": @"output_text",
+                        @"text": [[NSString alloc] initWithData:verdict encoding:NSUTF8StringEncoding]}]}})];
+                [stream appendString:event(@{@"type": @"response.completed", @"response": @{@"id": @"resp_review", @"usage":
+                    @{@"input_tokens": @0, @"output_tokens": @0, @"total_tokens": @0}}})];
+                response = [NSString stringWithFormat:@"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                            "Content-Length: %lu\r\nConnection: close\r\n\r\n%@",
+                            (unsigned long)[stream lengthOfBytesUsingEncoding:NSUTF8StringEncoding], stream];
+            } else if ([firstLine hasPrefix:@"POST "] && [firstLine containsString:@"/responses"]) {
+                @synchronized (requests) { [requests addObject:request]; }
+                NSString *rid = [NSString stringWithFormat:@"resp_%lu", (unsigned long)turn];
+                NSMutableString *stream = [event(@{@"type": @"response.created", @"response": @{@"id": rid}}) mutableCopy];
+                if (turn < patches.count)
+                    [stream appendString:event(@{@"type": @"response.output_item.done",
+                                                 @"item": @{@"type": @"custom_tool_call", @"name": @"apply_patch",
+                                                            @"input": patches[turn], @"call_id": [@"call_" stringByAppendingString:rid]}})];
+                [stream appendString:event(@{@"type": @"response.completed", @"response": @{@"id": rid, @"usage":
+                    @{@"input_tokens": @0, @"output_tokens": @0, @"total_tokens": @0}}})];
+                turn++;
+                response = [NSString stringWithFormat:@"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                            "Content-Length: %lu\r\nConnection: close\r\n\r\n%@",
+                            (unsigned long)[stream lengthOfBytesUsingEncoding:NSUTF8StringEncoding], stream];
+            } else {
+                response = @"HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+            }
+            NSData *out = [response dataUsingEncoding:NSUTF8StringEncoding];
+            for (size_t sent = 0; sent < out.length;) {
+                ssize_t n = write(client, (const char *)out.bytes + sent, out.length - sent);
+                if (n <= 0) break;
+                sent += n;
+            }
+            close(client);
+        }
+    }];
+    return listener;
 }
 
 - (NSString *)read:(BerrryTerminalSession *)terminal until:(NSString *)needle timeout:(NSTimeInterval)timeout {

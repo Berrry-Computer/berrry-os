@@ -9,10 +9,12 @@
 #                         (claude-qjs --compile; not redistributable, never
 #                         committed, never in the boot image)
 #
-#   tools/baremetal/claude/install.sh --qbc CLI.qbc [--no-just-bash]
+#   tools/baremetal/claude/install.sh --qbc CLI.qbc | --host-only [--no-just-bash]
 #       [--mock URL | --fake-key] [--autorun 'claude ...'] [--clean-test]
 #       [--entropy-seed]
 #
+# --host-only: replace ::/claude/host (the JS layer, bin/ commands) and keep
+#   the installed ::/claude/cli.qbc.
 # --mock URL: test setup only. Writes ::/data/claude.env with
 #   ANTHROPIC_BASE_URL=URL and the fake key sk-ant-bench-not-a-real-key,
 #   COM1 mirroring and timing reports, plus a seeded
@@ -36,6 +38,7 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)"
 OUT="$ROOT/build/baremetal"
 IMG="$OUT/disk.img"
 QBC=""
+HOST_ONLY=0
 JB=1
 MOCK=""
 AUTORUN=""
@@ -45,6 +48,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --qbc) QBC="$2"; shift ;;
     --no-just-bash) JB=0 ;;
+    --host-only) HOST_ONLY=1 ;;
     --mock) MOCK="$2"; shift ;;
     --fake-key) MOCK=api ;;
     --autorun) AUTORUN="$2"; shift ;;
@@ -59,8 +63,8 @@ export MTOOLS_SKIP_CHECK=1
 D="$IMG@@$((131072 * 512))"
 mdir -i "$D" ::/ >/dev/null || { echo "data partition not FAT32" >&2; exit 1; }
 
-if [ -n "$QBC" ]; then
-  [ -f "$QBC" ] || { echo "no $QBC" >&2; exit 1; }
+if [ -n "$QBC" ] || [ "$HOST_ONLY" = 1 ]; then
+  [ -z "$QBC" ] || [ -f "$QBC" ] || { echo "no $QBC" >&2; exit 1; }
   HOST="$(sh "$ROOT/tools/baremetal/claude/stage-host.sh" "$OUT/claude-host")"
   [ "$JB" = 1 ] || rm -rf "$HOST/just-bash"
   # just-bash as bytecode (jb.cjs.qbc, next to jb.cjs): the host's compile()
@@ -72,11 +76,16 @@ if [ -n "$QBC" ]; then
     "$QJS_BIN" --compile-module "$HOST/just-bash/jb.cjs" /claude/host/just-bash/jb.cjs \
       "$HOST/just-bash/jb.cjs.qbc" --strip 1
   fi
-  mdeltree -i "$D" ::/claude >/dev/null 2>&1 || true
-  mmd -i "$D" ::/claude
+  if [ -n "$QBC" ]; then
+    mdeltree -i "$D" ::/claude >/dev/null 2>&1 || true
+    mmd -i "$D" ::/claude
+  else
+    mdeltree -i "$D" ::/claude/host >/dev/null 2>&1 || true
+    mmd -i "$D" ::/claude >/dev/null 2>&1 || true
+  fi
   mcopy -i "$D" -s "$HOST" ::/claude/host
-  mcopy -i "$D" "$QBC" ::/claude/cli.qbc
-  echo "installed: host $(du -sh "$HOST" | cut -f1), cli.qbc $(du -h "$QBC" | cut -f1)"
+  if [ -n "$QBC" ]; then mcopy -i "$D" "$QBC" ::/claude/cli.qbc; fi
+  echo "installed: host $(du -sh "$HOST" | cut -f1)${QBC:+, cli.qbc $(du -h "$QBC" | cut -f1)}"
 fi
 
 if [ "$CLEAN" = 1 ]; then

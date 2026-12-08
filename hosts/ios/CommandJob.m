@@ -265,10 +265,14 @@ static BOOL validCString(id value) {
     if ((!environment || copiedEnvironment[@"HOME"]) &&
         ![NSFileManager.defaultManager isWritableFileAtPath:BerrryRealPath(copiedEnvironment[@"HOME"] ?: @"")])
         copiedEnvironment[@"HOME"] = BerrryUserHome();
-    // `pkg install curl` puts its CA bundle here; curl's built-in path doesn't exist on iOS.
+    // curl's built-in CA path doesn't exist on iOS. `pkg install curl` puts
+    // its bundle in Documents; otherwise use the one bundled with the app.
     if (!copiedEnvironment[@"CURL_CA_BUNDLE"]) {
         NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-        copiedEnvironment[@"CURL_CA_BUNDLE"] = [documents stringByAppendingPathComponent:@"share/curl/ca-certificates.crt"];
+        NSString *installed = [documents stringByAppendingPathComponent:@"share/curl/ca-certificates.crt"];
+        NSString *bundled = [BerrryWasiBundledDirectory() stringByAppendingPathComponent:@"share/curl/ca-certificates.crt"];
+        copiedEnvironment[@"CURL_CA_BUNDLE"] = ![NSFileManager.defaultManager fileExistsAtPath:installed] && bundled &&
+            [NSFileManager.defaultManager fileExistsAtPath:bundled] ? bundled : installed;
     }
     // Commands live in the virtual namespace (VirtualPaths.h): the job keeps
     // its directory and environment virtual and maps where the host enters.

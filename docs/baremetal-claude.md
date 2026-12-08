@@ -53,7 +53,8 @@ sh tools/baremetal/run-qemu.sh --no-build --mem 2048
 ```
 
 The data partition is kept across `mk-image.sh` runs (`--fresh-data` wipes
-it). `install.sh` stages the JS layer with `stage-host.sh` (includes
+it). It is 512 MiB (`--data-mb N`); an image from before, 128 MiB, is grown
+in place on the next build, login included (`fat32-grow.py`). `install.sh` stages the JS layer with `stage-host.sh` (includes
 `just-bash/` when the main checkout has built it; `--no-just-bash` leaves it
 out). `HOME` is `/vibe/data/claude-home`, which `persist.zig` writes through
 to the disk, so `~/.claude`, `~/.claude.json` and the login survive reboots.

@@ -418,9 +418,11 @@ signed device build pass in `build/ios-fx-resume-host.log` and
 
 On iOS, the agent panel defaults to the bundled Codex (since 2026-11-19; it
 was Fx before). Codex and Fx sessions are listed from `$HOME/.codex/sessions`
-and `$HOME/.fx/sessions` under the HOME commands get (`env.system.homeDirectory`);
-Claude session paths are absent on this platform instead of falling back to
-Android paths. The panel no longer shows the Fx setup button (the native
+and `$HOME/.fx/sessions` under the HOME commands get (`env.system.homeDirectory`).
+Claude sessions (2026-12-07) come from `$HOME/.claude/projects/-Documents-berry-os`
+when `Documents/berry-os` is a git checkout (the terminal starts there), else
+`-home-berrry`; "New Claude" is offered once `Documents/claude/cli.js` exists
+(`os/lib/_agents.js`, `iosClaudeDir`/`iosClaudeBin`). Not yet run on the iPad. The panel no longer shows the Fx setup button (the native
 `env.agents.configure` sheet below still exists, unused). Android and Kindle retain Claude as their default; launch working
 directories now come from their provider descriptors.
 
@@ -1344,10 +1346,10 @@ host or Codex (`berrry_process_*`). A WASIX program also gets TCP/UDP sockets
 and DNS.
 
 ```text
-rg -c env.state widgets/        bundled: rg, jaq, sd, hexyl (Resources/wasi-bin)
+rg -c env.state widgets/        bundled: rg, jaq, sd, hexyl, curl (Resources/wasi-bin)
 pkg list                        bundled / installed / available
 pkg install qjs                 pinned in tools/ios/wasi-packages.json, sha256-checked
-pkg install curl                WASIX: sockets, TLS inside the wasm
+curl -sI https://example.com    WASIX: sockets, TLS inside the wasm (bundled)
 pkg install foo URL [SHA256]    any module; unverified without a hash
 pkg remove qjs
 which rg cat                    a .wasm path, or the name for a native command
@@ -1373,6 +1375,12 @@ is one of three kinds:
 - `url` + `sha256`: a raw module.
 - `archive`: a `.tar.gz` whose own hash and the extracted module's hash are
   both checked, plus extra files placed under Documents. curl uses this form.
+
+A `url` entry with `"bundle": true` is also fetched at build time:
+`tools/ios/fetch-bundled-wasi.sh` (run by `scripts/build-ios.sh`) downloads it
+into `build/wasi-downloads/<name>/`, checks both hashes the way `pkg install`
+does, and copies `<name>.wasm` plus the archive's extra files into `wasi-bin`
+(curl: `wasi-bin/curl.wasm`, `wasi-bin/share/curl/ca-certificates.crt`).
 
 **WASIX sockets: why WASIX.** wasip1 has `sock_recv`/`sock_send`/`sock_shutdown`
 but no way to create or connect a socket. WASI preview 2 (`wasi:sockets`) only
@@ -1421,12 +1429,19 @@ fails at that call. Build C programs with `-matomics -mbulk-memory` and
 without `-pthread`. Without those flags, clang places the program's `errno`
 at address 0 while libc writes the real one, so every failure reads errno 0.
 
-**curl.** `pkg install curl` downloads the Wasmer registry's `curl/curl`
-8.4.0+build.05 (curl, OpenSSL 3.2, zlib) and unpacks `curl.wasm` plus
-`Documents/share/curl/ca-certificates.crt`. Its default CA path
+**curl.** The app bundles the Wasmer registry's `curl/curl` 8.4.0+build.05
+(curl, OpenSSL 3.2, zlib; tarball 1.6 MB, `curl.wasm` 3.8 MB) and its CA
+bundle (214 KB) in `wasi-bin` (2026-12-08). `pkg install curl` still works: it
+unpacks `curl.wasm` into `Documents/bin`, where it wins over the bundled one,
+plus `Documents/share/curl/ca-certificates.crt`. curl's default CA path
 (`/openssl/ssl/cert.pem`) does not exist on iOS, so every command job gets
-`CURL_CA_BUNDLE=Documents/share/curl/ca-certificates.crt` unless the
-environment already sets it (`CommandJob.m`).
+`CURL_CA_BUNDLE` (`CommandJob.m`) unless the environment already sets it: the
+Documents bundle when present, else the bundled one.
+A bare `curl` is a native shim (`berrry_curl_main`, `CommandWasi.m`) that runs
+`wasm3 curl.wasm args...` from `Documents/bin`, else `wasi-bin`. In a build
+without the bundled copy, the first run does `pkg install curl` itself, with
+its progress on stderr. Agents read `curl: command not found` as "no network"
+and gave up (Codex, 2026-12-07).
 
 **Tests.** `NativeTests/WasiCommandTests.m` (11) covers:
 - resolution, and native commands winning;
@@ -1436,7 +1451,7 @@ environment already sets it (`CommandJob.m`).
 - children of the process bridge, Claude host and Codex;
 - Ctrl-C, `pkg` and timing.
 
-`NativeTests/WasixSocketTests.m` (8) uses `Fixtures/netprobe.wasm`
+`NativeTests/WasixSocketTests.m` (10) uses `Fixtures/netprobe.wasm`
 (`tools/ios/wasix/netprobe.c`, rebuilt by `tools/ios/build-wasix-netprobe.sh`).
 It covers:
 - host DNS;
@@ -1444,8 +1459,11 @@ It covers:
 - `ECONNREFUSED`;
 - an HTTP GET, both as a process and typed in a session piped into `rg`;
 - Ctrl-C of a blocked `recv`, after which the server sees EOF;
-- the prebuilt curl against a local server and over HTTPS;
-- `pkg install curl` end to end.
+- the prebuilt curl (bundled, or `BERRRY_WASIX_CURL`) against a local server
+  and over HTTPS;
+- the bundled curl with no install and the bundled CA file;
+- `pkg install curl` end to end, and the install-on-first-use fallback (skipped
+  when curl is bundled).
 
 The network cases are opt-in through test-runner environment variables:
 - `TEST_RUNNER_BERRRY_WASI_NETWORK_TEST=1`;
@@ -1470,6 +1488,33 @@ time includes loading and lazily compiling the module, every run.
 | `sd` over the same 1 MB JSON | 0.0055 s | 0.38 s | 0.09 s | 16x |
 | `hexyl` 200 KB | 0.0098 s | 0.60 s | 0.17 s | 17x |
 | curl HTTPS `HEAD` example.com (TLS in wasm) | 0.08 s | 3.9 s | 0.95 s | 12x |
+
+**curl on the iPad: WASIX vs native (2026-12-08).** iPad Air 5 (iOS 16.5.1),
+Wi-Fi. The bundled WASIX curl (wasm3 -O2) against a native `curl_ios.framework`
+(Apple's curl 8.1.2 fork from ios_system with OpenSSL 1.1.1w, as a-Shell ships)
+that only a benchmark build embeds: `tools/ios/build-curl-native-framework.sh`,
+then `tools/ios/embed-curl-native.sh` on the built app, then
+`TEST_RUNNER_BERRRY_CURL_BENCH=1` and `-only-testing:BerrryNativeTests/CurlBenchmarkTests`
+(`scratch/ipad-curl-bench.log`). Cold is the first run in the process, warm the
+best of 5 after it. In parentheses: curl's own `%{time_total}`; for wasm, wall
+minus that is module load, lazy compile and startup. Downloads come from
+`speed.cloudflare.com/__down`.
+
+| Workload | wasm cold | wasm warm | native cold | native warm | Slowdown (warm) |
+| --- | --- | --- | --- | --- | --- |
+| `curl --version` (no network) | 0.061 s | 0.058 s | 0.002 s | 0.002 s | 29x |
+| HTTPS `HEAD` example.com | 0.93 s (0.81) | 0.91 s (0.79) | 0.075 s (0.073) | 0.063 s (0.061) | 14x |
+| HTTPS GET 1 MB | 1.12 s (0.99) | 1.11 s (0.96) | 0.17 s (0.17) | 0.16 s (0.16) | 7x |
+| HTTPS GET 20 MB | 5.15 s (5.00) | 5.15 s (4.98) | 0.48 s (0.48) | 0.45 s (0.44) | 11x |
+| 10 sequential HEADs | 9.35 s (8.11) | 9.19 s (7.96) | 0.82 s (0.74) | 0.78 s (0.71) | 12x |
+
+Load and compile are about 0.06-0.13 s a run; the rest is the TLS handshake
+(about 0.7 s of interpreted OpenSSL per connection) and interpreted crypto on
+the body (about 4 MB/s vs 45 MB/s native). The native build reads the process
+environment, so a job's `CURL_CA_BUNDLE` never reaches it; the benchmark passes
+`--cacert` with the bundled CA file's real path. Shipping it would need that
+fixed, plus the openssl and libssh2 frameworks (0.7 MB curl, 2.8 MB
+OpenSSL, 2.0 MB libssh2 with its arm64e slice), against 3.8 MB of curl.wasm.
 
 The frameworks used to build at `-O0` (Debug), which made the interpreter 3-4x
 slower. `build-command-frameworks.sh` now builds the Debug configuration with
@@ -1772,6 +1817,16 @@ dlopened the same way as Fx.
     `codex_arg0::embedded_cancelled()` (polled every 100 ms), which asks the
     host for this run's job (`host.cancelled`); it drops the future, shuts the
     runtime down with a 3 s bound, and the run returns 130.
+  - apply_patch on virtual paths (2026-12-08). iOS has no platform sandbox,
+    so under `workspace-write` every patch needs an approval, and an approved
+    patch runs unsandboxed with `follow_symlinks` off. That reads and writes
+    through `exec-server/src/no_follow/unix.rs`, which opens `/` and then
+    `openat`s each component; the VFS shim only maps whole paths, so the
+    `Documents` component missed and the iPad's on-request session failed
+    with `Failed to read file to update /Documents/...: No such file`. On iOS
+    `components()` now maps the whole path through `berrry_vfs_in` first and
+    puts back the `/private` the shim drops (`/var` is a symlink, which the
+    no-follow walk refuses).
 - 0.164 adds a git dependency on Microsoft's `mxc-sdk`, which does not
   compile for iOS (two calls into a module gated to Windows/Linux/macOS).
   `fetch-codex.sh` clones it at the pinned rev into `build/codex-ios-mxc`,
@@ -1793,6 +1848,18 @@ dlopened the same way as Fx.
     `codex login --with-api-key` with the key typed on stdin writes
     `$CODEX_HOME/auth.json`; status then reports "API key configured";
     `codex logout` removes the file.
+  - `testExecTurnAppliesPatchUnderWorkspaceWrite`: a whole `codex exec -s
+    workspace-write` turn against an in-test stand-in for the Responses API,
+    with `approval_policy="on-request"` and `approvals_reviewer="auto_review"`
+    (the stand-in also answers the reviewer with an allow). It sends two
+    apply_patch calls (absolute `/Documents/...` path, then relative) and
+    checks the file and that no tool output says "patch rejected", "Failed
+    to read" or "No such file". On the iPad (2026-12-08) it failed with the
+    iPad session's exact error before the `no_follow` fix
+    (`scratch/ipad-exec-patch-repro-nofix.log`) and passes after it
+    (`scratch/ipad-exec-patch-fix.log`). Codex, WASI, WASIX, Command and
+    CommandJob suites on the iPad: 94 tests, 6 skipped, 0 failures
+    (`scratch/ipad-codex-wasi-suites.log`).
   - Offline Ctrl-C: `codex login --device-auth --experimental_issuer
     http://10.255.255.1` hangs on connect; Ctrl-C returns the prompt in
     about 1 s, and the next `codex --version` runs normally.
@@ -5273,3 +5340,101 @@ over start vs 29 MB). For step 6 that favors moving Android onto
 QuickJS. The cost is porting hosts/android/jni to a host of engine/; speed and RAM
 are not reasons to keep JSC. (Done: Android runs QuickJS and the JSC stack
 was deleted in October 2026.)
+
+### Claude Code on JSC vs QuickJS (real workload, Mac)
+
+The micro-benchmark above is micro only. `tools/claude-bench/` runs the real
+Claude Code bundle on both Claude hosts, on one Mac: JavaScriptCore
+(`hosts/ios/ClaudeHost` through the macOS harness `tools/ios/claude-host-mac.m`)
+and QuickJS (`engine/claude_host`, the `claude-qjs` that bare metal runs). Both
+hosts use the same staged JS layer and the same 2.1.310 bundle: `cli.js`
+for JSC, the same bundle as `cli.qbc` bytecode for QuickJS. The QuickJS host
+loads just-bash from `jb.cjs.qbc`; JSC parses `jb.cjs`.
+
+```sh
+CLI_JS=build/claude-ios/2.1.310/cli.js sh tools/claude-bench/run.sh [WORKDIR] --runs 5 \
+  --configs jsc-jit,jsc-nodfg,jsc-nojit,qjs-qbc,qjs-src \
+  --session-configs jsc-jit,jsc-nodfg,jsc-nojit,qjs-qbc
+```
+
+- `run.sh` builds both hosts at -O2, stages the host (`stage-host.sh`) and
+  compiles the bytecode. It then runs `bench.py` against `mock-api.mjs`, a
+  local mock Messages API. The key is fake (`sk-ant-bench-not-a-real-key`)
+  and every run gets a fresh temp `HOME`, seeded with onboarding done, trust
+  granted, `permissions.allow: ["Bash"]` and `hasSeenAutoDefaultNudge`.
+  Configs run interleaved, one process per run.
+- `PATH` is an empty directory, so on both hosts the only shell is just-bash
+  (the JSC harness would otherwise `posix_spawn` real `git`).
+- Mac JSC JITs only when the binary has `com.apple.security.cs.allow-jit`
+  under the hardened runtime. A plain ad-hoc build runs at interpreter speed
+  whether `JSC_useJIT` is set or not, so `run.sh` codesigns the harness.
+  Check: a 3e7-iteration loop takes 0.44 s with the JIT and 4.1 s with
+  `JSC_useJIT=false`. `jsc-nojit` (`JSC_useJIT=false`) is the iOS
+  situation, `jsc-nodfg` is `JSC_useDFGJIT=false`.
+
+Metrics:
+
+- load: `claude --version --timing` until "cli.js top level done".
+- tui: spawn to the `❯` prompt under a 120x40 pty.
+- round trip: Enter on `BENCHPING` until the mock's `BENCH_PONG` is on screen.
+- Bash tool: the mock answers `BENCHBASH` with a `tool_use` Bash `ls | wc -l`.
+  The time is from that reply's end to the `tool_result` request arriving
+  (mock clock). The output, 7, was right in every run.
+- RSS: `wait4` `ru_maxrss`.
+- CPU: `ps` TIME of the live process, per step.
+
+The Mac was heavily loaded during the run (load average 30-340, 4.4 GB of
+swap in use), so wall times are noisy. The CPU columns are the stable signal.
+
+M1, macOS 14.8.5, 2026-12-08, best / median of 5 (ms, MB):
+
+```text
+                         jsc-jit      jsc-nodfg    jsc-nojit    qjs (qbc)
+load: eval bundle      1489/1942    1142/2296    1164/2133     426/510
+load: CPU              1298/1677    1089/1812    1123/1771     371/450
+load: peak RSS          239/335      253/334      275/316      198/201
+to prompt (tui)        1908/3599    1944/4068    2065/3232     751/972
+  CPU to prompt        2000/3220    1890/3180    2000/2790     640/790
+prompt round trip       347/1003     445/893      462/615      288/388
+  CPU                   460/800      450/680      470/620      240/320
+Bash tool_use->result   203/385      308/491      296/384      172/256
+  CPU of the tool turn  520/810      490/710      440/550      300/410
+session CPU total      3895/6047    3608/5890    4072/5447    1593/1936
+session peak RSS        474/559      443/489      447/490      239/273
+```
+
+QuickJS parsing the JS source instead of bytecode (`qjs-src`, the same
+bundle as `cli.chunks`) takes 57.1/82.9 s to load (49.7/58.4 s CPU, 272 MB),
+about 130x the bytecode load. Bytecode is what makes QuickJS fast here: the
+QuickJS parser is about 50x slower than JSC's on this 57 MB bundle.
+Compiling `cli.qbc` takes about 65 s of CPU on the M1, once per Claude Code
+version.
+
+Reading it:
+
+- The JIT does nothing for this workload. jsc-jit, jsc-nodfg and jsc-nojit
+  are within noise of each other: Claude Code's CPU goes to parsing and
+  running the bundle's cold top-level code, where only the interpreter runs.
+  The Mac's no-JIT column should therefore match the iPad, where JSC has no
+  JIT.
+- QuickJS with bytecode uses about 3x less CPU to load and to reach the
+  prompt. It uses about 2x less per turn (round trip and Bash tool), 2.5x
+  less over the whole session, and about half the peak RSS (239-273 vs
+  443-559 MB).
+
+Moving iOS to the QuickJS host (one C binding layer instead of
+`ClaudeHost.m` plus `engine/claude_host`) looks like a win on speed and on
+memory. The risks:
+
+- iOS would need `cli.qbc` per Claude Code version, compiled on the Mac
+  (`prepare-claude-ios.sh` plus `--compile`) or on the device (expect minutes).
+  The bytecode is tied to the QuickJS version and is 69 MB, against 57 MB of JS.
+- QuickJS fills its gaps (Intl, `Error.captureStackTrace`) in `qjs-prelude.js`.
+  JSC brings those natively.
+- The QuickJS host has no child processes (`spawn` is ENOSYS) and no
+  listening sockets. iOS would have to add its command registry and the
+  OAuth loopback to `ClaudePlatform`.
+- On iOS, NSURLSession HTTPS would become `claude_http.c` plus a TLS
+  backend in the platform.
+- These are Mac numbers. Before switching, confirm them on the iPad:
+  QuickJS on A-series and JSC's interpreter on iOS 16.

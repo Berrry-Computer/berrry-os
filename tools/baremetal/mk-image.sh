@@ -1,19 +1,26 @@
 #!/bin/sh
 # Build the Berrry OS bare-metal disk image:
-#   build/baremetal/disk.img   192 MiB, MBR, Limine (BIOS)
+#   build/baremetal/disk.img   64 MiB + the data partition, MBR, Limine (BIOS)
 #     partition 1: 63 MiB FAT32 boot volume
 #       /boot/limine/limine-bios.sys  /boot/limine/limine.conf
 #       /boot/berrry.elf              the Zig kernel + engine (multiboot1)
 #       /boot/root.tar                ramfs: the widget tree + fonts
-#     partition 2: 128 MiB FAT32 data volume (1 KiB clusters, 130k+ of them)
+#     partition 2: --data-mb MiB FAT32 data volume (default 512; 1 KiB clusters)
 #       /state /data                  /vibe/state and /vibe/data, written
 #                                     through by the kernel (persist.zig)
+#       /data/berry-os/os             the widget tree as a project for Claude
+#                                     Code (--project; kept across rebuilds)
+#       /claude                       Claude Code (claude/install.sh)
 #   The data partition is carried over from the previous disk.img when there
-#   is one (--fresh-data starts it empty).
+#   is one (--fresh-data starts it empty). When --data-mb differs from the
+#   old partition's size, a bigger partition gets the old volume grown in
+#   place (fat32-grow.py: same clusters, a bigger FAT; no file is read out),
+#   a smaller one a fresh volume with the files copied over by mtools.
 #
 #   tools/baremetal/mk-image.sh [--demo] [--boot SPEC] [--overlay-keyboard] [--tiny]
-#                               [--tz +HHMM] [--rtc-local] [--cpu pentium|pentiumpro]
-#                               [--fbdump SEC] [--fresh-data] [--no-accel] [--perf]
+#                               [--tz +HHMM] [--rtc-local] [--cpu pentium|pentiumpro|pentium4]
+#                               [--fbdump SEC] [--fresh-data] [--data-mb N] [--no-accel] [--perf]
+#                               [--project | --no-project] [--refresh-project]
 #                               [--inputtest FILE]
 #                               [--audiotest 'tone|js HZ MS'] [--blaster 'A220 I5 D1 H5']
 #                               [--net-test URL]... [--net-conf LINE]...
@@ -47,6 +54,12 @@
 # BM_X87_NAN_SAFE=false (environment): QuickJS without the NaN test before
 # x87 compares (build.zig -Dx87_nan_safe), for A/B timing. Leave it on for
 # DOSBox-X, whose FPU gets NaN compares wrong.
+#
+# --project (default) copies the widget tree (the files the ramfs gets, git's
+# view of os/) to ::/data/berry-os/os when the partition has no
+# ::/data/berry-os yet; Claude Code starts there (claude_term.zig). Claude's
+# edits live in that copy, so a rebuild leaves an existing one alone;
+# --refresh-project replaces it with this checkout's tree. --no-project skips.
 #
 # --wine: link the Windows guest into the kernel (-Dwine=true; env.wine,
 # app.wine@full) and put the programs named by --wine-apps (catalog ids,
@@ -94,6 +107,9 @@ TZ_OFF="$(date +%z)"
 RTC=utc
 CPU=pentium  # i586: DOSBox-X cannot run CMOV (build.zig)
 FRESH_DATA=false
+DATA_MB=512
+PROJECT=true
+REFRESH_PROJECT=false
 SOUNDFONT=true
 FBDUMP=""
 NO_ACCEL=false
@@ -117,6 +133,10 @@ while [ $# -gt 0 ]; do
     --rtc-local) RTC=local ;;
     --cpu) CPU="$2"; shift ;;
     --fresh-data) FRESH_DATA=true ;;
+    --data-mb) DATA_MB="$2"; shift ;;
+    --project) PROJECT=true ;;
+    --no-project) PROJECT=false ;;
+    --refresh-project) PROJECT=true; REFRESH_PROJECT=true ;;
     --no-soundfont) SOUNDFONT=false ;;
     --fbdump) FBDUMP="$2"; shift ;;
     --inputtest) INPUTTEST="$2"; shift ;;
@@ -136,6 +156,11 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+case "$DATA_MB" in
+  ''|*[!0-9]*) echo "--data-mb: a number of MiB" >&2; exit 2 ;;
+esac
+# FAT32 with 1 KiB clusters needs 65525+ of them; 4 GiB is MBR's sector-count limit here.
+if [ "$DATA_MB" -lt 80 ] || [ "$DATA_MB" -gt 4000 ]; then echo "--data-mb: 80..4000" >&2; exit 2; fi
 mkdir -p "$OUT"
 # --wine puts third-party Windows programs (Microsoft's Solitaire, Notepad,
 # ...) on the image. Berrry OS does not distribute them (docs/berrry-wine.md,
@@ -288,15 +313,68 @@ IMG="$OUT/disk.img"
 PSTART=2048
 PSIZE=$((131072 - PSTART))  # boot partition: 1 MiB .. 64 MiB
 DSTART=131072
-DSIZE=262144                # data partition: 128 MiB
-SECTORS=$((DSTART + DSIZE)) # 192 MiB
-OLD_DATA="$OUT/data-part.img"
-rm -f "$OLD_DATA"
-if [ "$FRESH_DATA" = false ] && [ -f "$IMG" ] && [ "$(wc -c < "$IMG" | tr -d ' ')" -eq $((SECTORS * 512)) ]; then
-  dd if="$IMG" of="$OLD_DATA" bs=512 skip=$DSTART count=$DSIZE 2>/dev/null
+DSIZE=$((DATA_MB * 2048))   # data partition: --data-mb MiB
+SECTORS=$((DSTART + DSIZE))
+OLD_DATA="$OUT/data-part.img"   # the previous partition, as it was
+NEW_DATA="$OUT/data-new.img"    # the partition this image gets, when carried over
+MIG=""
+# Both hold the Claude login when there is one: private, and gone on exit.
+cleanup_data() { rm -f "$OLD_DATA" "$NEW_DATA"; if [ -n "$MIG" ]; then rm -rf "${MIG:?}"; fi; }
+cleanup_data
+trap cleanup_data EXIT
+export MTOOLS_SKIP_CHECK=1
+# The previous image's partition 2, from its MBR entry (type, LBA start, size).
+OLD_DSIZE=0
+if [ "$FRESH_DATA" = false ] && [ -f "$IMG" ]; then
+  le32_at() { od -An -tu4 -j "$2" -N4 "$1" | tr -d ' '; }
+  OLD_TYPE="$(od -An -tu1 -j 466 -N1 "$IMG" | tr -d ' ')"
+  OLD_DSTART="$(le32_at "$IMG" 470)"
+  OLD_DSIZE="$(le32_at "$IMG" 474)"
+  IMG_SECTORS=$(($(wc -c < "$IMG" | tr -d ' ') / 512))
+  if { [ "$OLD_TYPE" = 12 ] || [ "$OLD_TYPE" = 11 ]; } && [ "$OLD_DSIZE" -gt 0 ] && [ $((OLD_DSTART + OLD_DSIZE)) -le "$IMG_SECTORS" ]; then
+    ( umask 077
+      if [ $((OLD_DSTART % 2048)) -eq 0 ] && [ $((OLD_DSIZE % 2048)) -eq 0 ]; then
+        dd if="$IMG" of="$OLD_DATA" bs=1048576 skip=$((OLD_DSTART / 2048)) count=$((OLD_DSIZE / 2048)) 2>/dev/null
+      else
+        dd if="$IMG" of="$OLD_DATA" bs=512 skip="$OLD_DSTART" count="$OLD_DSIZE" 2>/dev/null
+      fi )
+  else
+    echo "data partition: previous image has none, starting fresh" >&2
+    OLD_DSIZE=0
+  fi
+fi
+# Build the carried-over partition before the old image goes, so a failure
+# here leaves disk.img as it was.
+DATA_NOTE="fresh ($DATA_MB MiB)"
+if [ -f "$OLD_DATA" ] && [ "$OLD_DSIZE" -eq "$DSIZE" ]; then
+  mv "$OLD_DATA" "$NEW_DATA"
+  DATA_NOTE="kept from the previous image ($DATA_MB MiB)"
+elif [ -f "$OLD_DATA" ]; then
+  ( umask 077; dd if=/dev/zero of="$NEW_DATA" bs=1048576 count=0 seek="$DATA_MB" 2>/dev/null )
+  if [ "$OLD_DSIZE" -lt "$DSIZE" ]; then
+    # Grown in place: same clusters, bigger FAT; no file (the Claude login
+    # among them) is read out of the volume.
+    python3 -I "$ROOT/tools/baremetal/fat32-grow.py" "$OLD_DATA" "$NEW_DATA" 0 "$DSIZE" ||
+      { echo "data partition: growing failed; disk.img left as it was" >&2; exit 1; }
+    DATA_NOTE="grown $((OLD_DSIZE / 2048)) -> $DATA_MB MiB, files kept"
+  else
+    # Smaller: a fresh volume and the files copied across by mtools, through
+    # a private directory removed right after.
+    mformat -i "$NEW_DATA" -F -c 2 -T "$DSIZE" -v BDATA ::
+    MIG="$(mktemp -d "$OUT/data-migrate.XXXXXX")"
+    chmod 700 "$MIG"
+    ( umask 077
+      mcopy -i "$OLD_DATA" -s -m -Q -n ::/ "$MIG/" >/dev/null
+      mcopy -i "$NEW_DATA" -s -m -Q -o "$MIG/"* ::/ >/dev/null ) ||
+      { echo "data partition: the files do not fit in $DATA_MB MiB; disk.img left as it was" >&2; exit 1; }
+    rm -rf "${MIG:?}"; MIG=""
+    DATA_NOTE="shrunk $((OLD_DSIZE / 2048)) -> $DATA_MB MiB, files copied"
+  fi
+  rm -f "$OLD_DATA"
 fi
 rm -f "$IMG"
-dd if=/dev/zero of="$IMG" bs=512 count=$SECTORS 2>/dev/null
+# A sparse file of the full size (dd seek past the end writes nothing).
+dd if=/dev/zero of="$IMG" bs=1048576 count=0 seek=$((SECTORS / 2048)) 2>/dev/null
 # One bootable FAT32 (LBA) partition at 1 MiB. Bytes: status, CHS, type,
 # CHS, LBA start (LE), sector count (LE).
 printf '\200\376\377\377\014\376\377\377\000\010\000\000\000\000\000\000' | dd of="$IMG" bs=1 seek=446 conv=notrunc 2>/dev/null
@@ -308,7 +386,6 @@ le32() { printf "$(printf '\\%03o\\%03o\\%03o\\%03o' $(($1 & 255)) $((($1 >> 8) 
 le32 $DSTART | dd of="$IMG" bs=1 seek=470 conv=notrunc 2>/dev/null
 le32 $DSIZE | dd of="$IMG" bs=1 seek=474 conv=notrunc 2>/dev/null
 printf '\125\252' | dd of="$IMG" bs=1 seek=510 conv=notrunc 2>/dev/null
-export MTOOLS_SKIP_CHECK=1
 P="$IMG@@$((PSTART * 512))"
 mformat -i "$P" -F -T $PSIZE -v BERRRY ::
 mmd -i "$P" ::/boot ::/boot/limine
@@ -327,15 +404,27 @@ mcopy -i "$P" "$LIMINE_DIR/limine-bios.sys" "$OUT/limine.conf" ::/boot/limine/
 mcopy -i "$P" "$KERNEL" ::/boot/berrry.elf
 mcopy -i "$P" "$ROOTTAR" ::/boot/
 "$LIMINE_DIR/limine" bios-install "$IMG" >/dev/null
-if [ -f "$OLD_DATA" ]; then
-  dd if="$OLD_DATA" of="$IMG" bs=512 seek=$DSTART conv=notrunc 2>/dev/null
-  rm -f "$OLD_DATA"
-  echo "data partition: kept from the previous image"
+D="$IMG@@$((DSTART * 512))"
+if [ -f "$NEW_DATA" ]; then
+  dd if="$NEW_DATA" of="$IMG" bs=1048576 seek=$((DSTART / 2048)) conv=notrunc 2>/dev/null
+  rm -f "$NEW_DATA"
 else
-  D="$IMG@@$((DSTART * 512))"
   mformat -i "$D" -F -c 2 -T $DSIZE -v BDATA ::
   mmd -i "$D" ::/state ::/data
-  echo "data partition: fresh"
+fi
+echo "data partition: $DATA_NOTE"
+# --project: the widget tree as Claude Code's project folder (see the top).
+if [ "$PROJECT" = true ]; then
+  if [ "$REFRESH_PROJECT" = true ]; then mdeltree -i "$D" ::/data/berry-os >/dev/null 2>&1 || true; fi
+  if mdir -i "$D" ::/data/berry-os >/dev/null 2>&1; then
+    echo "project: ::/data/berry-os kept (Claude's copy; --refresh-project replaces it)"
+  elif [ -d "$STAGE/os" ]; then
+    mmd -i "$D" ::/data/berry-os
+    mcopy -i "$D" -s -m -Q "$STAGE/os" ::/data/berry-os/
+    echo "project: widget tree -> ::/data/berry-os/os ($(du -sh "$STAGE/os" | cut -f1))"
+  else
+    echo "project: no widget tree staged (--tiny), ::/data/berry-os not made" >&2
+  fi
 fi
 # The GM SoundFont (see the top): same URL, size and sha256 as SOUNDFONT in
 # os/lib/_wine_apps.js and the NOTICE.md entry.

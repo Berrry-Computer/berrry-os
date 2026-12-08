@@ -5,7 +5,7 @@
 #                               [--bg] [--shot OUT.png --after SEC]
 #                               [--audio OUT.wav|none|coreaudio] [--ac97]
 #                               [--net ne2k-pci|ne2k-isa|e1000|none] [--net-dump F.pcap]
-#                               [--mem MB] [--gpu std|virtio-vga|virtio]
+#                               [--mem MB] [--gpu std|virtio-vga|virtio] [--qemu-cpu MODEL]
 #
 # Foreground (default): QEMU window, serial on this terminal (-serial stdio).
 # --bg: run detached; serial -> build/baremetal/serial.log, pid ->
@@ -44,6 +44,7 @@ NET=ne2k-pci
 NET_DUMP=""
 MEM=512
 GPU=std
+QCPU=pentium3
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) MKARGS="$MKARGS --demo" ;;
@@ -59,6 +60,7 @@ while [ $# -gt 0 ]; do
     --net-dump) NET_DUMP="$2"; shift ;;
     --mem) MEM="$2"; shift ;;
     --gpu) GPU="$2"; shift ;;
+    --qemu-cpu) QCPU="$2"; shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -71,14 +73,15 @@ IMG="$OUT/disk.img"
 SOCK="${QEMU_SOCK:-/tmp/berrry-qemu-$(id -u).sock}"
 DISPLAY_ARG=""
 [ "$HEADLESS" = 1 ] && DISPLAY_ARG="-display none"
-# -cpu pentium3: no SSE2 promises; the kernel is i586 + x87 only.
+# -cpu pentium3: no SSE2 promises; the kernel is i586 + x87 only. An image
+# built with mk-image.sh --cpu pentium4 (SSE2) needs an SSE2 model: --qemu-cpu n270 (Atom, 32-bit).
 case "$GPU" in
   std) VGA="-vga std" ;;
   virtio-vga) VGA="-vga none -device virtio-vga" ;;
   virtio) VGA="-vga none -device virtio-gpu-pci" ;;
   *) echo "unknown --gpu $GPU" >&2; exit 2 ;;
 esac
-QEMU_ARGS="-machine pc -cpu pentium3 -m $MEM -drive file=$IMG,format=raw,if=ide $VGA -no-reboot"
+QEMU_ARGS="-machine pc -cpu $QCPU -m $MEM -drive file=$IMG,format=raw,if=ide $VGA -no-reboot"
 case "$AUDIO" in
   "") ;;
   none|coreaudio) QEMU_ARGS="$QEMU_ARGS -audiodev $AUDIO,id=snd -device $CARD,audiodev=snd" ;;

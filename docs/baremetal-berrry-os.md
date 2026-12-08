@@ -94,6 +94,7 @@ ELF). That is 2.5 MB instead of 50 MB with DWARF (46.8 MB of it
 | `--cpu pentium\|pentiumpro` | i586 (default) or i686 kernel |
 | `--tiny` | fonts-only ramfs (1.1 MiB instead of 7 MiB), for slow int13 loaders |
 | `--fresh-data` | start the data partition empty (by default it is copied over from the previous `disk.img`) |
+| `--data-mb N` | data partition size in MiB (default 512). A bigger size than the old image's grows its volume in place (`fat32-grow.py`: same clusters, bigger FAT, no file leaves the volume); a smaller one copies the files with mtools |
 | `--no-accel` | pointer 1:1 (`/vibe/mouse.conf` `gain=1,1`), for monitor-driven QEMU scripts |
 | `--perf` | `/vibe/perf.conf`: one `perf:` serial line per frame (render/composite/present us), and once the main loop starts, the boot marks (`bootmark:` kmain-relative TSC per step and per file opened; under QEMU TCG on an Apple host the TSC counts ns, the PIT loses ~25% of its ticks) plus `bcprobe:` (QuickJS compile vs bytecode-load time for the stdlib, kernel and launcher) |
 | `--fbdump SEC` | SEC seconds after boot, dump the panel (400x300) to port 0xE9 once |
@@ -111,10 +112,10 @@ is committed (see NOTICE.md). The ramfs is
 files the VCS would track, so none of the ignored runtime data under its
 `data/` such as the wine programs a host run fetched, screenshots or notes),
 plus fonts from `testbed/fonts/` staged into `/vibe/fonts`, and `LICENSE`,
-`NOTICE.md` (`/vibe/`) and the font licenses (`/vibe/fonts/licenses/`). The disk is a 192 MiB MBR
+`NOTICE.md` (`/vibe/`) and the font licenses (`/vibe/fonts/licenses/`). The disk is a 576 MiB MBR
 image: partition 1 (63 MiB FAT32) boots and holds the kernel and ramfs;
-partition 2 (128 MiB FAT32, type 0x0C, 130,040 clusters of 1 KiB) holds
-`/state` and `/data`.
+partition 2 (`--data-mb`, default 512 MiB FAT32, type 0x0C, 520,184
+clusters of 1 KiB) holds `/state`, `/data` and `/claude`.
 
 `qmon.sh` talks to the QEMU monitor socket (`/tmp/berrry-qemu-$UID.sock`).
 `mouse_move` is relative and arrives as one packet, so build the image
@@ -267,7 +268,7 @@ the screen center (400,300).
   master, polled (nIEN), LBA28, up to 256 sectors per command, FLUSH
   CACHE after every write. FAT32 with long file names: 8.3 aliases with
   `~N` tails, LFN checksums, directories that grow, all FAT copies
-  written. The whole FAT is cached (512 KiB for the 128 MiB partition)
+  written. The whole FAT is cached (2 MiB for the 512 MiB partition)
   with a dirty bit per FAT sector. `persist.zig` mounts partition 2 of
   the MBR, loads `/state` and `/data` into `/vibe/state` and
   `/vibe/data` at boot (16 files in 11-22 ms in QEMU), then writes

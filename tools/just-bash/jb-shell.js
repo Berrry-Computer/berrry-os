@@ -5,8 +5,21 @@
 // Commands just-bash lacks run as host processes through child_process.spawn
 // (node: real processes; the iOS host: BerrryProcessAPI).
 //
-//   const shell = require('./jb-shell')(require('./build/jb.cjs'));
+//   const shell = require('./jb-shell')(require('./build/jb.cjs'), { commandDirs, fetch });
 //   const code = await shell.run(argv, { cwd, env, stdin, onOutput, signal, log });
+//
+// Optional host extras (both absent = the plain shell):
+// - commandDirs: directories of `<name>.js` command modules, each registered
+//   as the just-bash command <name> (before PATH and over a bundled command
+//   of that name). A module is required on first use and exports
+//     async function (args, io) -> exit status
+//   (or { run(args, io) }). io: name, cwd, env (object), stdin (Buffer),
+//   stdout/stderr ({ write(string | Uint8Array) }, streamed when the shell
+//   streams), signal (AbortSignal), fetch (the host's, when given), and
+//   exec(script, { cwd, stdin }) -> {exitCode, stdout, stderr} (a
+//   subshell). The bare-metal host's `node`/`git` live there.
+// - fetch: a WHATWG fetch. just-bash's own curl (and wget) is turned on,
+//   going through it.
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -200,8 +213,131 @@ function start(file, args, opts) {
   return follow ? followChild(follow, opts.cwd) : spawn(file, args, opts);
 }
 
-module.exports = function create(jb) {
+// `<name>.js` files of each directory, first directory wins.
+function commandFiles(dirs) {
+  const found = new Map();
+  for (const dir of dirs || []) {
+    let names;
+    try { names = fs.readdirSync(dir); } catch { continue; }
+    for (const f of names.sort()) {
+      const m = /^([A-Za-z0-9_][A-Za-z0-9_.+-]*)\.js$/.exec(f);
+      if (m && !found.has(m[1])) found.set(m[1], path.join(dir, f));
+    }
+  }
+  return found;
+}
+
+// A command module as a just-bash command. Output goes to the shell's
+// stream when it has one (a top-level command), else back as the result.
+function moduleCommand(jb, name, file, fetchFn) {
+  return {
+    name,
+    trusted: true,
+    async execute(args, c) {
+      let mod;
+      try {
+        mod = require(file);
+      } catch (e) {
+        return { stdout: '', stderr: `${name}: ${e && e.message || e}\n`, exitCode: 126 };
+      }
+      const run = typeof mod === 'function' ? mod : mod && (mod.run || mod.default);
+      if (typeof run !== 'function') return { stdout: '', stderr: `${name}: ${file} exports no command\n`, exitCode: 126 };
+      const out = [], err = [];
+      const sink = (which, list) => ({
+        write(d) {
+          if (d == null) return true;
+          const b = typeof d === 'string' ? Buffer.from(d, 'utf8') : Buffer.isBuffer(d) ? d
+            : d instanceof Uint8Array ? Buffer.from(d.buffer, d.byteOffset, d.byteLength) : Buffer.from(String(d));
+          if (!b.length) return true;
+          if (c.stream) {
+            if (which === 'stdout') c.stream.write('stdout', b.toString('latin1'), 'bytes');
+            else c.stream.write('stderr', b.toString('utf8'));
+          } else list.push(b);
+          return true;
+        },
+      });
+      const env = c.exportedEnv ? { ...c.exportedEnv } : Object.fromEntries(c.env || []);
+      const io = {
+        name, cwd: c.cwd, env,
+        stdin: Buffer.from(c.stdin || '', 'latin1'),
+        stdout: sink('stdout', out), stderr: sink('stderr', err),
+        signal: c.signal, fetch: fetchFn || null,
+        exec: c.exec ? (script, o = {}) => c.exec(script, { cwd: o.cwd || c.cwd, stdin: o.stdin, env: o.env }) : null,
+      };
+      let code;
+      try {
+        code = await run(args, io);
+      } catch (e) {
+        io.stderr.write(`${name}: ${e && (e.stack || e.message) || e}\n`);
+        code = 1;
+      }
+      return {
+        ...jb.bytesOutput(jb.unsafeBytesFromLatin1(Buffer.concat(out).toString('latin1'))),
+        stderr: Buffer.concat(err).toString('utf8'),
+        exitCode: typeof code === 'number' ? code : code && typeof code.exitCode === 'number' ? code.exitCode : 0,
+      };
+    },
+  };
+}
+
+// just-bash's SecureFetch on a WHATWG fetch (curl, wget). Redirects: the
+// host follows them when asked (redirect 'follow'), else the 3xx comes back.
+function secureFetch(fetchFn) {
+  return async (url, o = {}) => {
+    const headers = {};
+    const h = o.headers;
+    if (h && typeof h.forEach === 'function' && !(h instanceof Array)) h.forEach((v, k) => { headers[k] = v; });
+    else Object.assign(headers, h || {});
+    const ac = new AbortController();
+    const onAbort = () => ac.abort();
+    if (o.signal) { if (o.signal.aborted) ac.abort(); else o.signal.addEventListener('abort', onAbort, { once: true }); }
+    const timer = o.timeoutMs > 0 ? setTimeout(() => ac.abort(), o.timeoutMs) : null;
+    try {
+      const res = await fetchFn(url, {
+        method: o.method || 'GET', headers, body: o.body,
+        redirect: o.followRedirects ? 'follow' : 'manual', signal: ac.signal,
+      });
+      const body = new Uint8Array(await res.arrayBuffer());
+      const out = {};
+      res.headers.forEach((v, k) => { out[k.toLowerCase()] = v; });
+      return { status: res.status, statusText: res.statusText || '', headers: out, body, url: res.url || url };
+    } finally {
+      if (timer) clearTimeout(timer);
+      o.signal?.removeEventListener('abort', onAbort);
+    }
+  };
+}
+
+module.exports = function create(jb, extra = {}) {
   const children = new Set();
+  // Host extras: command modules and a fetch for curl (see the top).
+  const commandMap = commandFiles(extra.commandDirs);
+  const customCommands = [...commandMap].map(([name, file]) => moduleCommand(jb, name, file, extra.fetch));
+  if (extra.fetch && !commandMap.has('curl')) {
+    // -k/--insecure: accepted and ignored (the host's TLS always verifies),
+    // so scripts written for real curl run.
+    customCommands.push({
+      name: 'curl',
+      trusted: true,
+      execute(args, c) {
+        // (just-bash's short clusters take only flags without a value)
+        const a = args.filter((x) => x !== '--insecure')
+          .map((x) => /^-[sSfLIiOvGk]+$/.test(x) ? x.replace(/k/g, '') : x)
+          .filter((x) => x !== '-');
+        return c.origCommand(a);
+      },
+    });
+  }
+  const hostExtras = {
+    ...(customCommands.length ? { customCommands } : {}),
+    ...(extra.fetch ? { fetch: secureFetch(extra.fetch) } : {}),
+  };
+  // With host extras, commands write files through just-bash's fs: `-o
+  // /dev/null` (curl) must work there as it does for a redirect.
+  const BaseFs = Object.keys(hostExtras).length ? class extends jb.ReadWriteFs {
+    async writeFile(p, d, o) { if (p === '/dev/null') return; return super.writeFile(p, d, o); }
+    async appendFile(p, d, o) { if (p === '/dev/null') return; return super.appendFile(p, d, o); }
+  } : jb.ReadWriteFs;
 
   // `exec -a NAME` reaches a command as JUST_BASH_EXEC_ARGV0 (multi-call
   // binaries: Claude Code runs itself as ugrep/bfs/rg by argv[0]). With a
@@ -322,11 +458,12 @@ module.exports = function create(jb) {
     positional.forEach((v, i) => { params[i + 1] = v; });
     const stubDirs = (env.JUST_BASH_HOST_DIRS || '').split(':').filter(Boolean);
     const bash = new jb.Bash({
+      ...hostExtras,
       executionLimits,
       // A sandbox guard that freezes JS intrinsics while a script runs: in a
       // host process (the iOS Claude host) it would trip the host's own code.
       defenseInDepth: false,
-      fs: new jb.ReadWriteFs({ root: '/', allowSymlinks: true }),
+      fs: new BaseFs({ root: '/', allowSymlinks: true }),
       cwd: opts.cwd,
       env,
       host: {
@@ -372,7 +509,7 @@ module.exports = function create(jb) {
     const hostPath = (name) => opts.hostPath?.(name) ?? null;
     // Reading a FIFO would block the one JS thread every tab shares: refuse
     // it (`< fifo`), as the old terminal parser did.
-    class TerminalFs extends jb.ReadWriteFs {
+    class TerminalFs extends BaseFs {
       async readFileBuffer(p) {
         let st = null;
         try { st = fs.statSync(p); } catch {}
@@ -385,6 +522,7 @@ module.exports = function create(jb) {
       }
     }
     const bash = new jb.Bash({
+      ...hostExtras,
       executionLimits,
       defenseInDepth: false,
       fs: new TerminalFs({ root: '/', allowSymlinks: true }),
