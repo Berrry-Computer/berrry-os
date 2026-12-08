@@ -18,7 +18,8 @@
 #                               [--audiotest 'tone|js HZ MS'] [--blaster 'A220 I5 D1 H5']
 #                               [--net-test URL]... [--net-conf LINE]...
 #                               [--extra-ca CA.pem] [--wine] [--wine-apps 'sol notepad']
-#                               [--boot-params JSON]
+#                               [--boot-params JSON] [--no-soundfont]
+#                               [--gpu-size WxH|off] [--gpu-conf LINE]...
 #
 # --net-test URL: list URL in /vibe/nettest for app.nettest@full (dev/),
 # which fetches each with env.http once DHCP is up and logs the results.
@@ -55,6 +56,20 @@
 # says so). --boot-params: the boot widget's env.params, e.g.
 # --boot app.wine@full --boot-params '{"app":"sol"}'.
 #
+# The data partition gets GeneralUser GS (wine/midi/GeneralUser-GS.sf2,
+# 32 MB), the General MIDI SoundFont the wine app fetches on the other hosts,
+# so env.midi plays (synthwave's music, wine MIDI) with no download. It is
+# fetched once into build/baremetal/dl/ from a pinned commit and sha256-checked,
+# and added only when the partition lacks it. --no-soundfont skips it.
+#
+# --gpu-size WxH: /vibe/gpu.conf `size=WxH`: on virtio-gpu (run-qemu.sh
+# --gpu virtio-vga) the panel is WxH instead of the VBE 800x600 (e.g.
+# 600x800, 1236x1648). `off` keeps VBE even when there is a virtio-gpu.
+# Ignored on plain VBE (DOSBox-X, std VGA, real hardware).
+# --gpu-conf LINE: one more gpu.conf line (repeatable): `cursor=sw`, or
+# `fail_after=N` (test only: fake the device dying after N flushes, to see
+# the fall back to VBE).
+#
 # --tz: the display timezone written to /vibe/clock.conf (default: this
 # host's `date +%z`). --rtc-local: the machine's RTC keeps local time
 # (DOSBox-X, a PC that dual-boots Windows); default UTC (QEMU).
@@ -79,6 +94,7 @@ TZ_OFF="$(date +%z)"
 RTC=utc
 CPU=pentium  # i586: DOSBox-X cannot run CMOV (build.zig)
 FRESH_DATA=false
+SOUNDFONT=true
 FBDUMP=""
 NO_ACCEL=false
 AUDIOTEST=""
@@ -86,6 +102,8 @@ BLASTER=""
 NET_TEST=""
 NET_CONF=""
 EXTRA_CA=""
+GPU_SIZE=""
+GPU_CONF=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) DEMO=true ;;
@@ -99,6 +117,7 @@ while [ $# -gt 0 ]; do
     --rtc-local) RTC=local ;;
     --cpu) CPU="$2"; shift ;;
     --fresh-data) FRESH_DATA=true ;;
+    --no-soundfont) SOUNDFONT=false ;;
     --fbdump) FBDUMP="$2"; shift ;;
     --inputtest) INPUTTEST="$2"; shift ;;
     --perf) PERF=1 ;;
@@ -110,6 +129,9 @@ while [ $# -gt 0 ]; do
     --net-conf) NET_CONF="$NET_CONF$2
 "; shift ;;
     --extra-ca) EXTRA_CA="$2"; shift ;;
+    --gpu-size) GPU_SIZE="$2"; shift ;;
+    --gpu-conf) GPU_CONF="$GPU_CONF$2
+"; shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -246,11 +268,20 @@ if [ "$NO_ACCEL" = true ]; then printf 'gain=1,1\n' > "$STAGE/vibe/mouse.conf"; 
 if [ -n "$AUDIOTEST" ]; then printf '%s\n' "$AUDIOTEST" > "$STAGE/vibe/audiotest"; fi
 if [ -n "$BLASTER" ]; then printf '%s\n' "$BLASTER" > "$STAGE/vibe/sb16.conf"; fi
 if [ -n "$NET_TEST" ]; then printf '%s' "$NET_TEST" > "$STAGE/vibe/nettest"; fi
+case "$GPU_SIZE" in
+  "") ;;
+  off) GPU_CONF="${GPU_CONF}off
+" ;;
+  *x*) GPU_CONF="${GPU_CONF}size=$GPU_SIZE
+" ;;
+  *) echo "--gpu-size: WxH or off" >&2; exit 2 ;;
+esac
+if [ -n "$GPU_CONF" ]; then printf '%s' "$GPU_CONF" > "$STAGE/vibe/gpu.conf"; fi
 if [ -n "$NET_CONF" ]; then printf '%s' "$NET_CONF" > "$STAGE/vibe/net.conf"; fi
 if [ -n "$EXTRA_CA" ]; then cp "$EXTRA_CA" "$STAGE/vibe/ca-extra.pem"; echo "WARNING: test image: extra HTTPS root $EXTRA_CA"; fi
 ROOTTAR="$OUT/root.tar"
 rm -f "$ROOTTAR"
-( cd "$STAGE" && COPYFILE_DISABLE=1 tar --format ustar --no-xattrs --no-mac-metadata -cf "$ROOTTAR" vibe )
+( cd "$STAGE" && COPYFILE_DISABLE=1 tar --format ustar --no-xattrs --no-mac-metadata -cf "$ROOTTAR" vibe $( [ -d "$STAGE/os" ] && echo os ) )
 
 # ---- disk image ----------------------------------------------------------------------
 IMG="$OUT/disk.img"
@@ -305,6 +336,28 @@ else
   mformat -i "$D" -F -c 2 -T $DSIZE -v BDATA ::
   mmd -i "$D" ::/state ::/data
   echo "data partition: fresh"
+fi
+# The GM SoundFont (see the top): same URL, size and sha256 as SOUNDFONT in
+# os/lib/_wine_apps.js and the NOTICE.md entry.
+SF_URL=https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/97049183643d5fc5a9322a69c5b09efb667c6c3a/GeneralUser-GS.sf2
+SF_SHA=9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe
+sha256_of() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{ print $1 }'; else sha256sum "$1" | awk '{ print $1 }'; fi; }
+if [ "$SOUNDFONT" = true ]; then
+  D="$IMG@@$((DSTART * 512))"
+  if mdir -i "$D" ::/data/wine/midi/GeneralUser-GS.sf2 >/dev/null 2>&1; then
+    echo "soundfont: already on the data partition"
+  else
+    SF="$OUT/dl/GeneralUser-GS.sf2"
+    if [ ! -f "$SF" ] || [ "$(sha256_of "$SF")" != "$SF_SHA" ]; then
+      mkdir -p "$OUT/dl"
+      curl -fsSL --retry 3 -o "$SF.part" "$SF_URL"
+      [ "$(sha256_of "$SF.part")" = "$SF_SHA" ] || { echo "soundfont: sha256 mismatch for $SF_URL" >&2; rm -f "$SF.part"; exit 1; }
+      mv "$SF.part" "$SF"
+    fi
+    for d in ::/data ::/data/wine ::/data/wine/midi; do mmd -i "$D" "$d" 2>/dev/null || true; done
+    mcopy -i "$D" -o "$SF" ::/data/wine/midi/
+    echo "soundfont: GeneralUser GS on the data partition"
+  fi
 fi
 # --wine: the programs (lib/_wine_apps.js layout: wine/apps/<id>/,
 # wine/fonts/) onto the data partition, fetched the way the app would

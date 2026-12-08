@@ -132,19 +132,19 @@ static void rect_arg(JSContext *ctx, Runner *r, JSValueConst *argv, int *x, int 
 static int point_x(JSContext *ctx, Runner *r, JSValueConst *argv, int idx) {
     double v = num_arg(ctx, argv, idx);
     if (ctx_tf_identity(r)) return r->draw_offset_x + (int)r->tf.tx + ctx_trunc(v);
-    return (int)floor(ctx_tf_x(r, v) + 0.5);
+    return ifloor(ctx_tf_x(r, v) + 0.5);
 }
 
 static int point_y(JSContext *ctx, Runner *r, JSValueConst *argv, int idx) {
     double v = num_arg(ctx, argv, idx);
     if (ctx_tf_identity(r)) return r->draw_offset_y + (int)r->tf.ty + ctx_trunc(v);
-    return (int)floor(ctx_tf_y(r, v) + 0.5);
+    return ifloor(ctx_tf_y(r, v) + 0.5);
 }
 
 static int len_arg(JSContext *ctx, Runner *r, JSValueConst *argv, int idx) {
     double v = num_arg(ctx, argv, idx);
     if (ctx_tf_identity(r)) return ctx_trunc(v);
-    return (int)floor(ctx_tf_len(r, v) + 0.5);
+    return ifloor(ctx_tf_len(r, v) + 0.5);
 }
 
 static JSValue js_ctx_fill_rect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {

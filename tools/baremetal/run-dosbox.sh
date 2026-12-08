@@ -7,6 +7,8 @@
 #                                 [--audiotest 'tone|js|stream HZ MS'] [--sb 'IRQ DMA HDMA']
 #                                 [--audio-out FILE.raw] [--sbtype sb16|sbpro2|sb2]
 #                                 [--net slirp|none] [--mem MB] [--autoexec LINE]...
+#                                 [--voodoo software|opengl|off] [--voodoo-maxmem]
+#                                 [--perf] [--inputtest FILE]
 #
 # No window here: proof of a frame is --fbdump (a panel dump on port 0xE9,
 # logged by DOSBox-X's Bochs port) and tools/baremetal/e9-frame.py.
@@ -42,6 +44,17 @@
 # has the kernel replay clicks and keys. Stop a run with kill -9: a plain
 # kill opens the quit dialog and the process keeps the disk image.
 #
+# --voodoo software|opengl: a 3dfx Voodoo Graphics (SST-1) on the PCI bus;
+# the kernel then composites the layer engine on it (voodoo.zig,
+# voodoo_layers.zig) and --fbdump reads the card's front buffer back.
+# off (default) writes voodoo_card=false: DOSBox-X's own default is auto,
+# which puts the card in every run. opengl also sets output=opengl, which
+# needs a window. --voodoo-maxmem: 4 MB frame buffer and 2 TMUs of 4 MB
+# (the kernel uses TMU0) instead of 2 + 2 MB.
+#
+# --perf, --inputtest FILE: passed to mk-image.sh (per-frame perf lines on
+# serial; scripted clicks and keys).
+#
 # Serial (COM1) goes to build/baremetal/dosbox-serial.log. The S3 Trio64
 # (svga_s3) offers the 800x600x32 VESA mode Limine asks for; the CPU is a
 # Pentium III with an x87 FPU (the kernel uses no SSE); 512 MB of RAM (--mem).
@@ -61,6 +74,8 @@ SB_DMA=1
 SB_HDMA=5
 SBTYPE=sb16
 AUDIO_OUT=""
+VOODOO=off
+VOODOO_MAXMEM=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-build) BUILD=0 ;;
@@ -77,12 +92,23 @@ EOS
     --sbtype) SBTYPE="$2"; shift ;;
     --net) NET="$2"; shift ;;
     --mem|--memsize) MEM="$2"; shift ;;
+    --voodoo) VOODOO="$2"; shift ;;
+    --voodoo-maxmem) VOODOO_MAXMEM=true ;;
+    --perf) MKARGS="$MKARGS --perf" ;;
+    --inputtest) MKARGS="$MKARGS --inputtest $2"; shift ;;
     --autoexec) AUTOEXEC="$AUTOEXEC$2
 "; shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
+case "$VOODOO" in
+  off) VOODOO_CARD=false ;;
+  software|opengl) VOODOO_CARD=$VOODOO ;;
+  *) echo "--voodoo software|opengl|off, not $VOODOO" >&2; exit 2 ;;
+esac
+OUTPUT=surface
+[ "$VOODOO" = opengl ] && OUTPUT=opengl
 if [ "$BUILD" = 1 ]; then
   # shellcheck disable=SC2086
   if [ -n "$AUDIOTEST" ]; then
@@ -91,7 +117,18 @@ if [ "$BUILD" = 1 ]; then
     sh "$ROOT/tools/baremetal/mk-image.sh" $MKARGS
   fi
 fi
-command -v dosbox-x >/dev/null || { echo "dosbox-x not found (brew install dosbox-x)" >&2; exit 1; }
+# DOSBOX_X picks the binary. Otherwise the official macOS app wins over the
+# Homebrew formula: Homebrew's 2026.01.02 (SDL 2.32.10, arm64) failed to get
+# a GL context on macOS 14 and died in glGetString before the guest booted.
+# Tested 2026-12-06 with 2026.12.01: the app and Homebrew (sdl2-compat on
+# SDL3) both boot this image (first frame 585 / 408 ms).
+if [ -z "${DOSBOX_X:-}" ]; then
+  for c in /Applications/dosbox-x.app/Contents/MacOS/dosbox-x "$HOME/Applications/dosbox-x.app/Contents/MacOS/dosbox-x"; do
+    [ -x "$c" ] && { DOSBOX_X="$c"; break; }
+  done
+fi
+DOSBOX_X="${DOSBOX_X:-$(command -v dosbox-x || true)}"
+[ -n "$DOSBOX_X" ] || { echo "dosbox-x not found (the app from dosbox-x.com, or brew install dosbox-x)" >&2; exit 1; }
 
 cp "$OUT/disk.img" "$OUT/dosbox-disk.img"
 CONF="$OUT/dosbox-x.conf"
@@ -99,7 +136,7 @@ cat > "$CONF" <<EOF
 [sdl]
 autolock=true
 priority=highest,highest
-output=surface
+output=$OUTPUT
 [dosbox]
 machine=svga_s3
 memsize=$MEM
@@ -129,6 +166,9 @@ irq=$SB_IRQ
 dma=$SB_DMA
 hdma=$SB_HDMA
 oplmode=none
+[voodoo]
+voodoo_card=$VOODOO_CARD
+voodoo_maxmem=$VOODOO_MAXMEM
 [ne2000]
 ne2000=$( [ "$NET" = slirp ] && echo true || echo false )
 nicbase=300
@@ -146,9 +186,9 @@ EOF
 
 set -- -conf "$CONF" -fastlaunch
 [ "$LIMIT" -gt 0 ] && set -- "$@" -time-limit "$LIMIT"
-echo "dosbox-x $*"
+echo "$DOSBOX_X $*"
 if [ -n "$AUDIO_OUT" ]; then
   case "$AUDIO_OUT" in /*) ;; *) AUDIO_OUT="$PWD/$AUDIO_OUT" ;; esac
   export SDL_AUDIODRIVER=disk SDL_DISKAUDIOFILE="$AUDIO_OUT"
 fi
-exec dosbox-x "$@"
+exec "$DOSBOX_X" "$@"

@@ -342,7 +342,8 @@ module.exports = {
       targets[String(bi)] = { name: books[bi].name, path: books[bi].path || '' };
     env.cache('bookTargets', targets);
 
-    return ui.zstack({ key: 'library' }, [hdr, top, ui.pageList(env, {
+    var kids = [hdr, top];
+    kids.push(ui.pageList(env, {
       items: books.length, y: y, h: listH, rowH: rowH, stateKey: 'page',
       indicator: { x: PAD, y: H - GAP - pagerH, w: W - PAD * 2, h: pagerH },
       // A page repaints when the shelf changes.
@@ -378,7 +379,25 @@ module.exports = {
         ctx.fillRect(PAD, iy + rowH - ruleH, W - PAD * 2, ruleH);
         env.hitZone(0, iy, W - (deletable ? delW : 0), rowH, rowId);
       }
-    })]);
+    }));
+    // Only the built-in sample: tell a first-time reader how books get in,
+    // under the sample row, instead of leaving the shelf blank.
+    if (books.length === 1 && !books[0].path) {
+      var hintY = y + rowH + PAD;
+      var hint = {
+        title: 'Your shelf is empty',
+        body: online ? 'Tap + Get free books for public-domain classics from Project Gutenberg. Downloads land here.'
+                     : (isKindle(env) ? 'Books in your Kindle documents folder show up here. Tap Rescan after adding some.'
+                                      : 'Plain-text books saved on this device show up here. Tap Rescan after adding some.')
+      };
+      kids.push(ui.canvas({
+        key: 'shelfHint', x: 0, y: hintY, w: W, h: Math.max(1, H - hintY), origin: 'widget',
+        transition: _UI_CUT, deps: [W, H, hintY, hint],
+        draw: function(ctx) { drawEmptyState(ctx, env, hintY, hint); }
+      }).enter({ opacity: 1, scale: 1 }));
+    }
+
+    return ui.zstack({ key: 'library' }, kids);
   },
 
   _renderBrowse: function(ctx, env) {

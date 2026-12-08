@@ -72,6 +72,15 @@ final class WineControlsTests: XCTestCase {
         shot.name = name + " [" + (XCUIDevice.shared.orientation.isLandscape ? "landscape" : "portrait") + "]"; shot.lifetime = .keepAlways; add(shot)
     }
 
+    // The on-screen pad, on. The Pad toggle is remembered per program in the
+    // app's data (shared by every test: BERRRY_TEST_RUN=wine) and wins over
+    // ?controls=1, so a run that ended with it off left the next one padless.
+    private func showPad(_ app: XCUIApplication) {
+        let right = app.buttons["wine_pad_right"]
+        if !right.waitForExistence(timeout: 5), app.buttons["wine_pad"].exists { app.buttons["wine_pad"].tap() }
+        XCTAssertTrue(right.waitForExistence(timeout: 10), "no on-screen pad")
+    }
+
     // The program's window: the biggest wine_win zone (a desktop program
     // can have several, one per visible piece, and firstMatch may be a sliver).
     private func programWindow(_ app: XCUIApplication) -> XCUIElement {
@@ -88,10 +97,10 @@ final class WineControlsTests: XCTestCase {
     func testRodentArrowPadMovesTheBlocks() {
         let app = open("wep16_rodent")
         let right = app.buttons["wine_pad_right"], newGame = app.buttons["wine_pad_b0"]
-        XCTAssertTrue(right.waitForExistence(timeout: 60), "no on-screen pad")
-        XCTAssertTrue(newGame.exists)
         let window = app.buttons["wine_win"].firstMatch
-        XCTAssertTrue(window.waitForExistence(timeout: 30), "no Rodent window")
+        XCTAssertTrue(window.waitForExistence(timeout: 90), "no Rodent window")
+        showPad(app)
+        XCTAssertTrue(newGame.exists)
         Thread.sleep(forTimeInterval: 3)
         let f = programWindow(app).frame
         attach("Rodent with the pad")
@@ -118,6 +127,10 @@ final class WineControlsTests: XCTestCase {
         XCTAssertTrue(right.waitForNonExistence(timeout: 5))
         app.buttons["wine_pad"].tap()
         XCTAssertTrue(right.waitForExistence(timeout: 5))
+        // The toggle is remembered per program and saved ~2s after a change:
+        // quitting sooner kept the "off" save and the next Rodent test (same
+        // BERRRY_TEST_RUN data) opened with no pad.
+        Thread.sleep(forTimeInterval: 3)
     }
 
     // Rodent's Revenge turned while it runs: the view refits (the window and
@@ -129,8 +142,8 @@ final class WineControlsTests: XCTestCase {
         let other: UIDeviceOrientation = start.isLandscape ? .portrait : .landscapeLeft
         let app = open("wep16_rodent")
         let right = app.buttons["wine_pad_right"], newGame = app.buttons["wine_pad_b0"]
-        XCTAssertTrue(right.waitForExistence(timeout: 60), "no on-screen pad")
-        XCTAssertTrue(app.buttons["wine_win"].firstMatch.waitForExistence(timeout: 30), "no Rodent window")
+        XCTAssertTrue(app.buttons["wine_win"].firstMatch.waitForExistence(timeout: 90), "no Rodent window")
+        showPad(app)
         Thread.sleep(forTimeInterval: 3)
         func onScreen(_ tag: String) {
             let screen = app.frame, w = programWindow(app).frame, seen = screen.intersection(w)
@@ -287,12 +300,15 @@ final class WineControlsTests: XCTestCase {
         attach("Minesweeper, long press on 0,0 flags 4,4")
         XCTAssertNotEqual(pixels(counter), mines, "the long press placed no flag (mine counter unchanged)")
         XCTAssertEqual(pixels(cell(0, 0)), c00, "the right click landed under the finger")
-        // Two cells on, then a tap on cell 0,0: a left click at the cursor.
-        drag(from: CGPoint(x: start.x - 40, y: start.y - 40), to: CGPoint(x: start.x - 8, y: start.y - 8))
+        // Two cells back up-left, then a tap on cell 0,0: a left click at the
+        // cursor. Up-left: the cursor lands rows below 4,4 (the status bar
+        // offset above), and two cells further down left the board, so the
+        // click hit the window frame and opened nothing (iPad, 2026-12-07).
+        drag(from: CGPoint(x: start.x - 8, y: start.y - 8), to: CGPoint(x: start.x - 40, y: start.y - 40))
         let b0 = pixels(board)
         at(far).tap()
         Thread.sleep(forTimeInterval: 1)
-        attach("Minesweeper, tap on 0,0 opens 6,6")
+        attach("Minesweeper, tap on 0,0 opens a cell at the cursor")
         XCTAssertNotEqual(pixels(board), b0, "the tap opened nothing at the cursor")
         XCTAssertEqual(pixels(cell(0, 0)), c00, "the tap clicked under the finger")
     }

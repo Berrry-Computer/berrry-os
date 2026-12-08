@@ -1190,10 +1190,16 @@ static JSValue js_tb_input(JSContext *ctx, JSValueConst this_val, int argc, JSVa
         char *tap = tb_str_prop(ctx, o, "tap");
         if (tap) {
             /* Land on the matching zone so touch.x/y point at it. */
+            int found = 0;
             for (int i = engine.hit_zone_count - 1; i >= 0; i--) {
                 HitZone *z = &engine.hit_zones[i];
-                if (strcmp(z->id, tap) == 0) { x = z->x + z->w / 2; y = z->y + z->h / 2; break; }
+                if (strcmp(z->id, tap) == 0) { x = z->x + z->w / 2; y = z->y + z->h / 2; found = 1; break; }
             }
+            /* A retained tree's targets are layers, not zone-table entries. */
+            static LayerHit hits[256];
+            int nh = found || !engine.layers ? 0 : layer_engine_hit_layers(engine.layers, hits, 256);
+            for (int i = nh - 1; i >= 0; i--)
+                if (strcmp(hits[i].hit, tap) == 0) { x = hits[i].x + hits[i].w / 2; y = hits[i].y + hits[i].h / 2; break; }
             snprintf(hit, sizeof(hit), "%s", tap);
             touch_active = 1;
             free(tap);
@@ -2078,6 +2084,39 @@ static void q_touch_ex(int phase, int x, int y, double scale, int gesture) {
 
 static void q_touch(int phase, int x, int y, int gesture) { q_touch_ex(phase, x, y, 1, gesture); }
 
+/* An accessibility click (TalkBack double tap, Switch Access select,
+ * uiautomator click on a virtual node): a DOWN and an UP at the target's
+ * center, framebuffer px, through the path a finger takes -- the layer
+ * engine sees it first, then the gesture kernel reads a still, instant touch
+ * as a tap on whatever is drawn there. Any thread (the Java UI thread). */
+static int g_a11y_tap_pending, g_a11y_tap_x, g_a11y_tap_y;
+__attribute__((visibility("default")))
+void vibe_a11y_tap(int x, int y) {
+    if (!g_blk || g_blk->magic != BQJS_MAGIC) return;
+    if (g_threaded) {
+        q_touch(0, x, y, berrry_layers_touch(0, x, y));
+        q_touch(2, x, y, berrry_layers_touch(2, x, y));
+        return;
+    }
+    /* One thread: the glue's next tick runs it (a_tick). */
+    g_a11y_tap_x = x;
+    g_a11y_tap_y = y;
+    __atomic_store_n(&g_a11y_tap_pending, 1, __ATOMIC_RELEASE);
+}
+
+/* Glue thread, one-thread mode: the queued accessibility tap. */
+static void a11y_take_tap(void) {
+    if (!__atomic_exchange_n(&g_a11y_tap_pending, 0, __ATOMIC_ACQ_REL)) return;
+    int x = g_a11y_tap_x, y = g_a11y_tap_y;
+    long long t = monotonic_ms();
+    (void)berrry_layers_touch(0, x, y);
+    touch_event(0, x, y, t);
+    int gesture = berrry_layers_touch(2, x, y);
+    jni_bridge_rearm_keyboard();
+    touch_event(2, x, y, t);
+    berrry_layers_touch_handled(gesture);
+}
+
 /* shake_android.c's drain thread: one shake -> __bus "shake" on the JS
  * thread (sync mode: on the glue thread's next tick). */
 static double g_shake_g;
@@ -2764,6 +2803,43 @@ static int js_tick(void) {
     return g_blk->window_ready && g_app && g_app->window;
 }
 
+/* ---- accessibility ----------------------------------------------------------
+ * While a service is on (TalkBack, Switch Access, uiautomator), every frame
+ * hands the tap targets (engine/input.c runner_tap_targets: zones, then the
+ * retained tree's layer targets) with their labels to VibeNativeActivity's
+ * AccessibilityView, which exposes them as virtual nodes; only when the list
+ * changed, since labels need JS. Off: one atomic load per frame. ACTION_CLICK
+ * comes back as vibe_a11y_tap. docs/architecture.md, "Accessibility". */
+static HitZone g_a11y_sent[MAX_HIT_ZONES];
+static int g_a11y_sent_n = -1, g_a11y_sent_gen, g_a11y_sent_w, g_a11y_sent_h;
+
+/* JS thread, after a frame. */
+static void a11y_publish(void) {
+    int gen = jni_bridge_a11y_generation();
+    if (!gen) { g_a11y_sent_n = -1; return; }
+    static HitZone zones[MAX_HIT_ZONES];
+    static char labels[MAX_HIT_ZONES][128];
+    static const char *idp[MAX_HIT_ZONES], *labelp[MAX_HIT_ZONES];
+    static int rects[MAX_HIT_ZONES * 4];
+    int n = runner_tap_targets(&engine, zones, MAX_HIT_ZONES);
+    if (gen == g_a11y_sent_gen && n == g_a11y_sent_n && engine.width == g_a11y_sent_w &&
+        engine.height == g_a11y_sent_h && !memcmp(zones, g_a11y_sent, sizeof(HitZone) * (size_t)n))
+        return;
+    for (int i = 0; i < n; i++) {
+        tap_target_label(g_ctx, g_env, zones[i].id, labels[i], sizeof(labels[i]));
+        idp[i] = zones[i].id;
+        labelp[i] = labels[i];
+        rects[i * 4] = zones[i].x; rects[i * 4 + 1] = zones[i].y;
+        rects[i * 4 + 2] = zones[i].w; rects[i * 4 + 3] = zones[i].h;
+    }
+    jni_bridge_a11y_publish(engine.width, engine.height, n, idp, labelp, rects);
+    memcpy(g_a11y_sent, zones, sizeof(HitZone) * (size_t)n);
+    g_a11y_sent_n = n;
+    g_a11y_sent_gen = gen;
+    g_a11y_sent_w = engine.width;
+    g_a11y_sent_h = engine.height;
+}
+
 static void js_render(void) {
     if (!g_ctx || !g_loaded || !g_blk || !g_blk->window_ready) return;
     if (engine.pending_render || (g_next_tick && monotonic_ms() >= g_next_tick)) {
@@ -2772,10 +2848,13 @@ static void js_render(void) {
                                                     &options, g_state_path, 0, g_spec, &g_routes);
         camera_android_frame_end();
         drain_jobs(g_ctx);
+        a11y_publish();
         return;
     }
-    /* A layer-only frame (software compositor): no JS. */
+    /* A layer-only frame (software compositor): no JS. Its layers may have
+     * moved (a page settled), so the targets are checked all the same. */
     if (berrry_layers_wait_ms(&engine) == 0 && berrry_layers_frame(&engine)) android_present(&engine);
+    a11y_publish();
 }
 
 static void js_save_all(void) {
@@ -2957,6 +3036,7 @@ static int a_tick(struct android_app *app) {
     (void)app;
     if (g_threaded) return 0;
     if (__atomic_exchange_n(&g_shake_pending, 0, __ATOMIC_ACQ_REL)) shake_emit();
+    a11y_take_tap();
     return js_tick();
 }
 
@@ -3142,6 +3222,11 @@ static int32_t handle_input_inner(struct android_app *app, AInputEvent *event) {
         int32_t action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
         int x = (int)AMotionEvent_getX(event, 0);
         int y = (int)AMotionEvent_getY(event, 0);
+        /* Explore-by-touch arrives as hover: with a service on, hand it on to
+         * the view tree, where AccessibilityView finds the target under it. */
+        if ((action == AMOTION_EVENT_ACTION_HOVER_ENTER || action == AMOTION_EVENT_ACTION_HOVER_MOVE ||
+             action == AMOTION_EVENT_ACTION_HOVER_EXIT) && jni_bridge_a11y_generation())
+            return 0;
         fingers_update(event, action);
         if (action == AMOTION_EVENT_ACTION_DOWN) g_primary_id = AMotionEvent_getPointerId(event, 0);
         if (fingers_wanted() && !g_pinching) {

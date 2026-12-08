@@ -92,6 +92,7 @@ export fn kmain(magic: u32, info_addr: u32) callconv(.c) noreturn {
     arch.sti();
     arch.mark("arch.init (GDT/IDT/PIC/PIT/x87)", .{});
     serial.print("arch: GDT/IDT/PIC/PIT up, ms={d}\n", .{arch.millis()});
+    if (fb.ok) serial.print("fb: write-combining {s}\n", .{arch.mtrrWriteCombine(@intFromPtr(fb.addr), fb.pitch * fb.height)});
     if (build_options.demo) {
         @import("demo.zig").run();
     } else {
@@ -114,6 +115,9 @@ pub fn panic(msg: []const u8, _: ?*std.builtin.StackTrace, ret_addr: ?usize) nor
         if (frame[0] <= fp) break;
         fp = frame[0];
     }
-    if (fb.ok) fb.fillRect(0, 0, fb.width, 8, 255, 0, 0);
+    if (fb.ok) {
+        fb.fillRect(0, 0, fb.width, 8, 255, 0, 0);
+        fb.flush();
+    }
     arch.halt();
 }

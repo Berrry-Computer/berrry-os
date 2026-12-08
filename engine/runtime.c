@@ -444,6 +444,12 @@ static int render_frame_contents(JSContext *ctx, Runner *r, JSValueConst mod, JS
             printf("zone id=%s rect=%d,%d,%d,%d owner=%s\n",
                    z->id, z->x, z->y, z->w, z->h, z->owner[0] ? z->owner : "(top)");
         }
+        /* A retained tree's targets are layers (hit testing tries them first). */
+        static LayerHit hits[256];
+        int nh = layer_engine_hit_layers(r->layers, hits, 256);
+        for (int i = 0; i < nh; i++)
+            printf("zone id=%s rect=%d,%d,%d,%d owner=%s layer=1\n", hits[i].hit, hits[i].x, hits[i].y,
+                   hits[i].w, hits[i].h, hits[i].owner[0] ? hits[i].owner : "(top)");
         fflush(stdout);
     }
     if (r->profile_render) phase_started_us = monotonic_us();

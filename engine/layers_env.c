@@ -1442,10 +1442,12 @@ LAYERS_FN(js_layers_stats) {
     JS_SetPropertyStr(ctx, out, "cadence",
                       JS_NewString(ctx, cadence == LAYER_CADENCE_INK ? "ink" : "vsync"));
     /* Which compositor drew the last frame: "cpu" (software, into base) or
-     * "host" (BerrryHost.layers_present, e.g. Core Animation). Android has no
-     * such field; its "gpu" flag answers the same question there. */
+     * "host" (BerrryHost.layers_present, e.g. Core Animation; the host may
+     * name it, bare metal's Voodoo says "voodoo"). Android has no such
+     * field; its "gpu" flag answers the same question there. */
+    const char *external = berrry_engine_host()->compositor_name;
     JS_SetPropertyStr(ctx, out, "compositor",
-                      JS_NewString(ctx, r->layers_external ? "host" : "cpu"));
+                      JS_NewString(ctx, r->layers_external ? (external ? external : "host") : "cpu"));
     int damage[4];
     if (e && layer_engine_damage(e, damage)) {
         JSValue rect = JS_NewObject(ctx);

@@ -3118,6 +3118,89 @@ static void JNICALL on_new_intent(JNIEnv* env, jclass cls) {
     vibe_handle_new_intent();
 }
 
+/* Accessibility (docs/architecture.md, "Accessibility"). The generation is 0
+ * while no service is on and changes each time one comes on, so the host
+ * republishes its target list even when the list itself did not change. */
+static int g_a11y_gen, g_a11y_next = 1;
+extern void vibe_a11y_tap(int x, int y);
+extern void android_request_repaint(void);
+
+static void a11y_set(int on) {
+    int gen = on ? __atomic_fetch_add(&g_a11y_next, 1, __ATOMIC_ACQ_REL) : 0;
+    int was = __atomic_exchange_n(&g_a11y_gen, gen, __ATOMIC_ACQ_REL);
+    if (!was == !gen) return;
+    LOGI("Accessibility %s", on ? "on: publishing tap targets" : "off");
+    if (on) android_request_repaint();
+}
+
+/* UI thread: an accessibility service came on or went off. */
+static void JNICALL on_accessibility(JNIEnv* env, jclass cls, jboolean on) {
+    (void)env; (void)cls;
+    a11y_set(on ? 1 : 0);
+}
+
+/* UI thread: ACTION_CLICK on a target -> a tap at (x, y), framebuffer px. */
+static void JNICALL on_accessibility_click(JNIEnv* env, jclass cls, jint x, jint y) {
+    (void)env; (void)cls;
+    vibe_a11y_tap(x, y);
+}
+
+int jni_bridge_a11y_generation(void) {
+    return __atomic_load_n(&g_a11y_gen, __ATOMIC_ACQUIRE);
+}
+
+/* JS thread, when the list changed: hand it to VibeNativeActivity's
+ * accessibility view. Ids and labels go as one UTF-8 byte[] ("id\0label\0"
+ * per target): a JS label may hold emoji, which NewStringUTF (modified
+ * UTF-8) rejects. rects = x, y, w, h per target, framebuffer px. */
+void jni_bridge_a11y_publish(int fb_w, int fb_h, int n, const char* const* ids,
+                             const char* const* labels, const int* rects) {
+    if (!g_vm || !g_activity || n < 0) return;
+    size_t bytes = 0;
+    for (int i = 0; i < n; i++) bytes += strlen(ids[i]) + strlen(labels[i]) + 2;
+    char* text = (char*)malloc(bytes ? bytes : 1);
+    if (!text) return;
+    size_t at = 0;
+    for (int i = 0; i < n; i++) {
+        size_t a = strlen(ids[i]) + 1, b = strlen(labels[i]) + 1;
+        memcpy(text + at, ids[i], a); at += a;
+        memcpy(text + at, labels[i], b); at += b;
+    }
+    int attached = 0;
+    JNIEnv* env = jni_bridge_get_env(&attached);
+    if (!env) { free(text); return; }
+    jclass cls = (*env)->GetObjectClass(env, g_activity);
+    jmethodID m = (*env)->GetMethodID(env, cls, "setAccessibilityTargets", "(II[B[I)V");
+    if (m) {
+        jbyteArray jtext = (*env)->NewByteArray(env, (jsize)at);
+        jintArray jrects = (*env)->NewIntArray(env, n * 4);
+        if (jtext && jrects) {
+            (*env)->SetByteArrayRegion(env, jtext, 0, (jsize)at, (const jbyte*)text);
+            (*env)->SetIntArrayRegion(env, jrects, 0, n * 4, (const jint*)rects);
+            (*env)->CallVoidMethod(env, g_activity, m, fb_w, fb_h, jtext, jrects);
+        }
+        if (jtext) (*env)->DeleteLocalRef(env, jtext);
+        if (jrects) (*env)->DeleteLocalRef(env, jrects);
+    }
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+    }
+    (*env)->DeleteLocalRef(env, cls);
+    jni_bridge_release_env(attached);
+    free(text);
+}
+
+/* Init: is a service on already? (The Java listener reports only changes.) */
+static void a11y_read_state(JNIEnv* env) {
+    jclass cls = (*env)->GetObjectClass(env, g_activity);
+    jmethodID m = (*env)->GetMethodID(env, cls, "accessibilityActive", "()Z");
+    int on = m ? (*env)->CallBooleanMethod(env, g_activity, m) : 0;
+    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); on = 0; }
+    (*env)->DeleteLocalRef(env, cls);
+    a11y_set(on);
+}
+
 static void register_ime_natives(JNIEnv* env) {
     jclass cls = find_app_class(env, "com/vibe/os/VibeNativeActivity");
     if (!cls) {
@@ -3134,6 +3217,8 @@ static void register_ime_natives(JNIEnv* env) {
         { "nativeOnScreenGeometry", "(IIIIIIIIIIII)V",       (void*)on_screen_geometry },
         { "nativeOnHardwareKey",  "(IIII)V",               (void*)on_hardware_key  },
         { "nativeOnNewIntent",    "()V",                   (void*)on_new_intent    },
+        { "nativeOnAccessibility", "(Z)V",                 (void*)on_accessibility },
+        { "nativeOnAccessibilityClick", "(II)V",           (void*)on_accessibility_click },
     };
     if ((*env)->RegisterNatives(env, cls, methods,
             sizeof(methods) / sizeof(methods[0])) < 0) {
@@ -3400,6 +3485,7 @@ void jni_bridge_init(struct android_app* app) {
     register_proxy_natives(env);
     replay_screen_geometry(env);
     read_app_version(env);
+    a11y_read_state(env);
 
     for (int i = 0; i < JNI_BRIDGE_MAX_HANDLES; i++) g_handles[i].proxy_id = -1;
 

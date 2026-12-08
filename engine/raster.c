@@ -827,7 +827,31 @@ static int current_alpha_byte(Runner *r, int alpha) {
     return out > 255 ? 255 : out;
 }
 
+/* ctx.setAlpha taken once per primitive: current_alpha_byte per pixel cost
+ * two double compares (x87 on bare metal, 28% of a game frame there).
+ * alpha_apply(alpha_scale(r), a) == current_alpha_byte(r, a). */
+typedef struct { int mode; double a; } AlphaScale;  /* mode 0: draws nothing, 1: as is, 2: scaled */
+
+static AlphaScale alpha_scale(const Runner *r) {
+    AlphaScale s = { r->alpha <= 0.0 ? 0 : r->alpha >= 1.0 ? 1 : 2, r->alpha };
+    return s;
+}
+
+static inline int alpha_apply(AlphaScale s, int alpha) {
+    if (alpha <= 0 || s.mode == 0) return 0;
+    if (alpha > 255) alpha = 255;
+    if (s.mode == 1) return alpha;
+    int out = (int)((double)alpha * s.a + 0.5);
+    return out < 0 ? 0 : out > 255 ? 255 : out;
+}
+
 static int g_straight_alpha;
+
+/* v / 255 for v <= 65152 (what blend_px feeds it), without a divide; checked
+ * against v / 255 for every color, destination and alpha byte. */
+static inline uint32_t div255(uint32_t v) {
+    return (v + 1 + (v >> 8)) >> 8;
+}
 
 int raster_straight_alpha(int on) {
     int prev = g_straight_alpha;
@@ -855,10 +879,40 @@ static uint32_t blend_px(uint32_t dst, uint32_t color, int alpha) {
     if (g_straight_alpha && (dst >> 24) != 0xffu)
         return blend_px_straight(dst, color, (uint32_t)alpha);
     uint32_t a = (uint32_t)alpha, ia = 255u - a;
-    uint32_t r = ((color & 0xff) * a + (dst & 0xff) * ia + 127) / 255;
-    uint32_t g = (((color >> 8) & 0xff) * a + ((dst >> 8) & 0xff) * ia + 127) / 255;
-    uint32_t b = (((color >> 16) & 0xff) * a + ((dst >> 16) & 0xff) * ia + 127) / 255;
+    uint32_t r = div255((color & 0xff) * a + (dst & 0xff) * ia + 127);
+    uint32_t g = div255(((color >> 8) & 0xff) * a + ((dst >> 8) & 0xff) * ia + 127);
+    uint32_t b = div255(((color >> 16) & 0xff) * a + ((dst >> 16) & 0xff) * ia + 127);
     return 0xff000000u | (b << 16) | (g << 8) | r;
+}
+
+/* One pixel, alpha already scaled by alpha_apply (> 0). */
+static inline void plot(Runner *r, int x, int y, uint32_t color, int alpha) {
+    if (x < 0 || y < 0 || x >= r->width || y >= r->height || !in_clip(r, x, y)) {
+        return;
+    }
+    uint32_t *px = r->base + (size_t)y * (size_t)r->width + (size_t)x;
+    *px = alpha >= 255 ? color : blend_px(*px, color, alpha);
+    r->drew_anything = 1;
+}
+
+/* Pixels x0 <= x < x1 of row y, clipped once, alpha already scaled (> 0). */
+static void hspan(Runner *r, int x0, int x1, int y, uint32_t color, int alpha) {
+    if (y < 0 || y >= r->height) return;
+    if (r->clip_enabled) {
+        if (y < r->clip_y || y >= r->clip_y + r->clip_h) return;
+        if (x0 < r->clip_x) x0 = r->clip_x;
+        if (x1 > r->clip_x + r->clip_w) x1 = r->clip_x + r->clip_w;
+    }
+    if (x0 < 0) x0 = 0;
+    if (x1 > r->width) x1 = r->width;
+    if (x1 <= x0) return;
+    uint32_t *row = r->base + (size_t)y * (size_t)r->width;
+    if (alpha >= 255) {
+        for (int x = x0; x < x1; x++) row[x] = color;
+    } else {
+        for (int x = x0; x < x1; x++) row[x] = blend_px(row[x], color, alpha);
+    }
+    r->drew_anything = 1;
 }
 
 long dirty_area(const DirtyRect *d) {
@@ -1012,20 +1066,13 @@ int dirty_regions(Runner *r, DirtyRect *out, int max) {
     return count;
 }
 
+/* No per-write dirty tracking anywhere here: nearly every widget opens with a
+ * full-screen ctx.clear(), so tracking writes would mark the whole panel
+ * dirty every frame; diff_shadow compares against the shadow instead.
+ * Loops take the alpha once and call plot()/hspan(); this is for one-offs. */
 static void put_pixel(Runner *r, int x, int y, uint32_t color) {
-    if (x < 0 || y < 0 || x >= r->width || y >= r->height || !in_clip(r, x, y)) {
-        return;
-    }
     int alpha = current_alpha_byte(r, 255);
-    if (alpha <= 0) {
-        return;
-    }
-    /* No per-write dirty tracking: nearly every widget opens with a
-     * full-screen ctx.clear(), so tracking writes would mark the whole panel
-     * dirty every frame; diff_shadow compares against the shadow instead. */
-    uint32_t *px = r->base + (size_t)y * (size_t)r->width + (size_t)x;
-    *px = alpha >= 255 ? color : blend_px(*px, color, alpha);
-    r->drew_anything = 1;
+    if (alpha > 0) plot(r, x, y, color, alpha);
 }
 
 void fill_rect(Runner *r, int x, int y, int w, int h, uint32_t color) {
@@ -1141,8 +1188,12 @@ void draw_line(Runner *r, int x0, int y0, int x1, int y1, uint32_t color) {
     int dy = -abs(y1 - y0);
     int sy = y0 < y1 ? 1 : -1;
     int err = dx + dy;
+    int alpha = current_alpha_byte(r, 255);
+    if (alpha <= 0) {
+        return;
+    }
     for (;;) {
-        put_pixel(r, x0, y0, color);
+        plot(r, x0, y0, color, alpha);
         if (x0 == x1 && y0 == y1) {
             break;
         }
@@ -1164,22 +1215,55 @@ static double edge_cov(double inside) {
     return inside <= 0.0 ? 0.0 : inside >= 1.0 ? 1.0 : inside;
 }
 
-static void blend_cov(Runner *r, int x, int y, uint32_t color, double cov) {
+static void blend_cov(Runner *r, int x, int y, uint32_t color, double cov, AlphaScale s) {
     int a = (int)(cov * 255.0 + 0.5);
     if (a > 0) {
-        blend_pixel(r, x, y, color, a > 255 ? 255 : a);
+        a = alpha_apply(s, a > 255 ? 255 : a);
+        if (a > 0) plot(r, x, y, color, a);
     }
+}
+
+/* Largest x >= 0 with x*x <= n (n >= 0). */
+static int isqrt_floor(int n) {
+    int x = (int)sqrt((double)n);
+    while (x > 0 && x * x > n) x--;
+    while ((x + 1) * (x + 1) <= n) x++;
+    return x;
+}
+
+/* AA circle rows: the pixels a per-pixel pass would give coverage 1 are one
+ * span; only the band outside it is computed pixel by pixel. full(x) is the
+ * per-pixel test itself, so the span edge cannot differ from it. */
+static int aa_full(int radius, int x, int y) {
+    return edge_cov(radius + 0.5 - sqrt((double)(x * x + y * y))) >= 1.0;
+}
+
+static int aa_full_width(int radius, int y) {
+    double rr = (radius - 0.5) * (radius - 0.5) - (double)y * y;
+    int x = rr >= 0.0 ? (int)sqrt(rr) : -1;
+    while (x >= 0 && !aa_full(radius, x, y)) x--;
+    while (aa_full(radius, x + 1, y)) x++;
+    return x;   /* -1: no full pixel in this row */
 }
 
 void fill_circle(Runner *r, int cx, int cy, int radius, uint32_t color) {
     if (radius <= 0) {
         return;
     }
+    AlphaScale s = alpha_scale(r);
+    int alpha = alpha_apply(s, 255);
+    if (alpha <= 0) {
+        return;
+    }
     if (r->antialias) {
         for (int y = -radius - 1; y <= radius + 1; y++) {
-            for (int x = -radius - 1; x <= radius + 1; x++) {
-                double d = sqrt((double)(x * x + y * y));
-                blend_cov(r, cx + x, cy + y, color, edge_cov(radius + 0.5 - d));
+            if (cy + y < 0 || cy + y >= r->height) continue;
+            int xf = aa_full_width(radius, y);
+            if (xf >= 0) hspan(r, cx - xf, cx + xf + 1, cy + y, color, alpha);
+            for (int x = xf + 1; x <= radius + 1; x++) {
+                double cov = edge_cov(radius + 0.5 - sqrt((double)(x * x + y * y)));
+                blend_cov(r, cx + x, cy + y, color, cov, s);
+                if (x) blend_cov(r, cx - x, cy + y, color, cov, s);
             }
         }
         return;
@@ -1190,11 +1274,8 @@ void fill_circle(Runner *r, int cx, int cy, int radius, uint32_t color) {
      * one-pixel nub at 12, 3, 6 and 9 o'clock. */
     int rr = radius * radius + radius;
     for (int y = -radius; y <= radius; y++) {
-        for (int x = -radius; x <= radius; x++) {
-            if (x * x + y * y <= rr) {
-                put_pixel(r, cx + x, cy + y, color);
-            }
-        }
+        int xm = isqrt_floor(rr - y * y);
+        hspan(r, cx - xm, cx + xm + 1, cy + y, color, alpha);
     }
 }
 
@@ -1203,13 +1284,31 @@ void draw_circle(Runner *r, int cx, int cy, int radius, uint32_t color) {
         return;
     }
     int t = r->line_width > 0 ? r->line_width : 1;
+    AlphaScale s = alpha_scale(r);
+    int alpha = alpha_apply(s, 255);
+    if (alpha <= 0) {
+        return;
+    }
     if (r->antialias) {
         double in_r = (double)(radius - t);
         for (int y = -radius - 1; y <= radius + 1; y++) {
-            for (int x = -radius - 1; x <= radius + 1; x++) {
+            if (cy + y < 0 || cy + y >= r->height) continue;
+            /* Skip the hole: pixels there have d <= in_r - 0.5, so the inner
+             * factor is 0. hole = largest x with that (checked per pixel). */
+            int hole = -1;
+            if (in_r > 0.5) {
+                double hh = (in_r - 0.5) * (in_r - 0.5) - (double)y * y;
+                if (hh >= 0.0) {
+                    hole = (int)sqrt(hh);
+                    while (hole >= 0 && sqrt((double)(hole * hole + y * y)) - in_r + 0.5 > 0.0) hole--;
+                    while (sqrt((double)((hole + 1) * (hole + 1) + y * y)) - in_r + 0.5 <= 0.0) hole++;
+                }
+            }
+            for (int x = hole + 1; x <= radius + 1; x++) {
                 double d = sqrt((double)(x * x + y * y));
                 double cov = edge_cov(radius + 0.5 - d) * edge_cov(d - in_r + 0.5);
-                blend_cov(r, cx + x, cy + y, color, cov);
+                blend_cov(r, cx + x, cy + y, color, cov, s);
+                if (x) blend_cov(r, cx - x, cy + y, color, cov, s);
             }
         }
         return;
@@ -1218,12 +1317,16 @@ void draw_circle(Runner *r, int cx, int cy, int radius, uint32_t color) {
     int inner_r = radius - t;
     int inner = inner_r > 0 ? inner_r * inner_r : 0;
     for (int y = -radius; y <= radius; y++) {
-        for (int x = -radius; x <= radius; x++) {
-            int d = x * x + y * y;
-            if (d <= outer && d >= inner) {
-                put_pixel(r, cx + x, cy + y, color);
-            }
+        int xo = isqrt_floor(outer - y * y);
+        /* Excluded: x*x + y*y < inner, i.e. |x| <= xi. */
+        int xi = inner - 1 - y * y >= 0 ? isqrt_floor(inner - 1 - y * y) : -1;
+        if (xi >= xo) continue;
+        if (xi < 0) {
+            hspan(r, cx - xo, cx + xo + 1, cy + y, color, alpha);
+            continue;
         }
+        hspan(r, cx - xo, cx - xi, cy + y, color, alpha);
+        hspan(r, cx + xi + 1, cx + xo + 1, cy + y, color, alpha);
     }
 }
 
@@ -1254,14 +1357,16 @@ static void fill_polygon_aa(Runner *r, const double *pts, int n, uint32_t color)
         if (y < miny) miny = y;
         if (y > maxy) maxy = y;
     }
-    int ix0 = (int)floor(minx), ix1 = (int)ceil(maxx);
-    int iy0 = (int)floor(miny), iy1 = (int)ceil(maxy);
+    int ix0 = ifloor(minx), ix1 = iceil(maxx);
+    int iy0 = ifloor(miny), iy1 = iceil(maxy);
     if (ix0 < 0) ix0 = 0;
     if (iy0 < 0) iy0 = 0;
     if (ix1 > r->width) ix1 = r->width;
     if (iy1 > r->height) iy1 = r->height;
     int w = ix1 - ix0;
     if (w <= 0 || iy1 <= iy0) return;
+    AlphaScale as = alpha_scale(r);
+    if (as.mode == 0) return;
     float *cov = (float *)malloc((size_t)w * sizeof(float));
     double *nodes = (double *)malloc((size_t)n * sizeof(double));
     if (!cov || !nodes) {
@@ -1295,7 +1400,7 @@ static void fill_polygon_aa(Runner *r, const double *pts, int n, uint32_t color)
             }
         }
         for (int x = 0; x < w; x++) {
-            if (cov[x] > 0.0f) blend_cov(r, ix0 + x, py, color, cov[x]);
+            if (cov[x] > 0.0f) blend_cov(r, ix0 + x, py, color, cov[x], as);
         }
     }
     free(cov);
@@ -1313,7 +1418,7 @@ static void fill_polygon_round(Runner *r, const double *pts, int n, uint32_t col
         if (y < miny) miny = y;
         if (y > maxy) maxy = y;
     }
-    int y0 = (int)ceil(miny - 0.5), y1 = (int)floor(maxy - 0.5);
+    int y0 = iceil(miny - 0.5), y1 = ifloor(maxy - 0.5);
     if (y0 < 0) y0 = 0;
     if (y1 >= r->height) y1 = r->height - 1;
     double *nodes = (double *)malloc((size_t)n * sizeof(double));
@@ -1341,7 +1446,7 @@ static void fill_polygon_round(Runner *r, const double *pts, int n, uint32_t col
         }
         /* Pixels whose centres fall inside the span. */
         for (int i = 0; i + 1 < count; i += 2) {
-            int xa = (int)ceil(nodes[i] - 0.5), xb = (int)ceil(nodes[i + 1] - 0.5);
+            int xa = iceil(nodes[i] - 0.5), xb = iceil(nodes[i + 1] - 0.5);
             if (xb > xa) fill_rect(r, xa, y, xb - xa, 1, color);
         }
     }
@@ -1748,7 +1853,7 @@ void draw_text_rotated(Runner *r, double ax, double ay, double ox, double oy,
                        double angle, const char *s, uint32_t color) {
     double c = cos(angle), sn = sin(angle);
     if (fabs(sn) < 1e-9 && c > 0) {
-        draw_text(r, (int)floor(ax + ox + 0.5), (int)floor(ay + oy + 0.5), s, color);
+        draw_text(r, ifloor(ax + ox + 0.5), ifloor(ay + oy + 0.5), s, color);
         return;
     }
     const int pad = 2;
@@ -1756,7 +1861,7 @@ void draw_text_rotated(Runner *r, double ax, double ay, double ox, double oy,
     uint8_t *mask = ttf_text_mask(r, s, pad, &mw, &mh);
     if (!mask) {
         /* No TrueType face: the bitmap font only draws upright. */
-        draw_text(r, (int)floor(ax + ox + 0.5), (int)floor(ay + oy + 0.5), s, color);
+        draw_text(r, ifloor(ax + ox + 0.5), ifloor(ay + oy + 0.5), s, color);
         return;
     }
     /* Mask pixel (u, v) sits at text-frame (ox - pad + u, oy - pad + v). */
@@ -1770,7 +1875,7 @@ void draw_text_rotated(Runner *r, double ax, double ay, double ox, double oy,
         if (py < miny) miny = py;
         if (py > maxy) maxy = py;
     }
-    int x0 = (int)floor(minx), x1 = (int)ceil(maxx), y0 = (int)floor(miny), y1 = (int)ceil(maxy);
+    int x0 = ifloor(minx), x1 = iceil(maxx), y0 = ifloor(miny), y1 = iceil(maxy);
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > r->width) x1 = r->width;
@@ -1780,7 +1885,7 @@ void draw_text_rotated(Runner *r, double ax, double ay, double ox, double oy,
             /* Inverse-rotate the pixel centre into the mask, then bilinear. */
             double dx = x + 0.5 - ax, dy = y + 0.5 - ay;
             double u = dx * c + dy * sn - u0 - 0.5, v = -dx * sn + dy * c - v0 - 0.5;
-            int iu = (int)floor(u), iv = (int)floor(v);
+            int iu = ifloor(u), iv = ifloor(v);
             if (iu < -1 || iv < -1 || iu >= mw || iv >= mh) continue;
             double fu = u - iu, fv = v - iv, acc = 0.0;
             for (int k = 0; k < 4; k++) {

@@ -24,6 +24,7 @@ QEMU / DOSBox-X / a PC BIOS
       arch.zig    GDT, IDT + ISR stubs, 8259 PIC remap, PIT 1 kHz, x87 init, CMOS RTC
       serial.zig  COM1 115200 (all logs, panics with stack traces)
       fb.zig      linear framebuffer present + mouse cursor
+      virtio_gpu.zig  virtio-gpu 2D (1af4:1050) as the panel, when present
       kbd.zig     PS/2 keyboard IRQ1, scancode set 1 -> key names + Android keycodes
       mouse.zig   PS/2 mouse IRQ12, 3-byte packets
       sb16.zig    Sound Blaster 16 (and DSP 2/3): ISA DMA, IRQ-fed double buffer
@@ -59,6 +60,7 @@ sh tools/baremetal/run-qemu.sh --bg --headless       # detached; serial -> build
 sh tools/baremetal/run-qemu.sh --shot out.png --after 15   # boot, wait, screendump, quit
 sh tools/baremetal/run-qemu.sh --net ne2k-isa        # NIC: ne2k-pci (default), ne2k-isa, e1000, none
 sh tools/baremetal/run-qemu.sh --net-dump net.pcap   # also write every frame to a pcap
+sh tools/baremetal/run-qemu.sh --gpu virtio-vga      # display: std (default), virtio-vga, virtio (virtio-gpu-pci, no VGA)
 sh tools/baremetal/qmon.sh "mouse_move 350 -267" "mouse_button 1" "mouse_button 0"
 sh tools/baremetal/qmon.sh "sendkey shift-h" "sendkey esc" "screendump $PWD/x.png -f png"
 
@@ -71,6 +73,7 @@ sh tools/baremetal/run-dosbox.sh [--no-build] [--core dynamic|full|normal|simple
 sh tools/baremetal/vendor-lwip.sh                    # check vendor/lwip against the signed release
 sh tools/baremetal/vendor-cacert.sh                  # check the embedded Mozilla CA bundle (--update after changing DATE/SHA)
 python3 -I tools/baremetal/e9-frame.py DOSBOX_OUTPUT.log frame.png   # stdout of run-dosbox.sh
+sh tools/baremetal/run-jsdos.sh [--no-build] [--time-limit SEC]   # js-dos (wasm DOSBox-X) under Node -> build/baremetal/jsdos*.png
 ```
 
 The image gets `build/baremetal/zig-out/bin/berrry-boot.elf`: the kernel with only its
@@ -98,6 +101,7 @@ ELF). That is 2.5 MB instead of 50 MB with DWARF (46.8 MB of it
 | `--blaster 'A220 I5 D1 H5'` | `/vibe/sb16.conf`: a BLASTER string for the SB16 driver, plus `bits=8` (8-bit DMA on an SB16) and `rate=22050` |
 | `--net-test URL` | repeatable; writes `/vibe/nettest`, the URL list `app.nettest@full` fetches (a line `POST URL BODY` posts) |
 | `--net-conf LINE` | writes `/vibe/net.conf`: `off`, or `ne2k=0x300,9` to skip the probe |
+| `--gpu-size WxH\|off` | `/vibe/gpu.conf`: on virtio-gpu (`run-qemu.sh --gpu virtio-vga`) the panel is WxH (e.g. 600x800, 1236x1648) instead of the VBE size; `off` stays on VBE. See "Display: virtio-gpu" |
 | `--wine` | link the Windows guest in and put the `--wine-apps` programs plus the Win98 fonts on the data partition; prints a WARNING: the image then holds third-party Windows programs and is for local testing only, never published (`docs/berrry-wine.md`, "Windows content") |
 
 The first `mk-image.sh` fetches Limine's v8.x binary release into
@@ -200,6 +204,58 @@ the screen center (400,300).
   copies the whole frame to the panel (bytes RGBA to 0x00RRGGBB) and
   redraws a 12x19 arrow cursor. A cursor move re-presents only the
   cursor's old rect.
+- **Display: virtio-gpu (virtio_gpu.zig).** When PCI has a 1af4:1050
+  (QEMU `-device virtio-vga` or `virtio-gpu-pci`; `run-qemu.sh --gpu
+  virtio-vga|virtio`, default `std`), the host switches the panel to it
+  before the engine opens the display. virtio-vga is also a VGA with VBE,
+  so Limine boots in its VBE mode exactly as with std VGA and the screen
+  shows that until SET_SCANOUT. The driver is virtio 1.0 "modern" PCI:
+  vendor capabilities (common, notify, device config in BAR4), VERSION_1
+  only, a 16-entry control queue and cursor queue, no IRQ (the used ring
+  is polled, every wait gives up after 1 s). It creates one B8G8R8X8
+  resource (the byte layout fb.zig's fast path already writes), attaches
+  a heap buffer as its backing and scans it out; `fb.addr` then points
+  at that buffer, so `presentDiff` and the cursor write cached RAM
+  instead of trapped VRAM. Every write grows a damage rect and
+  `fb.flush()` at the end of a present sends one TRANSFER_TO_HOST_2D +
+  RESOURCE_FLUSH pair for its bounding box, nothing when no pixel changed.
+  The pointer is a 64x64 hardware cursor (UPDATE_CURSOR once, MOVE_CURSOR
+  per move), so it never touches the panel; QEMU's `screendump` does not
+  show it. Size: the VBE size Limine set, or `mk-image.sh --gpu-size WxH`
+  (`/vibe/gpu.conf` `size=WxH`, e.g. 600x800 or 1236x1648: the resource
+  and scanout are that size and QEMU resizes its window); with no VBE at
+  all (`--gpu virtio`), the display info's size. `/vibe/gpu.conf` also
+  takes `cursor=sw` (fb.zig's software arrow) and `off` (stay on VBE).
+  Serial: `gpu: virtio-gpu 800x600 scanout 0 (display 1280x800, 2
+  queues, hardware cursor)`, or `gpu: none (vbe)`. No device, or any
+  failure before SET_SCANOUT (the device is reset, which puts virtio-vga
+  back on VGA), leaves the VBE path as it was; DOSBox-X, js-dos and real
+  hardware never see a difference.
+  After the switch, a device that stops answering (a control-queue
+  timeout, DEVICE_NEEDS_RESET in its status, 3 error responses in a row,
+  a stuck cursor queue) is reset and the panel falls back at runtime:
+  fb.zig gets the VBE mode saved at init and the software cursor again,
+  and the host re-allocates the raster at the VBE size (`raster_alloc`
+  + screen metrics + `update_env_geometry`, the iOS host's resize path),
+  so a `--gpu-size 600x800` panel re-lays out at 800x600 instead of
+  being cropped. The new shadow is inverted, so the next present writes
+  every pixel to VRAM. One line: `gpu: virtio-gpu no answer on the
+  control queue after N flushes; back to vbe 800x600`. With no VBE mode
+  at boot (`--gpu virtio`), the line ends `no vbe mode to go back to,
+  display off`: `fb.ok` goes false, presents do nothing, and the kernel
+  keeps running. `mk-image.sh --gpu-conf fail_after=N` fakes the death
+  after N flushes; checked in QEMU for virtio-vga at 800x600 and at
+  600x800 (the launcher comes back at 800x600 on VGA, software cursor
+  drawn) and for virtio-gpu-pci (display off, `alive` lines continue).
+  Measured in QEMU TCG on a loaded Mac, launcher with a scripted walk
+  through the welcome pages (same image, fresh data): present_us median
+  3560 (std VGA) vs 3779 (virtio-vga) on frames that changed pixels,
+  2822 vs 3182 on frames that changed none, so the difference is noise:
+  in QEMU the std VGA framebuffer is plain RAM, and the time is the
+  full-screen shadow compare either way. Screenshots match apart from
+  the clock and the (hardware) cursor. `--gpu virtio` boots too: Limine
+  falls back to text mode, `fb` starts not ok, and virtio-gpu supplies
+  the panel.
 - **Heap.** About 30 size classes from 16 B to 64 KiB, each with its own
   free list, plus a page-rounded first-fit list for large blocks. Every
   block has an 8-byte header, so `free` and `malloc_usable_size` need no
@@ -307,7 +363,7 @@ SB16: auto-init DMA over 2 blocks of 1024 frames   AC'97: 32 descriptors over 2 
 | `app.grill` | `_tone` with `mix: true` | env.pcm, through `env.pcm.mixes` |
 | `app.music` | `_player` -> env.audio | WAV and MP3 from `data/music`; public-domain downloads use Android's DownloadManager |
 | radio control | `_player` -> env.audio, `stream: true` | no: live streams never end |
-| synthwave, wine MIDI | `env.midi` + env.pcm | silent until a SoundFont is in the data partition (`synthwave/soundfont.sf2`, `wine/midi/GeneralUser-GS.sf2` or `midi/TimGM6mb.sf2` under `data/`); none ships in the image |
+| synthwave, wine MIDI | `env.midi` + env.pcm | plays: mk-image.sh puts GeneralUser GS (32 MB) on the data partition (`data/wine/midi/GeneralUser-GS.sf2`; `--no-soundfont` skips it). QEMU SB16: synthwave's loop starts about 3 s after the tap (SoundFont load included), 0 late blocks |
 | wine wave out | `_wine_audio` -> env.pcm / `pcm_*` | yes |
 | recorder, tuner | `_mic` (`audioCapture`) | no capture |
 | sound settings | `_volume` | Android only |
@@ -576,8 +632,112 @@ server on the Mac with a P-384 test CA passed through `--extra-ca`):
   (std's 1.2 has only ECDHE-RSA suites; such a server answers
   `handshake_failure`), client certificates, session resumption (every
   request is a full handshake), revocation (no OCSP/CRL).
-- DOSBox-X: not run for HTTPS. Three starts, three segfaults (exit 139)
-  before the kernel ran, the known startup crash below.
+- DOSBox-X 2026.12.01 (Homebrew, dynamic core, NE2000 ISA + slirp; same
+  test CA, 2026-12-06): all 15 requests right. Handshakes are 10-20x
+  QEMU's: 1.0-1.3 s against the Mac server (TLS 1.3 RSA/ECDSA, TLS 1.2
+  RSA), 1.4-2.0 s for example.com, google.com, api.github.com, httpbin.org;
+  roots parse 65 ms. 1 MiB: 308 KB/s AES-256-GCM (1.3 and 1.2), 429 KB/s
+  ChaCha20. Chunked, 302 redirect, expired leaf (`certificate expired`) and
+  TLS 1.2 + ECDSA leaf (`handshake_failure`) behave as in QEMU. On a
+  redirect the logged `dns` time counts from the first request.
+
+## Voodoo Graphics compositor (voodoo.zig, voodoo_layers.zig)
+
+DOSBox-X emulates a 3dfx Voodoo Graphics (SST-1, PCI 121a:0001) next to
+the S3. When one is on the bus, the kernel uses it as the layer engine's
+GPU compositor: `BerrryHost.layers_present` is set (the same external
+presenter contract iOS's Core Animation presenter follows), so the engine
+keeps `r->base` free of layers and hands over the scene, and the card draws
+base + layers + cursor into its back buffer and swaps. QEMU has no Voodoo;
+there, and when the card fails a check, nothing changes (the S3/VBE
+framebuffer path below).
+
+`voodoo.zig` (the driver):
+
+- Init finds the card (PCI scan; `net.zig` reuses it), enables memory
+  access, writes `initEnable`, resets the FBI and TMUs, and sets an RGB565
+  mode that matches the VBE panel: 800x600 (VESA 60 Hz timings) or
+  640x480, double buffered (976 KB a buffer at 800x600, of 2 MB).
+- Before the card takes the monitor over (fbiInit0 VGA pass-through), it
+  checks a fast fill and an LFB write by reading them back, and probes the
+  TMU size: a texture at 2 MB that draws the colour stored at 0 means
+  2 MB, otherwise 4 MB (`--voodoo-maxmem`).
+- One serial line either way:
+  `voodoo: SST-1 at d0000000, 800x600 RGB565 double buffered (976 KB per
+  buffer), TMU0 2 MB` or `voodoo: ...` with the reason it stopped.
+- Fast fill, LFB writes (32-bit, the engine's pixels as they are), LFB
+  reads (RGB565, for `--fbdump`), texture download (one LOD per texture,
+  at most 256x256, 8:1 aspect), textured alpha-blended quads (two
+  triangles, any affine map, bilinear when scaled or rotated) and a swap
+  on vertical retrace. Every wait is bounded (`timeouts()` counts them).
+
+`voodoo_layers.zig` (the compositor):
+
+| What | Texture | Why |
+| --- | --- | --- |
+| base (`r->base`) | 20 RGB565 tiles (256x256, edges cut into power-of-two spans), ~1000 KB | opaque, the panel's own format; base can stay a CPU raster |
+| opaque layer tile | RGB565 | no blend, exact up to 565 |
+| layer tile with alpha 0/255 only | ARGB1555 | blended, 5 bits a colour |
+| layer tile with soft alpha | ARGB4444 | the SST-1's only format with more than 1 bit of alpha and 4+ bits of colour |
+| 1x1 opaque item (swipe backdrop) | none: a fast fill | |
+| incoming swipe page (points into `r->base`) | none: drawn from the base tiles | |
+| mouse cursor | 16x32 ARGB1555 | drawn last |
+
+- Colour in ARGB1555/4444 tiles is ordered-dithered (4x4) toward what
+  the RGB565 base shows, so a layer over paper (#F5F0E6) averages to the
+  base next to it (green 243.5 against 243 over an 8x8 block, full-size
+  dump) instead of a one-step tint band at the tile edge. A half-size
+  `--fbdump` samples only the even texels of the pattern and shows a
+  tint there that the panel does not have: use `fbdump 1`.
+- Base: after a frame that drew into base (a render, or a software layer
+  frame), base is compared with `r->shadow` word by word in 16-row bands,
+  and only the changed span of each band is downloaded. A layer-only frame
+  downloads nothing for base. (The engine's `diff_shadow` uses `memcmp`,
+  which is bytewise here: ~60 ms a frame under DOSBox-X.)
+- Layers: one texture set per `texture_serial`, downloaded again only when
+  `texture_version` changes; per-tile format from the pixels; 48 entries,
+  LRU. A layer is cut into 256x256 tiles and, at its right and
+  bottom edges, power-of-two spans down to 16 (`spans()`: 172 = 128 + 32 +
+  12 padded to 16), not one 256 tile padded around the rest: a 172x152
+  launcher icon takes 56 KB instead of 128 KB, and the launcher's 17-layer
+  page (13 icons, header, section bar, pager) fits the 1049 KB a 2 MB TMU
+  leaves, where it used to fall back to software every frame. An item
+  entirely outside the screen or its clip (a prefetched page parked beside
+  the visible one) is skipped and costs no texture memory until it moves
+  in. Opacity is color0 alpha times texel alpha; the clip rect is done in
+  software for axis-aligned items and with the card's clip for rotated
+  ones.
+- Texture memory after the base: 1049 KB with 2 MB per TMU, 3095 KB with
+  `--voodoo-maxmem`. A bump allocator; when a scene does not fit, every
+  layer texture is dropped and the scene downloaded once more, and when it
+  still does not fit `layers_present` returns 0 and the engine blends that
+  frame in software (correct pixels, CPU speed; logged as `voodoo: scene of
+  N items does not fit ... software frame (K so far)`).
+- `env.capabilities.voodoo` is true and `env.layers.stats().compositor` is
+  `"voodoo"` (`BerrryHost.compositor_name`; NULL = `"host"`).
+- `--fbdump` reads the card's front buffer (RGB565, widened to 8 bits)
+  instead of the VBE framebuffer, in the same E9 format.
+
+Running it: `run-dosbox.sh --voodoo software` (default `off`, which writes
+`voodoo_card=false`: DOSBox-X's own default `auto` puts the card in every
+run), `--voodoo-maxmem` for 4 MB TMUs. `--voodoo opengl` sets
+`output=opengl`, which needs a window: under `SDL_VIDEODRIVER=dummy`
+DOSBox-X exits with `VOODOO: opengl init error` the moment the card takes
+the display (after the kernel's init lines). Headless runs use `software`.
+
+Numbers (DOSBox-X 2026.12.01, dynamic core, `mk-image.sh --perf --boot
+'app.layertest@full()'`, a tap on Step every 2 s from 40 to 90 s, medians
+of the `perf:` lines after 39 s):
+
+| | layer frames in the window | layer frame total | its comp / present | render frame total | its present |
+| --- | --- | --- | --- | --- | --- |
+| CPU (`--voodoo off`) | 136 | 39.0 ms | 19.8 / 19.3 ms | 162.6 ms | 20.9 ms |
+| Voodoo (`software`) | 245 | 15.7 ms | 12.9 ms (card draw + swap) / 0.04 ms | 122.2 ms | 49.3 ms (diff + base download) |
+
+The launcher (`--voodoo software` and `off`, `--fbdump`) matches the CPU
+frame within 4% per channel (RGB565) everywhere but the clock text; the
+layer test differs in 263 of 120000 half-size pixels after 26 steps (the
+rotated card's bilinear edges).
 
 ## The host (host.zig)
 
@@ -585,7 +745,8 @@ server on the Mac with a P-384 test CA passed through `--extra-ca`):
 `BerrryHost`, `GestureTarget` and `BerrryKeyEvent`. The host table:
 
 - `display_open`: framebuffer size.
-- `present`: whole frame plus cursor.
+- `present`: changed pixels plus cursor, or the Voodoo composite.
+- `layers_present`: only with a Voodoo (above).
 - `frame_end`: re-arms the timer.
 - `describe`: capabilities.
 - `battery_percent`, `raster_color=1`, `env_layers=1`, VSYNC cadence.
@@ -593,6 +754,8 @@ server on the Mac with a P-384 test CA passed through `--extra-ca`):
 Capabilities:
 
 - Present: `baremetal`, `framebuffer`, `touch`, `hardwareKeyboard`.
+- `voodoo` when the Voodoo compositor is on (then also
+  `layers_present`, and `env.layers.stats().compositor` is `"voodoo"`).
 - `audio` when a card is detected (and `env.pcm`, above).
 - `network`: true once DHCP binds (see Networking).
 - Off: `overlayKeyboard`, `pty`, `terminal`,
@@ -701,6 +864,9 @@ nicirq=10`) on its built-in slirp backend (libslirp 4.9.1, the same
 probe finds it, the IRQ autoprobe finds 10, DHCP binds and env.http works
 (numbers in the Networking table); `--net none` turns it off.
 
+`--voodoo software|opengl|off` (default off), `--voodoo-maxmem`,
+`--perf` and `--inputtest FILE`: see "Voodoo Graphics compositor".
+
 Options added for the Claude runs: `--mem MB` (default 512; 2048
 tested), `--autoexec LINE` (a DOSBox-X command before `boot c:`, e.g.
 `autotype -w 30 -p 10 h i enter`, the only keyboard a windowless run
@@ -781,6 +947,10 @@ without a window (read the screen with `--fbdump`).
   than faulting. Identity paging with guard pages would catch those
   writes.
 - A PS/2 wheel (IntelliMouse) could map to swipes.
+- Voodoo: 16-bit colour only (the SST-1 has no 32-bit mode); with 2 MB
+  TMUs a full-screen layer scene (the welcome pages, a launcher swipe)
+  does not fit next to the base tiles and falls back to software frames;
+  only TMU0 is used; `--voodoo opengl` untested (needs a window).
 
 ### Plan: std.Io on our drivers
 

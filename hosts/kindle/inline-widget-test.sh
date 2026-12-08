@@ -47,12 +47,16 @@ printf '| ? q=Pick a city     |\n'
 printf '| ? a=Paris           |\n'
 printf '| ? b=Tokyo           |\n'
 printf '|                     |\n'
+printf '|                     |\n'
+printf '|                     |\n'
+printf '|                     |\n'
+printf '|                     |\n'
 printf '+---------------------+\n'
 EOF
 cat > "$T/url.sh" <<'EOF'
 PS1='$ '
 printf 'vibe://app.ask@full?q=Pick%%20a%%20city&a=Paris&b=Tokyo\n'
-printf '\n\n\n\n\n\n'
+printf '\n\n\n\n\n\n\n\n\n\n'
 EOF
 
 reset_state() {
@@ -91,7 +95,7 @@ for form in box url; do
   # reserved. A zone below the slot is the double-offset bug, and it is a
   # phantom tap target sitting on top of whatever the terminal is showing.
   slot_top=69     # header height: the terminal's first text row
-  slot_bot=216    # 7 reserved rows * 21px cell + slot_top
+  slot_bot=300    # 11 reserved rows * 21px cell + slot_top
   stray=$(printf '%s' "$out" | awk -v top=$slot_top -v bot=$slot_bot '
     /owner=app\.ask/ {
       match($0, /rect=[0-9]+,[0-9]+,[0-9]+,[0-9]+/)
@@ -112,7 +116,7 @@ for form in box url; do
   # steps in ONE process: focus is set from a live touch, so it cannot be
   # staged across runs.
   check "$form: tap field, type, Enter -> typed reply" "za" \
-    "$(reply_of "$(run "$form.sh" --hit-seq '250,182;kbd:z;kbd:a;kbd:enter')")"
+    "$(reply_of "$(run "$form.sh" --hit-seq '250,250;kbd:z;kbd:a;kbd:enter')")"
 done
 
 [ "$rc" = 0 ] && echo "inline widgets: tap, focus and reply all hold"

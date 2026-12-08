@@ -276,6 +276,11 @@ function dialerNodes(env, s, W, H, y) {
       }
       var nm = ctx.measureText(numDisplay);
       ctx.fillText(numDisplay, Math.floor((W - nm.width) / 2), midTextY(ctx, numTop, numH - RULE));
+    } else {
+      // Nothing typed yet: say what the space is for (regular weight, so it
+      // never reads as a number).
+      ctx.setFont(FONT.heading);
+      centerText(ctx, 'Enter a number', midTextY(ctx, numTop, numH - RULE), W);
     }
     drawRule(ctx, env, numTop + numH - RULE);
   });

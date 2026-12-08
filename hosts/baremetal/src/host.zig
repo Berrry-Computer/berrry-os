@@ -1,6 +1,7 @@
 //! The BerrryHost for bare x86, in Zig: fills the engine's host table
 //! (engine/berrry_host.h) with callconv(.c) hooks and runs the main loop.
-//! Display = the loader's linear framebuffer, touch = the PS/2 mouse (left
+//! Display = the loader's linear framebuffer, or a virtio-gpu resource when
+//! there is one (virtio_gpu.zig), touch = the PS/2 mouse (left
 //! button down/move/up through the input kernel's gesture classifier, the
 //! same path the Kindle and Android hosts take), keys = the PS/2 keyboard
 //! as "kbd:<name>" hits with a full BerrryKeyEvent (Android keycodes).
@@ -26,10 +27,13 @@ const fiber_selftest = @import("fiber_selftest.zig");
 const audio = @import("audio.zig");
 const sb16 = @import("sb16.zig");
 const ac97 = @import("ac97.zig");
+const virtio_gpu = @import("virtio_gpu.zig");
 const pcm_js = @import("pcm_js.zig");
 const net = @import("net.zig");
 const http = @import("http.zig");
 const claude_term = @import("claude_term.zig");
+const voodoo = @import("voodoo.zig");
+const vlayers = @import("voodoo_layers.zig");
 const build_options = @import("build_options");
 // http_js.c: env.http's JS side (the request itself is http.zig on lwIP).
 extern fn bm_js_http(?*c.JSContext, c_int, [*c]c.JSValueConst) callconv(.c) c.JSValue;
@@ -209,6 +213,7 @@ extern var berrry_layers_perf_us: c_longlong;
 var perf_on = false;
 var perf_present_us: u64 = 0;
 var perf_presents: u32 = 0;
+var perf_present_px: u32 = 0;
 
 fn perfClock() callconv(.c) c_longlong {
     return @intCast(arch.micros());
@@ -275,7 +280,7 @@ fn bytecodeProbe() void {
     }
 }
 
-/// Time one frame and print `perf: kind=... total_us render_us comp_us present_us`.
+/// Time one frame and print `perf: kind=... total_us render_us comp_us present_us present_px`.
 fn perfFrame(kind: []const u8, comptime f: anytype) void {
     if (!perf_on) {
         f();
@@ -284,21 +289,48 @@ fn perfFrame(kind: []const u8, comptime f: anytype) void {
     const t0 = arch.micros();
     const c0 = berrry_layers_perf_us;
     perf_present_us = 0;
+    perf_present_px = 0;
     const f0 = perf_presents;
     f();
     const total = arch.micros() - t0;
     const comp: u64 = @intCast(berrry_layers_perf_us - c0);
     const pres = perf_present_us;
     const rend = total -| comp -| pres;
-    serial.print("perf: kind={s} ms={d} presented={d} total_us={d} render_us={d} comp_us={d} present_us={d}\n", .{ kind, arch.millis(), perf_presents - f0, total, rend, comp, pres });
+    serial.print("perf: kind={s} ms={d} presented={d} total_us={d} render_us={d} comp_us={d} present_us={d} present_px={d}\n", .{ kind, arch.millis(), perf_presents - f0, total, rend, comp, pres, perf_present_px });
+}
+
+/// The panel to port 0xE9 (fb.dumpE9's format): the Voodoo's front buffer
+/// when it drives the monitor, else the VBE framebuffer.
+fn dumpPanel(step: u32) void {
+    if (voodoo.active) voodoo.dumpE9(step) else fb.dumpE9(step);
 }
 
 fn presentAll(rr: *c.Runner) void {
     const w: u32 = @intCast(rr.width);
     const h: u32 = @intCast(rr.height);
+    if (vlayers.on()) {
+        // The Voodoo draws base + layers + cursor and swaps (voodoo_layers.zig).
+        const t = vlayers.composite(rr, mouse_x, mouse_y);
+        if (perf_on) {
+            perf_present_us += t.base_us;
+            perf_present_px += t.base_px;
+            berrry_layers_perf_us += @intCast(t.draw_us);
+            perf_presents += 1;
+        }
+        return;
+    }
     const t0 = if (perf_on) arch.micros() else 0;
-    fb.present(@ptrCast(rr.base), w, h, 0, 0, w, h);
+    if (rr.shadow != null) {
+        // Only changed pixels: the cursor is not in the shadow, so put the
+        // raster back under it first, then draw it again on top.
+        fb.eraseCursor(@ptrCast(rr.base), w, h);
+        perf_present_px += fb.presentDiff(@ptrCast(rr.base), @ptrCast(rr.shadow), w, h);
+    } else {
+        fb.present(@ptrCast(rr.base), w, h, 0, 0, w, h);
+        perf_present_px += w * h;
+    }
     fb.drawCursor(mouse_x, mouse_y);
+    fb.flush();
     if (perf_on) {
         perf_present_us += arch.micros() - t0;
         perf_presents += 1;
@@ -307,6 +339,7 @@ fn presentAll(rr: *c.Runner) void {
 
 fn hostPresent(rp: ?*c.Runner) callconv(.c) void {
     const rr = rp.?;
+    vlayers.base_dirty = true;
     presentAll(rr);
     frames += 1;
 }
@@ -349,6 +382,7 @@ fn hostDescribe(jc: ?*c.JSContext, _: ?*c.Runner, system: c.JSValue, caps: c.JSV
     setBool(jc, caps, "audio", audio.driver != null);
     setBool(jc, caps, "webview", false);
     setBool(jc, caps, "androidJni", false);
+    setBool(jc, caps, "voodoo", vlayers.on()); // layers composited by a 3dfx card
     // terminal@full: an in-kernel line shell + the claude job (claude_term.zig)
     setBool(jc, caps, "pty", true);
     setBool(jc, caps, "terminal", true);
@@ -394,6 +428,10 @@ fn makeHost() void {
     if (build_options.wine) host_table.js_memory_limit = 256 << 20;
     host_table.env_layers = 1;
     host_table.layer_cadence = c.LAYER_CADENCE_VSYNC;
+    if (vlayers.on()) {
+        host_table.layers_present = vlayers.present;
+        host_table.compositor_name = "voodoo";
+    }
     c.berrry_engine_set_host(&host_table);
 }
 
@@ -434,7 +472,11 @@ fn bootSpec(buf: []u8) []const u8 {
 }
 
 fn layerFrame() void {
+    // A Voodoo-presented layer frame returns 0: the scene still needs drawing.
     if (c.berrry_layers_frame(&r) != 0) {
+        vlayers.base_dirty = true; // a software frame: the engine blended into base
+        presentAll(&r);
+    } else if (vlayers.on() and vlayers.dirty) {
         presentAll(&r);
     }
 }
@@ -702,9 +744,12 @@ fn pollInput() void {
         c.drain_jobs(ctx);
         moved = true;
     }
-    if (moved) {
+    if (moved and vlayers.on()) {
+        presentAll(&r);
+    } else if (moved) {
         fb.eraseCursor(@ptrCast(r.base), @intCast(r.width), @intCast(r.height));
         fb.drawCursor(mouse_x, mouse_y);
+        fb.flush();
     }
 }
 
@@ -783,7 +828,7 @@ fn inputScriptStep() void {
             r.pending_render = 1;
         } else if (std.mem.eql(u8, cmd, "fbdump")) {
             // "SEC fbdump 1": full size (default half), for reading text
-            fb.dumpE9(std.fmt.parseInt(u32, it.next() orelse "2", 10) catch 2);
+            dumpPanel(std.fmt.parseInt(u32, it.next() orelse "2", 10) catch 2);
         }
     }
 }
@@ -819,6 +864,34 @@ fn netPoll() void {
     }
 }
 
+/// The panel changed size or memory under the engine (virtio-gpu fell back
+/// to VBE): re-allocate the raster at the new size, which also inverts the
+/// shadow so the next present rewrites every pixel, and render it all again
+/// (the iOS host's resize path). With no panel left, nothing to do.
+fn panelChanged() void {
+    if (!fb.ok) return;
+    const w: c_int = @intCast(fb.width);
+    const h: c_int = @intCast(fb.height);
+    if (c.raster_alloc(&r, w, h) != 0) {
+        serial.print("gpu: raster {d}x{d}: out of memory\n", .{ w, h });
+        return;
+    }
+    opts.fallback_w = w;
+    opts.fallback_h = h;
+    c.init_screen_metrics(&r, &opts);
+    c.kernel_configure_gestures(ctx, &r, &opts);
+    r.clip_enabled = 0;
+    r.draw_offset_x = 0;
+    r.draw_offset_y = 0;
+    c.dirty_init(&r);
+    c.mark_dirty_all(&r);
+    c.update_env_geometry(ctx, &r, env_obj);
+    touching = false;
+    mouse_x = @min(mouse_x, w - 1);
+    mouse_y = @min(mouse_y, h - 1);
+    r.pending_render = 1;
+}
+
 pub fn run() void {
     initSystem();
     kbd.init();
@@ -827,14 +900,22 @@ pub fn run() void {
     arch.mark("mouse.init", .{});
     loadMouseConf();
     loadPerfConf();
+    // Before display_open: a virtio-gpu replaces the VBE panel (and maybe its size).
+    virtio_gpu.init();
+    arch.mark("virtio_gpu.init (PCI scan + virtio-gpu) -> {}", .{virtio_gpu.active});
     mouse_x = @intCast(fb.width / 2);
     mouse_y = @intCast(fb.height / 2);
     const sb = sb16.init();
     arch.mark("sb16.init -> {}", .{sb});
     const card = sb or ac97.init();
     arch.mark("ac97.init (if no sb16) -> {}", .{card});
+    // A Voodoo (DOSBox-X) takes the monitor over from the VBE panel; not
+    // over a virtio-gpu, which already replaced it.
+    if (!virtio_gpu.active and voodoo.init(fb.width, fb.height) and !vlayers.init()) voodoo.shutdown();
+    arch.mark("voodoo.init -> {}", .{vlayers.on()});
     if (!startEngine()) {
         fb.fillRect(0, 0, fb.width, 8, 255, 0, 0);
+        fb.flush();
         return;
     }
     if (card) audioTest();
@@ -865,6 +946,7 @@ pub fn run() void {
             touching = false;
             r.pending_render = 1;
         }
+        if (virtio_gpu.takeFallback()) panelChanged();
         const now: i64 = @intCast(arch.millis());
         if (next_tick > 0 and now >= next_tick) r.pending_render = 1;
         if (r.pending_render != 0) {
@@ -880,7 +962,7 @@ pub fn run() void {
         if (fbdump_at > 0 and ms >= fbdump_at) {
             fbdump_at = if (fbdump_every > 0) ms + fbdump_every else 0;
             serial.print("fbdump: panel -> port 0xE9 at ms={d}\n", .{ms});
-            fb.dumpE9(2);
+            dumpPanel(2);
         }
         if (ms - last_report >= 10000) {
             last_report = ms;

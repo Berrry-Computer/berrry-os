@@ -838,7 +838,7 @@ function adopt(env) {
 //                       reconciled every render; the JNI player is polled
 //                       only while playing
 // scanLibrary(env, cb)  cb([{name, path}]) of audio files on this device: the
-//                       iOS Documents tree, data/music on a host player
+//                       iOS Documents tree (not the OS folders), data/music on a host player
 //                       without one (bare x86: .mp3/.wav), or the Android
 //                       music folders (/sdcard/Music, /sdcard/Download,
 //                       data/music) listed through java.io.File; [] else
@@ -855,13 +855,20 @@ function scanLibrary(env, callback) {
   if (nativeTransport(env)) {
     var docs = !!env.documents;
     var types = docs ? /\.(mp3|m4a|aac|wav|aiff|aif|caf|flac)$/i : /\.(mp3|wav)$/i;
-    var found = [], pending = [{path:docs ? env.documents.directory() : VIBE_DATA + '/music', depth:0}];
+    // Documents also holds the OS itself (code tree, app data, state, test
+    // sandboxes): a game's sound effects are not music. Walk the user's own
+    // folders plus data/music, where Public domain downloads land.
+    var root = docs ? env.documents.directory() : '';
+    var found = [], pending = [{path:VIBE_DATA + '/music', depth:0}];
+    if (docs) pending.push({path:root, depth:0});
+    var osDirs = {'berry-os':1, data:1, state:1, TestRuns:1};
     while (pending.length) {
       var folder = pending.pop();
       var entries = env.fs.readDirStat(folder.path) || [];
       for (var e = 0; e < entries.length; e++) {
         var entry = entries[e], path = folder.path + '/' + entry.name;
         if (entry.name[0] === '.') continue;
+        if (folder.path === root && entry.isDir && osDirs[entry.name]) continue;
         if (entry.isDir && folder.depth < 8) pending.push({path:path, depth:folder.depth + 1});
         else if (!entry.isDir && types.test(entry.name))
           found.push({name:entry.name, path:path});

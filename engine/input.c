@@ -500,6 +500,73 @@ JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, JSValue
     return JS_UNDEFINED;
 }
 
+/* Intersect a target box with the screen; 0 when nothing is left. */
+static int clip_target(const Runner *r, int *x, int *y, int *w, int *h) {
+    int x0 = *x > 0 ? *x : 0, y0 = *y > 0 ? *y : 0;
+    int x1 = *x + *w, y1 = *y + *h;
+    if (r->width > 0 && x1 > r->width) x1 = r->width;
+    if (r->height > 0 && y1 > r->height) y1 = r->height;
+    if (x1 <= x0 || y1 <= y0) return 0;
+    *x = x0; *y = y0; *w = x1 - x0; *h = y1 - y0;
+    return 1;
+}
+
+/* ---- accessibility: the tap targets a screen reader sees -------------------
+ * iOS VoiceOver (hosts/ios) and Android TalkBack / uiautomator (hosts/android)
+ * read the same list: the zone table, then the layer targets of a retained
+ * tree, drawn over it -- so later = on top, the order hit_zone_at() decides
+ * in, and a host's hit test picks the LAST target at a point. Clipped to the
+ * screen (a prefetched page layer waits off it); empty targets are dropped.
+ * JS thread, after a frame. Up to max; returns the count. */
+int runner_tap_targets(Runner *r, HitZone *out, int max) {
+    static LayerHit hits[MAX_HIT_ZONES];
+    int count = 0;
+    for (int i = 0; i < r->hit_zone_count && count < max; i++) {
+        const HitZone *src = &r->hit_zones[i];
+        HitZone z;
+        memset(&z, 0, sizeof(z));   /* whole-struct compares stay stable */
+        z.x = src->x; z.y = src->y; z.w = src->w; z.h = src->h;
+        if (!src->id[0] || !clip_target(r, &z.x, &z.y, &z.w, &z.h)) continue;
+        snprintf(z.id, sizeof(z.id), "%s", src->id);
+        snprintf(z.owner, sizeof(z.owner), "%s", src->owner);
+        out[count++] = z;
+    }
+    int nh = r->layers && count < max ? layer_engine_hit_layers(r->layers, hits, MAX_HIT_ZONES) : 0;
+    for (int i = 0; i < nh && count < max; i++) {
+        HitZone z;
+        memset(&z, 0, sizeof(z));
+        z.x = hits[i].x; z.y = hits[i].y; z.w = hits[i].w; z.h = hits[i].h;
+        if (!hits[i].hit[0] || !clip_target(r, &z.x, &z.y, &z.w, &z.h)) continue;
+        snprintf(z.id, sizeof(z.id), "%s", hits[i].hit);
+        snprintf(z.owner, sizeof(z.owner), "%s", hits[i].owner);
+        out[count++] = z;
+    }
+    return count;
+}
+
+/* What a target reads as. `app:N` (the launcher's tiles) is the label of
+ * env.state.apps[N]; a few stdlib ids get words; anything else reads as its
+ * id (a "kbd:" key as the key). JS thread: env.state is read. */
+void tap_target_label(JSContext *ctx, JSValueConst env_obj, const char *id, char *label, size_t size) {
+    if (strncmp(id, "app:", 4) == 0 && ctx) {
+        JSValue state = JS_GetPropertyStr(ctx, env_obj, "state");
+        JSValue apps = JS_GetPropertyStr(ctx, state, "apps");
+        JSValue app = JS_GetPropertyUint32(ctx, apps, (uint32_t)atoi(id + 4));
+        JSValue value = JS_GetPropertyStr(ctx, app, "label");
+        const char *text = JS_IsString(value) ? JS_ToCString(ctx, value) : NULL;
+        snprintf(label, size, "%s", text ? text : id);
+        if (text) JS_FreeCString(ctx, text);
+        JS_FreeValue(ctx, value); JS_FreeValue(ctx, app);
+        JS_FreeValue(ctx, apps); JS_FreeValue(ctx, state);
+        return;
+    }
+    const char *name = !strcmp(id, "back_btn") ? "Back"
+                     : !strcmp(id, "_page_next") ? "Next page"
+                     : !strcmp(id, "_page_prev") ? "Previous page"
+                     : !strncmp(id, "kbd:", 4) ? id + 4 : id;
+    snprintf(label, size, "%s", name);
+}
+
 static int is_keyboard_hit_id(const char *hit) {
     return hit && strncmp(hit, "kbd:", 4) == 0;
 }

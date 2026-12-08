@@ -339,6 +339,10 @@ typedef struct BerrryHost {
      * result into msg; returns 1 on success. NULL -> env.rescue.act answers
      * "not on this host" and env.system.rescue is undefined. */
     int (*rescue_action)(const char *action, const char *arg, char *msg, size_t msg_len);
+    /* env.layers.stats().compositor while layers_present draws the scene
+     * (bare metal: "voodoo", the 3dfx card in voodoo_layers.zig). NULL ->
+     * "host". */
+    const char *compositor_name;
 } BerrryHost;
 
 /* Install the host table. The pointer must stay valid for the engine's

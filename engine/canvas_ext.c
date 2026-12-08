@@ -194,11 +194,11 @@ void fill_contours(Runner *r, const double *pts, const int *starts, int nc, int 
     if (!active || !cross) goto done;
 
     if (r->antialias) {
-        int ix0 = (int)floor(minx), ix1 = (int)ceil(maxx);
+        int ix0 = ifloor(minx), ix1 = iceil(maxx);
         if (ix0 < (int)cx0) ix0 = (int)cx0;
         if (ix1 > (int)cx1) ix1 = (int)cx1;
         int w = ix1 - ix0;
-        int py0 = (int)floor(miny), py1 = (int)ceil(maxy);
+        int py0 = ifloor(miny), py1 = iceil(maxy);
         if (py0 < (int)cy0) py0 = (int)cy0;
         if (py1 > (int)cy1) py1 = (int)cy1;
         float *cov = w > 0 ? (float *)malloc((size_t)w * sizeof(float)) : NULL;
@@ -232,7 +232,7 @@ void fill_contours(Runner *r, const double *pts, const int *starts, int nc, int 
         free(cov);
     } else {
         /* Pixels whose centres are inside, like fill_polygon_round. */
-        int y0 = (int)ceil(miny - 0.5), y1 = (int)floor(maxy - 0.5);
+        int y0 = iceil(miny - 0.5), y1 = ifloor(maxy - 0.5);
         if (y0 < (int)cy0) y0 = (int)cy0;
         if (y1 > (int)cy1 - 1) y1 = (int)cy1 - 1;
         for (int y = y0; y <= y1; y++) {
@@ -245,7 +245,7 @@ void fill_contours(Runner *r, const double *pts, const int *starts, int nc, int 
                 int now = evenodd ? (wind & 1) : wind != 0;
                 if (!was && now) start = cross[k].x;
                 else if (was && !now) {
-                    int xa = (int)ceil(start - 0.5), xb = (int)ceil(cross[k].x - 0.5);
+                    int xa = iceil(start - 0.5), xb = iceil(cross[k].x - 0.5);
                     if (xb > xa) fill_rect(r, xa, y, xb - xa, 1, color);
                 }
             }
@@ -582,7 +582,7 @@ static void path_ellipse(Runner *r, struct CtxPath *p, double cx, double cy, dou
     double sweep = arc_sweep(a0, a1, ccw);
     double dr = fmax(rx * fabs(r->tf.sx), ry * fabs(r->tf.sy));
     dr = fmax(dr, fmax(rx * fabs(r->tf.sy), ry * fabs(r->tf.sx)));
-    int n = (int)ceil(fabs(sweep) / (2 * M_PI) * circle_segments(dr));
+    int n = iceil(fabs(sweep) / (2 * M_PI) * circle_segments(dr));
     if (n < 1) n = 1;
     double cr = cos(rot), sr = sin(rot);
     for (int i = 0; i <= n; i++) {
@@ -960,8 +960,8 @@ static JSValue js_draw_image(JSContext *ctx, JSValueConst this_val, int argc, JS
     Runner *r = runner(ctx);
     long long started = render_profile_start(r);
     double X0 = ctx_tf_x(r, dx), X1 = ctx_tf_x(r, dx + dw), Y0 = ctx_tf_y(r, dy), Y1 = ctx_tf_y(r, dy + dh);
-    int px0 = (int)floor(fmin(X0, X1)), px1 = (int)ceil(fmax(X0, X1));
-    int py0 = (int)floor(fmin(Y0, Y1)), py1 = (int)ceil(fmax(Y0, Y1));
+    int px0 = ifloor(fmin(X0, X1)), px1 = iceil(fmax(X0, X1));
+    int py0 = ifloor(fmin(Y0, Y1)), py1 = iceil(fmax(Y0, Y1));
     if (px0 < 0) px0 = 0;
     if (py0 < 0) py0 = 0;
     if (px1 > r->width) px1 = r->width;
@@ -973,8 +973,8 @@ static JSValue js_draw_image(JSContext *ctx, JSValueConst this_val, int argc, JS
         if (py1 > r->clip_y + r->clip_h) py1 = r->clip_y + r->clip_h;
     }
     int smooth = r->style.image_smoothing;
-    int ix0 = (int)floor(sx), iy0 = (int)floor(sy);
-    int ix1 = (int)ceil(sx + sw) - 1, iy1 = (int)ceil(sy + sh) - 1;
+    int ix0 = ifloor(sx), iy0 = ifloor(sy);
+    int ix1 = iceil(sx + sw) - 1, iy1 = iceil(sy + sh) - 1;
     /* Half the source footprint of one screen pixel. Past 2 texels bilinear
      * would skip texels and alias (moire), so average the whole box. */
     double hx = 0.5 * sw / fabs(X1 - X0), hy = 0.5 * sh / fabs(Y1 - Y0);
@@ -990,7 +990,7 @@ static JSValue js_draw_image(JSContext *ctx, JSValueConst this_val, int argc, JS
                 double ufrac = (x + 0.5 - X0) / (X1 - X0);
                 int tx = -1;
                 if (ufrac >= 0 && ufrac < 1) {
-                    tx = (int)floor(sx + ufrac * sw);
+                    tx = ifloor(sx + ufrac * sw);
                     if (tx > ix1) tx = ix1;
                 }
                 cols[x - px0] = tx;
@@ -1000,7 +1000,7 @@ static JSValue js_draw_image(JSContext *ctx, JSValueConst this_val, int argc, JS
             for (int y = py0; y < py1; y++) {
                 double vfrac = (y + 0.5 - Y0) / (Y1 - Y0);
                 if (vfrac < 0 || vfrac >= 1) continue;
-                int ty = (int)floor(sy + vfrac * sh);
+                int ty = ifloor(sy + vfrac * sh);
                 if (ty > iy1) ty = iy1;
                 uint32_t *row = r->base + (size_t)y * r->width;
                 /* Scaled up, consecutive rows sample the same texel row:
@@ -1041,8 +1041,8 @@ static JSValue js_draw_image(JSContext *ctx, JSValueConst this_val, int argc, JS
             if (ufrac < 0 || ufrac >= 1) continue;
             double fx = sx + ufrac * sw, c[4] = {0, 0, 0, 0};
             if (box) {
-                int qx0 = (int)floor(fx - hx), qx1 = (int)ceil(fx + hx) - 1;
-                int qy0 = (int)floor(fy - hy), qy1 = (int)ceil(fy + hy) - 1;
+                int qx0 = ifloor(fx - hx), qx1 = iceil(fx + hx) - 1;
+                int qy0 = ifloor(fy - hy), qy1 = iceil(fy + hy) - 1;
                 if (qx0 < ix0) qx0 = ix0;
                 if (qy0 < iy0) qy0 = iy0;
                 if (qx1 > ix1) qx1 = ix1;
@@ -1062,14 +1062,14 @@ static JSValue js_draw_image(JSContext *ctx, JSValueConst this_val, int argc, JS
                 c[0] /= aw; c[1] /= aw; c[2] /= aw;
                 c[3] = aw / ((qx1 - qx0 + 1) * (qy1 - qy0 + 1));
             } else if (!smooth) {
-                int tx = (int)floor(fx), ty = (int)floor(fy);
+                int tx = ifloor(fx), ty = ifloor(fy);
                 if (tx > ix1) tx = ix1;
                 if (ty > iy1) ty = iy1;
                 image_texel(&im, tx, ty, c);
             } else {
                 /* Premultiplied, so transparent texels don't bleed color. */
                 double gx = fx - 0.5, gy = fy - 0.5;
-                int tx = (int)floor(gx), ty = (int)floor(gy);
+                int tx = ifloor(gx), ty = ifloor(gy);
                 double ax = gx - tx, ay = gy - ty, aw = 0;
                 for (int k = 0; k < 4; k++) {
                     int qx = tx + (k & 1), qy = ty + (k >> 1);

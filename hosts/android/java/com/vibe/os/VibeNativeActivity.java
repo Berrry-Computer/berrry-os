@@ -42,6 +42,7 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.CorrectionInfo;
 import android.view.inputmethod.EditorInfo;
@@ -70,6 +71,9 @@ public class VibeNativeActivity extends NativeActivity {
     private static final String TAG = "VibeIME";
 
     private InputView imeView;
+    private AccessibilityView a11yView;
+    private AccessibilityManager a11yManager;
+    private AccessibilityManager.AccessibilityStateChangeListener a11yListener;
     private View keyboardAccessory;
     private PopupWindow keyboardAccessoryPopup;
     private TextView ctrlAccessoryButton;
@@ -97,6 +101,9 @@ public class VibeNativeActivity extends NativeActivity {
         int radiusTopRight, int radiusBottomRight, int radiusBottomLeft);
     public static native void nativeOnHardwareKey(int keycode, int scancode, int action, int metaState);
     public static native void nativeOnNewIntent();
+    /* Accessibility: a service came on/off; ACTION_CLICK at (x, y), framebuffer px. */
+    public static native void nativeOnAccessibility(boolean on);
+    public static native void nativeOnAccessibilityClick(int x, int y);
 
     private static boolean shouldNativeOwnKey(KeyEvent event) {
         if (event == null || event.getAction() != KeyEvent.ACTION_DOWN || event.getRepeatCount() != 0) {
@@ -246,6 +253,27 @@ public class VibeNativeActivity extends NativeActivity {
         } else {
             Log.i(TAG, "hardware keyboard present: soft IME editor not attached");
         }
+        /* The tap targets as accessibility nodes (AccessibilityView). It
+         * takes no touches (they go to the native input queue first) and no
+         * focus, so the IME and hardware-key paths above are untouched.
+         * Native publishes targets only while a service is on: it reads
+         * accessibilityActive() at init and hears changes from here. */
+        a11yView = new AccessibilityView(this);
+        root.addView(a11yView, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        a11yManager = (AccessibilityManager) getSystemService(Context.ACCESSIBILITY_SERVICE);
+        if (a11yManager != null) {
+            a11yListener = new AccessibilityManager.AccessibilityStateChangeListener() {
+                @Override public void onAccessibilityStateChanged(boolean enabled) {
+                    try {
+                        nativeOnAccessibility(enabled);
+                    } catch (UnsatisfiedLinkError e) {
+                        // native not registered yet: jni_bridge_init reads the state itself
+                    }
+                }
+            };
+            a11yManager.addAccessibilityStateChangeListener(a11yListener);
+        }
         orientationListener = new OrientationEventListener(this) {
             @Override public void onOrientationChanged(int orientation) {
                 if (orientation == ORIENTATION_UNKNOWN) return;
@@ -269,6 +297,24 @@ public class VibeNativeActivity extends NativeActivity {
 
         Log.i(TAG, "VibeNativeActivity ready, IME view " + (imeView != null ? "attached" : "absent") + "; keyboard="
             + getResources().getConfiguration().keyboard);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (a11yManager != null && a11yListener != null)
+            a11yManager.removeAccessibilityStateChangeListener(a11yListener);
+        super.onDestroy();
+    }
+
+    /* Native (jni_bridge_qjs.c a11y_read_state), once at init. */
+    public boolean accessibilityActive() {
+        return a11yManager != null && a11yManager.isEnabled();
+    }
+
+    /* JS thread (host_android.c a11y_publish), when the target list changed. */
+    public void setAccessibilityTargets(int fbW, int fbH, byte[] text, int[] rects) {
+        AccessibilityView v = a11yView;
+        if (v != null) v.publish(fbW, fbH, text, rects);
     }
 
     @Override
