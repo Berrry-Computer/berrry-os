@@ -2,6 +2,7 @@
 #import "CommandJS.h"
 #import "CommandRipgrep.h"
 #import "CommandGh.h"
+#import "CommandLinux.h"
 #import "CommandTestbed.h"
 #import "CommandNode.h"
 #import "CommandWasi.h"
@@ -90,6 +91,7 @@ static void registerNativeCommands(void) {
         BerrryRegisterWasiCommands();
         BerrryRegisterRipgrepCommand();
         BerrryRegisterGhCommand();
+        BerrryRegisterLinuxCommands();
         BerrryRegisterTestbedCommand();
         BerrryRegisterNodeCommand();
         runningNativeJobs = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality

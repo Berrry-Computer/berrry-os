@@ -220,6 +220,8 @@ function settingsTree(env) {
     'Display: ' + W + ' x ' + H + dpi + (isEinkSlow(env) ? ' e-ink' : ' LCD'),
     'Battery: ' + (batLvl != null ? batLvl + '%' : 'N/A'),
   ];
+  // The GPL flavor (iOS BERRRY_LINUXKIT=1) says what it is and where the source is.
+  if (env.system && env.system.license) infoRaw.push('License: ' + env.system.license);
   // Wrap each fact to the width: a long dev versionName ran off the screen.
   var mc = env._ctx;
   mc.save();

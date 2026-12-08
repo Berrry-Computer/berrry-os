@@ -36,6 +36,10 @@ void berrry_set_foreground(int foreground);
  * called on main whenever that flips, and keeps the process awake. */
 int berrry_keepalive_wanted(void);
 void berrry_keepalive_changed(int keep);
+/* Native work that must outlive a trip to the background (a Linux guest run,
+ * CommandLinux.m) holds the same keepalive: +1 while running, -1 after. Any
+ * thread; Main.m applies it on main. */
+void berrry_keepalive_native(int delta);
 int berrry_stall_ms(void);
 void berrry_stall_log(const char *what, double ms, const char *detail);
 /* Display link, main: advance the layer clock and present through Core

@@ -1336,6 +1336,72 @@ After the fixes: iPad 123 tests, 117 pass, 0 fail, 6 skipped
 (`build/ios-ipad-native3.xcresult`); simulator 118 pass, 0 fail, 5 skipped
 (`build/ios-sim-native3.xcresult`).
 
+## Linux guest: the GPL flavor (`linux`, `agy`), 2026-12-08
+
+Google's Antigravity CLI (`agy`) ships only as a Linux/Android arm64 binary
+and its terms forbid modifying it. On iOS it runs unmodified inside
+ios-linuxkit (rcarmo's iSH fork: an AArch64 Linux user-mode kernel with the
+Asbestos threaded-code interpreter, no JIT). ios-linuxkit is GPLv3, so it is a
+build flavor, not part of the default app:
+
+- `BERRRY_LINUXKIT=1 bash scripts/build-ios.sh iphoneos` fetches upstream at a
+  pinned revision (`tools/ios/fetch-linuxkit.sh` -> `build/linuxkit-src`),
+  applies `tools/ios/patches/linuxkit/*.patch` and builds
+  `LinuxkitEmbedded.framework` (`tools/ios/build-linuxkit-framework.sh`; the
+  glue `berrry_linuxkit.c` exports one function, `berrry_linuxkit_run`). A
+  post-compile phase embeds and signs it, and the license texts go to
+  `legal/`. That build as a whole is GPL-3.0; Settings > About says so
+  (`env.system.license`, `env.capabilities.linuxGuest`).
+- The default build (`BERRRY_LINUXKIT` unset/0) fetches nothing and embeds
+  nothing: the phase deletes any stale framework. `CommandLinux.m` (MIT) only
+  dlopens the framework when it is in the bundle; the app binary itself has
+  no linuxkit symbols even in the GPL flavor (checked with `nm`).
+- `tools/ios/patches/linuxkit/` is the repo's only GPL directory (its
+  `LICENSE.md`). The patch adds LDAPR, fixes exit status, an exit hang and
+  lock starvation, an opt-in `ISH_HWCAP`, and Darwin `posix_spawn`.
+- Guest root: `tools/ios/prepare-linuxkit-rootfs.sh OUT --add
+  /usr/local/bin/agy=<your agy binary>` builds a fakefs root from the
+  sha256-pinned Alpine 3.24.2 aarch64 minirootfs. Copy it into the app with
+  `afcclient -u <udid> --container com.berrry.os -- put -r OUT
+  /Documents/linux/alpine` (271 MB with agy, 19 s over USB). Neither the root
+  nor agy is ever committed or bundled.
+- Commands: `agy ARGS` runs `/usr/local/bin/agy`; `linux CMD ARGS` runs any
+  guest command; bare `linux` is a login shell. The first run boots the guest
+  kernel (busybox init as pid 1) and it stays for the process. Each run gets
+  a guest pty with the tab's size; Ctrl-C reaches the guest's line discipline.
+  While a run is live the app holds the same keepalive as `service.jobs`
+  (`berrry_keepalive_native`; `BERRRY_LINUX_KEEPALIVE=0` turns it off).
+
+Measured on Vlad's iPad Air 5 (M1, iOS 16.5.1), typed into a Berrry terminal
+(`NativeTests/LinuxkitCommandTests.m`), agy 1.5.25, never signed in:
+
+| | iPad, in Berrry | M1 Mac, linuxkit CLI | M1, no emulator |
+| --- | --- | --- | --- |
+| guest boot + `echo` | 0.14 s | | |
+| `agy --version` | 2.22 s first, 1.92 s warm | 2.2-2.7 s (glue harness 3.35 s) | 0.27 s |
+| `agy --help` | 1.92 s | 3.49 s (harness) | |
+| `agy models` ("Please sign in", exit 1) | 3.7-4.1 s | 9.3 s (harness) | |
+| plain `agy` to "Select login method" | 4.4-4.6 s | ~30 s | ~30 s |
+
+- Memory: the app is 83 MB before, 200-300 MB while agy runs, peak
+  phys_footprint 426 MB (subcommands) and 327 MB (login menu). No jetsam.
+- Size: `LinuxkitEmbedded.framework` 636 KB; guest root 271 MB, of which agy
+  is 258 MB and Alpine 13 MB.
+- JS thread while agy runs: every round trip (a state save posted to the JS
+  thread, once a second) answered, worst 294 ms, none missed.
+- Ctrl-C at the login menu: agy needs a second Ctrl-C; the prompt is back
+  after ~10 s in the test (it waits 5 s between presses).
+- Cross-app localhost works: a guest TCP server on 127.0.0.1:7070 answers
+  another app (the UI-test runner) in 1-3 ms. A guest socket is a host socket.
+- Background (guest TCP server + a 5 s heartbeat file, app sent Home, probed
+  from the Mac through iproxy). While the XCUITest runner holds the app it is
+  never suspended (alive at 10 s/60 s/5 min, keepalive on or off), so those
+  runs prove nothing. Detached (the test ends right after Home): with
+  keepalive off AND on, the guest froze within 3 s of Home: no heartbeat
+  after Home, no reply at 10 s, 60 s, 5 min. The native keepalive did not
+  hold the process in this case; cause not found yet (open).
+Logs: `build/linuxkit-logs/` (build, `test-*.log`, `detach-*.txt`).
+
 ## Parity work in progress
 
 ### WASI tools and WASIX sockets (2026-10-19)

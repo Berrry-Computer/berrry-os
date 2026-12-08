@@ -1533,6 +1533,17 @@ static void ios_describe(JSContext *ctx, Runner *r, JSValue system, JSValue caps
     NSDictionary *info = NSBundle.mainBundle.infoDictionary;
     NSString *name = info[@"CFBundleShortVersionString"];
     berrry_set_version(ctx, system, name.UTF8String, [info[@"CFBundleVersion"] longLongValue]);
+    // The GPL flavor (BERRRY_LINUXKIT=1) embeds ios-linuxkit: say so, and
+    // where the source is (Settings > About shows it).
+    // (A file check, not CommandLinux.m: the Mac builds share this file.)
+    if ([NSFileManager.defaultManager fileExistsAtPath:[NSBundle.mainBundle.privateFrameworksPath
+            stringByAppendingPathComponent:@"LinuxkitEmbedded.framework/LinuxkitEmbedded"]]) {
+        JS_SetPropertyStr(ctx, caps, "linuxGuest", JS_NewBool(ctx, 1));
+        JS_SetPropertyStr(ctx, system, "license", JS_NewString(ctx,
+            "GPL-3.0 build (Linux guest: ios-linuxkit). Source: Berrry at this build's"
+            " commit + github.com/rcarmo/ios-linuxkit with tools/ios/patches/linuxkit;"
+            " licenses in the app's legal/ folder."));
+    }
 #if BERRRY_MAC
     // M1 of docs/mac-berrry-os.md: a window, mouse and keys, http. No PTY,
     // no app GL, no Core Animation presenter, no AV/location services yet.

@@ -10,6 +10,7 @@ int berrry_ensure_git_identity(const char *config_path, const char *device_label
 #import "CommandWasi.h"
 #import "CommandRipgrep.h"
 #import "CommandGh.h"
+#import "CommandLinux.h"
 #import "CommandTestbed.h"
 #import "CommandNode.h"
 #import "MapTestFixture.h"
@@ -253,6 +254,7 @@ static void trace_step(int kind, double ms) {
     BerrryRegisterWasiCommands();
     BerrryRegisterRipgrepCommand();
     BerrryRegisterGhCommand();
+    BerrryRegisterLinuxCommands();
     BerrryRegisterTestbedCommand();
     BerrryRegisterNodeCommand();
     BerrryInstallMapTestFixture();
@@ -633,7 +635,7 @@ static void main_watchdog_start(void) {
  * process (and the JS thread's ticks) running until the job ends. The App
  * Store build (BERRRY_STORE) has no audio trick: its agents pause after the
  * background task runs out. */
-static int keep_wanted, keep_background;
+static int keep_wanted, keep_background, keep_native;
 static UIBackgroundTaskIdentifier keep_task;
 static int keep_task_held;
 #ifndef BERRRY_STORE
@@ -663,7 +665,7 @@ static void keep_audio_set(int on) {
 }
 #endif
 static void keepalive_apply(void) {
-    int on = keep_wanted && keep_background;
+    int on = (keep_wanted || keep_native > 0) && keep_background;
     UIApplication *app = UIApplication.sharedApplication;
     if (on && !keep_task_held) {
         keep_task_held = 1;
@@ -679,6 +681,9 @@ static void keepalive_apply(void) {
     if (on) NSLog(@"berrry: keepalive on (background job running)");
 }
 void berrry_keepalive_changed(int keep) { keep_wanted = keep; keepalive_apply(); }
+void berrry_keepalive_native(int delta) {
+    dispatch_async(dispatch_get_main_queue(), ^{ keep_native += delta; keepalive_apply(); });
+}
 
 @implementation BerrryDelegate
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {

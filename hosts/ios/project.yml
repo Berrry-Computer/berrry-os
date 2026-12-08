@@ -115,6 +115,10 @@ targets:
       - CommandRipgrep.m
       - CommandGh.h
       - CommandGh.m
+      # `linux` / `agy`: MIT; dlopens LinuxkitEmbedded.framework when the GPL
+      # flavor embedded it (below), else registers nothing.
+      - CommandLinux.h
+      - CommandLinux.m
       - CommandTestbed.h
       - CommandTestbed.m
       - CommandNode.h
