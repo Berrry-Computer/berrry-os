@@ -113,6 +113,16 @@ It asserts exit 0, the file ends `one\nthree\n`, and no request body contains
    failures before this change). Note the `ios-berrry-os.md` Codex section.
 5. Commit the patch, test and doc together.
 
+**Status (2026-12-08): done.** The test first failed differently: under
+`approval: never` (exec's default) iOS has no platform sandbox, so the patch
+was rejected ("writing outside of the project") before any read. The iPad
+session was `on-request` and the user approved. The test now runs
+`approval_policy="on-request"` with `approvals_reviewer="auto_review"` (the mock
+answers the reviewer with an allow), which reproduced the iPad's exact
+"Failed to read" before the fix and passes after it. The fs helper was not
+needed. 94 tests (Codex, WASI, WASIX, Command, CommandJob), 6 skipped, 0
+failures on the iPad.
+
 ## 2. Bundle curl in the app
 
 Nothing ruled it out. rg/jaq/sd/hexyl are bundled because they are built from

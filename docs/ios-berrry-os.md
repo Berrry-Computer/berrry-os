@@ -1778,6 +1778,16 @@ dlopened the same way as Fx.
     `codex_arg0::embedded_cancelled()` (polled every 100 ms), which asks the
     host for this run's job (`host.cancelled`); it drops the future, shuts the
     runtime down with a 3 s bound, and the run returns 130.
+  - apply_patch on virtual paths (2026-12-08). iOS has no platform sandbox,
+    so under `workspace-write` every patch needs an approval, and an approved
+    patch runs unsandboxed with `follow_symlinks` off. That reads and writes
+    through `exec-server/src/no_follow/unix.rs`, which opens `/` and then
+    `openat`s each component; the VFS shim only maps whole paths, so the
+    `Documents` component missed and the iPad's on-request session failed
+    with `Failed to read file to update /Documents/...: No such file`. On iOS
+    `components()` now maps the whole path through `berrry_vfs_in` first and
+    puts back the `/private` the shim drops (`/var` is a symlink, which the
+    no-follow walk refuses).
 - 0.164 adds a git dependency on Microsoft's `mxc-sdk`, which does not
   compile for iOS (two calls into a module gated to Windows/Linux/macOS).
   `fetch-codex.sh` clones it at the pinned rev into `build/codex-ios-mxc`,
@@ -1799,6 +1809,18 @@ dlopened the same way as Fx.
     `codex login --with-api-key` with the key typed on stdin writes
     `$CODEX_HOME/auth.json`; status then reports "API key configured";
     `codex logout` removes the file.
+  - `testExecTurnAppliesPatchUnderWorkspaceWrite`: a whole `codex exec -s
+    workspace-write` turn against an in-test stand-in for the Responses API,
+    with `approval_policy="on-request"` and `approvals_reviewer="auto_review"`
+    (the stand-in also answers the reviewer with an allow). It sends two
+    apply_patch calls (absolute `/Documents/...` path, then relative) and
+    checks the file and that no tool output says "patch rejected", "Failed
+    to read" or "No such file". On the iPad (2026-12-08) it failed with the
+    iPad session's exact error before the `no_follow` fix
+    (`scratch/ipad-exec-patch-repro-nofix.log`) and passes after it
+    (`scratch/ipad-exec-patch-fix.log`). Codex, WASI, WASIX, Command and
+    CommandJob suites on the iPad: 94 tests, 6 skipped, 0 failures
+    (`scratch/ipad-codex-wasi-suites.log`).
   - Offline Ctrl-C: `codex login --device-auth --experimental_issuer
     http://10.255.255.1` hangs on connect; Ctrl-C returns the prompt in
     about 1 s, and the next `codex --version` runs normally.
