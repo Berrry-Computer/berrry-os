@@ -368,6 +368,9 @@ fn buildArgs(j: *Job, args: []const [:0]u8) !void {
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
         "DISABLE_TELEMETRY=1",
         "DISABLE_ERROR_REPORTING=1",
+        // The official plugin marketplace is ~30 MB in 1,163 files: on first
+        // login it filled the 128 MB data partition (cli.qbc is 69 MB).
+        "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1",
     };
     for (defaults) |d| try j.envp.append(gpa, try j.own(d));
     platform.mirror_serial = false;

@@ -910,7 +910,18 @@ fs.realpathSync.native = fs.realpathSync;
 fs.readlinkSync = function (p) { return H.readlink(P(p)); };
 fs.symlinkSync = function (t, p) { H.symlink(P(t), P(p)); };
 fs.linkSync = function (a, b) { fs.copyFileSync(a, b); };
-fs.accessSync = function (p, m) { H.access(P(p), m || 0); };
+// Claude Code looks for an executable bash/zsh (`No suitable shell found`).
+// A host with no real /bin/sh (bare metal) still runs bash in-process on
+// just-bash (spawnShell below), so the usual shell paths count as present
+// when just-bash is installed.
+function jbShellPath(p) {
+  if (!/^\/(usr\/)?bin\/(ba)?sh$/.test(p) || env.BERRRY_JB_SHELL === '0') return false;
+  try { return !!H.stat(H.hostDirectory + '/just-bash/jb.cjs', true, false); } catch (e) { return false; }
+}
+fs.accessSync = function (p, m) {
+  p = P(p);
+  try { H.access(p, m || 0); } catch (e) { if (!jbShellPath(p)) throw e; }
+};
 fs.chmodSync = function (p, m) { H.chmod(P(p), typeof m === 'string' ? parseInt(m, 8) : m); };
 fs.fchmodSync = function () {};
 fs.chownSync = fs.lchownSync = fs.fchownSync = function () {};
