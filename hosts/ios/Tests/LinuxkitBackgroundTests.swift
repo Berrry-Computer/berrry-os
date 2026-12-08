@@ -7,7 +7,9 @@ import XCTest
 // prepare-linuxkit-rootfs.sh --add), and this runner, a different app, connects
 // to 127.0.0.1:7070 in the foreground and at 10 s, 60 s and 5 min after Home.
 // LINUX_KEEPALIVE=0 (TEST_RUNNER_LINUX_KEEPALIVE) turns off the keepalive a
-// guest run normally holds. Results go to the log ("LKBG ...").
+// guest run normally holds. Results go to the log ("LKBG ..."). While the
+// runner holds the app it is never suspended, so this checks only that the
+// guest survives the transition, not that iOS lets it run on its own.
 final class LinuxkitBackgroundTests: XCTestCase {
     private func probe(_ port: UInt16 = 7070) -> String {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
@@ -68,28 +70,9 @@ final class LinuxkitBackgroundTests: XCTestCase {
         log("after activate (state=\(app.state.rawValue)): \(probe())")
     }
 
-    // The same start, then Home, and the test ends at once: the app is left in
-    // the background with no test runner attached (an XCTest-launched app that
-    // the runner still holds may not be suspended). The Mac then probes the
-    // guest port through iproxy and reads the guest's heartbeat log
-    // (Documents/linux/alpine/data/root/hb.log) for gaps.
-    func testLeaveGuestServerInBackground() {
-        let keepalive = ProcessInfo.processInfo.environment["LINUX_KEEPALIVE"] ?? "1"
-        let app = XCUIApplication()
-        app.launchEnvironment["BERRRY_TEST_RUN"] = "linux"
-        app.launchEnvironment["BERRRY_LINUX_PROBE_BG"] = "linux /usr/local/bin/probe-srv"
-        app.launchEnvironment["BERRRY_LINUX_KEEPALIVE"] = keepalive
-        app.launch()
-        var up = ""
-        let deadline = Date().addingTimeInterval(180)
-        while Date() < deadline {
-            up = probe()
-            if up.hasPrefix("OK") { break }
-            Thread.sleep(forTimeInterval: 1)
-        }
-        log("detach keepalive=\(keepalive) foreground: \(up)")
-        XCTAssertTrue(up.hasPrefix("OK"), up)
-        XCUIDevice.shared.press(.home)
-        log("detach pressed home at \(Date().timeIntervalSince1970)")
-    }
+    // Detached runs (no runner attached) are not a UI test: testmanagerd
+    // SIGKILLs the app under test as soon as the test ends, about 0.5 s after
+    // Home, which an earlier version of this file measured as a "freeze". Use
+    // tools/ios/linuxkit-background-probe.sh, which launches the app with
+    // devicectl and backgrounds it by opening Settings.
 }

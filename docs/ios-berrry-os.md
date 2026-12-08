@@ -1394,12 +1394,30 @@ Measured on Vlad's iPad Air 5 (M1, iOS 16.5.1), typed into a Berrry terminal
 - Cross-app localhost works: a guest TCP server on 127.0.0.1:7070 answers
   another app (the UI-test runner) in 1-3 ms. A guest socket is a host socket.
 - Background (guest TCP server + a 5 s heartbeat file, app sent Home, probed
-  from the Mac through iproxy). While the XCUITest runner holds the app it is
-  never suspended (alive at 10 s/60 s/5 min, keepalive on or off), so those
-  runs prove nothing. Detached (the test ends right after Home): with
-  keepalive off AND on, the guest froze within 3 s of Home: no heartbeat
-  after Home, no reply at 10 s, 60 s, 5 min. The native keepalive did not
-  hold the process in this case; cause not found yet (open).
+  from the Mac through iproxy). The earlier "freezes within 3 s of Home,
+  keepalive on or off" was the test harness, not iOS: when an XCUITest ends,
+  testmanagerd drops its hold and launchd SIGKILLs the app (syslog:
+  `termination reported by launchd (2, 9, 9)`) about 0.5 s after Home. While
+  the runner still holds the app it is never suspended, so neither result
+  says anything. `tools/ios/linuxkit-background-probe.sh KEEPALIVE OUT`
+  measures it without XCTest instead: devicectl launch (no debugger) with
+  `BERRRY_LINUX_PROBE_BG` starting the guest server, Settings opened to
+  background it, probes at 10 s / 60 s / 5 min, then the heartbeat gaps.
+
+  | run (2026-12-08, iPad, GPL build incl. patch 0002) | 10 s | 60 s | 5 min | heartbeat gaps > 7 s |
+  | --- | --- | --- | --- | --- |
+  | before: XCUITest, detached, keepalive 0 or 1 | dead | dead | dead | stops at Home |
+  | after: devicectl probe, keepalive 1 | OK 3 ms | OK 10 ms | OK (alive at +38 min) | none |
+  | after: devicectl probe, keepalive 0 | not measured (iPad locked) | | | |
+
+  Caveat: RunningBoard logs the devicectl-launched process as
+  `not-manged-process` / "not managed", so it is exempt from suspension the
+  same way a debugged app is. These numbers show the guest and the keepalive
+  path do not freeze by themselves; they do not yet prove a home-screen
+  launch survives. That needs a launch from the icon (keepalive 0 and 1)
+  with the same probe; open. Store builds (`BERRRY_STORE=1`) get no silent
+  audio, only the ~30 s background task, so a guest server there stops
+  shortly after Home.
 Logs: `build/linuxkit-logs/` (build, `test-*.log`, `detach-*.txt`).
 
 ## Parity work in progress
