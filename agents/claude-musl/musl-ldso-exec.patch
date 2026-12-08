@@ -1,0 +1,28 @@
+--- a/ldso/dynlink.c
++++ b/ldso/dynlink.c
+@@ -1863,6 +1863,17 @@
+ 		int fd;
+ 		char *ldname = argv[0];
+ 		size_t l = strlen(ldname);
++		/* MUSL_LDSO_EXEC=<program>: run <program> with this argv untouched
++		 * (argv[0] kept, no loader options parsed). A program started
++		 * through the loader sees the loader as /proc/self/exe, so when it
++		 * re-executes itself (a multi-call binary run as ugrep/rg/bfs, or
++		 * a plain child of itself) it gets the loader back; this makes
++		 * that land in the program again. Ignored for setuid/AT_SECURE. */
++		char *exec_prog = libc.secure ? 0 : getenv("MUSL_LDSO_EXEC");
++		if (exec_prog && *exec_prog) {
++			replace_argv0 = argv[0];
++			argv[0] = exec_prog;
++		} else {
+ 		if (l >= 3 && !strcmp(ldname+l-3, "ldd")) ldd_mode = 1;
+ 		argv++;
+ 		while (argv[0] && argv[0][0]=='-' && argv[0][1]=='-') {
+@@ -1889,6 +1900,7 @@
+ 			}
+ 		}
+ 		argv[-1] = (void *)(argc - (argv-argv_orig));
++		}
+ 		if (!argv[0]) {
+ 			dprintf(2, "musl libc (" LDSO_ARCH ")\n"
+ 				"Version %s\n"

@@ -1,0 +1,66 @@
+#!/data/data/com.vibe.os/files/usr/bin/bash
+# Wrapper for the official Claude Code linux-arm64-musl binary on Android.
+# Installed as $PREFIX/bin/claude-musl by scripts/install-claude-musl.sh.
+# See docs/claude-musl-on-device.md.
+#
+# From 2.1.339 Claude Code is Bun AOT machine code with no JS left, so the
+# agents/claude-node re-host (unpack the JS, run it on bionic node) stops at
+# 2.1.337. This runs the binary itself. It is dynamically linked against musl
+# (PT_INTERP /lib/ld-musl-aarch64.so.1, absent on Android), so:
+#   1. It is started through our musl loader, $OPT/bin/claude (musl 1.2.5 +
+#      agents/claude-musl/musl-ldso-exec.patch). The loader is /proc/self/exe,
+#      so Bun's process.execPath is the loader; MUSL_LDSO_EXEC makes every
+#      re-exec of it (the embedded rg/ugrep/bfs the Grep tool and the Bash
+#      tool's grep/find run with argv0 rg/ugrep/bfs) land in Claude again.
+#   2. musl has no /etc/resolv.conf and does not fwmark-tag sockets: route the
+#      API through the bionic-node loopback CONNECT proxy codex uses
+#      (agents/codex/codex-proxy.js, port 8891, CONNECT to :443 only).
+#   3. CA bundle: Bun carries its own roots; SSL_CERT_FILE is set anyway for
+#      anything that reads it.
+# Auth and settings are shared with the node claude: same HOME, same ~/.claude.
+
+PREFIX=/data/data/com.vibe.os/files/usr
+OPT="${CLAUDE_MUSL_OPT:-$PREFIX/opt/claude-musl}"
+LOADER="$OPT/bin/claude"
+# CLAUDE_MUSL_VERSION=2.1.337 picks an installed version other than current.
+VDIR="$OPT/current"
+[ -n "${CLAUDE_MUSL_VERSION:-}" ] && VDIR="$OPT/versions/$CLAUDE_MUSL_VERSION"
+BIN="$(readlink -f "$VDIR/claude" 2>/dev/null)"
+if [ ! -x "$LOADER" ] || [ -z "$BIN" ] || [ ! -f "$BIN" ]; then
+  echo "claude-musl: not installed (run: bash scripts/install-claude-musl.sh)" >&2
+  exit 127
+fi
+
+HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+PROXY_JS="$HERE/../codex/codex-proxy.js"
+[ -f "$PROXY_JS" ] || PROXY_JS="$OPT/codex-proxy.js"
+PROXY_PORT="${CODEX_PROXY_PORT:-8891}"
+PROXY_LOG_DIR=/data/data/com.vibe.os/files/home/.codex
+
+if [ -z "${CLAUDE_MUSL_NO_PROXY:-}" ]; then
+  if ! ( exec 9<>"/dev/tcp/127.0.0.1/$PROXY_PORT" ) 2>/dev/null; then
+    mkdir -p "$PROXY_LOG_DIR"
+    CODEX_PROXY_PORT="$PROXY_PORT" setsid "$PREFIX/bin/node" "$PROXY_JS" \
+      >"$PROXY_LOG_DIR/proxy.log" 2>&1 </dev/null &
+    disown 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+      ( exec 9<>"/dev/tcp/127.0.0.1/$PROXY_PORT" ) 2>/dev/null && break
+      sleep 0.2
+    done
+  fi
+  # HTTPS only: the proxy tunnels CONNECT to :443 and refuses plain HTTP, and
+  # these variables reach the Bash tool's commands too, where curl would send
+  # http:// URLs to it (curl reads ALL_PROXY/http_proxy, not HTTP_PROXY).
+  export HTTPS_PROXY="${HTTPS_PROXY:-http://127.0.0.1:$PROXY_PORT}"
+  export NO_PROXY="${NO_PROXY:-127.0.0.1,localhost,::1}"
+fi
+
+export SSL_CERT_FILE="${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}"
+export TMPDIR="${TMPDIR:-$PREFIX/tmp}"
+mkdir -p "$TMPDIR"
+# The native updater would write a glibc/musl build to ~/.local and point
+# PATH at it; versions are pinned by the install script instead.
+export DISABLE_AUTOUPDATER=1
+
+export MUSL_LDSO_EXEC="$BIN"
+exec -a claude "$LOADER" "$@"
