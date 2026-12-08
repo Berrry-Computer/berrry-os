@@ -7,8 +7,9 @@
 #                                 [--audiotest 'tone|js|stream HZ MS'] [--sb 'IRQ DMA HDMA']
 #                                 [--audio-out FILE.raw] [--sbtype sb16|sbpro2|sb2]
 #                                 [--net slirp|none] [--mem MB] [--autoexec LINE]...
-#                                 [--voodoo software|opengl|off] [--voodoo-maxmem]
-#                                 [--perf] [--inputtest FILE]
+#                                 [--voodoo off|software|opengl|auto] [--voodoo-mem 4|12]
+#                                 [--cycles max|auto|N] [--cputype TYPE]
+#                                 [--perf] [--inputtest FILE] [--gps NAME]
 #
 # No window here: proof of a frame is --fbdump (a panel dump on port 0xE9,
 # logged by DOSBox-X's Bochs port) and tools/baremetal/e9-frame.py.
@@ -44,13 +45,26 @@
 # has the kernel replay clicks and keys. Stop a run with kill -9: a plain
 # kill opens the quit dialog and the process keeps the disk image.
 #
-# --voodoo software|opengl: a 3dfx Voodoo Graphics (SST-1) on the PCI bus;
-# the kernel then composites the layer engine on it (voodoo.zig,
-# voodoo_layers.zig) and --fbdump reads the card's front buffer back.
-# off (default) writes voodoo_card=false: DOSBox-X's own default is auto,
-# which puts the card in every run. opengl also sets output=opengl, which
-# needs a window. --voodoo-maxmem: 4 MB frame buffer and 2 TMUs of 4 MB
-# (the kernel uses TMU0) instead of 2 + 2 MB.
+# Emulated machine knobs (each one line of the generated dosbox-x.conf;
+# values checked against DOSBox-X 2026.12.01's config strings):
+#   --voodoo off|software|opengl|auto   [voodoo] voodoo_card (default off)
+#       A 3dfx Voodoo Graphics (SST-1) on the PCI bus; the kernel then
+#       composites the layer engine on it (voodoo.zig, voodoo_layers.zig)
+#       and --fbdump reads the card's front buffer back. off writes
+#       voodoo_card=false: DOSBox-X's own default is auto, which puts the
+#       card in every run. opengl (and auto) also set output=opengl, which
+#       needs a window.
+#   --voodoo-mem 4|12                    [voodoo] voodoo_maxmem (default 4)
+#       4: 2 MB frame buffer + one 2 MB TMU; 12: 4 MB frame buffer + two
+#       4 MB TMUs (the kernel uses TMU0). --voodoo-maxmem = --voodoo-mem 12.
+#   --cycles max|auto|N                  [cpu] cycles (default max)
+#       N fixes the instruction rate (e.g. 200000 is roughly a 200 MHz
+#       Pentium on the normal core), a repeatable benchmark on a loaded host.
+#   --core dynamic|normal|full|simple    [cpu] core (default dynamic)
+#   --cputype pentium_mmx|ppro_slow|pentium_ii|pentium_iii|pentium_4
+#                                        [cpu] cputype (default pentium_iii)
+#       The kernel needs a Pentium (i586, no CMOV) and an x87 FPU.
+#   --mem MB (--memsize)                 [dosbox] memsize (default 512)
 #
 # --perf, --inputtest FILE: passed to mk-image.sh (per-frame perf lines on
 # serial; scripted clicks and keys).
@@ -76,6 +90,8 @@ SBTYPE=sb16
 AUDIO_OUT=""
 VOODOO=off
 VOODOO_MAXMEM=false
+CYCLES=max
+CPUTYPE=pentium_iii
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-build) BUILD=0 ;;
@@ -94,6 +110,13 @@ EOS
     --mem|--memsize) MEM="$2"; shift ;;
     --voodoo) VOODOO="$2"; shift ;;
     --voodoo-maxmem) VOODOO_MAXMEM=true ;;
+    --voodoo-mem)
+      case "$2" in 4) VOODOO_MAXMEM=false ;; 12) VOODOO_MAXMEM=true ;;
+        *) echo "--voodoo-mem 4|12, not $2" >&2; exit 2 ;; esac
+      shift ;;
+    --cycles) CYCLES="$2"; shift ;;
+    --cputype) CPUTYPE="$2"; shift ;;
+    --gps) MKARGS="$MKARGS --gps $2"; shift ;;
     --perf) MKARGS="$MKARGS --perf" ;;
     --inputtest) MKARGS="$MKARGS --inputtest $2"; shift ;;
     --autoexec) AUTOEXEC="$AUTOEXEC$2
@@ -104,11 +127,21 @@ EOS
 done
 case "$VOODOO" in
   off) VOODOO_CARD=false ;;
-  software|opengl) VOODOO_CARD=$VOODOO ;;
-  *) echo "--voodoo software|opengl|off, not $VOODOO" >&2; exit 2 ;;
+  software|opengl|auto) VOODOO_CARD=$VOODOO ;;
+  *) echo "--voodoo off|software|opengl|auto, not $VOODOO" >&2; exit 2 ;;
+esac
+case "$CYCLES" in
+  max|auto) ;;
+  *[!0-9]*|"") echo "--cycles max|auto|N, not $CYCLES" >&2; exit 2 ;;
+  *) CYCLES="fixed $CYCLES" ;;
+esac
+case "$CORE" in dynamic|normal|full|simple) ;; *) echo "--core dynamic|normal|full|simple, not $CORE" >&2; exit 2 ;; esac
+case "$CPUTYPE" in
+  pentium|pentium_mmx|ppro_slow|pentium_ii|pentium_iii|pentium_4) ;;
+  *) echo "--cputype pentium_mmx|ppro_slow|pentium_ii|pentium_iii|pentium_4, not $CPUTYPE" >&2; exit 2 ;;
 esac
 OUTPUT=surface
-[ "$VOODOO" = opengl ] && OUTPUT=opengl
+case "$VOODOO" in opengl|auto) OUTPUT=opengl ;; esac
 if [ "$BUILD" = 1 ]; then
   # shellcheck disable=SC2086
   if [ -n "$AUDIOTEST" ]; then
@@ -145,8 +178,8 @@ startbanner=false
 bochs debug port e9=true
 [cpu]
 core=$CORE
-cputype=pentium_iii
-cycles=max
+cputype=$CPUTYPE
+cycles=$CYCLES
 [video]
 vmemsize=8
 [render]

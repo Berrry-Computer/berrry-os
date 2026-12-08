@@ -27,6 +27,7 @@
 #                               [--extra-ca CA.pem] [--wine] [--wine-apps 'sol notepad']
 #                               [--boot-params JSON] [--no-soundfont]
 #                               [--gpu-size WxH|off] [--gpu-conf LINE]...
+#                               [--gps null|cpu|off|auto]
 #
 # --net-test URL: list URL in /vibe/nettest for app.nettest@full (dev/),
 # which fetches each with env.http once DHCP is up and logs the results.
@@ -83,6 +84,10 @@
 # `fail_after=N` (test only: fake the device dying after N flushes, to see
 # the fall back to VBE).
 #
+# --gps NAME: /vibe/gps.conf, the executor of wine's GPU stream (Glide, D3DIM,
+# OpenGL; hosts/baremetal/src/gps_bm.zig): null (count, draw nothing: the
+# guest alone), cpu (engine/wine/gps/gps_soft.c), off, auto (default: cpu).
+#
 # --tz: the display timezone written to /vibe/clock.conf (default: this
 # host's `date +%z`). --rtc-local: the machine's RTC keeps local time
 # (DOSBox-X, a PC that dual-boots Windows); default UTC (QEMU).
@@ -120,6 +125,7 @@ NET_CONF=""
 EXTRA_CA=""
 GPU_SIZE=""
 GPU_CONF=""
+GPS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) DEMO=true ;;
@@ -152,6 +158,7 @@ while [ $# -gt 0 ]; do
     --gpu-size) GPU_SIZE="$2"; shift ;;
     --gpu-conf) GPU_CONF="$GPU_CONF$2
 "; shift ;;
+    --gps) GPS="$2"; shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -303,6 +310,7 @@ case "$GPU_SIZE" in
 esac
 if [ -n "$GPU_CONF" ]; then printf '%s' "$GPU_CONF" > "$STAGE/vibe/gpu.conf"; fi
 if [ -n "$NET_CONF" ]; then printf '%s' "$NET_CONF" > "$STAGE/vibe/net.conf"; fi
+if [ -n "$GPS" ]; then printf '%s\n' "$GPS" > "$STAGE/vibe/gps.conf"; fi
 if [ -n "$EXTRA_CA" ]; then cp "$EXTRA_CA" "$STAGE/vibe/ca-extra.pem"; echo "WARNING: test image: extra HTTPS root $EXTRA_CA"; fi
 ROOTTAR="$OUT/root.tar"
 rm -f "$ROOTTAR"

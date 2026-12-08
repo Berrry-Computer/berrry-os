@@ -460,6 +460,8 @@ export fn getenv(name: [*:0]const u8) ?[*:0]const u8 {
     // inline in render; the cooperative fibers (threads.zig) need the
     // serial lock's hand-offs as yield points.
     if (std.mem.eql(u8, n, "WINE_SERIAL")) return "1";
+    // wine's GPU stream executor: /vibe/gps.conf (gps_bm.zig).
+    if (std.mem.eql(u8, n, "BERRRY_GPS")) return @import("gps_bm.zig").mode();
     return null;
 }
 export fn atexit(_: ?*const fn () callconv(.c) void) c_int {

@@ -141,6 +141,10 @@ var cursor_cmds: [QSIZE]UpdateCursor = undefined;
 var cursor_img: [CURSOR_DIM * CURSOR_DIM]u32 align(16) = @splat(0);
 
 pub var active = false;
+/// VIRTIO_GPU_F_VIRGL negotiated; device_cfg: the virtio_gpu_config address
+/// (num_capsets at +12).
+pub var virgl = false;
+pub var device_cfg: u32 = 0;
 var broken = false;
 var width: u32 = 0;
 var height: u32 = 0;
@@ -205,6 +209,24 @@ fn kick() bool {
         }
     }
     return true;
+}
+
+/// One control queue command outside the 2D batch, with caller buffers of
+/// any size (virgl.zig: CTX_CREATE, GET_CAPSET, SUBMIT_3D). The response
+/// type, or 0 on a timeout / a dead device.
+pub fn rawCommand(req: []const u8, resp: []u8) u32 {
+    if (!active or broken or batch != 0 or resp.len < 24) return 0;
+    @memset(resp[0..24], 0);
+    ctrlq.desc[0] = .{ .addr = @intFromPtr(req.ptr), .len = @intCast(req.len), .flags = D_NEXT, .next = 1 };
+    ctrlq.desc[1] = .{ .addr = @intFromPtr(resp.ptr), .len = @intCast(resp.len), .flags = D_WRITE, .next = 0 };
+    ctrlq.avail.ring[ctrlq.next % QSIZE] = 0;
+    ctrlq.next +%= 1;
+    barrier();
+    @as(*volatile u16, &ctrlq.avail.idx).* = ctrlq.next;
+    barrier();
+    ctrlq.notify.* = 0;
+    if (!waitUsed(&ctrlq, 0)) return 0;
+    return std.mem.readInt(u32, resp[0..4], .little);
 }
 
 /// Cursor queue: one readable descriptor per command, no response; wait only
@@ -350,13 +372,20 @@ pub fn init() void {
     common.dfselect = 1;
     barrier();
     if (common.dfeature & 1 == 0) return fail("no VIRTIO_F_VERSION_1");
+    // VIRTIO_GPU_F_VIRGL (bit 0) when offered (QEMU -device virtio-vga-gl):
+    // nothing in the 2D path changes; virgl.zig uses the 3D commands.
+    common.dfselect = 0;
+    barrier();
+    const want_virgl = common.dfeature & 1 != 0;
     common.gfselect = 0;
-    common.gfeature = 0;
+    common.gfeature = if (want_virgl) 1 else 0;
     common.gfselect = 1;
     common.gfeature = 1; // VIRTIO_F_VERSION_1 (bit 32)
     common.status = S_ACK | S_DRIVER | S_FEATURES_OK;
     barrier();
     if (common.status & S_FEATURES_OK == 0) return fail("features refused");
+    virgl = want_virgl;
+    device_cfg = caps.device;
     common.msix_config = 0xffff;
     if (common.num_queues < 2) return fail("fewer than 2 queues");
     if (!setupQueue(&ctrlq, 0, caps.notify, caps.notify_mult)) return fail("control queue too small");

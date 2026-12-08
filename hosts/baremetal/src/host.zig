@@ -902,6 +902,7 @@ pub fn run() void {
     loadPerfConf();
     // Before display_open: a virtio-gpu replaces the VBE panel (and maybe its size).
     virtio_gpu.init();
+    @import("virgl.zig").probe();
     arch.mark("virtio_gpu.init (PCI scan + virtio-gpu) -> {}", .{virtio_gpu.active});
     mouse_x = @intCast(fb.width / 2);
     mouse_y = @intCast(fb.height / 2);

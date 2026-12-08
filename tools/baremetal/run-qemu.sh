@@ -5,7 +5,7 @@
 #                               [--bg] [--shot OUT.png --after SEC]
 #                               [--audio OUT.wav|none|coreaudio] [--ac97]
 #                               [--net ne2k-pci|ne2k-isa|e1000|none] [--net-dump F.pcap]
-#                               [--mem MB] [--gpu std|virtio-vga|virtio] [--qemu-cpu MODEL]
+#                               [--mem MB] [--gpu std|virtio-vga|virtio|virtio-vga-gl] [--qemu-cpu MODEL]
 #
 # Foreground (default): QEMU window, serial on this terminal (-serial stdio).
 # --bg: run detached; serial -> build/baremetal/serial.log, pid ->
@@ -29,6 +29,18 @@
 #   --gpu-size WxH picks another size). virtio: virtio-gpu-pci with no VGA at
 #   all, so no VBE mode from the loader: the kernel takes the size from
 #   virtio-gpu's display info. docs/baremetal-berrry-os.md, "Display".
+#   virtio-vga-gl: virtio-vga with virgl (3D) on the host's GL, shown in a
+#   cocoa window (`-display cocoa,gl=es`; QEMU_DISPLAY overrides): needs a
+#   QEMU built with virglrenderer and its libraries, e.g.
+#     QEMU=build/qemu-gl/v/bin/qemu-system-i386 \
+#     DYLD_FALLBACK_LIBRARY_PATH=build/qemu-gl/v/lib run-qemu.sh --gpu virtio-vga-gl
+#   The kernel logs the host's capsets and a 3D self-test (`virgl:` lines,
+#   hosts/baremetal/src/virgl.zig). --bg runs it in the background without
+#   -daemonize (cocoa needs the main thread); screendump of a GL display is
+#   black, so judge it by the serial log or a screen capture.
+# QEMU: the qemu-system-i386 binary (default: the one on PATH). QEMU_SOCK: the
+# monitor socket. QEMU_OUT: where serial.log and qemu.pid go (default
+# build/baremetal), so two runs can share a checkout.
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 OUT="$ROOT/build/baremetal"
@@ -71,6 +83,9 @@ done
 IMG="$OUT/disk.img"
 # unix socket paths are limited to 104 bytes: keep it short
 SOCK="${QEMU_SOCK:-/tmp/berrry-qemu-$(id -u).sock}"
+QEMU="${QEMU:-qemu-system-i386}"
+RUN="${QEMU_OUT:-$OUT}"
+mkdir -p "$RUN"
 DISPLAY_ARG=""
 [ "$HEADLESS" = 1 ] && DISPLAY_ARG="-display none"
 # -cpu pentium3: no SSE2 promises; the kernel is i586 + x87 only. An image
@@ -79,6 +94,7 @@ case "$GPU" in
   std) VGA="-vga std" ;;
   virtio-vga) VGA="-vga none -device virtio-vga" ;;
   virtio) VGA="-vga none -device virtio-gpu-pci" ;;
+  virtio-vga-gl) VGA="-vga none -device virtio-vga-gl"; DISPLAY_ARG="${QEMU_DISPLAY:--display cocoa,gl=es}" ;;
   *) echo "unknown --gpu $GPU" >&2; exit 2 ;;
 esac
 QEMU_ARGS="-machine pc -cpu $QCPU -m $MEM -drive file=$IMG,format=raw,if=ide $VGA -no-reboot"
@@ -107,14 +123,21 @@ fi
 
 if [ "$BG" = 0 ]; then
   # shellcheck disable=SC2086
-  exec qemu-system-i386 $QEMU_ARGS $DISPLAY_ARG -serial stdio -monitor unix:"$SOCK",server,nowait
+  exec "$QEMU" $QEMU_ARGS $DISPLAY_ARG -serial stdio -monitor unix:"$SOCK",server,nowait
 fi
 
-rm -f "$SOCK" "$OUT/serial.log"
-# shellcheck disable=SC2086
-qemu-system-i386 $QEMU_ARGS $DISPLAY_ARG -serial file:"$OUT/serial.log" \
-  -monitor unix:"$SOCK",server,nowait -daemonize -pidfile "$OUT/qemu.pid"
-echo "qemu pid $(cat "$OUT/qemu.pid"), monitor $SOCK, serial $OUT/serial.log"
+rm -f "$SOCK" "$RUN/serial.log"
+if [ "$GPU" = virtio-vga-gl ]; then
+  # shellcheck disable=SC2086
+  "$QEMU" $QEMU_ARGS $DISPLAY_ARG -serial file:"$RUN/serial.log" \
+    -monitor unix:"$SOCK",server,nowait > "$RUN/qemu.out" 2>&1 &
+  echo $! > "$RUN/qemu.pid"
+else
+  # shellcheck disable=SC2086
+  "$QEMU" $QEMU_ARGS $DISPLAY_ARG -serial file:"$RUN/serial.log" \
+    -monitor unix:"$SOCK",server,nowait -daemonize -pidfile "$RUN/qemu.pid"
+fi
+echo "qemu pid $(cat "$RUN/qemu.pid"), monitor $SOCK, serial $RUN/serial.log"
 
 if [ -n "$SHOT" ]; then
   case "$SHOT" in /*) ;; *) SHOT="$PWD/$SHOT" ;; esac  # qemu -daemonize runs in /
@@ -123,5 +146,5 @@ if [ -n "$SHOT" ]; then
   sleep 1
   sh "$ROOT/tools/baremetal/qmon.sh" quit >/dev/null 2>&1 || true
   echo "screenshot: $SHOT"
-  cat "$OUT/serial.log"
+  cat "$RUN/serial.log"
 fi

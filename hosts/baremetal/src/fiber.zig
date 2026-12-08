@@ -267,14 +267,24 @@ fn groupWord(g: *Io.Group) *const u32 {
 /// Run every runnable fiber once. Called by the main loop each pass and by
 /// blocking calls made from the main context. Frees finished group tasks.
 /// Passes repeat while a fiber woke another (up to max_passes, so the main
-/// loop still gets its turn when fibers keep each other busy).
+/// loop still gets its turn when fibers keep each other busy), and only
+/// while the fibers have had less time in this call than the main context
+/// had since the last one (at least min_share_ms): busy threads that keep
+/// yielding to each other (NFS II SE's loader threads under QEMU TCG) took
+/// all 64 passes, ~10 s, per main-loop frame.
 pub const max_passes = 64;
+pub const min_share_ms = 8;
+var main_since: u64 = 0;
 
 pub fn runReady() void {
     if (current != null) return;
+    const start = arch.millis();
+    const share = @max(min_share_ms, start -% main_since);
+    defer main_since = arch.millis();
     var pass: u32 = 0;
     while (pass < max_passes) : (pass += 1) {
         const now = arch.millis();
+        if (pass > 0 and now -% start >= share) break;
         var ran = false;
         var i: usize = 0;
         while (i < fibers.items.len) : (i += 1) {
