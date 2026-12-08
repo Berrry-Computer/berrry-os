@@ -178,6 +178,16 @@ void pty_android_exec_shell(const char* shell) {
         FILE* dst = fopen(claude_bin, "w");
         if (dst) {
             fprintf(dst, "#!%s/bin/bash\n", prefix);
+            /* The official musl binary (scripts/install-claude-musl.sh) when
+               the user opted in with --default (the marker file), unless
+               CLAUDE_NODE=1. Exit 127 = claude-musl is not installed: fall
+               through to the node re-host, so Terminal never loses Claude. */
+            fprintf(dst, "if [ -z \"$CLAUDE_NODE\" ] && [ -f %s/opt/claude-musl/default ] && [ -x %s/bin/claude-musl ]; then\n",
+                    prefix, prefix);
+            fprintf(dst, "  %s/bin/claude-musl \"$@\"\n", prefix);
+            fprintf(dst, "  status=$?\n");
+            fprintf(dst, "  if [ \"$status\" -ne 127 ]; then [ -t 1 ] && printf '\\r\\n'; exit \"$status\"; fi\n");
+            fprintf(dst, "fi\n");
             fprintf(dst, "CLAUDE_NODE_DIR=%s/claude-node\n", agents);
             fprintf(dst, "%s/bin/node -r \"$CLAUDE_NODE_DIR/bun-shim.js\" \"$CLAUDE_NODE_DIR/launch.cjs\" \"$@\"\n",
                     prefix);

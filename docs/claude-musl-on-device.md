@@ -87,10 +87,22 @@ to save that, download on the Mac and pass `--binary FILE`; with no clang on
 the phone, `bash scripts/install-claude-musl.sh --build-loader out/ld` on the
 Mac, `adb push` it, and pass `--loader FILE`.
 
-It is `claude-musl`, not `claude`: Terminal rewrites `$PREFIX/bin/claude` (and
-the `claude()` in `.bashrc`) to the node re-host on every shell start
-(`pty_android_exec_shell` in `hosts/android/jni/pty_android.c`). Switching
-`claude` over is a native change, to make once this has run on a phone.
+Terminal regenerates `$PREFIX/bin/claude` on every shell start
+(`pty_android_exec_shell` in `hosts/android/jni/pty_android.c`), so a file
+written there is lost at the next tab. That generated `claude` runs
+`claude-musl` when `$PREFIX/opt/claude-musl/default` exists, and the node
+re-host otherwise:
+
+```bash
+bash scripts/install-claude-musl.sh 2.1.340 --default   # marker written after --version passes
+bash scripts/install-claude-musl.sh --no-default        # claude = node again
+CLAUDE_NODE=1 claude                                     # node for one run
+```
+
+If `claude-musl` exits 127 (not installed) the same `claude` call falls
+through to node, so Terminal never loses Claude. Needs the native build that
+has this change (`make loader-push-so`); an older `.so` keeps writing the
+node-only `claude`.
 
 Auth and settings are shared with the node `claude`: same `HOME`, same
 `~/.claude/.credentials.json` and `~/.claude.json`. Nothing is copied.

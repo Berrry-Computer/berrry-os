@@ -13,6 +13,11 @@
 #   bash scripts/install-claude-musl.sh [VERSION]       # default: latest
 #   bash scripts/install-claude-musl.sh 2.1.337 --binary /sdcard/Download/claude
 #   bash scripts/install-claude-musl.sh --loader /sdcard/Download/ld-musl-claude
+#   bash scripts/install-claude-musl.sh 2.1.340 --default  # `claude` runs it too
+#   bash scripts/install-claude-musl.sh --no-default        # `claude` = node again
+# --default writes $PREFIX/opt/claude-musl/default once --version passes; the
+# `claude` Terminal regenerates (hosts/android/jni/pty_android.c) then runs
+# claude-musl. CLAUDE_NODE=1 claude forces the node re-host for one run.
 # On a dev machine (NDK clang), build only the loader, then adb push it:
 #   bash scripts/install-claude-musl.sh --build-loader build/claude-musl/ld-musl-claude
 #
@@ -72,13 +77,16 @@ build_loader() {
   echo "  loader: $out ($(wc -c <"$out") bytes)"
 }
 
-VER="" BIN_SRC="" LOADER_SRC=""
+VER="" BIN_SRC="" LOADER_SRC="" MAKE_DEFAULT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --build-loader) build_loader "${2:?--build-loader OUT}"; exit $? ;;
     --binary) BIN_SRC="${2:?}"; shift ;;
     --loader) LOADER_SRC="${2:?}"; shift ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    --default) MAKE_DEFAULT=1 ;;
+    --no-default) rm -f /data/data/com.vibe.os/files/usr/opt/claude-musl/default
+                  echo "claude = node re-host again (claude-musl still installed)"; exit 0 ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
     -*) echo "unknown flag: $1" >&2; exit 2 ;;
     *) VER="$1" ;;
   esac
@@ -126,4 +134,9 @@ chmod 0755 "$PREFIX/bin/claude-musl"
 
 echo
 "$PREFIX/bin/claude-musl" --version
-echo "Done: run  claude-musl  (auth and settings are shared with  claude )."
+if [ -n "$MAKE_DEFAULT" ]; then
+  : >"$OPT/default"
+  echo "Done: claude and claude-musl both run it (undo: --no-default)."
+else
+  echo "Done: run  claude-musl  (auth and settings are shared with  claude ; --default makes claude run it)."
+fi
