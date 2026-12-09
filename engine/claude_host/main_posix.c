@@ -10,6 +10,7 @@
  */
 #include "claude_host.h"
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,8 @@ extern char **environ;
 
 static ClaudeHostConfig cfg;
 static int status;
+
+static void on_usr1(int sig) { (void)sig; claude_host_memstats_request = 1; }
 
 static void *run(void *arg) {
     (void)arg;
@@ -58,6 +61,13 @@ int main(int argc, char **argv) {
                         "       claude-qjs --compile-module mod.cjs NAME mod.cjs.qbc [--strip 0|1|2]\n");
         return 2;
     }
+    /* CLAUDE_QJS_MEMSTATS: kill -USR1 <pid> takes a heap snapshot */
+    if (getenv("CLAUDE_QJS_MEMSTATS")) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_usr1;
+        sigaction(SIGUSR1, &sa, NULL);
+    }
     cfg.platform = claude_platform_posix();
     cfg.host_dir = host_dir;
     cfg.script = cli;
@@ -73,6 +83,12 @@ int main(int argc, char **argv) {
     pthread_attr_setstacksize(&at, 64u << 20);
     pthread_t t;
     pthread_create(&t, &at, run, NULL);
+    {   /* SIGUSR1 goes to the JS thread, so it breaks its poll() at once */
+        sigset_t m;
+        sigemptyset(&m);
+        sigaddset(&m, SIGUSR1);
+        pthread_sigmask(SIG_BLOCK, &m, NULL);
+    }
     pthread_join(t, NULL);
     fflush(stdout);
     _exit(status);

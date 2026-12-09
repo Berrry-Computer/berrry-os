@@ -78,6 +78,10 @@ typedef struct ClaudePlatform {
     int cpus;
     double totalmem;
     double (*rss)(void);
+    /* peak resident size in bytes (memstats); may be NULL */
+    double (*peak_rss)(void);
+    /* process CPU time (user + system) in ms (memstats); may be NULL */
+    double (*cpu_ms)(void);
 } ClaudePlatform;
 
 typedef struct ClaudeHostConfig {
@@ -110,6 +114,12 @@ void claude_host_on_net(ClaudeHost *h, int sid, int kind, const void *p, size_t 
 void claude_host_on_resize(ClaudeHost *h);
 /* Nonzero if events are queued (a platform wait can return at once). */
 int claude_host_pending(ClaudeHost *h);
+
+/* Heap report (opt-in, CLAUDE_QJS_MEMSTATS=1 -> stderr, =PATH -> appended
+ * to PATH): one JSON line of JS_ComputeMemoryUsage + RSS per snapshot. Taken
+ * at "cli.js top level done" and whenever this is set (async-signal-safe:
+ * main_posix.c sets it on SIGUSR1); the event loop takes the snapshot. */
+extern volatile int claude_host_memstats_request;
 
 /* Precompile a .chunks bundle (tools/baremetal/claude/split-bundle.mjs) to a
  * QuickJS bytecode container (.qbc). strip: 0 keep source, 1 strip source

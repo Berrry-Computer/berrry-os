@@ -232,6 +232,141 @@ within that noise, not a speedup to rely on. What holds: 2.1.337 costs
 of heap, and fits in `--mem 2048` with 1.5 GiB to spare. Logs, serial and
 screenshots per run were kept outside the repo (bench scratch dir).
 
+## Where the memory goes (2.1.337, Mac, 2026-12-09)
+
+Goal: what to cut so `claude` fits on the Kindle (474 MB, armv7) next to
+the Berrry UI. M1 Mac, `claude-qjs` at -O2, QuickJS 2026-06-04 + the
+`hosts/kindle/quickjs-*.patch` set, the `tools/claude-bench` mock (fake key,
+fresh HOME per run, work dir outside the repo). 3 interleaved runs per
+config, median; load average 4-15 (other agents' QEMU and builds).
+
+How: `CLAUDE_QJS_MEMSTATS=1` (stderr) or `=PATH` (appended) makes
+`claude-qjs` write one JSON line of `JS_ComputeMemoryUsage` (after a
+`JS_RunGC`; `malloc_pre_gc` is the heap before it) plus RSS, peak RSS and
+CPU time at "cli.js top level done" and on every `SIGUSR1`.
+`bench.py --memstats` sends the signal at the prompt, after the round trip
+and after the Bash turn; `--qbc NAME=PATH` adds a config per bytecode file.
+`tools/claude-bench/quickjs-exec-stats.patch` (not applied by
+`patch-quickjs.sh`; build with `-DCONFIG_EXEC_STATS`) marks each function
+bytecode when `JS_CallInternal` first enters it and adds `bc_funcs_run` /
+`bc_code_run` to the line.
+
+Heap breakdown, 2.1.337, `--strip 1` (what ships), MiB:
+
+```text
+                              top level   prompt  round trip  Bash turn
+heap (malloc_size)                195.7    219.7       222.6      231.9
+  bytecode (js_func_code_size)     30.7     29.1        29.1       30.4
+  pc2line (line tables)            14.5     14.0        14.0       14.6
+  function headers, vardefs,
+    cpool, closure vars            56.2     54.3        54.2       56.0
+  atoms                            30.2     29.8        29.8       31.5
+  strings                           4.0      6.0         6.2        6.4
+  objects                           7.2     13.6        14.0       14.8
+  properties                        8.3     13.8        14.2       15.1
+  shapes                            3.6      4.7         4.8        4.9
+  other (malloc slack, var refs,
+    array storage, maps, ...)      41.0     54.3        56.2       58.0
+QuickJS's own count (used_size)   154.8    167.6       169.0      176.6
+functions (bytecode)              263.7k   261.1k     261.1k     269.6k
+atoms                             430.2k   428.7k     428.7k     448.6k
+objects                           117.3k   223.5k     230.0k     243.2k
+functions entered so far           0.0%     6.7%        9.0%       9.9%
+bytecode bytes entered             0.1%     6.6%       10.0%      11.9%
+RSS (Mac, overstated: below)      270.0    299.5       306.4      328.9
+```
+
+2.1.310 at the prompt for comparison (`--strip 1`): heap 172.7 (bytecode
+21.6, pc2line 9.9, headers 38.6, atoms 27.5, strings 4.4, objects 12.0,
+properties 11.7, shapes 4.0, other 42.8), 192.6k functions, 342k atoms.
+The Bash turn adds 8.5k functions on 2.1.337 (just-bash's `jb.cjs.qbc` is
+loaded on first use).
+
+Strip levels (`claude-qjs --compile ... --strip N`: 0 keeps source, 1 =
+`JS_STRIP_SOURCE`, 2 = `JS_STRIP_DEBUG`, no line tables or local names; all
+three already existed). `--version` rows: 5 runs; session rows: 3 runs.
+
+```text
+                              --strip 0     --strip 1     --strip 2
+2.1.337 cli.qbc             209,107,580    98,038,886    79,686,864 B
+--version CPU                    563           489           437 ms
+--version peak RSS               489           268           232 MiB
+CPU to the prompt                990           700           760 ms (ps, 10 ms steps)
+heap at the prompt             328.4         219.7         193.4 MiB
+  QuickJS used_size            265.9         167.6         145.9 MiB
+  function headers             152.5          54.3          46.4 MiB
+  pc2line                       14.0          14.0           0.1 MiB
+session CPU                     2449          1923          1863 ms
+session peak RSS (Mac)           574           329           286 MiB
+round trip + Bash turn (7)       3/3           3/3           3/3
+stack trace                 at f (file:line:col)  same     "at O2" names only
+
+2.1.310 cli.qbc                   -     69,215,131    56,968,174 B
+heap at the prompt                -          172.7         154.6 MiB
+session peak RSS (Mac)            -            279           247 MiB
+```
+
+`--strip 2` saves 26 MiB of heap at the prompt on 2.1.337 (pc2line 14 MiB,
+the debug part of 263k function headers 8 MiB, allocator slack) and 18 MB
+of file, at no CPU cost; Claude works the same. What you lose: stack traces
+keep function names only (`ERROR cannot convert bigint to number` showed
+`- at O2 - at eMo - at q8 ...` instead of `cli.chunks:377:1526`). The
+names are minified but most are greppable in the flat bundle, which is
+enough to find a host bug (it found the one below). `--strip 0` keeps a
+copy of the source per nested function: +98 MiB of headers, never worth it.
+
+Mac RSS overstates. `vmmap -summary` at top level (`--version` held
+open with `CLAUDE_HOST_DEFER_ENTRY=stdin`): physical footprint 190 MiB
+against RSS 262-274 MiB and `malloc_size` 196 MiB. The difference is 59.7
+MiB of `MALLOC_LARGE_REUSABLE` (the freed per-chunk bytecode read buffers,
+madvised but still counted in RSS) plus shared-cache pages. Use
+`malloc_size` (or QuickJS's `used_size`, which also leaves out the
+allocator's rounding) for Kindle projections. Also not live memory:
+`binary_object_size` (98 MB) is a running total of `JS_ReadObject` input
+bytes, never decremented.
+
+Estimates for the two other ideas (not implemented here):
+
+- Bytecode used in place from an mmapped `.qbc` (`JS_READ_OBJ_ROM_DATA`):
+  29.1 MiB at the prompt, 30.4 MiB after a Bash turn, leaves the malloc
+  heap (the bytecode is the tail of each `JSFunctionBytecode` allocation,
+  and ROM data leaves it out). The line tables are copied even then (+14
+  MiB unless `--strip 2`, or a QuickJS change). With `--strip 2`: heap at
+  the prompt ~164 MiB. Caveats from the reader: it keeps the buffer only
+  while every atom index in the file equals the runtime's atom id
+  (`is_rom_data` falls back to copying otherwise), so the file must be
+  written against the exact atom table the runtime has when it reads it.
+  And it walks every function's bytecode to take atom references, so all
+  ~30 MiB of pages are touched once at load. Those pages are clean and
+  file-backed: the kernel can drop them, but RSS shows them until it does.
+- Cold code: by the end of a session (prompt, round trip, Bash turn) 90.1%
+  of the functions (242.8k of 269.6k) and 88.1% of the bytecode bytes
+  (28.1 of 31.9 MB) were never entered; 2.1.310: 88.9% / 87.1%. At the
+  prompt only 6.7% have run, and at top level 104 functions (esbuild's lazy
+  module init). Not materializing never-run functions (read them from the
+  mapped file on first call) bounds the saving at ~0.88 x (bytecode 30.4 +
+  headers 56.0 + pc2line 14.6) = ~89 MiB at `--strip 1`, ~70 MiB at
+  `--strip 2`. Atoms used only by cold code would come on top (share
+  unknown).
+
+Other findings:
+
+- Atoms are as big as the bytecode: 430k atoms, 30 MiB, and `--strip 2`
+  removes only 1.1k of them (the local names it drops are short minified
+  names that other code uses too). `split-bundle.mjs` turns the bundle's
+  146,863 top-level names into globals so that chunks can be separate
+  scripts. Each one is an atom plus a global-object property.
+- Function headers (54 MiB, ~218 B per function) outweigh the bytecode (29
+  MiB, ~117 B per function). That makes the cold-code idea worth more than
+  the mmap one.
+- Host bug found on the way, fixed in `hosts/ios/ClaudeHost/js/node.js`:
+  `Stats#isFile/isDirectory/isSymbolicLink/...` did `this.mode &
+  S_IFMT`, which throws `cannot convert bigint to number` on the stats
+  `lstatSync(p, {bigint: true})` returns. 2.1.337's TUI hit it before the
+  prompt whenever the working directory was inside a git repository with a
+  `.claude/settings.local.json` (the folder-trust check walks the path with
+  bigint lstat). It now uses `Number(this.mode)`.
+
 ## DOSBox-X (2026-12-01, `run-dosbox.sh --mem 2048`)
 
 Image: `mk-image.sh --boot 'app.terminal@full()' --rtc-local --fbdump
