@@ -119,13 +119,28 @@ session CPU total        4873/5303    6756/6916
 session peak RSS          464/477      480/488
 ```
 
-One thing in `agents/claude-node/launch.cjs` (shared with Android, not
-changed here) do not match 2.1.337: its `CLAUDE_CODE_EXECPATH` rewrite misses
-the new form (`function X(){let e={};return e[K]=process.execPath,e}`), so
-the grep/find snapshot functions shadow `grep` again (`ugrep: bad option:
--G` in a Bash tool call on the Mac; 2.1.302 printed the grep output), and
-the patch needs the same extra regex as `tools/ios/flatten-claude-bundle.mjs`.
+`agents/claude-node/launch.cjs` now rewrites the 2.1.337 form of the
+`CLAUDE_CODE_EXECPATH` export (`function X(){let e={};return e[K]=process.execPath,e}`
+plus the snapshot branch that bakes `process.execPath` into the shell
+function), so Bash-tool `grep`/`find` fall through to the real commands
+again (it used to print `ugrep: bad option: -G`).
 The 2.1.337 Bash tool's `AsyncDisposableStack` is native in node 24 (the
 Kindle's Alpine node is v24.18.1), so the polyfill iOS and bare metal need
 does not apply here.
+
+On the PW5 (2026-12-09, installed with `install-claude-code-usbnet.sh install`,
+online through `hosts/kindle/usbnet-proxy.sh`):
+
+- `claude --version` prints 2.1.337.
+- Memory: Berrry's runner (~120 MB) plus a 2.1.337 `-p` session does not fit.
+  With both running, free memory fell to 9 MB and the kernel OOM-killed
+  `berrry-js-runner`; with Berrry stopped, the session alone left 13 MB free.
+  The earlier "~488 MB session RSS" Mac number was the warning. Use Claude
+  with Berrry closed, or stay on 2.1.302 on the Kindle.
+- Auth: with an expired access token, 2.1.337 `-p` says "Not logged in"
+  (`[Bootstrap] Skipped: no usable OAuth`) and never tries the refresh token.
+  The same file with `expiresAt` moved forward works: the access token is
+  refused (revoked), the refresh runs and the prompt is answered. So the
+  credentials can be read and refreshing works; only the expired-at-startup
+  path skips it. An interactive `claude` + `/login` gets a fresh token.
 
