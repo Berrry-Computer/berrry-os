@@ -547,6 +547,99 @@ needs the exact table it was written with (hash-checked); truncating or
 rewriting a mapped `.qbc` while claude runs is undefined (SIGBUS), so
 install a new one under a new name and rename it over.
 
+## Hot/cold split (2026-12-09)
+
+Goal: keep the bytecode of modules a session never runs out of the heap.
+The iOS split (`flatten-claude-bundle.mjs --split`, docs/ios-berrry-os.md)
+already cuts the flat bundle at Bun's `__esm` chunks: a chunk whose init
+did not run in a traced session goes to `cli.cold.js` (init body as
+`__ccB_X=function(){...}`, its functions as `f=function f(){...}`; a cold
+function any hot code names stays hot), and the hot file keeps a stub per
+cold init that loads the cold file on its first call. claude-qjs reuses
+that pass unchanged and compiles both halves to bytecode.
+
+Trace (`tools/baremetal/claude/trace-hot.sh`): a `--trace` bundle records
+every `__esm` init; `tools/claude-bench/sessions.py` runs it against the
+mock with `CLAUDE_HOST_PROFILE` and the union becomes
+`tools/baremetal/claude/hot-2.1.337.txt` (chunk names only). Chunks that
+ran, of 4,215:
+
+```text
+--version                22     resume, then --resume <id>   2,313 / 2,341
+-p BENCHPING          2,076     Read + Edit                  2,322
+start to the prompt   2,306     /help /status /model /config
+prompt round trip     2,313       /context /cost /memory
+Bash tool             2,313       /permissions /agents /mcp  2,385
+union                 2,537 (60%); never run: 1,678 chunks
+```
+
+Never run: 1,678 init bodies + 13,462 functions = 22.08 MB of source,
+23.8 MB of bytecode at `--strip 1` (18.7 MB at `--strip 2`). 2,141
+functions owned by cold chunks stay hot because hot code names them
+(2.1.310 had 1). The hot `cli.qbc` is 67.4 MB instead of 98.0 MB.
+
+Build: `sh tools/baremetal/claude/build-split.sh [--strip N] [--rom]
+[OUT]` (default `build/claude-qjs/split`) writes `cli.qbc` (hot),
+`cli.cold.qbc`, `cli.bunfs.json` (the `/$bunfs` assets, already a side
+file on iOS) and keeps `cli.cold.js` as the fallback. Install the three
+side by side; `claude-qjs --cli OUT/cli.qbc`. `bootstrap.js`
+`__ccLoadCold` runs `<cli>.cold.qbc` through `H.compileFile` (as global
+scripts, like the hot file) when it exists; without it, it evaluates
+`cli.cold.js` as before (1,223 ms to parse on the Mac vs 92-139 ms for the
+bytecode). QuickJS does not preload the cold file after the prompt (iOS
+does): `CLAUDE_HOST_COLD_PRELOAD=N` (> 0) loads it N ms after the first
+`❯`. `--rom` compiles the hot half with ROM atoms ("Bytecode in place");
+the cold half stays a plain `.qbc` that is copied into the heap when it
+loads (a ROM file needs the one atom table the runtime installed at
+start). The plain `cli.qbc` path is unchanged.
+
+Correctness (`sessions.py`, both `split` and `--strip 2 --rom` +
+`CLAUDE_QBC_MMAP=1`): `--version`, `-p`, start to `❯`, prompt round trip,
+Bash `ls | wc -l`, Read + Edit (file changed), the ten slash commands
+above then a round trip, `--resume <id>` + round trip: all pass with no
+cold init. `claude mcp list` (not traced) runs 18 cold inits: the cold
+file loads in 92-98 ms and the command prints its answer.
+
+Measured (Mac M1, `tools/claude-bench/bench.py --memstats`, mock API, 5
+interleaved runs, median; load average 2.3 at start, 1.7 at end). Heap =
+`JS_ComputeMemoryUsage` after a GC, anon = macOS footprint, file = mapped
+`.qbc` resident; prompt = SIGUSR1 snapshot 2 s after `❯`.
+
+```text
+                          strip 1                    strip 2 + --rom, CLAUDE_QBC_MMAP=1
+                          unsplit  bunfs  split      unsplit   split
+bytes read at start (MB)  98.0     98.0   74.5       78.0      59.6
+  hot .qbc + bunfs.json   98.0     90.9+7.1 67.4+7.1 78.0      52.5+7.1
+--version CPU (ms)        397      386    307        341       252
+--version peak RSS (MB)   261      255    195        221       166
+heap at top level (MiB)   195.7    187.9  148.8      135.1     103.4
+CPU to the prompt (ms)    730      750    630        640       570
+heap at the prompt (MiB)  220      221    181        162       139
+anon at the prompt (MiB)  220      220    184        165       136
+file at the prompt (MiB)  1        1      1          76        51
+round trip CPU (ms)       160      160    150        150       150
+Bash turn CPU (ms)        600      590    580        580       570
+anon after Bash (MiB)     252      250    212        211       180
+session peak RSS (MiB)    345      349    303        330       292
+session CPU (ms)          2255     2266   2037       2083      1913
+```
+
+The split takes 39 MiB of heap off the prompt at `--strip 1` and 23 MiB
+on top of strip 2 + ROM/mmap (the bytecode there is already in the file
+map, so what the split removes is function headers, constants, atoms and
+the 25 MB of mapped file); all three together are 220 -> 136 MiB anon at
+the prompt, 730 -> 570 ms CPU to it. The bunfs side file alone saves
+nothing at the prompt: Claude Code reads a `/$bunfs` text asset during
+startup, so `cli.bunfs.json` (7.1 MB) is read and parsed every run.
+
+Risks: a session that reaches any cold init (`claude mcp list`, a provider
+or feature the trace did not run) loads all 23.8 MB at once, so its heap
+goes back to the unsplit figure (the file is one group, not per chunk).
+The hot list is per release (chunk names); a list from another version
+splits wrong but stays correct (more cold loads). A cold function becomes
+`f=function f(){}`, so code that reassigns `f` from inside it would
+differ (none found on iOS since 2.1.310).
+
 ## Not done / limits
 
 - Bash: no processes. Bash runs in-process on just-bash (`/claude/host/just-bash`); everything else that spawns gets ENOSYS. The only programs are just-bash's builtins plus the `bin/` commands (`node`, `git`) and its `curl`/`wget`.
