@@ -1409,6 +1409,8 @@ Measured on Vlad's iPad Air 5 (M1, iOS 16.5.1), typed into a Berrry terminal
   | before: XCUITest, detached, keepalive 0 or 1 | dead | dead | dead | stops at Home |
   | after: devicectl probe, keepalive 1 | OK 3 ms | OK 10 ms | OK (alive at +38 min) | none |
   | after: devicectl probe, keepalive 0 | dead | dead | dead | stops at Home (RunningBoard: running-suspended) |
+  | home-screen icon launch, keepalive 0 (2026-12-09) | dead | dead | dead | stops at Home (running-suspended 0.5 s after Home) |
+  | home-screen icon launch, keepalive 1 (2026-12-09) | OK 3 ms | OK 4 ms | OK 5 ms (guest up 312.7 s) | none through +297 s |
 
   RunningBoard logs the devicectl-launched app as "not managed", but it is
   still suspended (keepalive 0: `taskState 3`, `running-suspended-NotVisible`),
@@ -1418,7 +1420,14 @@ Measured on Vlad's iPad Air 5 (M1, iOS 16.5.1), typed into a Berrry terminal
   `Documents/linux/probe-bg.env` (the Debug app reads it when launched without
   an environment), waits for a person to tap the icon and press Home, and
   times the probes from the app's own `app: background` line in
-  `Documents/linux/probe-bg.log`. Store builds (`BERRRY_STORE=1`) get no
+  `Documents/linux/probe-bg.log`. `tools/ios/linuxkit-home-icon-probe.sh
+  KEEPALIVE TAG` does the tapping too: it kills a running Berrry (a tap would
+  only resume it, and probe-bg.env is read at launch), then
+  `BerrryUITests/HomeIconLaunchTests` taps the icon on SpringBoard, waits for
+  the guest server and presses Home. The runner never launches or touches
+  com.berrry.os, so this is an ordinary user launch (the two icon rows above).
+  The iPad must stay unlocked (Auto-Lock off) or xcodebuild stops at
+  "Unlock ... to Continue". Store builds (`BERRRY_STORE=1`) get no
   silent audio, only the ~30 s background task, so a guest server there
   stops shortly after Home.
 Logs: `build/linuxkit-logs/` (build, `test-*.log`, `detach-*.txt`).
