@@ -1,0 +1,75 @@
+diff --color -ru a/quickjs.c b/quickjs.c
+--- a/quickjs.c	2026-12-09 04:43:36
++++ b/quickjs.c	2026-12-09 04:45:30
+@@ -698,6 +698,9 @@
+     uint8_t has_debug : 1;
+     uint8_t read_only_bytecode : 1;
+     uint8_t is_direct_or_indirect_eval : 1; /* used by JS_GetScriptOrModuleName() */
++#ifdef CONFIG_EXEC_STATS
++    uint8_t executed : 1; /* entered at least once (JS_ComputeExecStats) */
++#endif
+     /* XXX: 10 bits available */
+     uint8_t *byte_code_buf; /* (self pointer) */
+     int byte_code_len;
+@@ -7221,6 +7224,28 @@
+         s->js_func_size + s->js_func_code_size + s->js_func_pc2line_size;
+ }
+ 
++#ifdef CONFIG_EXEC_STATS
++/* Live bytecode functions, and how many of them were ever entered: out[0]
++   count, out[1] bytecode bytes, out[2] pc2line bytes, out[3] count entered,
++   out[4] bytecode bytes entered, out[5] pc2line bytes entered. */
++void JS_ComputeExecStats(JSRuntime *rt, int64_t out[6])
++{
++    struct list_head *el;
++    memset(out, 0, 6 * sizeof(out[0]));
++    list_for_each(el, &rt->gc_obj_list) {
++        JSGCObjectHeader *gp = list_entry(el, JSGCObjectHeader, link);
++        JSFunctionBytecode *b;
++        int64_t pc2l;
++        if (js_rc(gp)->gc_obj_type != JS_GC_OBJ_TYPE_FUNCTION_BYTECODE)
++            continue;
++        b = (JSFunctionBytecode *)gp;
++        pc2l = b->has_debug ? b->debug.pc2line_len : 0;
++        out[0]++; out[1] += b->byte_code_len; out[2] += pc2l;
++        if (b->executed) { out[3]++; out[4] += b->byte_code_len; out[5] += pc2l; }
++    }
++}
++#endif
++
+ void JS_DumpMemoryUsage(FILE *fp, const JSMemoryUsage *s, JSRuntime *rt)
+ {
+     fprintf(fp, "QuickJS memory usage -- " CONFIG_VERSION " version, %d-bit, malloc limit: %"PRId64"\n\n",
+@@ -17845,6 +17870,9 @@
+             p = JS_VALUE_GET_OBJ(sf->cur_func);
+             b = p->u.func.function_bytecode;
+             ctx = b->realm;
++#ifdef CONFIG_EXEC_STATS
++            b->executed = 1;
++#endif
+             var_refs = p->u.func.var_refs;
+             local_buf = arg_buf = sf->arg_buf;
+             var_buf = sf->var_buf;
+@@ -17874,6 +17902,9 @@
+                          (JSValueConst *)argv, flags);
+     }
+     b = p->u.func.function_bytecode;
++#ifdef CONFIG_EXEC_STATS
++    b->executed = 1;
++#endif
+ 
+     if (unlikely(argc < b->arg_count || (flags & JS_CALL_FLAG_COPY_ARGV))) {
+         arg_allocated_size = b->arg_count;
+diff --color -ru a/quickjs.h b/quickjs.h
+--- a/quickjs.h	2026-12-09 04:43:36
++++ b/quickjs.h	2026-12-09 04:43:36
+@@ -446,6 +446,9 @@
+ 
+ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s);
+ void JS_DumpMemoryUsage(FILE *fp, const JSMemoryUsage *s, JSRuntime *rt);
++#ifdef CONFIG_EXEC_STATS
++void JS_ComputeExecStats(JSRuntime *rt, int64_t out[6]);
++#endif
+ 
+ /* atom support */
+ #define JS_ATOM_NULL 0

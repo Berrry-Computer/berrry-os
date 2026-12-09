@@ -582,11 +582,62 @@ static JSValue f_ref(JSContext *ctx, JSValueConst this, int argc, JSValueConst *
     H_(ctx)->pending += magic ? 1 : -1;
     return JS_UNDEFINED;
 }
+volatile int claude_host_memstats_request;
+
+/* CLAUDE_QJS_MEMSTATS (claude_host.h): where the memory goes. The GC runs
+ * first so cycles waiting for collection do not count; malloc_pre_gc is the
+ * heap as it was. Fields are QuickJS's own accounting: js_func_code_size =
+ * bytecode buffers, pc2line = line tables (debug info), js_func_size =
+ * JSFunctionBytecode headers + vardefs + cpool slots + closure vars (+ source
+ * when kept). docs/baremetal-claude.md, "Where the memory goes". */
+static void memstats_dump(ClaudeHost *h, const char *label) {
+    const char *dst = getenv("CLAUDE_QJS_MEMSTATS");
+    if (!dst || !*dst || !strcmp(dst, "0")) return;
+    static int seq;
+    JSMemoryUsage pre, m;
+    JS_ComputeMemoryUsage(h->rt, &pre);
+    JS_RunGC(h->rt);
+    JS_ComputeMemoryUsage(h->rt, &m);
+    const ClaudePlatform *pf = h->pf;
+    char line[2048];
+    int n = snprintf(line, sizeof line,
+        "{\"seq\":%d,\"label\":\"%s\",\"t_ms\":%.0f,\"cpu_ms\":%.0f,\"rss\":%.0f,\"peak_rss\":%.0f,"
+        "\"malloc_pre_gc\":%lld,\"malloc_size\":%lld,\"malloc_count\":%lld,\"memory_used_size\":%lld,"
+        "\"atom_count\":%lld,\"atom_size\":%lld,\"str_count\":%lld,\"str_size\":%lld,"
+        "\"obj_count\":%lld,\"obj_size\":%lld,\"prop_count\":%lld,\"prop_size\":%lld,"
+        "\"shape_count\":%lld,\"shape_size\":%lld,\"js_func_count\":%lld,\"js_func_size\":%lld,"
+        "\"js_func_code_size\":%lld,\"js_func_pc2line_count\":%lld,\"js_func_pc2line_size\":%lld,"
+        "\"c_func_count\":%lld,\"array_count\":%lld,\"fast_array_count\":%lld,\"fast_array_elements\":%lld,"
+        "\"binary_object_count\":%lld,\"binary_object_size\":%lld",
+        seq++, label, pf->mono_ns() / 1e6 - h->start_ms, pf->cpu_ms ? pf->cpu_ms() : -1,
+        pf->rss ? pf->rss() : -1, pf->peak_rss ? pf->peak_rss() : -1,
+        (long long)pre.malloc_size, (long long)m.malloc_size, (long long)m.malloc_count, (long long)m.memory_used_size,
+        (long long)m.atom_count, (long long)m.atom_size, (long long)m.str_count, (long long)m.str_size,
+        (long long)m.obj_count, (long long)m.obj_size, (long long)m.prop_count, (long long)m.prop_size,
+        (long long)m.shape_count, (long long)m.shape_size, (long long)m.js_func_count, (long long)m.js_func_size,
+        (long long)m.js_func_code_size, (long long)m.js_func_pc2line_count, (long long)m.js_func_pc2line_size,
+        (long long)m.c_func_count, (long long)m.array_count, (long long)m.fast_array_count, (long long)m.fast_array_elements,
+        (long long)m.binary_object_count, (long long)m.binary_object_size);
+#ifdef CONFIG_EXEC_STATS
+    /* tools/claude-bench/quickjs-exec-stats.patch: functions ever entered */
+    int64_t x[6];
+    JS_ComputeExecStats(h->rt, x);
+    n += snprintf(line + n, sizeof line - n,
+        ",\"bc_funcs\":%lld,\"bc_code\":%lld,\"bc_pc2line\":%lld,\"bc_funcs_run\":%lld,\"bc_code_run\":%lld,\"bc_pc2line_run\":%lld",
+        (long long)x[0], (long long)x[1], (long long)x[2], (long long)x[3], (long long)x[4], (long long)x[5]);
+#endif
+    n += snprintf(line + n, sizeof line - n, "}\n");
+    if (!strcmp(dst, "1")) { pf->write_out(2, line, n); return; }
+    int fd = open(dst, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) { (void)!write(fd, line, n); close(fd); }
+}
+
 static JSValue f_report(JSContext *ctx, JSValueConst this, int argc, JSValueConst *argv) {
     ClaudeHost *h = H_(ctx);
-    if (!h->cfg.report_timing) return JS_UNDEFINED;
     const char *s = JS_ToCString(ctx, ARG(0));
     if (!s) return JS_EXCEPTION;
+    if (strstr(s, "top level done")) memstats_dump(h, "top_level_done");
+    if (!h->cfg.report_timing) { JS_FreeCString(ctx, s); return JS_UNDEFINED; }
     char line[512];
     double rss = 0;
     if (h->pf->rss) rss = h->pf->rss();
@@ -1463,6 +1514,7 @@ int claude_host_run(ClaudeHost *h) {
 
     for (;;) {
         if (h->exiting || h->cancelled) break;
+        if (claude_host_memstats_request) { claude_host_memstats_request = 0; memstats_dump(h, "signal"); }
         JS_FreeValue(ctx, call_method(h, h->loop, "tick", 0, NULL));
         JSValue st = call_method(h, h->loop, "state", 0, NULL);
         JSValue dv = JS_GetPropertyStr(ctx, st, "delay"), alv = JS_GetPropertyStr(ctx, st, "alive");

@@ -724,13 +724,13 @@ function Stats(a) {
   this.atimeMs = a[10]; this.mtimeMs = a[11]; this.ctimeMs = a[12]; this.birthtimeMs = a[13];
   this.atime = new Date(a[10]); this.mtime = new Date(a[11]); this.ctime = new Date(a[12]); this.birthtime = new Date(a[13]);
 }
-Stats.prototype.isFile = function () { return (this.mode & C.S_IFMT) === C.S_IFREG; };
-Stats.prototype.isDirectory = function () { return (this.mode & C.S_IFMT) === C.S_IFDIR; };
-Stats.prototype.isSymbolicLink = function () { return (this.mode & C.S_IFMT) === C.S_IFLNK; };
-Stats.prototype.isFIFO = function () { return (this.mode & C.S_IFMT) === C.S_IFIFO; };
-Stats.prototype.isSocket = function () { return (this.mode & C.S_IFMT) === C.S_IFSOCK; };
-Stats.prototype.isCharacterDevice = function () { return (this.mode & C.S_IFMT) === C.S_IFCHR; };
-Stats.prototype.isBlockDevice = function () { return (this.mode & C.S_IFMT) === C.S_IFBLK; };
+Stats.prototype.isFile = function () { return (Number(this.mode) & C.S_IFMT) === C.S_IFREG; };
+Stats.prototype.isDirectory = function () { return (Number(this.mode) & C.S_IFMT) === C.S_IFDIR; };
+Stats.prototype.isSymbolicLink = function () { return (Number(this.mode) & C.S_IFMT) === C.S_IFLNK; };
+Stats.prototype.isFIFO = function () { return (Number(this.mode) & C.S_IFMT) === C.S_IFIFO; };
+Stats.prototype.isSocket = function () { return (Number(this.mode) & C.S_IFMT) === C.S_IFSOCK; };
+Stats.prototype.isCharacterDevice = function () { return (Number(this.mode) & C.S_IFMT) === C.S_IFCHR; };
+Stats.prototype.isBlockDevice = function () { return (Number(this.mode) & C.S_IFMT) === C.S_IFBLK; };
 function bigStats(s) { var o = new Stats([0,0,0,0,0,0,0,0,0,0,0,0,0,0]); Object.assign(o, s); ['dev','ino','mode','nlink','uid','gid','rdev','size','blksize','blocks'].forEach(function (k) { o[k] = BigInt(Math.floor(s[k])); }); ['atime','mtime','ctime','birthtime'].forEach(function (k) { o[k + 'Ns'] = BigInt(Math.floor(s[k + 'Ms'])) * 1000000n; o[k + 'Ms'] = BigInt(Math.floor(s[k + 'Ms'])); }); return o; }
 var DT = { 1: C.UV_DIRENT_FIFO, 2: C.UV_DIRENT_CHAR, 4: C.UV_DIRENT_DIR, 6: C.UV_DIRENT_BLOCK, 8: C.UV_DIRENT_FILE, 10: C.UV_DIRENT_LINK, 12: C.UV_DIRENT_SOCKET };
 function Dirent(name, type, dir) { this.name = name; this._type = type; this.parentPath = dir; this.path = dir; }

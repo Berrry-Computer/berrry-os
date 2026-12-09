@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/utsname.h>
@@ -238,6 +239,21 @@ static double rss(void) {
 }
 #endif
 
+static double peak_rss(void) {
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru)) return 0;
+#ifdef __APPLE__
+    return (double)ru.ru_maxrss;          /* bytes */
+#else
+    return (double)ru.ru_maxrss * 1024;   /* KiB */
+#endif
+}
+static double cpu_ms(void) {
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru)) return 0;
+    return (ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1e3 + (ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1e3;
+}
+
 /* zlib one-shot: 0 inflate 1 deflate 2 gunzip 3 gzip 4 inflateRaw 5 deflateRaw 6 unzip; no brotli */
 static int zlib_run(int kind, const uint8_t *in, size_t len, uint8_t **outp, size_t *outn) {
     if (kind > 6) return Z_DATA_ERROR;
@@ -296,6 +312,8 @@ const ClaudePlatform *claude_platform_posix(void) {
     pf.rss = rss;
 #endif
     pf.zlib = zlib_run;
+    pf.peak_rss = peak_rss;
+    pf.cpu_ms = cpu_ms;
     /* Claude Code sees Linux (proc.platform defaults to linux in node.js) */
     pf.sysname = "Linux";
     pf.nodename = uts.nodename;
