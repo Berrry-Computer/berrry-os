@@ -93,3 +93,39 @@ re-run the installer. A one-off test of another release:
 `CLAUDE_CODE_VERSION=x.y.z CLAUDE_CODE_SHA256=<hex>`. If a new release trips a
 `ReferenceError` on some `Bun.*` call, add the polyfill to
 `agents/claude-node/bun-shim.js` — that file is shared with the Android port.
+
+### 2.1.337 (pin since 2026-12-08)
+
+The pin moved 2.1.302 -> 2.1.337, the last release with JS: from 2.1.339 the
+ELFs are Bun AOT machine code and `scripts/unpack-claude.js` refuses them, so
+there is nothing newer to move to on this path. The unpacked bundle grows
+55 -> 87 MB (4486 files). Not yet run on the Kindle (en12 absent on
+2026-12-08: no Kindle on USBNet); watch the RAM there first, the device has
+485 MB and `--version` alone took 163 MB on 2.1.221.
+
+Same runtime on the Mac (node 24.21 + `bun-shim.js` + `launch.cjs`, the
+`tools/claude-bench` mock, 3 runs, best/median, ms and MB; load average
+65-205, so compare CPU):
+
+```text
+                          2.1.302      2.1.337
+--version wall (fast path)  83/105       88/92
+--version peak RSS            51           52
+to prompt (tui)          5195/6252    9427/10387
+  CPU to prompt          2130/2250    3350/3490
+prompt round trip        1152/2336    4013/4303
+  CPU                     670/730     1050/1210
+session CPU total        4873/5303    6756/6916
+session peak RSS          464/477      480/488
+```
+
+One thing in `agents/claude-node/launch.cjs` (shared with Android, not
+changed here) do not match 2.1.337: its `CLAUDE_CODE_EXECPATH` rewrite misses
+the new form (`function X(){let e={};return e[K]=process.execPath,e}`), so
+the grep/find snapshot functions shadow `grep` again (`ugrep: bad option:
+-G` in a Bash tool call on the Mac; 2.1.302 printed the grep output), and
+the patch needs the same extra regex as `tools/ios/flatten-claude-bundle.mjs`.
+The 2.1.337 Bash tool's `AsyncDisposableStack` is native in node 24 (the
+Kindle's Alpine node is v24.18.1), so the polyfill iOS and bare metal need
+does not apply here.
+

@@ -2,7 +2,7 @@
 //   PORT=18791 EVENTS=/path/events.jsonl node tools/claude-bench/mock-api.mjs
 // The main conversation request (it carries the Bash tool) is answered by the
 // last user message:
-//   ... BENCHPING ...      -> text "BENCH_PONG"
+//   ... BENCHPING ...      -> text "BENCH_PONG" (any case: QEMU sendkey typing drops shift)
 //   ... BENCHBASH ...      -> tool_use Bash {command: "ls | wc -l"} (BASH_CMD env: another command)
 //   a tool_result          -> text "BENCH_TOOL_DONE <result>"
 // Side requests (titles, topic checks, quota probes) get a small JSON text.
@@ -43,9 +43,9 @@ function reply(body) {
     const tr = toolResult(u);
     if (tr !== null) return { kind: 'tool_result', blocks: [{ type: 'text', text: 'BENCH_TOOL_DONE ' + tr.replace(/\s+/g, ' ').slice(0, 40) }], stop: 'end_turn' };
     const tx = textOf(u);
-    if (tx.includes('BENCHBASH'))
+    if (/benchbash/i.test(tx))
       return { kind: 'tool_use', blocks: [{ type: 'tool_use', id: 'toolu_bench' + ++seq, name: 'Bash', input: { command: BASH_CMD, description: 'Count entries' } }], stop: 'tool_use' };
-    if (tx.includes('BENCHPING')) return { kind: 'ping', blocks: [{ type: 'text', text: 'BENCH_PONG' }], stop: 'end_turn' };
+    if (/benchping/i.test(tx)) return { kind: 'ping', blocks: [{ type: 'text', text: 'BENCH_PONG' }], stop: 'end_turn' };
     return { kind: 'main_other', blocks: [{ type: 'text', text: 'ok' }], stop: 'end_turn' };
   }
   return { kind: 'side', blocks: [{ type: 'text', text: '{"isNewTopic": false, "title": null}' }], stop: 'end_turn' };

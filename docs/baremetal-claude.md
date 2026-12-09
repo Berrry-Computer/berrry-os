@@ -42,8 +42,8 @@ ramfs or a Limine module. You build the bytecode from your own Claude Code on
 the Mac (S1 tools) and copy it onto the data partition:
 
 ```sh
-sh tools/ios/prepare-claude-ios.sh            # your Claude Code -> build/claude-ios/<v>/cli.js (flattened)
-node tools/baremetal/claude/split-bundle.mjs build/claude-ios/<v>/cli.js build/claude-qjs/cli.chunks
+sh tools/ios/prepare-claude-ios.sh            # the pin, 2.1.337 -> build/claude-ios/2.1.337/cli.js (flattened)
+node tools/baremetal/claude/split-bundle.mjs build/claude-ios/2.1.337/cli.js build/claude-qjs/cli.chunks
 sh tools/baremetal/claude/build-mac.sh
 build/claude-qjs/claude-qjs --compile build/claude-qjs/cli.chunks build/claude-qjs/cli.qbc --strip 1
 sh tools/baremetal/mk-image.sh --boot 'app.terminal@full()'
@@ -51,6 +51,17 @@ sh tools/baremetal/claude/install.sh --qbc build/claude-qjs/cli.qbc
 sh tools/baremetal/run-qemu.sh --no-build --mem 2048
 # in the terminal:  claude
 ```
+
+The version is pinned in `prepare-claude-ios.sh` (`CLAUDE_CODE_PIN`,
+2.1.337): from 2.1.339 the releases are Bun `--compile --aot` machine code
+with no JS left to re-host (`scripts/unpack-claude.js` refuses them), so
+2.1.337 is the last version this path can run. `split-bundle.mjs` reads both
+flat formats: format 1 (no wrapper, the 2.1.310 builds) and format 2 (line 2
+opens the CommonJS wrapper, what `flatten-claude-bundle.mjs` writes now). For
+format 2 it blanks the wrapper with spaces and splits the same top-level
+statements; on 2.1.310 the format-1 output is byte-identical to before and the
+format-2 output differs only in the last statement (the entry call through
+`__ccDeferEntry`, which nothing sets here).
 
 The data partition is kept across `mk-image.sh` runs (`--fresh-data` wipes
 it). It is 512 MiB (`--data-mb N`); an image from before, 128 MiB, is grown
@@ -187,6 +198,39 @@ time in later runs). Claude Code 2.1.310, bytecode 69,214,796 B (`--strip 1`).
 
 Also seen: an interactive session downloaded 10,042,620 B over HTTPS from
 downloads.claude.ai (not identified; the auto-updater is off).
+
+## 2.1.310 vs 2.1.337 in QEMU (2026-12-08)
+
+Same image (`mk-image.sh --boot 'app.terminal@full()'`), `install.sh --qbc
+--mock`, `run-qemu.sh --headless --mem 2048`, the `tools/claude-bench` mock
+on the host, 3 boots per version, median (range). Per boot: autorun `claude
+--version`, then `claude` to the prompt, `benchping` (mock answers
+BENCH_PONG), `benchbash` (mock asks for Bash `ls | wc -l`; output `1` in all
+6 runs), Ctrl-C twice. The Mac was contended: another agent's QEMU
+(`gps-bench.sh qemu-null-4`) ran through every boot, load average 148-173.
+Guest times (PIT) are the cleaner signal; the turn rows are host wall time.
+
+```text
+                                   2.1.310                2.1.337
+cli.qbc (--strip 1)              69,214,921 B           98,038,592 B
+loaded from FAT32 (qbc + JS)     80,435 KB              108,583 KB
+  load time (guest)              10.7 s (10.2-11.0)     13.2 s (12.9-14.0)
+--version: top level done        7.8 s (7.7-7.9)        10.5 s (9.1-10.9)
+--version: exit after            9.4 s (9.3-9.5)        12.9 s (11.2-13.1)
+  RSS at top level / heap peak   314 / 331 MiB          392 / 409 MiB
+launch to the prompt (guest)     23.6 s (23.3-24.2)     23.9 s (20.7-25.7)
+prompt turn (wall)               70.3 s (65.3-73.0)     38.0 s (36.5-45.8)
+Bash turn (wall)                 154.7 s (128.4-160.9)  104.4 s (89.4-122.7)
+  tool_use -> tool_result (mock) 118.5 s (99.5-125.1)   84.8 s (70.8-98.3)
+session heap peak                379 MiB                461 MiB
+```
+
+The turn rows are 10-20x the guest-side times of the 2026-12-01 table
+(6.5 s round trip) because of the contention; 2.1.337's shorter turns are
+within that noise, not a speedup to rely on. What holds: 2.1.337 costs
++28.8 MB of bytecode, +2.5 s of load, +3.5 s to `--version` and +78-82 MiB
+of heap, and fits in `--mem 2048` with 1.5 GiB to spare. Logs, serial and
+screenshots per run were kept outside the repo (bench scratch dir).
 
 ## DOSBox-X (2026-12-01, `run-dosbox.sh --mem 2048`)
 

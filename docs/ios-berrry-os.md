@@ -2602,9 +2602,11 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
   standalone ESM bundle split into about 2550 modules that import each other
   by `/$bunfs/root/...` paths and use `import.meta.require`. System JSC has no
   public ESM loader, so the Mac flattens it into one script:
-  - `sh tools/ios/prepare-claude-ios.sh [--upload]` downloads the latest
-    linux-arm64 release (`CLAUDE_CODE_VERSION` pins one) and checks the
-    manifest sha256. It unpacks the release with `scripts/unpack-claude.js`
+  - `sh tools/ios/prepare-claude-ios.sh [--upload]` downloads the pinned
+    linux-arm64 release, 2.1.337 (`CLAUDE_CODE_PIN`; `CLAUDE_CODE_VERSION`
+    picks another, `latest` follows /latest), and checks the manifest sha256.
+    2.1.337 is the last release with JS: 2.1.339+ are Bun AOT builds that
+    `unpack-claude.js` refuses. It unpacks the release with `scripts/unpack-claude.js`
     and runs `tools/ios/flatten-claude-bundle.mjs`, which uses esbuild 0.25.11
     from `~/.cache/berrry/esbuild`, installed on first use.
   - It writes `build/claude-ios/<version>/cli.js` (54MB) and deletes the
@@ -5539,3 +5541,46 @@ memory. The risks:
   backend in the platform.
 - These are Mac numbers. Before switching, confirm them on the iPad:
   QuickJS on A-series and JSC's interpreter on iOS 16.
+
+#### 2.1.310 vs 2.1.337 (the pin, 2026-12-08)
+
+2.1.337 is the last Claude Code release with JS (2.1.339+ are Bun AOT
+builds). Same harness, same Mac, 3 runs each, best/median (ms, MB). The
+2.1.310 bundle here is re-flattened in format 2, like the 2.1.337 one.
+The Mac was loaded harder than above (load average 65-205, another agent's
+QEMU runs plus compiles), so wall times are noisy; compare the CPU rows.
+
+```text
+                       jsc-jit             jsc-nojit           qjs (qbc)
+                       2.1.310  2.1.337    2.1.310  2.1.337    2.1.310  2.1.337
+load: CPU             1316/1849 2617/2622  1468/1808 2690/2809  469/567  714/729
+load: wall            1758/2575 4403/5034  1526/3064 4336/5358  508/805  946/972
+load: peak RSS         215/223   294/299    201/202   272/278   174/201  269/272
+to prompt (tui)       2248/3657 11571/12430 2475/3975 6656/8254 904/1606 1441/1745
+  CPU to prompt       2420/3240 4360/4610  2520/3300 4200/4370  800/1100 1120/1140
+prompt round trip      480/671  2998/3366   558/994  1542/1752  438/586  344/350
+Bash tool_use->result  390/492  2229/2297   437/711  1538/1792  342/597  769/1056
+session CPU total     4874/6342 8211/8368  5326/6774 8028/8036 2299/2727 2621/2647
+session peak RSS       524/656   644/735    406/491   522/568   194/265  329/329
+```
+
+Sizes: flattened `cli.js` 56.8 MB (2.1.310) -> 81.9 MB (2.1.337, +44%);
+`cli.qbc` 69.2 -> 98.0 MB (+42%); compiling it on the M1 takes 3.6 -> 5.2 s
+wall, 296 -> 306 MB RSS.
+
+2.1.337 needs two host changes, both in this branch:
+
+- Its Bash tool uses `AsyncDisposableStack` (12 `__using(...)` sites, the
+  transpiled form of `await using`), which neither QuickJS 2026-06-04 nor
+  JSC has: the tool failed with `'AsyncDisposableStack' is not defined` /
+  `Can't find variable: AsyncDisposableStack`. `es-compat.js` now adds
+  guarded `SuppressedError`, `DisposableStack` and `AsyncDisposableStack`;
+  with them the tool turn answered 7 in 9 of 9 runs on all three configs.
+- It reads `CLAUDE_CODE_EXECPATH` through a small function
+  (`function X(){let e={};return e[K]=process.execPath,e}`, `K` holding the
+  name), which the old execPath rewrite missed, so the grep/find snapshot
+  shadowing came back. `flatten-claude-bundle.mjs` rewrites that form too
+  (1 site); `echo abcGREPOK | grep -o GREPOK` in the Bash tool prints GREPOK
+  on qjs and jsc-nojit.
+
+iPad run of 2.1.337: pending (no device on USB on 2026-12-08).

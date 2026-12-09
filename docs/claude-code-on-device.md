@@ -64,7 +64,7 @@ claude() {
 
 3. Add `Bun.*` polyfills to `bun-shim.js` / `bun-ant.js` only if a new release trips on one. To list what a bundle calls: `rg -oh 'Bun\.[a-zA-Z_.]+' agents/claude-node/bundle | sort | uniq -c`. Known unimplemented and so far unreached: `Bun.serve`, `Bun.connect`, `Bun.file`, `Bun.SQL`, `Bun.WebView`, `Bun.Image`.
 
-`CLAUDE_CODE_EXECPATH`: the Bash tool's shell snapshot defines `grep`/`find` functions that re-exec `$CLAUDE_CODE_EXECPATH` as the embedded ugrep/bfs. Under node that path is `node`, so every bare `grep`/`find` failed. `launch.cjs` patches the bundle to export `$VIBE_CC_EXECPATH` (unset = empty) instead, and the functions fall back to the real `grep`/`find`.
+`CLAUDE_CODE_EXECPATH`: the Bash tool's shell snapshot defines `grep`/`find` functions that re-exec `$CLAUDE_CODE_EXECPATH` as the embedded ugrep/bfs. Under node that path is `node`, so every bare `grep`/`find` failed. `launch.cjs` patches the bundle to export `$VIBE_CC_EXECPATH` (unset = empty) instead, and the functions fall back to the real `grep`/`find`. 2.1.337 sets it through a helper (`function X(){let e={};return e[K]=process.execPath,e}`, `K="CLAUDE_CODE_EXECPATH"`) that `launch.cjs`'s regex does not match yet (measured on the Mac 2026-12-08: `ugrep: bad option: -G` in the Bash tool); `tools/ios/flatten-claude-bundle.mjs` has the extra pattern (`EXECPATH_FN_RE`).
 
 ### Verifying a new version actually runs
 
