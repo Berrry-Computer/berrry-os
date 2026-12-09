@@ -28,7 +28,9 @@ also flattened to js_heap_mb (after GC), js_heap_pre_gc_mb, anon_mb (macOS
 footprint / Linux RssAnon) and file_mb (resident file-backed: macOS external,
 Linux RssFile; a mapped .qbc is here) so they get medians.
 --qbc NAME=PATH (repeatable): one more qjs config running that cli.qbc (strip
-level comparisons). --qjs-x BIN: a claude-qjs built with
+level comparisons; a NAME ending in -mmap runs it with CLAUDE_QBC_MMAP=1).
+The prompt snapshot is flattened too: prompt_js_heap_mb, prompt_anon_mb,
+prompt_file_mb. --qjs-x BIN: a claude-qjs built with
 quickjs-exec-stats.patch for config names ending in -x.
 qjs-rom / qjs-rom-mmap: a .qbc compiled with --rom (--cli-qbc-rom), read
          into the heap / mapped and run in place (CLAUDE_QBC_MMAP=1).
@@ -55,7 +57,8 @@ def configs(a):
     for x in a.qbc:
         n, path = x.split('=', 1)
         b = a.qjs_x if n.endswith('-x') and a.qjs_x else a.qjs
-        cf[n] = ([b, '--host-dir', a.host_dir, '--cli', path], {})
+        # a name ending in -mmap runs a --rom .qbc in place (CLAUDE_QBC_MMAP=1)
+        cf[n] = ([b, '--host-dir', a.host_dir, '--cli', path], {'CLAUDE_QBC_MMAP': '1'} if n.endswith('-mmap') else {})
     return cf
 
 
@@ -253,6 +256,10 @@ def run_session(a, name, argv, extra, i):
                            ('anon_mb', 'rss_anon'), ('file_mb', 'rss_file')):
                 if isinstance(b.get(src), (int, float)) and b[src] >= 0:
                     res[k] = b[src] / 1048576
+            p = snaps.get('prompt') or {}
+            for k, src in (('prompt_js_heap_mb', 'malloc_size'), ('prompt_anon_mb', 'rss_anon'), ('prompt_file_mb', 'rss_file')):
+                if isinstance(p.get(src), (int, float)) and p[src] >= 0:
+                    res[k] = p[src] / 1048576
     except RuntimeError as e:
         print('  %s: %s (log %s)' % (tag, e, pty.log.name), file=sys.stderr)
         res = None

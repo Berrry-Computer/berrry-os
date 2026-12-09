@@ -337,8 +337,27 @@
     return cold;
   }
   function coldParts(text) { var a = text.split(COLD_PART); return a; }
+  // QuickJS hosts (engine/claude_host): <cli>.cold.qbc next to the cold file
+  // is the same code as bytecode (tools/baremetal/claude/build-split.sh), run
+  // as global scripts like the hot .qbc: no parse, and nothing of it is in
+  // the heap until a cold init runs. No preload unless
+  // CLAUDE_HOST_COLD_PRELOAD=N (> 0): there the point is the memory.
+  function coldQbc(p) {
+    if (!H.compileFile || !/\.js$/.test(p)) return null;
+    var q = p.slice(0, -3) + '.qbc';
+    try { return H.stat(q, true, false) ? q : null; } catch (e) { return null; }
+  }
   G.__ccLoadCold = function (p, evaluate, why) {
-    var c = coldState(p, evaluate), t0 = H.now(), read = 0;
+    var c = coldState(p, evaluate), t0 = H.now(), read = 0, q = coldQbc(p);
+    if (q) {
+      if (c.done) return;
+      c.done = true;
+      H.compileFile(q)(G.exports, G.require, G.module, G.__filename, G.__dirname);
+      c.evalMs = H.now() - t0;
+      G.__ccCold = { why: why, at: t0, readMs: 0, evalMs: c.evalMs, syncMs: c.evalMs, parts: 1, preloadedParts: 0, qbc: q };
+      report('cold bytecode for ' + why + ': ' + Math.round(c.evalMs) + ' ms');
+      return;
+    }
     if (!c.parts) { c.parts = coldParts(G.__ccReadText(p)); read = H.now() - t0; c.readMs += read; }
     var t1 = H.now(), left = c.parts.length - c.next;
     while (c.next < c.parts.length) { var part = c.parts[c.next]; c.parts[c.next++] = null; evaluate(part); }
@@ -349,8 +368,8 @@
     report('cold code for ' + why + ': read ' + Math.round(read) + ' ms, eval ' + Math.round(ms) + ' ms (' + left + '/' + c.parts.length + ' parts left by the preload)');
   };
   G.__ccColdReady = function (p, evaluate) {
-    var c = coldState(p, evaluate), env = H.env, delay = env.CLAUDE_HOST_COLD_PRELOAD;
-    if (delay === '0') return;
+    var c = coldState(p, evaluate), env = H.env, delay = env.CLAUDE_HOST_COLD_PRELOAD, q = coldQbc(p);
+    if (delay === '0' || (q && !(+delay > 0))) return;
     delay = delay == null || delay === '' ? 50 : +delay;
     var write = H.write, armed = true;
     function hasPrompt(d) {
@@ -371,6 +390,7 @@
       G.setTimeout(step, 1);
     }
     function start() {
+      if (q) { G.__ccLoadCold(p, evaluate, 'preload'); return; }
       if (c.parts || c.reading) return;
       var t = H.now();
       function got(text) {
