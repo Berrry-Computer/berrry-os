@@ -68,9 +68,14 @@ def parse_status(txt):
     return o
 
 
-def snapshot(k, pid, qjs, mempath, want):
+def mem_rows(k, mempath):
+    return [json.loads(l) for l in k.sh('cat %s 2>/dev/null' % mempath).splitlines() if l.startswith('{')]
+
+
+def snapshot(k, pid, qjs, mempath):
     """status + CPU + MemAvailable of pid; for qjs also a memstats line (SIGUSR1)."""
     if qjs:
+        want = len(mem_rows(k, mempath)) + 1
         k.sh('kill -USR1 %d' % pid)
     out = k.sh('cat /proc/%d/status; echo @@; cat /proc/%d/stat; echo @@; grep -E "MemAvailable|SwapFree|SwapTotal" /proc/meminfo' % (pid, pid))
     st, stat, mi = (out.split('@@') + ['', ''])[:3]
@@ -85,7 +90,7 @@ def snapshot(k, pid, qjs, mempath, want):
     if qjs:
         end = time.monotonic() + 60
         while time.monotonic() < end:
-            rows = [json.loads(l) for l in k.sh('cat %s 2>/dev/null' % mempath).splitlines() if l.startswith('{')]
+            rows = mem_rows(k, mempath)
             if len(rows) >= want:
                 r = rows[want - 1]
                 s['js_heap'] = r.get('malloc_size', 0) / 1048576
@@ -182,7 +187,7 @@ def run_tui(k, cfg, tag, logdir):
     cmd = k.argv(k.chroot('sh %s tui %s %s' % (REMOTE, cfg, tag)), tty=True)
     t0 = time.monotonic()
     pty = Pty(cmd, os.path.join(logdir, tag + '.log'))
-    res, n = {'ok': False}, 1 if qjs else 0
+    res = {'ok': False}
     try:
         t = pty.wait_for(READY, a.tui_timeout)
         if t is None:
@@ -190,16 +195,15 @@ def run_tui(k, cfg, tag, logdir):
         res['first_output_ms'] = ((pty.first or t) - t0) * 1000 - a.ssh_ms
         res['tui_ms'] = (t - t0) * 1000 - a.ssh_ms
         pid = int(k.sh('cat %s/%s.pid' % (d, tag)).strip())
-        res['prompt'] = snapshot(k, pid, False, None, 0)  # CPU and HWM right at the prompt
+        res['prompt'] = snapshot(k, pid, False, None)  # CPU and HWM right at the prompt
         pty.wait_for(r'$^', 3.0)
-        n += 1 if qjs else 0
-        res['prompt_settled'] = snapshot(k, pid, qjs, mempath, n)
+        res['prompt_settled'] = snapshot(k, pid, qjs, mempath)
         for word, done, key in (('BENCHPING', r'BENCH_PONG', 'ping'), ('BENCHBASH', r'BENCH_TOOL_DONE', 'bash')):
             mark = len(pty.buf)
             pty.write(word)
             pty.wait_for(word, 30, mark)
             mark = len(pty.buf)
-            c0 = snapshot(k, pid, False, None, 0).get('cpu_ms')
+            c0 = snapshot(k, pid, False, None).get('cpu_ms')
             t1 = time.monotonic()
             pty.write('\r')
             t = pty.wait_for(done, a.turn_timeout, mark)
@@ -207,8 +211,7 @@ def run_tui(k, cfg, tag, logdir):
                 raise RuntimeError('no ' + done)
             res[key + '_ms'] = (t - t1) * 1000
             pty.wait_for(r'$^', 1.0)
-            n += 1 if qjs else 0
-            s = snapshot(k, pid, qjs, mempath, n)
+            s = snapshot(k, pid, qjs, mempath)
             res[key + '_cpu_ms'] = s.get('cpu_ms', 0) - (c0 or 0)
             res[key] = s
             if key == 'bash':

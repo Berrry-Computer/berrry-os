@@ -235,9 +235,9 @@ TUI: first output        612 ms                                    1,010 ms
 TUI: to the prompt       730 ms                                    1,571 ms
 ping round trip          176 ms                                    424 ms
 Bash turn                208 ms                                    271 ms
-session peak RSS         225 MiB (heap 103 at the prompt,          573 MiB
-                         142 after the Bash turn; 51 MiB of it
-                         is the mapped file)
+session peak RSS         225 MiB (JS heap 139 MiB at the prompt,   573 MiB
+                         142-144 after the Bash turn; 51 MiB
+                         of the RSS is the mapped file)
 session CPU              1,881 ms                                  3,932 ms
 ```
 
