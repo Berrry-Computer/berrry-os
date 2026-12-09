@@ -4,6 +4,7 @@
 // last user message:
 //   ... BENCHPING ...      -> text "BENCH_PONG" (any case: QEMU sendkey typing drops shift)
 //   ... BENCHBASH ...      -> tool_use Bash {command: "ls | wc -l"} (BASH_CMD env: another command)
+//   ... BENCHREAD / BENCHEDIT -> tool_use Read / Edit ("alpha" -> "BENCH_EDITED") of EDIT_FILE
 //   a tool_result          -> text "BENCH_TOOL_DONE <result>"
 // Side requests (titles, topic checks, quota probes) get a small JSON text.
 // Every request and the end of every reply goes to EVENTS as one JSON line
@@ -45,6 +46,11 @@ function reply(body) {
     const tx = textOf(u);
     if (/benchbash/i.test(tx))
       return { kind: 'tool_use', blocks: [{ type: 'tool_use', id: 'toolu_bench' + ++seq, name: 'Bash', input: { command: BASH_CMD, description: 'Count entries' } }], stop: 'tool_use' };
+    // EDIT_FILE (absolute): BENCHREAD reads it, BENCHEDIT then replaces "alpha"
+    if (/benchread/i.test(tx) && process.env.EDIT_FILE)
+      return { kind: 'tool_use', blocks: [{ type: 'tool_use', id: 'toolu_bench' + ++seq, name: 'Read', input: { file_path: process.env.EDIT_FILE } }], stop: 'tool_use' };
+    if (/benchedit/i.test(tx) && process.env.EDIT_FILE)
+      return { kind: 'tool_use', blocks: [{ type: 'tool_use', id: 'toolu_bench' + ++seq, name: 'Edit', input: { file_path: process.env.EDIT_FILE, old_string: 'alpha', new_string: 'BENCH_EDITED' } }], stop: 'tool_use' };
     if (/benchping/i.test(tx)) return { kind: 'ping', blocks: [{ type: 'text', text: 'BENCH_PONG' }], stop: 'end_turn' };
     return { kind: 'main_other', blocks: [{ type: 'text', text: 'ok' }], stop: 'end_turn' };
   }

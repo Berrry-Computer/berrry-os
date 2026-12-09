@@ -8,6 +8,7 @@ fake key, fresh temp HOME per run.
   python3 -I tools/claude-bench/bench.py --work DIR --cli-js cli.js \
       --cli-qbc cli.qbc --cli-chunks cli.chunks --host-dir HOST \
       --jsc BIN --qjs BIN [--runs 5] [--configs a,b] [--phases load,session]
+      [--cli-qbc-rom cli-rom.qbc] [--mem]
 
 tools/claude-bench/run.sh builds the inputs and calls this. Prints one
 table (best / median over runs) and writes DIR/results.json.
@@ -22,10 +23,15 @@ session: interactive `claude` under a pty: time to the prompt, one prompt
 --memstats (qjs configs): CLAUDE_QJS_MEMSTATS=<file> and a SIGUSR1 heap
 snapshot (engine/claude_host/claude_host.c memstats_dump) at the prompt, after
 the round trip and after the Bash turn; "top level done" is taken by the host.
-The snapshots land in the run's result as mem.<label>.
+The snapshots land in the run's result as mem.<label>; the Bash-turn one is
+also flattened to js_heap_mb (after GC), js_heap_pre_gc_mb, anon_mb (macOS
+footprint / Linux RssAnon) and file_mb (resident file-backed: macOS external,
+Linux RssFile; a mapped .qbc is here) so they get medians.
 --qbc NAME=PATH (repeatable): one more qjs config running that cli.qbc (strip
 level comparisons). --qjs-x BIN: a claude-qjs built with
 quickjs-exec-stats.patch for config names ending in -x.
+qjs-rom / qjs-rom-mmap: a .qbc compiled with --rom (--cli-qbc-rom), read
+         into the heap / mapped and run in place (CLAUDE_QBC_MMAP=1).
 """
 import argparse, fcntl, json, os, re, select, signal, statistics, struct, subprocess, sys, termios, time
 
@@ -43,6 +49,8 @@ def configs(a):
         'jsc-nojit': (j + ['--cli', a.cli_js], {'JSC_useJIT': 'false'}),
         'qjs-qbc': (q + ['--cli', a.cli_qbc], {}),
         'qjs-src': (q + ['--cli', a.cli_chunks], {}),
+        'qjs-rom': (q + ['--cli', a.cli_qbc_rom or a.cli_qbc], {}),
+        'qjs-rom-mmap': (q + ['--cli', a.cli_qbc_rom or a.cli_qbc], {'CLAUDE_QBC_MMAP': '1'}),
     }
     for x in a.qbc:
         n, path = x.split('=', 1)
@@ -175,6 +183,7 @@ def events(path):
         return []
 
 
+
 def run_session(a, name, argv, extra, i):
     tag = '%s-session-%d' % (name, i)
     home = fresh_home(a, tag)
@@ -239,6 +248,11 @@ def run_session(a, name, argv, extra, i):
             if top:
                 snaps['top'] = top[0]
             res['mem'] = snaps
+            b = snaps.get('bash') or {}
+            for k, src in (('js_heap_mb', 'malloc_size'), ('js_heap_pre_gc_mb', 'malloc_pre_gc'),
+                           ('anon_mb', 'rss_anon'), ('file_mb', 'rss_file')):
+                if isinstance(b.get(src), (int, float)) and b[src] >= 0:
+                    res[k] = b[src] / 1048576
     except RuntimeError as e:
         print('  %s: %s (log %s)' % (tag, e, pty.log.name), file=sys.stderr)
         res = None
@@ -272,6 +286,7 @@ def main():
     ap = argparse.ArgumentParser()
     for k in ('work', 'cli-js', 'cli-qbc', 'cli-chunks', 'host-dir', 'jsc', 'qjs'):
         ap.add_argument('--' + k, required=True)
+    ap.add_argument('--cli-qbc-rom')
     ap.add_argument('--runs', type=int, default=5)
     ap.add_argument('--port', type=int, default=18791)
     ap.add_argument('--configs', default='jsc-jit,jsc-nojit,qjs-qbc,qjs-src')

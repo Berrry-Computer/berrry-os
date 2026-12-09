@@ -16,6 +16,8 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/utsname.h>
@@ -248,6 +250,27 @@ static double peak_rss(void) {
     return (double)ru.ru_maxrss * 1024;   /* KiB */
 #endif
 }
+#ifdef __APPLE__
+static int mem_split(double *anon, double *file) {
+    task_vm_info_data_t vi; mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &n) != KERN_SUCCESS) return -1;
+    *anon = (double)vi.phys_footprint;
+    *file = (double)vi.external;
+    return 0;
+}
+#else
+static int mem_split(double *anon, double *file) {
+    FILE *f = fopen("/proc/self/status", "r");
+    if (!f) return -1;
+    char l[256]; int got = 0; long kb;
+    while (fgets(l, sizeof l, f)) {
+        if (sscanf(l, "RssAnon: %ld", &kb) == 1) { *anon = kb * 1024.0; got |= 1; }
+        else if (sscanf(l, "RssFile: %ld", &kb) == 1) { *file = kb * 1024.0; got |= 2; }
+    }
+    fclose(f);
+    return got == 3 ? 0 : -1;
+}
+#endif
 static double cpu_ms(void) {
     struct rusage ru;
     if (getrusage(RUSAGE_SELF, &ru)) return 0;
@@ -278,6 +301,18 @@ static int zlib_run(int kind, const uint8_t *in, size_t len, uint8_t **outp, siz
     if (r != Z_STREAM_END) { free(out); return r; }
     *outp = out; *outn = n;
     return 0;
+}
+
+static const void *map_file(const char *path, size_t *len) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return NULL;
+    struct stat st;
+    void *p = MAP_FAILED;
+    if (fstat(fd, &st) == 0 && st.st_size > 0) p = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) return NULL;
+    *len = st.st_size;
+    return p;
 }
 
 static struct utsname uts;
@@ -314,6 +349,8 @@ const ClaudePlatform *claude_platform_posix(void) {
     pf.zlib = zlib_run;
     pf.peak_rss = peak_rss;
     pf.cpu_ms = cpu_ms;
+    pf.map_file = map_file;
+    pf.mem_split = mem_split;
     /* Claude Code sees Linux (proc.platform defaults to linux in node.js) */
     pf.sysname = "Linux";
     pf.nodename = uts.nodename;
