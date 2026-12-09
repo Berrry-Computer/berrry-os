@@ -82,6 +82,14 @@ typedef struct ClaudePlatform {
     double (*peak_rss)(void);
     /* process CPU time (user + system) in ms (memstats); may be NULL */
     double (*cpu_ms)(void);
+    /* Map a file read-only for the life of the process (NULL: no mmap).
+     * Used for .qbc files written with --rom (CLAUDE_QBC_MMAP=1). May be NULL. */
+    const void *(*map_file)(const char *path, size_t *len);
+    /* Memory split for CLAUDE_QJS_MEMSTATS, bytes: *anon = memory that only
+     * swap could free (macOS phys_footprint, Linux RssAnon), *file = resident
+     * file-backed pages (macOS external, Linux RssFile; a mapped .qbc lands
+     * here). Returns 0 on success. May be NULL. */
+    int (*mem_split)(double *anon, double *file);
 } ClaudePlatform;
 
 typedef struct ClaudeHostConfig {
@@ -125,6 +133,11 @@ extern volatile int claude_host_memstats_request;
  * QuickJS bytecode container (.qbc). strip: 0 keep source, 1 strip source
  * (keep line numbers), 2 strip all debug info. Returns 0 on success. */
 int claude_host_compile_bundle(const char *chunks_path, const char *out_path, int strip, int verbose);
+/* The same with rom != 0: the atoms are written once, as the writer's atom
+ * table (JS_WriteRomAtoms), and the chunks refer to them by index, so a
+ * loader can run them in place from a mapped file (docs/baremetal-claude.md,
+ * "Bytecode in place"). Needs QuickJS with quickjs-zzz-rom-atoms.patch. */
+int claude_host_compile_bundle_rom(const char *chunks_path, const char *out_path, int strip, int verbose, int rom);
 /* One CommonJS module as bytecode for compile(src, name) to pick up from
  * <name>.qbc (name: the path the host will load it under). */
 int claude_host_compile_module(const char *src_path, const char *name, const char *out_path, int strip);

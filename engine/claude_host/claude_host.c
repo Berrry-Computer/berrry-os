@@ -618,6 +618,12 @@ static void memstats_dump(ClaudeHost *h, const char *label) {
         (long long)m.js_func_code_size, (long long)m.js_func_pc2line_count, (long long)m.js_func_pc2line_size,
         (long long)m.c_func_count, (long long)m.array_count, (long long)m.fast_array_count, (long long)m.fast_array_elements,
         (long long)m.binary_object_count, (long long)m.binary_object_size);
+    {   /* anon vs file-backed resident (a mapped .qbc counts as file) */
+        double anon = -1, file = -1;
+        if (pf->mem_split && pf->mem_split(&anon, &file)) anon = file = -1;
+        n += snprintf(line + n, sizeof line - n, ",\"rss_anon\":%.0f,\"rss_file\":%.0f,\"qbc_mapped\":%lld",
+                      anon, file, (long long)h->rom_len);
+    }
 #ifdef CONFIG_EXEC_STATS
     /* tools/claude-bench/quickjs-exec-stats.patch: functions ever entered */
     int64_t x[6];
@@ -1026,6 +1032,10 @@ static JSValue f_compile(JSContext *ctx, JSValueConst this, int argc, JSValueCon
     return fn;
 }
 
+/* first byte of a JS_WriteRomAtoms() record (BC_ROM_ATOMS_TAG in quickjs.c);
+ * a bytecode record starts with the QuickJS bytecode version (5 or 0x45) */
+#define QBC_ROM_ATOMS_TAG 0x52
+
 static int read_exact(int fd, void *p, size_t n) {
     size_t got = 0;
     while (got < n) {
@@ -1074,27 +1084,53 @@ static JSValue run_chunks(JSContext *ctx, JSValueConst this, int argc, JSValueCo
     }
     char note[96];
     if (bytecode) {
-        for (int k = 0;; k++) {
+        /* the file claude_host_run mapped: records straight from the map,
+         * bytecode used in place (JS_READ_OBJ_ROM_DATA) */
+        const uint8_t *map = NULL;
+        size_t pos = 0;
+        struct stat st;
+        if (h->rom_map && !fstat(fd, &st) && (unsigned long long)st.st_dev == h->rom_dev &&
+            (unsigned long long)st.st_ino == h->rom_ino) {
+            map = h->rom_map;
+            pos = (size_t)lseek(fd, 0, SEEK_CUR);
+        }
+        for (int k = 0;;) {
             uint32_t len;
-            uint8_t lb[4];
-            if (read_exact(fd, lb, 4)) break;
+            uint8_t lb[4], *buf = NULL;
+            const uint8_t *bp;
+            if (map) {
+                if (pos + 4 > h->rom_len) break;
+                memcpy(lb, map + pos, 4);
+                pos += 4;
+            } else if (read_exact(fd, lb, 4)) break;
             len = lb[0] | lb[1] << 8 | lb[2] << 16 | (uint32_t)lb[3] << 24;
             if (!len) break;
-            uint8_t *buf = malloc(len);
-            if (!buf || read_exact(fd, buf, len)) { free(buf); result = throw_code(ctx, "truncated bytecode", NULL); goto close; }
+            if (map) {
+                if (len > h->rom_len - pos) { result = throw_code(ctx, "truncated bytecode", NULL); goto close; }
+                bp = map + pos;
+                pos += len;
+            } else {
+                buf = malloc(len);
+                if (!buf || read_exact(fd, buf, len)) { free(buf); result = throw_code(ctx, "truncated bytecode", NULL); goto close; }
+                bp = buf;
+            }
+            /* the ROM atom table: installed by claude_host_run already */
+            if (bp[0] == QBC_ROM_ATOMS_TAG) { free(buf); continue; }
             double a = h->pf->mono_ns() / 1e6;
-            JSValue fn = JS_ReadObject(ctx, buf, len, JS_READ_OBJ_BYTECODE);
+            JSValue fn = JS_ReadObject(ctx, bp, len, JS_READ_OBJ_BYTECODE | (map ? JS_READ_OBJ_ROM_DATA : 0));
             free(buf);
             if (JS_IsException(fn)) { result = fn; goto close; }
             double b = h->pf->mono_ns() / 1e6;
             JSValue r = JS_EvalFunction(ctx, fn);
             if (JS_IsException(r)) { result = r; goto close; }
             JS_FreeValue(ctx, r);
-            snprintf(note, sizeof note, "chunk %d: %u B bytecode, read %.0f ms, run %.0f ms", k, len, b - a, h->pf->mono_ns() / 1e6 - b);
+            snprintf(note, sizeof note, "chunk %d: %u B bytecode%s, read %.0f ms, run %.0f ms", k++, len,
+                     map ? " (mapped)" : "", b - a, h->pf->mono_ns() / 1e6 - b);
             JSValue s = JS_NewString(ctx, note);
             f_report(ctx, JS_UNDEFINED, 1, &s);
             JS_FreeValue(ctx, s);
         }
+        memstats_dump(h, "bytecode_loaded");
     } else {
         for (int k = 0; k < nchunks; k++) {
             char *buf = malloc(lengths[k] + 1);
@@ -1446,6 +1482,83 @@ static int eval_file(ClaudeHost *h, const char *path) {
     return 0;
 }
 
+/* A .qbc written with --rom (header token "rom-atoms") starts its data with
+ * the compiler's atom table (JS_WriteRomAtoms); the chunks refer to atoms by
+ * those indexes, so the table must be installed before the context creates
+ * any atom of its own. CLAUDE_QBC_MMAP=1 (and a platform map_file) maps the
+ * file for good and runs the chunks from the map: bytecode and pc2line stay
+ * in clean file-backed pages instead of the heap. 0 = not a ROM .qbc,
+ * 1 = installed, -1 = error (reported). */
+static int rom_attach(ClaudeHost *h) {
+    const char *path = h->cfg.script;
+    if (!path) return 0;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    char *hb = malloc(65537);
+    ssize_t hn = hb ? read(fd, hb, 65536) : -1;
+    int ret = 0;
+    if (hn <= 0) goto out;
+    hb[hn] = 0;
+    char *nl = strchr(hb, '\n');
+    if (!nl) goto out;
+    *nl = 0;
+    if (!strstr(hb, "format=qjs-bytecode") || !strstr(hb, " rom-atoms")) goto out;
+    *nl = '\n';
+    char *d = strstr(hb, "\n#data\n");
+    ret = -1;
+    if (!d) goto out;
+    size_t off = (size_t)(d + 7 - hb);
+    const char *mm = getenv("CLAUDE_QBC_MMAP");
+    const uint8_t *map = NULL;
+    size_t map_len = 0;
+    if (mm && atoi(mm) > 0 && h->pf->map_file) map = h->pf->map_file(path, &map_len);
+    uint8_t lb[4], *blob = NULL;
+    const uint8_t *bp;
+    uint32_t len;
+    if (map) {
+        if (off + 4 > map_len) goto out;
+        memcpy(lb, map + off, 4);
+    } else if (lseek(fd, off, SEEK_SET) < 0 || read_exact(fd, lb, 4)) goto out;
+    len = lb[0] | lb[1] << 8 | lb[2] << 16 | (uint32_t)lb[3] << 24;
+    if (map) {
+        if (len > map_len - off - 4) goto out;
+        bp = map + off + 4;
+    } else {
+        blob = malloc(len ? len : 1);
+        if (!blob || read_exact(fd, blob, len)) { free(blob); goto out; }
+        bp = blob;
+    }
+    double a = h->pf->mono_ns() / 1e6;
+    int bad = !len || bp[0] != QBC_ROM_ATOMS_TAG || JS_LoadRomAtoms(h->rt, bp, len);
+    free(blob);
+    if (bad) goto out;
+    if (map) {
+        struct stat st;
+        if (!fstat(fd, &st)) {
+            h->rom_map = map;
+            h->rom_len = map_len;
+            h->rom_dev = (unsigned long long)st.st_dev;
+            h->rom_ino = (unsigned long long)st.st_ino;
+        }
+    }
+    if (h->cfg.report_timing) {
+        char line[160];
+        int n = snprintf(line, sizeof line, "[claude-host] rom atoms: %u B table, %.0f ms, %s\n", len,
+                         h->pf->mono_ns() / 1e6 - a, h->rom_map ? "bytecode mapped" : "bytecode copied");
+        h->pf->write_out(2, line, n);
+    }
+    ret = 1;
+out:
+    if (ret < 0) {
+        char msg[600];
+        int n = snprintf(msg, sizeof msg, "claude: cannot install the ROM atom table of %s\n", path);
+        h->pf->write_out(2, msg, n);
+    }
+    free(hb);
+    close(fd);
+    return ret;
+}
+
 ClaudeHost *claude_host_new(const ClaudeHostConfig *cfg) {
     ClaudeHost *h = calloc(1, sizeof *h);
     h->cfg = *cfg;
@@ -1460,6 +1573,7 @@ int claude_host_run(ClaudeHost *h) {
     const ClaudePlatform *pf = h->pf;
     h->start_ms = pf->mono_ns() / 1e6;
     h->rt = JS_NewRuntime();
+    if (rom_attach(h) < 0) return 70;
     JS_SetMaxStackSize(h->rt, h->cfg.stack_size ? h->cfg.stack_size : 1 << 20);
     if (h->cfg.memory_limit) JS_SetMemoryLimit(h->rt, h->cfg.memory_limit);
     JS_SetInterruptHandler(h->rt, interrupt_handler, h);
@@ -1547,6 +1661,7 @@ int claude_host_run(ClaudeHost *h) {
         }
     }
     code = h->cancelled ? 130 : h->exit_code;
+    memstats_dump(h, "exit");
     if (!h->cancelled) {
         JSValue c = JS_NewInt32(ctx, code);
         JSValue r = call_method(h, h->loop, "exit", 1, &c);
@@ -1621,6 +1736,16 @@ int claude_host_compile_module(const char *src_path, const char *name, const cha
 }
 
 int claude_host_compile_bundle(const char *chunks_path, const char *out_path, int strip, int verbose) {
+    return claude_host_compile_bundle_rom(chunks_path, out_path, strip, verbose, 0);
+}
+
+static void put_record(FILE *out, const uint8_t *p, size_t bl) {
+    uint8_t lb[4] = {(uint8_t)bl, (uint8_t)(bl >> 8), (uint8_t)(bl >> 16), (uint8_t)(bl >> 24)};
+    fwrite(lb, 1, 4, out);
+    fwrite(p, 1, bl, out);
+}
+
+int claude_host_compile_bundle_rom(const char *chunks_path, const char *out_path, int strip, int verbose, int rom) {
     size_t n;
     char *src = slurp(chunks_path, &n);
     if (!src) { fprintf(stderr, "cannot read %s\n", chunks_path); return 1; }
@@ -1639,11 +1764,15 @@ int claude_host_compile_bundle(const char *chunks_path, const char *out_path, in
     fwrite(src, 1, fmt - src, out);
     fputs("format=qjs-bytecode", out);
     fwrite(fmt + 17, 1, nl - (fmt + 17), out);
-    fprintf(out, " strip=%d\n", strip);
+    fprintf(out, " strip=%d%s\n", strip, rom ? " rom-atoms" : "");
     fputs("#data\n", out);
     char *p = src;
     int k = 0;
     size_t total = 0;
+    /* rom: every chunk stays alive until all are written, so no atom index
+     * a written chunk uses is freed and reused by a later one */
+    JSValue kept[64];
+    int nkept = 0;
     while ((p = strstr(p, "\n#chunk ")) && p < src + 4096 * 64) {
         p += 8;
         long off = strtol(p, &p, 10), len = strtol(p, &p, 10);
@@ -1657,16 +1786,44 @@ int claude_host_compile_bundle(const char *chunks_path, const char *out_path, in
             fprintf(stderr, "chunk %d: %s\n", k, s ? s : "?");
             return 1;
         }
+        if (rom) {
+            if (nkept == 64) { fprintf(stderr, "too many chunks\n"); return 1; }
+            kept[nkept++] = v;
+            if (verbose) fprintf(stderr, "chunk %d: %ld B source compiled\n", k, len);
+            k++;
+            continue;
+        }
         size_t bl;
         uint8_t *bc = JS_WriteObject(ctx, &bl, v, JS_WRITE_OBJ_BYTECODE);
-        uint8_t lb[4] = {(uint8_t)bl, (uint8_t)(bl >> 8), (uint8_t)(bl >> 16), (uint8_t)(bl >> 24)};
-        fwrite(lb, 1, 4, out);
-        fwrite(bc, 1, bl, out);
+        put_record(out, bc, bl);
         total += bl;
         js_free(ctx, bc);
         JS_FreeValue(ctx, v);
         if (verbose) fprintf(stderr, "chunk %d: %ld B source -> %zu B bytecode\n", k, len, bl);
         k++;
+    }
+    if (rom) {
+        size_t bl;
+        uint8_t *bc = JS_WriteRomAtoms(ctx, &bl);
+        if (!bc) { fprintf(stderr, "cannot write the atom table\n"); return 1; }
+        put_record(out, bc, bl);
+        total += bl;
+        js_free(ctx, bc);
+        if (verbose) fprintf(stderr, "atom table: %zu B\n", bl);
+        for (int i = 0; i < nkept; i++) {
+            bc = JS_WriteObject(ctx, &bl, kept[i], JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_ROM_ATOMS);
+            if (!bc) {
+                JSValue e = JS_GetException(ctx);
+                const char *s = JS_ToCString(ctx, e);
+                fprintf(stderr, "chunk %d: %s\n", i, s ? s : "?");
+                return 1;
+            }
+            put_record(out, bc, bl);
+            total += bl;
+            js_free(ctx, bc);
+            JS_FreeValue(ctx, kept[i]);
+            if (verbose) fprintf(stderr, "chunk %d: %zu B bytecode\n", i, bl);
+        }
     }
     uint8_t z[4] = {0};
     fwrite(z, 1, 4, out);

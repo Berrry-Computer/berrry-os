@@ -12,6 +12,7 @@ if [ ! -f "$QJS/quickjs.c" ]; then
   QJS=$MAIN/hosts/kindle/artifacts/quickjs-2026-06-04
 fi
 [ -f "$QJS/quickjs.c" ] || { echo "QuickJS 2026-06-04 not found: run hosts/kindle/build-berrry-js-runner.sh once, or set QJS" >&2; exit 1; }
+sh "$ROOT/hosts/kindle/patch-quickjs.sh" "$QJS"
 OUT=$ROOT/build/claude-qjs
 mkdir -p "$OUT"
 H=$ROOT/engine/claude_host

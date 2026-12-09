@@ -1,7 +1,9 @@
 /* claude-qjs: the bare-metal Claude host on a POSIX machine (Mac harness).
  *
  *   claude-qjs --host-dir DIR --cli cli.chunks|cli.qbc [--timing] [--] args...
- *   claude-qjs --compile cli.chunks cli.qbc [--strip 0|1|2]
+ *   claude-qjs --compile cli.chunks cli.qbc [--strip 0|1|2] [--rom]
+ *       --rom: atoms by index (needs quickjs-zzz-rom-atoms.patch); run with
+ *       CLAUDE_QBC_MMAP=1 to use the bytecode in place from a mapped file
  *   claude-qjs --compile-module mod.cjs NAME mod.cjs.qbc [--strip 0|1|2]
  *       NAME: the path the host loads it under (/claude/host/just-bash/jb.cjs)
  *
@@ -41,8 +43,12 @@ int main(int argc, char **argv) {
         const char *a = argv[i];
         if (rest) { args[n++] = a; continue; }
         if (!strcmp(a, "--compile") && i + 2 < argc) {
-            for (int j = i + 3; j + 1 < argc; j++) if (!strcmp(argv[j], "--strip")) strip = atoi(argv[j + 1]);
-            return claude_host_compile_bundle(argv[i + 1], argv[i + 2], strip, 1);
+            int rom = 0;
+            for (int j = i + 3; j < argc; j++) {
+                if (!strcmp(argv[j], "--strip") && j + 1 < argc) strip = atoi(argv[j + 1]);
+                if (!strcmp(argv[j], "--rom")) rom = 1;
+            }
+            return claude_host_compile_bundle_rom(argv[i + 1], argv[i + 2], strip, 1, rom);
         }
         if (!strcmp(a, "--compile-module") && i + 3 < argc) {
             int st = 1;
@@ -57,7 +63,7 @@ int main(int argc, char **argv) {
     }
     if (!host_dir || !cli) {
         fprintf(stderr, "usage: claude-qjs --host-dir DIR --cli cli.chunks|cli.qbc [--timing] -- args\n"
-                        "       claude-qjs --compile cli.chunks cli.qbc [--strip 0|1|2]\n"
+                        "       claude-qjs --compile cli.chunks cli.qbc [--strip 0|1|2] [--rom]\n"
                         "       claude-qjs --compile-module mod.cjs NAME mod.cjs.qbc [--strip 0|1|2]\n");
         return 2;
     }
