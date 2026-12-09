@@ -93,4 +93,5 @@ http.createServer((q, r) => {
     r.end(sse('message_stop', { type: 'message_stop' }));
     log({ ev: 'sent', kind: a.kind });
   });
-}).listen(+process.env.PORT, '127.0.0.1', () => console.error('mock listening ' + process.env.PORT));
+// BIND: the address to listen on (the Kindle bench binds the Mac's USBNet address)
+}).listen(+process.env.PORT, process.env.BIND || '127.0.0.1', () => console.error('mock listening ' + process.env.PORT));

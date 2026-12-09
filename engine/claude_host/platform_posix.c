@@ -24,7 +24,17 @@
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+#ifndef CLAUDE_POSIX_STD
 #include <zlib.h>
+#else
+#include <sys/random.h>
+/* posix_std.zig: Zig std crypto + flate for a static Linux build (Kindle) */
+int claude_std_digest(const char *alg, const void *p, size_t n, uint8_t out[64]);
+int claude_std_hmac(const char *alg, const void *k, size_t kl, const void *p, size_t n, uint8_t out[64]);
+int claude_std_aes_ecb(int enc, const uint8_t *key, size_t kl, const uint8_t *in, uint8_t *out, size_t len);
+int claude_std_pbkdf2(const char *alg, const void *pass, size_t pl, const void *salt, size_t sl, unsigned it, uint8_t *out, size_t ol);
+int claude_std_zlib(int kind, const uint8_t *in, size_t len, uint8_t **outp, size_t *outn);
+#endif
 #ifdef __APPLE__
 #include <CommonCrypto/CommonCryptor.h>
 #include <CommonCrypto/CommonDigest.h>
@@ -42,7 +52,25 @@ static int raw_on;
 
 static double now_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return tv.tv_sec * 1e3 + tv.tv_usec / 1e3; }
 static double mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e9 + t.tv_nsec; }
+#ifndef CLAUDE_POSIX_STD
 static int rnd(void *p, size_t n) { arc4random_buf(p, n); return 0; }
+#else
+static int rnd(void *p, size_t n) {   /* musl: no arc4random */
+    uint8_t *b = p;
+    while (n) {
+        ssize_t r = getrandom(b, n > 256 ? 256 : n, 0);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        b += r; n -= r;
+    }
+    if (!n) return 0;
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0) return -1;
+    while (n) { ssize_t r = read(fd, b, n); if (r <= 0) { close(fd); return -1; } b += r; n -= r; }
+    close(fd);
+    return 0;
+}
+#endif
 
 static long write_out(int fd, const void *p, size_t n) {
     size_t off = 0;
@@ -259,6 +287,14 @@ static int mem_split(double *anon, double *file) {
     return 0;
 }
 #else
+static double rss(void) {
+    long pages = 0, res = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (!f) return 0;
+    if (fscanf(f, "%ld %ld", &pages, &res) != 2) res = 0;
+    fclose(f);
+    return (double)res * sysconf(_SC_PAGESIZE);
+}
 static int mem_split(double *anon, double *file) {
     FILE *f = fopen("/proc/self/status", "r");
     if (!f) return -1;
@@ -277,6 +313,7 @@ static double cpu_ms(void) {
     return (ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1e3 + (ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1e3;
 }
 
+#ifndef CLAUDE_POSIX_STD
 /* zlib one-shot: 0 inflate 1 deflate 2 gunzip 3 gzip 4 inflateRaw 5 deflateRaw 6 unzip; no brotli */
 static int zlib_run(int kind, const uint8_t *in, size_t len, uint8_t **outp, size_t *outn) {
     if (kind > 6) return Z_DATA_ERROR;
@@ -302,6 +339,9 @@ static int zlib_run(int kind, const uint8_t *in, size_t len, uint8_t **outp, siz
     *outp = out; *outn = n;
     return 0;
 }
+#else
+#define zlib_run claude_std_zlib
+#endif
 
 static const void *map_file(const char *path, size_t *len) {
     int fd = open(path, O_RDONLY);
@@ -345,6 +385,14 @@ const ClaudePlatform *claude_platform_posix(void) {
     pf.aes_ecb = aes_ecb;
     pf.pbkdf2 = pbkdf2;
     pf.rss = rss;
+#else
+    pf.rss = rss;
+#endif
+#ifdef CLAUDE_POSIX_STD
+    pf.digest = claude_std_digest;
+    pf.hmac = claude_std_hmac;
+    pf.aes_ecb = claude_std_aes_ecb;
+    pf.pbkdf2 = claude_std_pbkdf2;
 #endif
     pf.zlib = zlib_run;
     pf.peak_rss = peak_rss;
@@ -359,5 +407,9 @@ const ClaudePlatform *claude_platform_posix(void) {
     pf.machine = "x86_64";
     pf.cpus = 1;
     pf.totalmem = 512.0 * 1048576;
+#ifdef __linux__
+    {   long pg = sysconf(_SC_PHYS_PAGES);
+        if (pg > 0) pf.totalmem = (double)pg * sysconf(_SC_PAGESIZE); }
+#endif
     return &pf;
 }
