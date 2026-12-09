@@ -20,6 +20,21 @@ const Module = require('module');
 
 const EXECPATH_RE = /(getEnvironmentOverrides\([^)]*\)\{[^;]{0,60};if\([\w$]+\[[\w$]+\]=)process\.execPath/g;
 const EXECPATH_SUB = '$1(process.env.VIBE_CC_EXECPATH||"")';
+// 2.1.337 sets it through a helper instead:
+//   function NNa(){let e={};return e[_M]=process.execPath,e}  with _M="CLAUDE_CODE_EXECPATH"
+// in the same chunk (same rule as tools/ios/flatten-claude-bundle.mjs).
+const EXECPATH_FN_RE = /(function [\w$]+\(\)\{let ([\w$]+)=\{\};return \2\[([\w$]+)\]=)process\.execPath(?=,\2\})/g;
+// 2.1.337 also has a flag-gated branch (tengu_playful_dusk) of the grep/find
+// function builder that bakes the path into the snapshot text without the env:
+//   V=Vo([process.execPath]);return[`function ${e} {`, ... `  if [[ -x ${V} ]]; then` ...
+// An empty path fails -x and falls through to `command grep`.
+const EXECPATH_SNAP_RE = /(=[\w$]+\(\[)process\.execPath(?=\]\);return\[`function \$\{[\w$]+\} \{`)/g;
+function rewriteExecPath(src) {
+  return src.replace(EXECPATH_RE, EXECPATH_SUB).replace(EXECPATH_FN_RE, (all, pre, obj, key) =>
+    new RegExp('(^|[^\\w$])' + key.replace(/\$/g, '\\$') + '="CLAUDE_CODE_EXECPATH"').test(src)
+      ? pre + '(process.env.VIBE_CC_EXECPATH||"")' : all)
+    .replace(EXECPATH_SNAP_RE, '$1(process.env.VIBE_CC_EXECPATH||"")');
+}
 
 // Native addons that only load inside the real binary. Anything under the
 // bundle ending in .node, plus the legacy bunfs paths, resolves to a stub.
@@ -64,7 +79,7 @@ function runEsm() {
   }
   // The stamp records the directory the bundle was rewritten for plus the
   // rule version; bump REWRITE_VER when the rules change (re-unpack first).
-  const REWRITE_VER = 3;
+  const REWRITE_VER = 5;
   const root = BUNDLE + '/';
   const stamp = path.join(BUNDLE, '.rooted');
   let done = null;
@@ -83,8 +98,8 @@ function runEsm() {
         // Bun gives ESM import.meta.require (called directly and aliased as a
         // value, e.g. `Ce=import.meta.require`); node doesn't have it.
         out = out.split('import.meta.require').join('globalThis.__vibeRequire');
-        out = out.replace(EXECPATH_RE, EXECPATH_SUB);
       }
+      if (have < 5) out = rewriteExecPath(out);   // idempotent: a rewritten site no longer matches
       if (have < 3) {
         // Bun resolves the `ws` package to its built-in; node needs the copy
         // in vendor/. Relative, so the tree can still move.
@@ -238,7 +253,7 @@ function runCjs() {
   if (!src.startsWith(prefix)) throw new Error('cli.js does not start with expected bun wrapper');
   const trimmed = src.replace(/\s+$/, '');
   if (!trimmed.endsWith('})')) throw new Error('cli.js does not end with expected closing })');
-  const body = trimmed.slice(prefix.length, trimmed.length - 2).replace(EXECPATH_RE, EXECPATH_SUB);
+  const body = rewriteExecPath(trimmed.slice(prefix.length, trimmed.length - 2));
   const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', body);
   const m = new Module(__filename, module.parent);
   m.filename = path.join(__dirname, 'cli.js');
