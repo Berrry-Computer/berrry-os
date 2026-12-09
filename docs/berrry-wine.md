@@ -688,6 +688,61 @@ getting ~13 ms of each 30-90 ms frame; Pinball showed no window in 60 s.
 Neither was tested before threads, so whether they need more than time
 is open.
 
+#### Glide on bare metal
+
+The Glide demos run on the wine kernel with the GPU stream executed
+inline: `mk-image.sh --gps null|cpu|off|auto` writes `/vibe/gps.conf`,
+which `gps_bm.zig` hands to `getenv("BERRRY_GPS")`, so `cpu` is the
+software executor (`gps_soft.c`) and `null` executes nothing (the cost of
+the guest alone). One run:
+
+```sh
+WINE_DATA=<data root> sh tools/baremetal/mk-image.sh --wine \
+  --wine-apps 'nfs2se_glide_demo nfs3_glide_demo' --no-soundfont \
+  --gps cpu --boot 'app.winetest@full()' \
+  --boot-params '{"run":"gpsbench","shotDir":"bench","reps":"3","benchSec":"30","warmSec":"600","firstSec":"300"}'
+sh tools/baremetal/gps-bench.sh qemu|dosbox TAG [LIMIT_SEC]   # -> build/gps-bench/TAG/
+```
+
+`gpuApps` (comma list) picks the demos. mk-image keeps the data partition
+of the previous `disk.img`: delete it to get one that holds only the apps
+asked for, and refetch (`tools/wine/fetch-apps.js`) when the `.installed`
+marks predate the catalog's sha256 (`skipped: not fetched`).
+
+Results, 2026-12-08, Mac host (TCG / DOSBox-X dynamic core), 3 reps of 30 s
+guest clock per demo after the warm-up. pps = presents per guest second,
+d/p = draws per present, ms = guest ms per present / executor ms per
+present. Load = host 1-min load average at start -> end (other agents'
+QEMU runs shared the host).
+
+| run | demo | presents / s | pps per rep | d/p | ms | load |
+| --- | --- | --- | --- | --- | --- | --- |
+| QEMU null | nfs2se | 3 / 90 | 0.033 | 765, 0, 0 | - | 2 -> 5 |
+| QEMU null | nfs3 | 32 / 90 | 0.33 / 0.33 / 0.40 | 58 / 70 / 102 | 2500-3026 / 0.1-0.4 | 2 -> 5 |
+| QEMU cpu | nfs2se | 4 / 91 | 0.03 / 0.07 / 0.03 | 1074-1124 | 9078-23724 / 6300-6400 | 104 -> 15 |
+| QEMU cpu | nfs3 | 9 / 98 | 0.09-0.10 | 61-71 | 5804-6754 / 4280-4609 | 104 -> 15 |
+| DOSBox null | nfs2se | 1 / 92 | 0.011 | 949 | - | 6.9 -> 1.6 |
+| DOSBox null | nfs3 | 0 / 90 | 0 | - | - | 2.4 -> 3.1 |
+| DOSBox cpu | nfs2se | 1 / 91 | 0.011 | 529 | 23620 / 6756 | 2.4 -> 1.7 |
+| DOSBox cpu | nfs3 | 0 / 90 | 0 | - | - | 2.0 -> 2.4 |
+
+For comparison, the Mac host (wine@full, not bare metal): GL nfs2se
+10-16 pps, nfs3 19-52; cpu nfs2se 2.0-5.2, nfs3 3.2-44.7.
+
+- The QEMU cpu rows started at load 104 (another agent's QEMU batch); the
+  null rows at 2-5. Treat cpu/null ratios as upper bounds.
+- In QEMU both demos reach the race (screendumps `screen-N.png`). The
+  executor costs 4.3-6.4 s of each present; the guest's own 2.5-3 s per
+  nfs3 frame (null) is the other limit.
+- DOSBox nfs3 (null and cpu alike): first PRESENT after 6 s, then
+  `LoadLibrary eacsnd.dll` and no further present in 600 s of warm-up plus
+  90 s of bench; fiber time 82 ms over 748 s, so the guest is waiting, not
+  drawing. QEMU has no SB16 (`sb16: no DSP at 0x220/0x240`) and passes
+  that point; DOSBox has one, so the likely cause is a sound-init wait.
+  Open.
+- DOSBox nfs2se: one present per 90 s with either executor, so the
+  emulated CPU, not the executor, is the limit there.
+
 First things to check on hardware:
 
 - **Kindle.** Serial mode by default (`WINE_SERIAL`, one guest thread at a
