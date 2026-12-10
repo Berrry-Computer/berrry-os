@@ -553,6 +553,7 @@ export class Raiser {
             if (mem.index && base && base.k === 'ifld' && base.name === 'closureTable' && m.startsWith('ld') && isW(o[0]) && F[rk(mem.index)] && F[rk(mem.index)].k === 'c') { F[d] = { k: 'ctw', n: Number(F[rk(mem.index)].v) }; continue; }
             // a closure's captured values (words 2.. of the callee cell; x10 at entry)
             if (base && base.k === 'rt' && base.callee && m.startsWith('ld') && (m === 'ldur' || m === 'ldr') && !isW(o[0]) && !mem.index && (mem.disp || 0) >= 16 && (mem.disp || 0) % 8 === 0) { setRt(d, 'v', `${usedLocal(br)}.$c[${(mem.disp - 16) / 8}]`); continue; }
+            if (mem.index && this.heap.memIndexed({ m, o, F, d, i, mem, br, base, setRt, st, usedLocal, fail, emitting, R: this })) continue;
             if (mem.index) {
               // element i of an object's butterfly (the local holds the object itself, type 'bf'): obj[i]
               if (base && base.k === 'rt' && base.t === 'bf' && mem.ext === 'lsl' && mem.amt === 3 && !mem.disp) {
@@ -1972,6 +1973,7 @@ export class Raiser {
       return set('x0', 'v', `$closure(${this.closureId(Number(fe.v))}, [${caps.join(', ')}])`);
     }
     if (/^NewSlimClosure/.test(name)) { const fe = F.x9; if (!fe || fe.k !== 'c') return fail('stub:NewSlimClosure-runtime'); return set('x0', 'v', `$closure(${this.closureId(Number(fe.v))})`); }
+    if (this.heap.stub({ name, F, F0, val, set, st, usedLocal, emitting })) return;   // rules-heap.mjs: value arithmetic stubs
     fail('stub:' + name.replace(/#\d+$/, '#N'));
     for (const r of ['x0', 'x1', 'd0']) F0[r] = RT('?');
   }

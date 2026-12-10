@@ -93,9 +93,58 @@ export class HeapRules {
     return { kind: 'bool', eqTrue: `(${v} === ${j} || ${v} === ${k})` };
   }
 
+  /** arithmetic stubs on boxed values with no rule in raise.mjs (NaN-box math done by the runtime):
+   *  BinaryWithDouble.<Op>[WithNumberOn<Side>] (x0 a JS value, d0 a double -> d0),
+   *  UnaryOperation.<Op> (x0 -> x0) */
+  stub(c) {
+    const { name, F, val, set, usedLocal } = c;
+    if (this.off('arith-stubs')) return false;
+    let m;
+    if ((m = /^BinaryWithDouble\.(Add|Sub|Mul|Div|Mod)(WithNumberOn(Left|Right))?(?:\.\w+)*$/.exec(name))) {
+      const a = val('x0'), fd = F.d0, d = fd && fd.k === 'rt' ? usedLocal('d0') : fd && fd.k === 'c' ? numText(f64(fd.v)) : null;
+      if (a === null || d === null) return false;
+      const op = { Add: '+', Sub: '-', Mul: '*', Div: '/', Mod: '%' }[m[1]];
+      if (op === '+') return false;   // + on a non-number may concatenate: not a double result
+      const e = m[3] === 'Left' ? `${d} ${op} ${a}` : `${a} ${op} ${d}`;
+      set('d0', 'f', e);
+      return this.hit('math:binary-with-double');
+    }
+    if ((m = /^UnaryOperation\.(Negate|BitNot|Increment|Decrement|ToNumber|Plus)(?:\.\w+)*$/.exec(name))) {
+      const a = val('x0');
+      if (a === null) return false;
+      const e = { Negate: `-${a}`, BitNot: `~${a}`, Increment: `${a} + 1`, Decrement: `${a} - 1`, ToNumber: `+${a}`, Plus: `+${a}` }[m[1]];
+      set('x0', 'v', e);
+      return this.hit('math:unary');
+    }
+    return false;
+  }
+
+  /** an indexed butterfly element with a 32-bit index (`ldr x10, [bf, w1, uxtw #3]`): obj[i] */
+  memIndexed(c) {
+    const { m, o, F, d, mem, base, setRt, st, usedLocal, R } = c;
+    if (!base || base.k !== 'rt' || base.t !== 'bf' || mem.disp || mem.amt !== 3 || !['uxtw', 'sxtw'].includes(mem.ext) || this.off('bf-index32')) return false;
+    const ie = R.intExpr({ ...mem.index, ext: mem.ext, shift: undefined, amt: undefined }, F, usedLocal, false);
+    if (!ie) return false;
+    const obj = usedLocal(rk(mem.base));
+    if (m === 'ldr') { setRt(d, d.startsWith('d') ? 'f' : 'v', `${obj}[${ie.e}]`); return this.hit('heap:bf-index32'); }
+    if (m === 'str') {
+      const sf = F[d], e = sf && sf.k === 'c' ? R.constAs(sf.v, d.startsWith('d') ? 'f' : 'v', d) : sf && sf.k === 'rt' ? usedLocal(d) : null;
+      if (e !== null) { st(`${obj}[${ie.e}] = ${e};`); return this.hit('heap:bf-index32'); }
+    }
+    return false;
+  }
+
   /** compares raise.mjs could not type (cmp:untyped otherwise) */
   compare(c) {
-    const { m, o, F, usedLocal } = c;
+    const { m, o, F, usedLocal, R } = c;
+    // a W compare of JS values: their int32 payloads (the code proved them int32 before)
+    if ((m === 'cmp' || m === 'cmn') && isW(o[0]) && !this.off('w-payload')) {
+      const fa = F[rk(o[0])];
+      if (fa && fa.k === 'rt' && fa.t === 'v') {
+        const A = R.intExpr(o[0], F, usedLocal, true), B = R.intExpr(o[1], F, usedLocal, true);
+        if (A && B) { this.hit('tag:w-payload'); return m === 'cmn' ? { kind: 'i', a: A, b: { e: `-(${B.e})`, c: B.c !== undefined ? (-B.c) & M32 : undefined }, w: true } : { kind: 'i', a: A, b: B, w: true }; }
+      }
+    }
     const ra = rk(o[0]), fa = F[ra];
     const cst = (op) => (op.t === 'imm' ? (BigInt(op.v) << BigInt(immShift(op))) & (isW(o[0]) ? M32 : M64) : F[rk(op)] && F[rk(op)].k === 'c' ? F[rk(op)].v : rk(op) === 'zr' ? 0n : null);
     // raw double bits (fmov x, d) against a constant: the double is that exact value (-0 included)
