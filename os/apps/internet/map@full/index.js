@@ -1254,18 +1254,24 @@ function drawScaleBar(ctx, env, s, x, y, alignRight) {
 // ---- touch chrome ---------------------------------------------------------
 function mapPressed(env, x, y, w, h, id) { return pressing(env, x, y, w, h) || pressedId(env, id); }
 
-// Round key: ink ring on a white disc (inverted while pressed); glyph(ctx,
-// cx, cy, r) draws in the current color.
-function drawRoundKey(ctx, env, x, y, d, id, glyph) {
-  var r = d / 2, cx = x + r, cy = y + r, lw = uiLine(env, 2), on = mapPressed(env, x, y, d, d, id);
+// Floating key (Round 4, a content app's control): square, an opaque
+// THEME.bg plate with a plain 2px ink edge, inverted while pressed, like
+// the camera's keys; glyph(ctx, cx, cy, r) draws in the current color.
+function drawMapKey(ctx, env, x, y, d, id, glyph) {
+  var r = d / 2, lw = uiLine(env, 2), on = mapPressed(env, x, y, d, d, id);
   ctx.setColor(THEME.ink);
-  ctx.fillCircle(cx, cy, r);
-  ctx.setColor(on ? THEME.ink : THEME.bg);
-  ctx.fillCircle(cx, cy, r - lw);
+  ctx.fillRect(x, y, d, d);
+  if (!on) { ctx.setColor(THEME.bg); ctx.fillRect(x + lw, y + lw, d - 2 * lw, d - 2 * lw); }
   ctx.setColor(on ? THEME.bg : THEME.ink);
-  glyph(ctx, cx, cy, r);
+  glyph(ctx, x + r, y + r, r);
   ctx.setColor(THEME.ink);
   env.hitZone(x, y, d, d, id);
+}
+function glyphIcon(env, name, k) {
+  return function (ctx, cx, cy) {
+    var g = Math.round(uiPx(env, 24) * (k || 1));
+    drawIcon(ctx, name, Math.round(cx - g / 2), Math.round(cy - g / 2), g, g);
+  };
 }
 // + or -: bars 20 dp long, uiLine(2) thick.
 function glyphPlusMinus(env, plus) {
@@ -1296,29 +1302,26 @@ function glyphText(text) {
   };
 }
 
-// The search field: rounded, Back inside on the left, the search glyph on
-// the right; a tap on the field opens search (app.mapsearch).
+// The search row: a square Back key, then a square-cornered field (the
+// drawTextField look on an opaque plate) with the search glyph on its
+// right; a tap on the field opens search (app.mapsearch).
 function drawSearchField(ctx, env, L) {
-  var f = L.search, x = f.x, y = f.y, w = f.w, h = f.h, r = Math.floor(h / 2), lw = uiLine(env, 2);
+  var f = L.search, y = f.y, h = f.h, lw = uiLine(env, 2);
+  drawMapKey(ctx, env, f.x, y, h, 'back_btn', glyphIcon(env, 'back'));
+  var x = f.x + h + GAP, w = f.x + f.w - x, on = mapPressed(env, x, y, w, h, 'search_btn');
   ctx.setColor(THEME.ink);
-  ctx.fillRoundRect(x, y, w, h, r);
-  ctx.setColor(THEME.bg);
-  ctx.fillRoundRect(x + lw, y + lw, w - 2 * lw, h - 2 * lw, r - lw);
-  var g = uiPx(env, 24), backOn = mapPressed(env, x, y, h, h, 'back_btn');
-  if (backOn) { ctx.setColor(THEME.ink); ctx.fillCircle(x + r, y + r, r - lw); ctx.setColor(THEME.bg); }
-  else ctx.setColor(THEME.ink);
-  drawIcon(ctx, 'back', x + r - g / 2, y + r - g / 2, g, g);
-  ctx.setColor(THEME.ink);
+  ctx.fillRect(x, y, w, h);
+  if (!on) { ctx.setColor(THEME.bg); ctx.fillRect(x + lw, y + lw, w - 2 * lw, h - 2 * lw); }
+  ctx.setColor(on ? THEME.bg : THEME.ink);
   // The search icon has a wide inner margin: a larger box gives the same 24 dp glyph.
-  var gs = Math.round(g * 1.45);
-  drawIcon(ctx, 'search', x + w - r - gs / 2, y + r - gs / 2, gs, gs);
+  var gs = Math.round(uiPx(env, 24) * 1.45);
+  drawIcon(ctx, 'search', Math.round(x + w - h / 2 - gs / 2), Math.round(y + (h - gs) / 2), gs, gs);
   ctx.setFont(FONT.body);
-  var tx = x + h, tw = w - 2 * h;
-  ctx.setColor(mapColor(env) ? '#5E5A55' : THEME.ink);
+  var tx = x + PAD, tw = w - PAD - h;
+  if (!on) ctx.setColor(mapColor(env) ? '#5E5A55' : THEME.ink);
   ctx.fillText('Search here', tx, y + Math.floor((h - ctx.measureText('Search here').height) / 2), tw);
   ctx.setColor(THEME.ink);
-  env.hitZone(x, y, h, h, 'back_btn');
-  env.hitZone(x + h, y, w - h, h, 'search_btn');
+  env.hitZone(x, y, w, h, 'search_btn');
 }
 
 // Risk toggle plate; right edge at rx, top at y.
@@ -1540,10 +1543,10 @@ function drawMapOverlays(ctx, env, s, L, missingTiles, tileStatus) {
   if (L.touch) {
     drawScaleBar(ctx, env, s, L.inset, L.scaleY, false);
     var dz = L.zoomD;
-    if (L.fit) drawRoundKey(ctx, env, L.fit.x, L.fit.y, dz, 'fit_btn', glyphText('Fit'));
-    drawRoundKey(ctx, env, L.zoomIn.x, L.zoomIn.y, dz, 'zoom_in', glyphPlusMinus(env, true));
-    drawRoundKey(ctx, env, L.zoomOut.x, L.zoomOut.y, dz, 'zoom_out', glyphPlusMinus(env, false));
-    drawRoundKey(ctx, env, L.locate.x, L.locate.y, L.locate.d, 'locate_btn', glyphLocate(env));
+    if (L.fit) drawMapKey(ctx, env, L.fit.x, L.fit.y, dz, 'fit_btn', glyphText('Fit'));
+    drawMapKey(ctx, env, L.zoomIn.x, L.zoomIn.y, dz, 'zoom_in', glyphPlusMinus(env, true));
+    drawMapKey(ctx, env, L.zoomOut.x, L.zoomOut.y, dz, 'zoom_out', glyphPlusMinus(env, false));
+    drawMapKey(ctx, env, L.locate.x, L.locate.y, L.locate.d, 'locate_btn', glyphLocate(env));
     return;
   }
   var b = L.btnSz, gap = GAP;
