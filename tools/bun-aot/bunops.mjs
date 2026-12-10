@@ -440,7 +440,7 @@ export function stubKind(img, t) {
   else if (st) r = { kind: 'keyed', family: st.family };
   else {
     let a = t, slot = null;
-    for (let n = 0; n < 16; n++) {
+    for (let n = 0; n < 16 && a >= 0 && a + 4 <= img.codeSize; n++) {   // targets outside the image: runtime code
       const i = decode(img.word(a), a), m = i.mnemonic;
       if ((m === 'mov' || m === 'movz') && i.ops[0].i === 9 && i.ops[1].t === 'imm') slot = Number(i.ops[1].v);
       const br = i.sem.br;

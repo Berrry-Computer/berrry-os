@@ -8,6 +8,8 @@ Feasibility study, December 2026. Inputs: `build/claude-ios/2.1.339/claude-linux
 
 **Raise experiment (section 7, added later).** A Bun-aware raiser turns AOT code back into idiomatic JS: real JS values in locals, stubs replaced by the operations they implement, and Bun's frame mechanics removed. Its output on our own programs is 50–150× faster than the per-instruction lift under QuickJS and 1.3–4.5× slower than the original JS. If all of Claude Code raised, startup on the Kindle would be ~15–50 s. Today only ~4% of Claude's functions raise without fallback (the threshold is ≤10% falling back), so the verdict still stands. Agent-time estimate for a full raiser: 75–160 agent-hours.
 
+**Naming experiment (section 7.y, added later).** The public canary names 95.6% of Claude 2.1.339's 4.5 M static stub call sites with high confidence, and Claude's v5 ProgramTables decode with the v6 layout. The share of functions that call an unnamed stub falls from 88% to 32%, and the share with an unknown layout from 81% to 68%. Functions that raise with no fallback rise from 5.6% to 11.5%, the same as a v6 image with a full map. What is left is raise rules, not names: ~95–170 agent-hours to the TUI prompt.
+
 ## 1. What Bun's AOT is
 
 **Version.** `.note.bun`/strings: `Bun v1.4.6 (7fbdb3354) Linux arm64`; `.bun_aot` `BUNAOTHO` holds the full hash `7fbdb33545828784d5e429e5db951a296ce0dfd5`. Neither oven-sh/bun nor oven-sh/WebKit has that commit (`gh api .../commits/<sha>` → 422). The newest public release is bun-v1.4.5 (2026-11-19). So Claude ships an unpublished Bun, and public `main` is the closest source. Its image format is v6, while the binary's header says v5.
@@ -679,6 +681,90 @@ case 26: if (((x0|0)>>>0) < (100>>>0))              while (((x2 | 0) >>> 0) < (2
   - The corpus is three loops, and Claude's startup is mostly calls and property traffic, where the gain from structure is smaller.
 - **Effort.** This step took ~1.5 agent-hours.
 
+### 7.y Naming v5 stubs and layouts from the public canary (measured)
+
+Section 7's two biggest fallback families on Claude 2.1.339 were descriptor gaps: 89% of functions called a stub with no name, and 81% read a heap field with no layout. Claude ships image format v5 with no map; the public canary writes v6 and a map. This run measured how much of v5 the canary can name. Everything taken from Claude stayed in the session scratchpad and was deleted; only the counts below were kept.
+
+**Where v5 keeps its stubs.** `SharedCodeCopies` word 0 is the offset of the shared code copy. In Claude that is 125.6 MiB into the code, inside the 2.4 MiB "blob" item. In a small v6 image it is 0. Keyed stub offsets (`StubAddresses`) are relative to that copy. `aotimage.mjs` did not add it, so the 997 keyed stubs looked uncalled. With the fix they get 21,429 static calls.
+
+**Entry points.** Static scan of every `bl`/`b` from Claude's functions into the stub regions: **115,515 distinct entries, 4,487,539 call sites.** The 4,686 of section 6 were only the ones the startup trace reached. Most entries are per-site thunks (`mov w9,#site; b body`).
+
+**Reference.** `tools/bun-aot/stubmatch.mjs refs` reads every named entry of v6 images we built with the canary: the 14-program corpus, TypeScript 5's `typescript.js` (9 MB, 8 s to build, 30,051 named entries), and one more large bundle. That gives 33,946 signatures under 5,722 names. A signature is the instruction run of an entry, followed through jumps into the shared body (≤ 64 instructions, ≤ 4 jumps). It comes in two forms: *exact* (immediates and offsets kept) and *shape* (immediates masked). There are also 3-gram sets for fuzzy matching. The name kept is the most specific one all candidates share: name, variant (`#N` and "with arguments" dropped, which is what raise rules key on), or family.
+
+**Precision.** It was checked three ways; "fam" counts a match when its family is right.
+
+| check | exact | high | low |
+| --- | ---: | ---: | ---: |
+| same version: corpus refs → TypeScript image (map = truth), fam by calls | 98.9% | 94.2% | 79.1% |
+| same version: corpus + TS refs → third image, fam by calls | 99.99% | 98.1% | 22.6% |
+| v5: Claude's keyed stubs, truth = canary stub with the same key, fam by calls (entries) | 100% (100%) | 100% (91%) | 100% |
+
+So *exact* and *high* are trustworthy at family level and *low* is not. The descriptor's `stubFamilies` table is off in both formats. For example, ArrayLiteral* keys name EnterClosure* bodies and GetById keys name StoreSlot bodies. The keyed check therefore uses the canary's map, not the table.
+
+**Coverage on Claude 2.1.339** (static call counts; the startup trace was not reproduced):
+
+| | entries | call sites |
+| --- | ---: | ---: |
+| exact | 8.3% | 40.9% |
+| high | 77.3% | 54.7% |
+| low | 6.3% | 2.7% |
+| unnamed | 8.0% | 1.8% |
+| **confident (exact + high)** | **85.6%** | **95.6%** |
+| of which variant-level (what a rule needs) | 72.9% | 63.1% |
+| of which family-level only | 12.8% | 32.5% |
+
+- 295 distinct families are named.
+- The hottest families by call sites are ReadAtSite 8.7%, ReadAtSiteAskingStructureFirst 5.5%, CreateConstant 5.4%, ThrowAtSite 5.0%, AllocateCell 4.2% and GetById 3.6%.
+- 4.6% of call sites are runtime-table thunks (`... to operationAOTX`). They are named by slot number on the assumption that v5 numbers the slots as v6 does. This was not verified: it would need the runtime's operation table matched against the canary's symbols.
+
+**Layouts.**
+
+- v5 `ProgramTables` has the v6 magic and the same range indices for layouts (2), allocationRows (5), data (57), requests (58) and builtinCells (59).
+- The v5 header's `numbers` block sits at +548 (v6: +556). Two checks confirm it: `lastShape` = layouts − 1 = 65,618, and `endOfClosureNumbers` = ClosureWords/8 = 168,125.
+- StringHeaders are 24-byte records.
+- Read that way, 86% of the 465,706 layout field names resolve to identifiers, and 96% of those look like identifiers. The canary's TypeScript image gives 76%.
+- The instance words in use are the same: the hottest `[x26,#off]` loads are 0x3c, 0x80, 0x28 and 0x58 in both formats.
+- The v5 descriptor now carries `programTables`, `instance`, `cell` and `header.numbers`.
+
+**Effect on the raise.** `raise.mjs --sample 500 --stats` over 573 functions, statistics only. `--map` feeds it stubmatch's names. In `--sample` mode, identifiers are checked by number and kind only, without reading text.
+
+| run | no fallback | stub unnamed | heap/layout | untyped tag test | 64-bit / NaN-box | tail / indirect | stub named, no rule |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| before (HEAD tools) | 5.6% | 87.6% | 81.3% | 62.8% | 45.2% | 23.9% | 0% |
+| + v5 layouts | 6.5% | 87.6% | 68.4% | 42.1% | 43.1% | 17.1% | 3.3% |
+| + names, exact/high | 11.5% | 32.5% | 68.4% | 42.1% | 43.3% | 17.1% | 74.9% |
+| + names, all | 11.5% | 24.3% | 68.4% | 42.2% | 43.3% | 17.1% | 75.2% |
+| v6 canary image of a large bundle, full map (reference) | 15.9% | 27.7% | 62.2% | 46.6% | 40.7% | 15.0% | 72.3% |
+
+- **Stub sites.** Inside the sampled functions, unnamed stub call sites fall from 4,724 to 425 with exact/high names (−91%) and to 278 with all names. What is left looks like the v6 reference, where 27.7% of functions also call stub addresses the map does not list (jumps into the middle of shared bodies).
+- **Ceilings.** These are the shares of functions whose only fallbacks fall in the listed families, once those families are fixed:
+  - all stub rules: 17.5%
+  - + heap: 34.0%
+  - + untyped tag tests: 46.6%
+  - the v6 reference gives 23.2 / 34.5 / 43.4%.
+- **Naming puts v5 at parity with v6.** The rest of the gap is raise rules, the same work section 7 lists for the canary.
+
+**Verdict on naming: route open.**
+
+- 95.6% of call sites get a confident name (≥ 90%), with family precision of 94–100% on the checks above.
+- Variant-level naming covers 63% of sites. For the other third, rules must read the variant from the code (operand count, form) rather than the name.
+- The route as a whole is not open yet: only 11.5% of functions raise without fallback. What remains is rules, not names. The order is ~300 stub operations, then heap reads through unknown shapes, then tag tests, then 64-bit NaN-box arithmetic and tail calls.
+
+**Agent-time estimate to Claude startup → TUI prompt raised and running on QuickJS:**
+
+| item | agent-hours |
+| --- | ---: |
+| stub rules (~300 operations; the top 40 keys cover most sites) | 30–60 |
+| heap reads without a known shape (structure IDs from the cell header, butterflies) | 10–20 |
+| tag tests → `typeof`, 64-bit NaN-box arithmetic | 10–20 |
+| tail / indirect calls, coroutines, SideTables handlers | 10–15 |
+| v5 Bun JS builtins (match function bodies against the canary's `/$bun/js` functions, as stubmatch does stubs) | 3–5 |
+| runtime: host functions behind `CallHostFunction*` / operation slots (fs, tty, child_process...) on QuickJS, reusing claude-qjs's node layer | 15–30 |
+| startup debugging to the prompt (no differential test against Claude allowed) | 15–25 |
+| **total** | **~95–170** |
+
+That is about the 75–160 of section 7, plus the runtime work it left out, minus naming and layouts, which this run did in ~3 agent-hours. Each Bun release then needs a rebuilt reference (`stubmatch.mjs refs`, under a minute of builds) and a descriptor check.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
@@ -693,3 +779,4 @@ case 26: if (((x0|0)>>>0) < (100>>>0))              while (((x2 | 0) >>> 0) < (2
   4. Speed: `--lib --count` emits a factory with a per-block instruction counter for a bench harness.
   5. Coverage on a large image: `--sample K --stats --per-fn` (statistics only, no output, no string reads).
   6. Structured control flow (7.x): `node structure.mjs --selftest`, then `sh structbench.sh BUILD_DIR [check|bench|all]` (variants sw / stl / st / ssa; outputs under `BUILD_DIR/struct/`).
+  7. v5 stub names (7.y): `node stubmatch.mjs refs REFS.json REF...` over canary builds with maps; `node stubmatch.mjs check REF REFS.json` (held-out mapped image) and `check BIN REFS.json KEYREF` (keyed stubs); then `node stubmatch.mjs match BIN REFS.json OUT.map --min high` and `node --max-old-space-size=9000 raise.mjs BIN --map OUT.map --sample 500 --stats --per-fn`. OUT.map describes the binary: keep it in a scratch directory.
