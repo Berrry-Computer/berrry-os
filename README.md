@@ -380,7 +380,10 @@ Antigravity ships an Android arm64 build, so its official installer just
 works. It is closed source and only built for 64-bit x86/arm64 (no armv7,
 i386, iOS or wasm), and its terms forbid modifying it, so Berrry OS offers it
 only where that binary runs unmodified: Android arm64. Not on the Kindle
-(armv7), iOS or bare metal (i386). The other three ship no Android binary, so each needed work:
+(armv7), iOS or bare metal (i386). `bash scripts/install-agy.sh` runs that
+installer into `$PREFIX/bin` with `HOME` on the ext4 home (agy's update lock
+needs `flock()`, which `/sdcard` lacks), then `agy update`; sign in by running
+`agy`. The other three ship no Android binary, so each needed work:
 
 - **Claude Code** — its JS bundle is unpacked from the official `linux-arm64`
   ELF and re-hosted on bionic Node with a pure-JS `Bun.*` shim.
