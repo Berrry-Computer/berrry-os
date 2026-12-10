@@ -1,0 +1,375 @@
+// rules-heap.mjs: raise rules for heap reads through objects of unknown shape, untyped tag tests,
+// 64-bit NaN-box arithmetic and tail / indirect calls (section 7, round 5). raise.mjs calls
+// `R.heap.<hook>(ctx)` at a few points; a hook returns a truthy value when it handled the
+// instruction (the caller then skips its own fallback). Generic over Bun AOT images: everything
+// here is keyed on descriptor fields (img.desc) and on instruction idioms, never on one program.
+//
+// Hooks:
+//   mem(ctx)      a load / store raise.mjs did not model (before mem:heap-load / -store)
+//   alu(ctx)      an integer ALU op, before the generic one (shape-word bias, NaN-box bits)
+//   compare(ctx)  a cmp / cmn / tst whose operands raise.mjs could not type (before cmp:untyped)
+//   refine(ctx)   a conditional branch: per-edge facts (shape ranges)
+//   select(ctx)   a csel family op whose flags are not typed (before select:untyped-condition)
+
+import { programTable } from './raise.mjs';
+import { decode } from './arm64-decode.mjs';
+
+const M32 = 0xffffffffn, M64 = (1n << 64n) - 1n;
+const f64 = (v) => { const b = new DataView(new ArrayBuffer(8)); b.setBigUint64(0, v & M64); return b.getFloat64(0); };
+const numText = (x) => (Object.is(x, -0) ? '-0' : Number.isNaN(x) ? 'NaN' : x === Infinity ? 'Infinity' : x === -Infinity ? '-Infinity' : String(x));
+const rk = (o) => {   // same register naming as raise.mjs
+  if (!o || o.t !== 'reg') return null;
+  if (o.k === 'sp' || o.k === 'wsp') return 'sp';
+  if (o.k === 'xzr' || o.k === 'wzr') return 'zr';
+  if ('bhsdqv'.includes(o.k)) return 'd' + o.i;
+  return 'x' + o.i;
+};
+const isW = (o) => o && o.t === 'reg' && (o.k === 'w' || o.k === 'wzr' || o.k === 'wsp');
+const immShift = (op) => (typeof op.shift === 'number' ? op.shift : op.shift === 'lsl' ? op.amt : 0);
+
+export class HeapRules {
+  constructor(R) {
+    this.R = R; this.desc = R.desc;
+    this.counts = {};
+    this.usedOffs = new Set();
+  }
+  /** a JS-value word at a fixed offset of an object whose shape is not known here: when some layout
+   *  of the image has a value field at that offset, the read / write is `$heapGet(o, off)` /
+   *  `$heapSet(o, off, v)`, resolved at run time through the object's own shape (objects the raised
+   *  code lays out carry it, $shapes) and a per-offset table emitted with the prelude ($FLD). An
+   *  object with no such field there stops with a fallback at run time instead of guessing */
+  mem(c) {
+    const { m, o, F, d, mem, br, isLoad, setRt, st, usedLocal } = c;
+    if (!['ldr', 'ldur', 'str', 'stur'].includes(m) || c.i.writeback || mem.index) return false;
+    return this.fieldWords(isLoad, [d], [isW(o[0])], br, F, mem.disp || 0, setRt, st, usedLocal);
+  }
+  /** ldp / stp of two field words */
+  memPair(c) {
+    const { m, o, F, i, mem, setRt, st, usedLocal } = c;
+    if (!['ldp', 'stp'].includes(m) || i.writeback || mem.index) return false;
+    return this.fieldWords(m === 'ldp', [rk(o[0]), rk(o[1])], [isW(o[0]), isW(o[1])], rk(mem.base), F, mem.disp || 0, setRt, st, usedLocal);
+  }
+  fieldWords(isLoad, regs, ws, br, F, disp, setRt, st, usedLocal) {
+    const base = F[br];
+    if (this.off('heap-get') || !base || base.k !== 'rt' || (base.t !== 'v' && base.t !== '?') || base.coll) return false;
+    const plan = [];
+    for (let k = 0; k < regs.length; k++) {
+      const off = disp + 8 * k, r = regs[k];
+      if (ws[k] || r.startsWith('d') || off < 16 || off % 8) return false;
+      const fw = this.fieldsAt(off);
+      if (!fw) return false;
+      let e = null;
+      if (!isLoad) {
+        const sf = F[r];
+        if (r === 'zr') e = fw.t === 'v' ? null : '0';
+        else if (sf && sf.k === 'c') e = fw.t === 'v' ? this.R.constAs(sf.v, 'v', r) : fw.t === 'fb' ? numText(f64(sf.v)) : String(Number(BigInt.asIntN(64, sf.v)));
+        else if (sf && sf.k === 'rt' && (fw.t !== 'v' || sf.t === 'v' || sf.t === '?')) e = usedLocal(r);
+        if (e === null) return false;
+      }
+      plan.push({ r, off, t: fw.t, e });
+    }
+    const obj = usedLocal(br);
+    for (const p of plan) {
+      this.usedOffs.add(p.off);
+      if (isLoad) setRt(p.r, p.t, `$heapGet(${obj}, ${p.off})`); else st(`$heapSet(${obj}, ${p.off}, ${p.e});`);
+    }
+    return this.hit(isLoad ? 'heap:get' : 'heap:set');
+  }
+  /** {t, by: shape -> name} for every layout with a whole-word field at off (reps 0/1 a JS value 'v',
+   *  9/10 double bits 'fb', 8 an int64 'i'; layouts with a narrow field there are skipped); t is '?'
+   *  when they disagree. Null when no layout has one */
+  fieldsAt(off) {
+    this.byOff ||= new Map();
+    if (this.byOff.has(off)) return this.byOff.get(off);
+    const T = this.desc.programTables || {}, lays = programTable(this.R.img, T.layoutsIndex);
+    const tOf = (rep) => [0, 1].includes(rep) ? 'v' : [9, 10].includes(rep) ? 'fb' : rep === 8 ? 'i' : null;
+    let by = {}, t, n = 0;
+    for (let sh = 0; lays && sh < lays.n; sh++) {
+      const fs = this.R.layoutFields(sh), f = fs && fs.get(off);
+      if (!f) continue;
+      const ft = tOf(f.rep);
+      if (!ft) continue;   // a narrow field there (u8 / u32 reps): that layout is not read as a whole word
+      t = t === undefined || t === ft ? ft : "?"; by[sh] = f.name; n++;   // layouts disagree: the word is untyped (the property holds the JS number either way)
+    }
+    const r = by && n ? { t, by } : null;
+    this.byOff.set(off, r);
+    return r;
+  }
+  /** a tail jump a few instructions into another function, past its argument moves (a method's entry
+   *  `mov x2, x1; mov x1, x0; mov x0, x8` puts this and the arguments in place; the jump enters
+   *  with them already there): {g, moves: [[src, dst]]}, the callee and the moves to undo so the
+   *  callee can be called from its start. Null when the skipped instructions are not register moves */
+  tailEntry(t) {
+    this.tails ||= new Map();
+    if (this.tails.has(t)) return this.tails.get(t);
+    let r = null;
+    const R = this.R;
+    if (!this.off('tail-entry')) for (let k = 1; k <= 4 && !r; k++) {
+      const g = R.startSet.get(t - 4 * k);
+      if (g === undefined) continue;
+      const moves = [];
+      for (let j = 0; j < k; j++) {
+        const i = decode(R.img.word(t - 4 * (k - j)), t - 4 * (k - j));
+        if (i.mnemonic !== 'mov' || i.ops[0].t !== 'reg' || i.ops[1].t !== 'reg' || isW(i.ops[0]) || isW(i.ops[1])) { moves.length = 0; break; }
+        moves.push([rk(i.ops[1]), rk(i.ops[0])]);
+      }
+      if (moves.length !== k) break;
+      // each source read before any move overwrites it, each destination written once
+      const dsts = moves.map((m) => m[1]);
+      if (new Set(dsts).size !== k || moves.some(([src], j) => dsts.slice(0, j).includes(src))) break;
+      r = { g, moves };
+    }
+    this.tails.set(t, r);
+    return r;
+  }
+  /** the register values a call from the callee's start needs: a source register takes the value
+   *  its destination holds now (in reverse, so a chain x8 -> x0 -> x1 -> x2 unwinds) */
+  tailCall(t, F, st, usedLocal) {
+    const { moves } = this.tailEntry(t);
+    const tmp = moves.map(([, dst]) => ({ dst, f: F[dst], e: F[dst] && F[dst].k === 'rt' ? usedLocal(dst) : null }));
+    const lhs = [], rhs = [];
+    moves.forEach(([src], j) => { F[src] = tmp[j].f; if (tmp[j].e !== null) { lhs.push(usedLocal(src)); rhs.push(tmp[j].e); } });
+    if (lhs.length) st(`[${lhs.join(', ')}] = [${rhs.join(', ')}];`);   // all at once: the moves form a chain
+    this.hit('tail:entry-moves');
+  }
+  /** prelude text for the helpers the emitted code uses */
+  prelude() {
+    if (!this.usedOffs.size) return '';
+    const tab = {};
+    for (const off of [...this.usedOffs].sort((a, b) => a - b)) tab[off] = this.fieldsAt(off).by;
+    return `  // a field word of an object whose shape the code did not know: the name by the object's own shape
+  const $FLD = ${JSON.stringify(tab)};
+  const $heapName = (o, off) => { const s = $shapes.get(o), n = s === undefined ? undefined : $FLD[off][s]; if (n === undefined) $fb("heap word " + off + " of an object with no field there"); return n; };
+  const $heapGet = (o, off) => o[$heapName(o, off)];
+  const $heapSet = (o, off, v) => { o[$heapName(o, off)] = v; };
+`;
+  }
+  /** pass-through argument registers of value-operator stubs (a function whose body is just
+   *  `bl BinaryOperation.Add; ret` reads its own x0 / x1 there): calling convention, not the rule */
+  stubReads(name) {
+    if (this.off('stub-reads')) return [];
+    if (/^BinaryOperation\./.test(name)) return ['x0', 'x1'];
+    if (/^BinaryWithDouble\./.test(name)) return ['x0', 'd0'];
+    if (/^(UnaryOperation|ToNumber|ToString|ToBoolean|ValueIsTruthy|TypeOf)/.test(name)) return ['x0'];
+    return [];
+  }
+  /** after raise.mjs's meet: a shape word stays one when both paths load it from the same register
+   *  (its object's fact is the merged one, so a later shape test still refines it) */
+  meet(A, B, R) {
+    for (const k of Object.keys(R)) {
+      const a = A[k], b = B[k], r = R[k];
+      if (!a || !b || r.k !== 'rt' || r.shapeOf || !a.shapeOf || a.shapeOf !== b.shapeOf || (a.bias || 0n) !== (b.bias || 0n)) continue;
+      const o = R[a.shapeOf];
+      if (!o || o.k !== 'rt') continue;
+      r.shapeOf = a.shapeOf; r.ofFact = o; if (a.bias) r.bias = a.bias;
+    }
+  }
+  /** a block whose first instruction reads the flags a predecessor set (cset after fcmp; b.vs) */
+  readsFlagsFirst(i) { return !this.off('flags-first') && ['csel', 'csinc', 'csinv', 'csneg', 'cset', 'csetm', 'cinc', 'cinv', 'cneg', 'fcsel'].includes(i.mnemonic); }
+  /** unsigned order tests of a JS value against a small immediate (`cmp x0, #0xa; b.ls`: x0 is one of the
+   *  non-number immediates null / false / true / undefined, i.e. not a cell and not a number) */
+  orderedFlags(c) {
+    const { m, o, F, usedLocal } = c;
+    if (m !== 'cmp' || isW(o[0]) || o[1].t !== 'imm' || this.off('imm-order')) return null;
+    const fa = F[rk(o[0])];
+    if (!fa || fa.k !== 'rt' || fa.t !== 'v') return null;   // an untyped word may be a raw count
+    const k = Number(BigInt(o[1].v) << BigInt(immShift(o[1])));
+    if (k > 16) return null;
+    const v = usedLocal(rk(o[0])), IMM = [[2, 'null'], [6, 'false'], [7, 'true'], [10, 'undefined']];
+    const any = (pred) => { const l = IMM.filter(([n]) => pred(n)).map(([, j]) => `${v} === ${j}`); return l.length ? `(${l.join(' || ')})` : 'false'; };
+    this.hit('tag:imm-order');
+    return { ls: any((n) => n <= k), lo: any((n) => n < k), hi: `!${any((n) => n <= k)}`, hs: `!${any((n) => n < k)}` };
+  }
+
+  /** before raise.mjs's compare: an untyped word (a direct callee's argument holds a JS value) against
+   *  the null / false / true tag is the JS value test or a raw compare: both readings are accepted
+   *  (a JS number equal to the tag word itself is the case this gets wrong) */
+  preCompare(c) {
+    const { m, o, F, usedLocal } = c;
+    // a word tested against the number tag / not-cell mask is a JS value from here on (the compiler
+    // only tag-tests JS values): later tag compares on it read it as one
+    if ((m === 'tst' || m === 'cmp') && !isW(o[0]) && !this.off('promote')) {
+      const ra = rk(o[0]), fa = F[ra], regs = this.desc.registers, NT = BigInt(this.desc.jsvalue.numberTag) & M64;
+      const tagOp = o[1].t === 'reg' ? [regs.numberTag, regs.notCellMask].includes(rk(o[1])) : m === 'tst' && (BigInt(o[1].v) & M64) === NT;
+      if (fa && fa.k === 'rt' && fa.t === '?' && tagOp) { F[ra] = { ...fa, t: 'v' }; this.hit('tag:promote'); }
+    }
+    if (m !== 'cmp' || isW(o[0]) || o[1].t !== 'imm' || this.off('tag-imm')) return null;
+    const fa = F[rk(o[0])];
+    if (!fa || fa.k !== 'rt' || fa.t !== '?') return null;
+    const k = Number(BigInt(o[1].v) << BigInt(immShift(o[1])));
+    const j = { 2: 'null', 6: 'false', 7: 'true' }[k];
+    if (!j) return null;
+    // both readings, as raise.mjs does for undefined: the JS value, or the raw word (a count) k
+    const v = usedLocal(rk(o[0]));
+    this.hit('tag:imm-eq');
+    return { kind: 'bool', eqTrue: `(${v} === ${j} || ${v} === ${k})` };
+  }
+
+  /** arithmetic stubs on boxed values with no rule in raise.mjs (NaN-box math done by the runtime):
+   *  BinaryWithDouble.<Op>[WithNumberOn<Side>] (x0 a JS value, d0 a double -> d0),
+   *  UnaryOperation.<Op> (x0 -> x0) */
+  stub(c) {
+    const { name, F, val, set, usedLocal } = c;
+    if (this.off('arith-stubs')) return false;
+    let m;
+    if ((m = /^BinaryWithDouble\.(Add|Sub|Mul|Div|Mod)(WithNumberOn(Left|Right))?(?:\.\w+)*$/.exec(name))) {
+      const a = val('x0'), fd = F.d0, d = fd && fd.k === 'rt' ? usedLocal('d0') : fd && fd.k === 'c' ? numText(f64(fd.v)) : null;
+      if (a === null || d === null) return false;
+      const op = { Add: '+', Sub: '-', Mul: '*', Div: '/', Mod: '%' }[m[1]];
+      if (op === '+') return false;   // + on a non-number may concatenate: not a double result
+      const e = m[3] === 'Left' ? `${d} ${op} ${a}` : `${a} ${op} ${d}`;
+      set('d0', 'f', e);
+      return this.hit('math:binary-with-double');
+    }
+    if ((m = /^UnaryOperation\.(Negate|BitNot|Increment|Decrement|ToNumber|Plus)(?:\.\w+)*$/.exec(name))) {
+      const a = val('x0');
+      if (a === null) return false;
+      const e = { Negate: `-${a}`, BitNot: `~${a}`, Increment: `${a} + 1`, Decrement: `${a} - 1`, ToNumber: `+${a}`, Plus: `+${a}` }[m[1]];
+      set('x0', 'v', e);
+      return this.hit('math:unary');
+    }
+    return false;
+  }
+
+  /** an indexed butterfly element with a 32-bit index (`ldr x10, [bf, w1, uxtw #3]`): obj[i] */
+  memIndexed(c) {
+    const { m, o, F, d, mem, base, setRt, st, usedLocal, R } = c;
+    if (!base || base.k !== 'rt' || base.t !== 'bf' || mem.disp || mem.amt !== 3 || !['uxtw', 'sxtw'].includes(mem.ext) || this.off('bf-index32')) return false;
+    const ie = R.intExpr({ ...mem.index, ext: mem.ext, shift: undefined, amt: undefined }, F, usedLocal, false);
+    if (!ie) return false;
+    const obj = usedLocal(rk(mem.base));
+    if (m === 'ldr') { setRt(d, d.startsWith('d') ? 'f' : 'v', `${obj}[${ie.e}]`); return this.hit('heap:bf-index32'); }
+    if (m === 'str') {
+      const sf = F[d], e = sf && sf.k === 'c' ? R.constAs(sf.v, d.startsWith('d') ? 'f' : 'v', d) : sf && sf.k === 'rt' ? usedLocal(d) : null;
+      if (e !== null) { st(`${obj}[${ie.e}] = ${e};`); return this.hit('heap:bf-index32'); }
+    }
+    return false;
+  }
+
+  /** compares raise.mjs could not type (cmp:untyped otherwise) */
+  compare(c) {
+    const { m, o, F, usedLocal, R } = c;
+    // a W compare of JS values: their int32 payloads (the code proved them int32 before)
+    if ((m === 'cmp' || m === 'cmn') && isW(o[0]) && !this.off('w-payload')) {
+      const fa = F[rk(o[0])];
+      if (fa && fa.k === 'rt' && fa.t === 'v') {
+        const A = R.intExpr(o[0], F, usedLocal, true), B = R.intExpr(o[1], F, usedLocal, true);
+        if (A && B) { this.hit('tag:w-payload'); return m === 'cmn' ? { kind: 'i', a: A, b: { e: `-(${B.e})`, c: B.c !== undefined ? (-B.c) & M32 : undefined }, w: true } : { kind: 'i', a: A, b: B, w: true }; }
+      }
+    }
+    const ra = rk(o[0]), fa = F[ra];
+    const cst = (op) => (op.t === 'imm' ? (BigInt(op.v) << BigInt(immShift(op))) & (isW(o[0]) ? M32 : M64) : F[rk(op)] && F[rk(op)].k === 'c' ? F[rk(op)].v : rk(op) === 'zr' ? 0n : null);
+    // raw double bits (fmov x, d) against a constant: the double is that exact value (-0 included)
+    if (m === 'cmp' && !isW(o[0]) && fa && fa.k === 'rt' && fa.t === 'fb' && !this.off('double-bits')) {
+      const k = cst(o[1]);
+      if (k !== null) {
+        const x = f64(k), v = usedLocal(ra);
+        this.hit('tag:double-bits');
+        return { kind: 'bool', eqTrue: Number.isNaN(x) ? `Number.isNaN(${v})` : `Object.is(${v}, ${numText(x)})` };
+      }
+    }
+    return null;
+  }
+  off(rule) { return (process.env.RAISE_HEAP_OFF || '').split(',').includes(rule); }
+  hit(rule) { this.counts[rule] = (this.counts[rule] || 0) + 1; return true; }
+
+  // ---------------------------------------------------------------- shape words
+  /** number of shapes (layouts) in the image */
+  get nShapes() {
+    if (this._n === undefined) {
+      const pt = this.desc.programTables, lays = pt ? programTable(this.R.img, pt.layoutsIndex) : null;
+      this._n = lays ? lays.n : 0;
+    }
+    return this._n;
+  }
+
+  /** add / sub of an immediate to a shape word keeps it a shape word with a bias */
+  alu(c) {
+    const { m, o, F, d } = c;
+    // `orr x0, x0, #6` on a 0/1 word: boxing a boolean (false = 6, true = 7); !! reads the word the
+    // same whether the raised local holds 0/1 or already a JS boolean
+    if (m === 'orr' && !isW(o[0]) && o[2] && o[2].t === 'imm' && BigInt(o[2].v) === 6n && !this.off('box-bool')) {
+      const a = F[rk(o[1])];
+      if (a && a.k === 'rt' && ['w', 'i', '?'].includes(a.t)) {
+        c.setRt(d, 'v', `!!${c.usedLocal(rk(o[1]))}`);
+        return this.hit('nanbox:box-bool');
+      }
+    }
+    // and of two untyped words, then `cmp x, numberTag`: both are int32 (the 'both' test of raise.mjs,
+    // which only took typed values; a direct callee's arguments are untyped words that hold JS values)
+    if (m === 'and' && !isW(o[0]) && o[2] && o[2].t === 'reg' && !o[2].shift && !this.off('both-untyped')) {
+      const a = F[rk(o[1])], b = F[rk(o[2])];
+      if ([a, b].every((x) => x && x.k === 'rt' && (x.t === 'v' || x.t === '?'))) { F[d] = { k: 'both', a: rk(o[1]), b: rk(o[2]) }; return this.hit('tag:both-int32'); }
+    }
+    // value - tag of an untyped word (`sub x1, x0, #6; cmp x1, #1; b.ls`: a boolean test), as raise.mjs
+    // does for typed values
+    if (m === 'sub' && !isW(o[0]) && o[2] && o[2].t === 'imm' && !o[2].shift && [2, 6, 10].includes(Number(o[2].v)) && !this.off('tag-sub')) {
+      const a = F[rk(o[1])];
+      if (a && a.k === 'rt' && a.t === '?') { F[d] = { k: 'jm', of: rk(o[1]), c: Number(o[2].v) }; return this.hit('tag:sub'); }
+    }
+    if ((m === 'add' || m === 'sub') && isW(o[0]) && o[2] && o[2].t === 'imm') {
+      const s = F[rk(o[1])];
+      if (s && s.shapeOf && !this.off('shape-bias')) {
+        const k = BigInt(o[2].v) << BigInt(immShift(o[2]));
+        const bias = ((s.bias || 0n) + (m === 'add' ? k : -k)) & M32;
+        c.setRt(d, 'w', `($shape(${c.usedLocal(s.shapeOf)}) + ${Number(BigInt.asIntN(32, bias))}) | 0`);
+        Object.assign(F[d], { shapeOf: s.shapeOf, ofFact: s.ofFact, bias });
+        return this.hit('shape-bias');
+      }
+    }
+    return false;
+  }
+
+  /** a compare of a (biased) shape word with a constant: flags for refine() */
+  shapeCompare(m, o, F) {
+    if (m !== 'cmp' && m !== 'cmn') return null;
+    const fa = F[rk(o[0])];
+    if (!fa || !fa.shapeOf || !isW(o[0])) return null;
+    let c;
+    if (o[1].t === 'imm') c = BigInt(o[1].v) << BigInt(immShift(o[1]));
+    else { const fb = F[rk(o[1])]; if (!fb || fb.k !== 'c') return null; c = fb.v; }
+    if (m === 'cmn') c = -c;
+    return { of: fa.shapeOf, ofFact: fa.ofFact, bias: fa.bias || 0n, c: c & M32 };
+  }
+
+  /** shapes s (word = -s mod 2^32) for which `(word + bias) cc c` holds, when that set is small */
+  shapeSet(st, cc) {
+    const N = this.nShapes;
+    if (!N) return null;
+    const S = 0x80000000n, MAX = 4096n;
+    // the condition as an interval of t, with v = (t + off) mod 2^32 (off = 2^31 for signed orders)
+    let lo, hi, off = 0n, c = st.c;
+    const sgn = ['lt', 'ge', 'gt', 'le'].includes(cc);
+    if (sgn) { off = S; c = (c + S) & M32; }
+    switch (cc) {
+      case 'eq': lo = c; hi = c; break;
+      case 'lo': case 'lt': lo = 0n; hi = c - 1n; break;
+      case 'ls': case 'le': lo = 0n; hi = c; break;
+      case 'hs': case 'ge': lo = c; hi = M32; break;
+      case 'hi': case 'gt': lo = c + 1n; hi = M32; break;
+      default: return null;
+    }
+    if (hi < lo || hi - lo >= MAX) return null;
+    const out = [];
+    for (let t = lo; t <= hi; t++) {
+      const v = (t + S + off + S) & M32;       // (t + off) mod 2^32
+      const s = Number((st.bias - v) & M32);   // word = v - bias = -s
+      if (s >= 1 && s < N) out.push(s);
+    }
+    return out;
+  }
+  static invert(cc) { return { eq: 'ne', ne: 'eq', lo: 'hs', hs: 'lo', hi: 'ls', ls: 'hi', lt: 'ge', ge: 'lt', gt: 'le', le: 'gt' }[cc]; }
+
+  /** per-edge facts after a conditional branch on a shape compare */
+  refine(c) {
+    const { last, flags, F } = c;
+    const st = flags && flags.shapeRange;
+    if (this.off('shape-range')) return null;
+    if (!st || F[st.of] !== st.ofFact || !last.cc) return null;
+    const one = (cc) => { const s = this.shapeSet(st, cc); return s && s.length ? { ...F, [st.of]: { ...F[st.of], shape: s.length === 1 ? s[0] : s } } : null; };
+    const taken = one(last.cc), fall = one(HeapRules.invert(last.cc));
+    if (!taken && !fall) return null;
+    this.hit('shape-range');
+    return { taken: taken || undefined, fall: fall || undefined };
+  }
+}
