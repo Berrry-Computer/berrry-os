@@ -136,7 +136,7 @@ function boxedBuiltin(form) {
 }
 const same = (a, b) => JSON.stringify(a, (k, v) => (typeof v === 'bigint' ? v.toString() : v)) === JSON.stringify(b, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
 
-class Raiser {
+export class Raiser {
   constructor(img, builtins, opts = {}) {
     this.opts = opts;
     this.img = img; this.desc = img.desc;
@@ -157,6 +157,16 @@ class Raiser {
     this.hostFns = new Map();  // fn index -> host path (or null: Bun-internal, no host equivalent)
     const jb = this.desc.jsBuiltins;
     if (jb) this.starts.forEach((_, f) => { const r = this.rec(f); if (r && r.source && r.source.startsWith(jb.sourcePrefix)) this.hostFns.set(f, this.hostPath(r, jb)); });
+    // Bun's Node-compat modules (internal:*, node:*): the host's Node layer (require(module).name)
+    const hm = this.desc.hostModules;
+    this.hostModuleFns = new Set();
+    if (hm) this.starts.forEach((_, f) => {
+      const r = this.rec(f);
+      if (!r || !r.source || !hm.prefixes.some((p) => r.source.startsWith(p))) return;
+      const key = `${r.source}:${r.name}`, mod = hm.modules[r.source];
+      this.hostFns.set(f, key in hm.names ? hm.names[key] : mod && r.name && r.kind === 'GenericCallEntry' ? `@${mod}.${r.name}` : null);
+      this.hostModuleFns.add(f);
+    });
     // closure number (FunctionID) -> index of its GenericCallEntry
     this.closureEntry = new Map();
     if (this.map) this.map.functions.forEach((r, f) => { if (r.kind === 'GenericCallEntry' && !this.hostFns.has(f)) this.closureEntry.set(r.id, f); });
@@ -183,6 +193,16 @@ class Raiser {
   }
 
   stubName(t) {
+    // a lead-in of register moves that falls into a named shared entry (ArrayLiteral.n3 entered 4 bytes
+    // early with `mov x3, x0`): the moves are an argument thunk (thunkFacts), the name is the entry's
+    if (this.map && !this.map.target(t)) {
+      for (let a = t, n = 0; n < 4; n++, a += 4) {
+        const i = decode(this.img.word(a), a);
+        if (!(i.mnemonic === 'mov' || i.mnemonic === 'movz' || i.mnemonic === 'movk')) break;
+        const mt = this.map.target(a + 4);
+        if (mt) return mt.name + (mt.operation ? '->' + mt.operation : '');
+      }
+    }
     const k = stubKind(this.img, t);
     return k.kind === 'keyed' ? k.family : k.kind === 'slot' ? 'slot#' + k.slot : 'inline@' + t.toString(16);
   }
@@ -229,11 +249,37 @@ class Raiser {
       if (CBR.has(m)) { if (inF) B.succ.push(blockOf[idx.get(t)]); if (B.b + 1 < blocks.length) B.succ.push(B.b + 1); B.cond = true; }
       else if (m === 'b') { if (inF) B.succ.push(blockOf[idx.get(t)]); else B.tail = t; }
       else if (['ret', 'udf', 'brk', 'br'].includes(m)) { /* none */ }
+      else if (m === 'bl' && B.e + 1 < n && ins[B.e + 1].mnemonic === 'udf' && this.skipsWord(i.sem.br.target)) {
+        // a stub that returns past the word after the call (that word is its operand, e.g. a cell number)
+        B.operand = Number(ins[B.e + 1].ops[0].v);
+        if (B.b + 2 < blocks.length) B.succ.push(B.b + 2);
+      }
       else if (m === 'bl' && (B.e + 1 === n || ['udf', 'brk'].includes(ins[B.e + 1].mnemonic))) B.noreturn = true;
+      else if (m === 'bl' && !this.startSet.has(t) && this.stubNoReturn(t)) B.noreturn = true;
       else if (B.b + 1 < blocks.length) B.succ.push(B.b + 1);
     }
     for (const B of blocks) for (const s of B.succ) blocks[s].pred.push(B.b);
     return { start, end, ins, idx, blocks, blockOf };
+  }
+
+  /** a stub the map marks as not returning (TN), or a throw stub by name */
+  stubNoReturn(t) {
+    if (this.map && this.map.noreturn.has(t)) return true;
+    return /^(ThrowAtSite|ThrowAtFault|ThrowStackOverflow)/.test(this.stubName(t));
+  }
+
+  /** a stub that reads the word after its call site as an operand and returns past it (add x30, x30, #4) */
+  skipsWord(t) {
+    this.skipCache ||= new Map();
+    if (this.skipCache.has(t)) return this.skipCache.get(t);
+    let r = false;
+    if (!this.startSet.has(t)) for (let a = t, n = 0; n < 48; n++, a += 4) {
+      const i = decode(this.img.word(a), a);
+      if (i.mnemonic === 'add' && rk(i.ops[0]) === 'x30' && rk(i.ops[1]) === 'x30' && i.ops[2].t === 'imm' && Number(i.ops[2].v) === 4) { r = true; break; }
+      if (i.mnemonic === 'ret' || i.mnemonic === 'udf') break;
+    }
+    this.skipCache.set(t, r);
+    return r;
   }
 
   // ------------------------------------------------ interprocedural summaries
@@ -444,6 +490,11 @@ class Raiser {
               continue;
             }
             if (isLoad && (m === 'ldurb' || m === 'ldrb') && mem.disp === this.desc.cell.typeByte && base && base.k === 'rt') { F[d] = { k: 'jt', of: br }; continue; }
+            // the shape word of an object the compiled code laid out (-shape; 0 for any other value)
+            if (isLoad && (m === 'ldur' || m === 'ldr') && isW(o[0]) && mem.disp === this.desc.jsvalue.shapeWordOffset && base && base.k === 'rt' && (base.t === 'v' || base.t === '?')) {
+              if (typeof base.shape === 'number') { F[d] = { k: 'c', v: BigInt(-base.shape) & 0xffffffffn }; continue; }
+              setRt(d, 'w', `$shape(${usedLocal(br)})`); F[d].shapeOf = br; F[d].ofFact = base; continue;
+            }
             if (isLoad && base && base.k === 'ifld' && (m === 'ldr' || m === 'ldur')) {
               const e = this.instanceTableLoad(base.name, mem.disp || 0);
               if (e !== null) { setRt(d, 'v', e); continue; }
@@ -661,7 +712,7 @@ class Raiser {
           // ---- compares
           if (m === 'cmp' || m === 'cmn' || m === 'tst' || m === 'fcmp' || m === 'fcmpe') {
             flags = this.compare(m, o, F, usedLocal);
-            if (!flags) fail('cmp:untyped');
+            if (!flags) { fail("cmp:untyped"); if (process.env.RAISE_DEBUG && emitting) console.error("  facts", JSON.stringify([F[rk(o[0])], o[1].t === "reg" ? F[rk(o[1])] : o[1]], (k, v) => typeof v === "bigint" ? v.toString(16) : v)); }
             continue;
           }
           // ---- branches
@@ -672,6 +723,7 @@ class Raiser {
             const t = i.sem.br.target;
             if (this.hostFnAt(t) >= 0) { this.callHost(this.hostFnAt(t), F, st, usedLocal, fail); continue; }
             if (this.startSet.has(t)) { this.callFunction(this.startSet.get(t), F, st, usedLocal, fail); continue; }
+            this.curOperand = k === B.e ? B.operand : undefined;
             this.callStub(this.stubName(t), F, st, usedLocal, fail, emitting, t);
             continue;
           }
@@ -686,6 +738,10 @@ class Raiser {
       const last = c.ins[B.e], m = last.mnemonic;
       const term = { flags, F };
       if (CBR.has(m)) term.cond = this.condExpr(last, flags, F, usedLocal);
+      if (CBR.has(m) && flags && flags.shapeTest && (last.cc === 'eq' || last.cc === 'ne') && F[flags.shapeTest.of] === flags.shapeTest.ofFact) {
+        const t = flags.shapeTest, R = { ...F, [t.of]: { ...F[t.of], shape: t.shape } };
+        term.refine = last.cc === 'eq' ? { taken: R } : { fall: R };
+      }
       if (m === 'ret') term.ret = true;
       // tail jump into another function (or a Bun JS builtin): call it, then return its results
       if (m === 'b' && B.tail !== undefined) {
@@ -707,7 +763,8 @@ class Raiser {
         // a branch whose condition folded to a constant reaches only one successor
         const succ = B.succ.length === 2 && (term.cond === true || term.cond === false) ? [B.succ[term.cond ? 0 : 1]] : B.succ;
         for (const s of succ) {
-          const m2 = meet(entryFacts[s], F);
+          const Fe = term.refine && B.succ.length === 2 ? (s === B.succ[0] ? term.refine.taken : term.refine.fall) || F : F;
+          const m2 = meet(entryFacts[s], Fe);
           if (!entryFacts[s] || !same(m2, entryFacts[s])) { entryFacts[s] = m2; changed = true; }
         }
       }
@@ -883,6 +940,11 @@ class Raiser {
     const w = isW(o[0]);
     const A = this.intExpr(o[0], F, usedLocal, w), B = o[1].t === 'imm' ? this.intExpr(o[1], F, usedLocal, w) : this.intExpr(o[1], F, usedLocal, w);
     if (!A || !B) return null;
+    // shape test: on the equal edge the object has that shape (its fields are known there)
+    if (fa && fa.shapeOf && (m === 'cmp' || m === 'cmn') && B.c !== undefined) {
+      const c = Number(BigInt.asIntN(32, m === 'cmn' ? -B.c : B.c));
+      if (c < 0) return { kind: 'i', a: A, b: m === 'cmn' ? { e: `-(${B.e})`, c: (-B.c) & 0xffffffffn } : B, w, shapeTest: { of: fa.shapeOf, ofFact: fa.ofFact, shape: -c } };
+    }
     if (m === 'cmn') return { kind: 'i', a: A, b: { e: `-(${B.e})`, c: B.c !== undefined ? (-B.c) & (w ? 0xffffffffn : M64) : undefined }, w };
     if (m === 'tst') return { kind: 'tst', e: `(${A.e} & ${B.e})`, c: A.c !== undefined && B.c !== undefined ? A.c & B.c : undefined, w };
     return { kind: 'i', a: A, b: B, w };
@@ -1030,6 +1092,7 @@ class Raiser {
   methodShapes() {
     if (this.methodShapeMap) return this.methodShapeMap;
     const M = this.methodShapeMap = new Map(), found = [], T = this.desc.programTables || {}, lays = programTable(this.img, T.layoutsIndex), img = this.img;
+    const classes = [];   // class ordinal -> {sh, parent ordinal} (ClassData word 1 = the parent's ordinal, ~0 = none)
     for (let sh = 0; lays && sh < lays.n; sh++) {
       const lo = img.u32(lays.at + 4 * sh);
       if (!lo) continue;
@@ -1037,21 +1100,27 @@ class Raiser {
       if ((w0 & 15) !== T.instanceLayoutKind) continue;
       const pre = (w0 >>> 29 & 1 ? 16 : 0) + (w0 >>> 28 & 1 ? 4 : 0);
       const nMethods = img.u32(L - pre - T.classDataSize + T.classDataMethods);
+      classes.push({ sh, parent: img.u32(L - pre - T.classDataSize + 4) });
       const nf = img.dv.getUint16(L + 16, true), nfo = img.dv.getUint16(L + 18, true);
       const at = L + T.layoutDataSize + 12 * nf + 4 * nfo;
-      for (let k = 0; k < nMethods && k < 4096; k++) found.push({ name: this.ident(img.u32(at + 8 * k) & 0xffffff), fid: img.u32(at + 8 * k + 4), sh });
+      for (let k = 0; k < nMethods && k < 4096; k++) found.push({ name: this.ident(img.u32(at + 8 * k) & 0xffffff), fid: img.u32(at + 8 * k + 4), sh, cls: classes.length - 1 });
     }
+    // a method's receiver is an instance of its class or of any subclass that inherits it
+    const below = (c, name) => [classes[c].sh, ...classes.flatMap((d, k) => (d.parent === c && !found.some((o) => o.cls === k && o.name === name) ? below(k, name) : []))];
     // the image numbers functions differently from the map (whose ids are the compiler's): within the
     // program's own unit the two differ by one constant, the one under which every method's name
     // matches a map body of that name
     const bodies = new Map();
-    (this.map ? this.map.functions : []).forEach((r) => { if (r && r.role === 0 && r.name && !(r.source || '').startsWith('/$bun/')) { if (!bodies.has(r.name)) bodies.set(r.name, []); bodies.get(r.name).push(r.id); } });
+    (this.map ? this.map.functions : []).forEach((r) => { if (r && r.name && !(r.source || '').startsWith('/$bun/')) { if (!bodies.has(r.name)) bodies.set(r.name, []); bodies.get(r.name).push(r.id); } });
     let ks = null;
     for (const m of found) {
       const c = new Set((bodies.get(m.name) || []).map((id) => m.fid - id));
       ks = ks === null ? c : new Set([...ks].filter((k) => c.has(k)));
     }
-    if (ks && ks.size === 1) { const K = [...ks][0]; for (const m of found) M.set(m.fid - K, m.sh); }
+    if (ks && ks.size === 1) {
+      const K = [...ks][0];
+      for (const m of found) { const shs = below(m.cls, m.name); M.set(m.fid - K, shs.length === 1 ? shs[0] : shs); }
+    }
     return M;
   }
   /** shape of an allocation number (ProgramTables.allocationRows: Number24 shape, Number24 form) */
@@ -1062,6 +1131,11 @@ class Raiser {
   /** the field at a byte offset: of the object's layout when its shape is known ('internal' = a word
    *  that is no named field), else the one every layout agrees on; null when unknown or ambiguous */
   fieldAt(off, shape) {
+    if (Array.isArray(shape)) {   // one of several shapes (an inherited method's receiver): they must agree
+      let r;
+      for (const sh of shape) { const f = this.fieldAt(off, sh); if (r === undefined) r = f; else if (!same(r, f)) return null; }
+      return r === undefined ? null : r;
+    }
     if (shape !== undefined && shape !== null) { const fs = this.layoutFields(shape); return fs ? fs.get(off) || 'internal' : null; }
     this.fieldByOff ||= new Map();
     if (!this.fieldByOff.has(off)) {
@@ -1137,6 +1211,7 @@ class Raiser {
     if (tableInImage) return null;                                               // compact tables in the image: not yet
     return this.dataArray(elements);
   }
+  prop(obj, name) { return /^[A-Za-z_$][\w$]*$/.test(name) ? `${obj}.${name}` : `${obj}[${JSON.stringify(name)}]`; }
   ident(n) { const s = this.text && n !== null ? this.text.identifier(n) : null; return s === null ? null : s; }
 
   /** facts after a per-site argument thunk (only movs, then a jump to the shared body), else F itself */
@@ -1144,6 +1219,7 @@ class Raiser {
     if (t === undefined) return F;
     const T = { ...F };
     for (let a = t, n = 0; n < 8; n++, a += 4) {
+      if (n > 0 && this.map && this.map.target(a)) return T;        // fell into a named shared entry
       const i = decode(this.img.word(a), a), m = i.mnemonic, d = rk(i.ops[0]);
       if (m === 'b') return T;
       if ((m === 'mov' || m === 'movz') && i.ops[1].t === 'imm') { T[d] = { k: 'c', v: (BigInt(i.ops[1].v) << BigInt(immShift(i.ops[1]))) & M64 }; continue; }
@@ -1275,13 +1351,13 @@ class Raiser {
     if (/^AllocateCell\./.test(name)) {
       const n = F.x9 && F.x9.k === 'c' ? Number(F.x9.v) : null;
       if (n === null || this.allocationShape(n) === null) return fail('stub:AllocateCell-allocation');
-      set('x0', 'v', '{}'); F0.x0.shape = this.allocationShape(n); return;
+      set('x0', 'v', `$alloc(${this.allocationShape(n)})`); F0.x0.shape = this.allocationShape(n); return;
     }
     // ---- a class object (x1 = NewClassRequest, x2 = the prototype cell made just before)
     if (/->NewClass$/.test(name)) {
-      const req = F.x1 && F.x1.k === 'c' ? Number(F.x1.v) : null, proto = val('x2');
-      if (req === null || proto === null) return fail('stub:NewClass-args');
-      return set('x0', 'v', `$newClass(${req}, ${proto})`);
+      const req = F.x1 && F.x1.k === 'c' ? Number(F.x1.v) : null, proto = val('x2'), parent = F.x3 ? val('x3') : 'undefined', pproto = F.x4 ? val('x4') : 'undefined';
+      if (req === null || proto === null || parent === null || pproto === null) return fail('stub:NewClass-args');
+      return set('x0', 'v', `$newClass(${req}, ${proto}, ${parent}, ${pproto})`);
     }
     // ---- constant collections built from ProgramTables.data: x1 = request
     if ((m = /->New(Set|Map)FromData$/.exec(name))) {
@@ -1315,6 +1391,38 @@ class Raiser {
       if (!b || thisv === null || args.includes(null)) return fail('stub:CallBoxedBuiltin-' + m[1]);
       return set('x0', 'v', b.getter ? `${thisv}.${b.getter}` : `$B(${JSON.stringify(b.path)}).call(${[thisv, ...args].join(', ')})`);
     }
+    // ---- class heritage: x1 = the class after `extends` -> x0 = its prototype (null for `extends null`)
+    if (/->ResolveHeritage$/.test(name)) { const c = val('x1'); if (c === null) return fail('stub:ResolveHeritage-args'); return set('x0', 'v', `$heritage(${c})`); }
+    // ---- string concatenation: x11, x12 (, x13) -> x0
+    if ((m = /^Concatenate\.n(\d)(?:\.\w+)?$/.exec(name))) {
+      const parts = ['x11', 'x12', 'x13', 'x14'].slice(0, +m[1]).map(val);
+      if (parts.includes(null)) return fail('stub:Concatenate-args');
+      return set('x0', 'v', parts.map((p) => `$str(${p})`).join(' + '));
+    }
+    // ---- a string constant (number x9) stored into word N of the new cell in x0
+    if ((m = /^StoreStringConstant\.n(\d+)\(x0\)$/.exec(name))) {
+      const n = cnum('x9'), o = F.x0;
+      if (n === null || !o || o.k !== 'rt') return fail('stub:StoreStringConstant-args');
+      const f = this.fieldAt(8 * +m[1], o.shape);
+      if (!f || f === 'internal') return fail('stub:StoreStringConstant-field');
+      if (emitting) st(`${this.prop(usedLocal('x0'), f.name)} = ${this.strConst(n)};`);
+      return;
+    }
+    // ---- a constant made at a site: the operand word after the call is its number (BuiltinCell / string)
+    if ((m = /^CreateConstantAtSite\.(BuiltinCell|String)\((x\d+)\)$/.exec(name))) {
+      const n = this.curOperand;
+      if (n === undefined) return fail('stub:CreateConstantAtSite-operand');
+      if (m[1] === 'String') return set(m[2], 'v', this.strConst(n));
+      const cell = this.cellName(n);
+      if (!cell || (cell.kind !== 0 && cell.kind !== 3)) return fail('stub:CreateConstantAtSite-cell');
+      return set(m[2], 'v', `$B(${JSON.stringify(cell.name)})`);
+    }
+    // ---- array literal: elements x1..xN -> x0
+    if ((m = /^ArrayLiteral\.n(\d+)(?:\.\w+)?$/.exec(name))) {
+      const els = Array.from({ length: +m[1] }, (_, k) => val('x' + (k + 1)));
+      if (els.includes(null)) return fail('stub:ArrayLiteral-args');
+      return set('x0', 'v', `[${els.join(', ')}]`);
+    }
     if (/^NewSlimClosure/.test(name)) { const fe = F.x9; if (!fe || fe.k !== 'c') return fail('stub:NewSlimClosure-runtime'); return set('x0', 'v', `$closure(${Number(fe.v)})`); }
     fail('stub:' + name.replace(/#\d+$/, '#N'));
     for (const r of ['x0', 'x1', 'd0']) F0[r] = RT('?');
@@ -1327,10 +1435,24 @@ class Raiser {
       for (let f = 0; f < this.starts.length; f += this.opts.sample) { if (this.hostFns.has(f)) { this.stats.hostBuiltins = (this.stats.hostBuiltins || 0) + 1; continue; } try { this.raiseFunction(f); } catch (e) { this.stats.functions++; const k = 'crash:' + String(e.message).slice(0, 40); this.stats.fallbacks[k] = (this.stats.fallbacks[k] || 0) + 1; } }
       return '';
     }
+    const srcOf = new Map();
     for (let f = 0; f < this.starts.length; f++) {
+      if (this.hostModuleFns.has(f)) { this.stats.hostModules = (this.stats.hostModules || 0) + 1; continue; }   // the host's Node layer
       if (this.hostFns.has(f)) { this.stats.hostBuiltins = (this.stats.hostBuiltins || 0) + 1; continue; }   // runs as the host's builtin
-      fns.push(this.raiseFunction(f));
+      const src = this.raiseFunction(f);
+      srcOf.set(f, src); fns.push(src);
     }
+    // functions reachable from the entry (direct calls f<N>(), closures $closure(N) -> their generic entry)
+    const seen = new Set([entry]), work = [entry];
+    while (work.length) {
+      const src = srcOf.get(work.pop()) || '';
+      const next = [...src.matchAll(/\bf(\d+)\(\)/g)].map((m) => +m[1]).concat([...src.matchAll(/\$closure\((\d+)\)/g)].map((m) => this.closureEntry.get(+m[1])).filter((g) => g !== undefined));
+      for (const g of next) if (!seen.has(g) && srcOf.has(g)) { seen.add(g); work.push(g); }
+    }
+    this.stats.reach = seen.size;
+    this.stats.reachOk = this.stats.perFn.filter((p) => seen.has(p.f) && !Object.keys(p.fallbacks).length).length;
+    this.stats.reachFallbacks = {};
+    for (const p of this.stats.perFn) if (seen.has(p.f)) for (const k of Object.keys(p.fallbacks)) { const key = k.replace(/@.*$/, ''); this.stats.reachFallbacks[key] = (this.stats.reachFallbacks[key] || 0) + 1; }
     const closures = [...this.closureEntry].map(([n, g]) => `${n}: f${g}`).join(', ');
     const statics = [...this.statics].map((s) => `${s} = 0`);
     return `"use strict";
@@ -1346,11 +1468,20 @@ ${this.opts.lib ? '' : '('}function () {
     "%RegExpStringIterator%": () => $itp("".matchAll(/a/g)), "%Generator%": () => Object.getPrototypeOf(function* () {}),
     "%AsyncGenerator%": () => Object.getPrototypeOf(async function* () {}), "%GeneratorFunction%": () => Object.getPrototypeOf(function* () {}).constructor,
     "%AsyncFunction%": () => Object.getPrototypeOf(async function () {}).constructor, "%TypedArray%": () => Object.getPrototypeOf(Uint8Array) };
-  const $B = (path) => { const ps = path.split("."); let v = ps[0][0] === "%" ? $intr[ps.shift()]() : $glob; for (const p of ps) v = v[p]; return v; };
+  // @module.name: an export of the host's Node layer (claude-qjs: hosts/ios/ClaudeHost/js/node.js; node: its own modules)
+  const $mod = (m) => { const r = typeof require === "function" ? require : $glob.require; if (!r) $fb("host module " + m + " (no require on this host)"); return r(m); };
+  const $B = (path) => { const ps = path.split("."); let v = ps[0][0] === "%" ? $intr[ps.shift()]() : ps[0][0] === "@" ? $mod(ps.shift().slice(1)) : $glob; for (const p of ps) v = v[p]; return v; };
   const $fb = (why) => { throw new Error("raise fallback: " + why); };
   const $wide = (bits) => undefined;
   // a class whose constructor the compiled code never calls (it builds instances itself)
-  const $newClass = (req, proto) => { const c = function () { $fb("NewClass#" + req + " called"); }; c.prototype = proto; proto.constructor = c; return c; };   // a raw 64-bit word with no JS meaning (dead where emitted)
+  const $newClass = (req, proto, parent, pproto) => { const c = function () { $fb("NewClass#" + req + " called"); }; c.prototype = proto; proto.constructor = c;
+    if (typeof parent === "function") { Object.setPrototypeOf(c, parent); Object.setPrototypeOf(proto, parent.prototype); } return c; };
+  const $heritage = (c) => (c === null ? null : c.prototype);
+  // objects the compiled code lays out itself carry their shape; the shape word ([cell+12]) is -shape
+  const $shapes = new WeakMap();
+  const $alloc = (sh) => { const o = {}; $shapes.set(o, sh); return o; };
+  const $shape = (o) => { const s = $shapes.get(o); return s === undefined ? 0 : -s | 0; };
+  const $str = (v) => (typeof v === "string" ? v : String(v));   // a raw 64-bit word with no JS meaning (dead where emitted)
   const $stop = (why) => new Error("stop: " + why);
   const $isCell = (v) => (typeof v === "object" ? v !== null : typeof v === "string" || typeof v === "function" || typeof v === "symbol" || typeof v === "bigint");
   const $isObject = (v) => (typeof v === "object" ? v !== null : typeof v === "function");

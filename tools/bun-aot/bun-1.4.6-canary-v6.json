@@ -532,14 +532,23 @@
   "offset": 112,
   "note": "[x26+0x70] = Instance*; [x26+off] for 0<=off<staticsAbove = Instance fields, above and below = static slots",
   "staticsAbove": 4096,
-  "fields": { "40": "stackLimit", "88": "singleCharacterStrings" },
-  "constants": { "60": 0 },
+  "fields": {
+   "40": "stackLimit",
+   "88": "singleCharacterStrings"
+  },
+  "constants": {
+   "60": 0
+  },
   "constantsNote": "InstanceHeader byte 0x3c = mutatorShouldBeFenced: 0, raised code runs on one thread with no concurrent marker",
   "fieldsNote": "InstanceHeader words (runtime/AOTInstance.h), byte offset from x26: 0x28 stack limit (stackMirror; prologues compare sp with it), 0x58 singleCharacterStrings (one JSString* per char code)"
  },
  "cell": {
   "typeByte": 5,
-  "collection": { "storage": 16, "liveCount": 12, "note": "JSSet/JSMap: word 0x10 = storage (null while empty), u32 storage+0xc = live entries (.size)" },
+  "collection": {
+   "storage": 16,
+   "liveCount": 12,
+   "note": "JSSet/JSMap: word 0x10 = storage (null while empty), u32 storage+0xc = live entries (.size)"
+  },
   "indexingTypeByte": 4,
   "contiguousArrayIndexingType": 9,
   "butterfly": 8,
@@ -564,5 +573,37 @@
   "names": {
    "prelude/array-sort.ts:sort": "Array.prototype.sort"
   }
+ },
+ "hostModules": {
+  "note": "functions whose map source is one of Bun's Node-compat modules (internal:*, node:*) are not raised: a call to one becomes a call of the same-named export of the host's Node layer (hosts/ios/ClaudeHost/js/node.js on claude-qjs, node's own modules on node), path '@<module>.<name>'; 'modules' maps a source to the host module (null = internal helpers with no export, called only from other module code), 'names' maps source:name to a path",
+  "prefixes": [
+   "internal:",
+   "node:"
+  ],
+  "modules": {
+   "internal:util/inspect": "util",
+   "node:util": "util",
+   "node:url": "url",
+   "internal:url": "url",
+   "node:path": "path",
+   "node:fs": "fs",
+   "node:events": "events",
+   "node:os": "os",
+   "node:buffer": "buffer",
+   "node:child_process": "child_process",
+   "node:crypto": "crypto",
+   "node:stream": "stream",
+   "node:string_decoder": "string_decoder",
+   "node:querystring": "querystring",
+   "node:assert": "assert",
+   "node:timers": "timers",
+   "node:process": "process",
+   "node:readline": "readline",
+   "node:zlib": "zlib",
+   "internal:primordials": null,
+   "internal:shared": null,
+   "internal:validators": null
+  },
+  "names": {}
  }
 }
