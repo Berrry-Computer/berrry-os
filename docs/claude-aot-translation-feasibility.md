@@ -498,6 +498,89 @@ ldr  xzr, [x26, #0x4000]               // safepoint poll: dropped
 - **Total.** About **75–160 agent-hours**, or 4–8 days of wall time with 3–4 agents working on separate rule families against a shared corpus, plus 1–2 agent-days for each Bun release, because the descriptors and stub names change.
 - **Unvalidated risk.** At-scale correctness on Claude itself cannot be checked under this run's rules, which forbid differential tests of its functions.
 
+### 7.x Structured control flow (measured)
+
+The raiser used to emit every function as `for (;;) switch (pc) { case N: ... }`. `tools/bun-aot/structure.mjs` now rebuilds structured control flow from the block graph, and `raise.mjs` uses it by default (`--no-structure` gives the old form back).
+
+- **Algorithm.** It follows Ramsey, "Beyond Relooper" (ICFP 2022), over the dominator tree:
+  - A loop header wraps its dominator subtree in a labeled `for (;;)`, and back edges become `continue`.
+  - A merge node (≥2 forward in-edges) follows a labeled block that its predecessors leave with `break`.
+  - Every other successor is inlined at its only predecessor.
+- **Tidy pass.** It removes jumps that only fall through and labels nobody uses. It hoists an `else` after a `then` arm that jumps, and turns diamonds into `if/else` and loops into `while`/`do-while`.
+- **Irreducible graphs.** The strongly connected component that holds the irreducible cycle becomes one `for (;;) switch ($pc)` over its own blocks only. The rest of the function stays structured.
+- **Locals.** Structured bodies declare locals with `var` instead of `let` (QuickJS checks the TDZ on every `let` access). Functions with loops copy `Math.f` into locals.
+- **Optional (`--ssa`).** It gives each value web of a register (the definitions that reach a common use) its own variable.
+- **Checks.**
+  - `node structure.mjs --selftest` runs random CFGs of up to 40 blocks (5,000 graphs, 10–30% of them irreducible) with random variable traffic. Structured, region-fallback and `--ssa` runs must log exactly what the switch run logs.
+  - All 8 passing programs still match on node and QuickJS in every variant (switch, structured, `--ssa`).
+  - The `--count` instruction totals are identical between switch and structured.
+  - No corpus function is irreducible. All 13 functions structure fully, so the switch fallback is exercised only by the selftest.
+
+Before / after, s3-nested (inner loop and its 8× unrolled body, abridged):
+
+```text
+switch form                                       structured
+case 1: x1 = Math.imul((x0|0), (x0|0));           while (((x0 | 0) >>> 0) < (100 >>> 0)) {
+case 2: x2 = 0;                                     x1 = $imul((x0 | 0), (x0 | 0));
+case 3: x3 = ...; d3 = Math.sqrt(d3);               x2 = 0;
+        if (!(d3 > 50)) { pc = 5; continue; }       do {
+case 4: d3 = d3 * d1;                                 x3 = ($imul((x2 | 0), (x2 | 0)) + x1) | 0;
+case 5: d0 = d0 + d3; ...                             d3 = x3; d3 = $sqrt(d3);
+...                                                   if (d3 > 50) { d3 = d3 * d1; }
+case 19: ...; if (x2 < 193) { pc = 3; continue; }     ... 7 more ...
+...                                                 } while (x2 < 193);
+case 26: if (((x0|0)>>>0) < (100>>>0))              while (((x2 | 0) >>> 0) < (200 >>> 0)) { ... }
+           { pc = 1; continue; }                    x0 = ((x0 | 0) + 1) | 0;
+                                                  }
+```
+
+**Speed.** The table gives the median ms per run, each over 5 batches of ≥150 ms, with `console.log` stubbed (`tools/bun-aot/structbench.sh`).
+
+- **Variants.**
+  - sw: the switch form.
+  - stl: structured, still `let`, no aliases.
+  - st: the default.
+  - ssa: st + `--ssa`.
+- **Machine.** M1 MacBook Air (8 cores) under heavy load from other agents: load average 50–98 in run 1 and 31–50 in run 2.
+- **Which run.** The table is run 2. Run 1 gave the same ordering.
+- **Program size.** The tiny ladder programs (01/04/07, 1–60 arm64 instructions) measure mostly the factory, so they are left out.
+
+| | s1-intloop | s2-closure | s3-nested |
+| --- | ---: | ---: | ---: |
+| original JS, QuickJS | 1.81 | 2.19 | 2.54 |
+| raised sw, QuickJS | 6.12 | 3.08 | 4.33 |
+| raised stl, QuickJS | 5.77 | 2.68 | 3.87 |
+| **raised st, QuickJS** | **4.55** | **1.59** | **2.73** |
+| raised ssa, QuickJS | 5.00 | 2.22 | 3.19 |
+| st / sw, QuickJS (run 1) | 0.74 (0.89) | 0.52 (0.57) | 0.63 (0.59) |
+| st / original, QuickJS (run 1) | 2.5 (3.0) | 0.73 (0.80) | 1.07 (0.78) |
+| per arm64 insn, QuickJS sw → st | 30 → 22 ns | 25 → 13 ns | 26 → 17 ns |
+| original JS, node | 0.077 | 0.216 | 0.035 |
+| raised sw → st, node | 0.039 → 0.029 | 0.089 → 0.095 | 0.286 → 0.035 |
+| bytes sw → st (no indentation) | 3,525 → 3,158 | 3,406 → 2,546 | 3,450 → 2,652 |
+
+**Reading it.**
+
+- **QuickJS gain.** The structured default takes 26–48% off the switch form on QuickJS. In run 2:
+  - Structure alone (sw → stl) gives 6–13%.
+  - `var` and the hoisted `Math` functions (stl → st) give another 21–41%.
+- **Against the original JS.** s2 and s3 now beat the original under QuickJS. The raise turned the closure call into a direct call over static slots, and the original program pays the TDZ checks on `let` and a global `Math` lookup each time it calls a Math function. s1 is still 2.5–3× slower: it keeps 64-bit arithmetic as `Math.floor(x / 1000)`, which is a raise rule, not control flow.
+- **Node.** Structured code removes V8's trouble with the switch loop. s3 goes from 8× slower than the original to equal, and s1/s2 stay faster than the original.
+- **`--ssa`.** It is correct, but 10–40% slower on QuickJS than st and 25–30% larger, so it stays off. QuickJS locals are frame slots either way, and more of them cost more.
+- **Size.** The structured form is 10–25% smaller without indentation. With 2-space indentation, s1 grows 6% because its loop body nests deeper.
+
+**Kindle re-projection** (section 7 method, Mac → Kindle factor ~16):
+
+- **By instruction count.**
+  - Startup runs 64 M function instructions.
+  - At the measured cost of the structured default (10–22 ns per instruction over both runs, against 17–30 ns for the switch form under the same load), that is 0.64–1.4 s on Mac QuickJS, or **~10–23 s on the Kindle**.
+- **By the raised/original ratio.** The ratio is 0.73–3.0 for st (it was 1.3–4.5). Applied to claude-qjs 2.1.337 (0.70 s Mac CPU / 11.4 s Kindle), it gives **~8–34 s**.
+- **Against the old projection.** The old projection was ~15–51 s. The new range sits mostly under the 30 s threshold.
+- **Caveats.**
+  - It holds only if all of Claude raises without falling back (today ~4%).
+  - The corpus is three loops, and Claude's startup is mostly calls and property traffic, where the gain from structure is smaller.
+- **Effort.** This step took ~1.5 agent-hours.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
@@ -511,3 +594,4 @@ ldr  xzr, [x26, #0x4000]               // safepoint poll: dropped
   3. Raise and check: `node raise.mjs P --builtins builtins.json --out P.raised.js --stats`, then compare the output of `node P.raised.js` and `qjs --std P.raised.js` with `P.out`.
   4. Speed: `--lib --count` emits a factory with a per-block instruction counter for a bench harness.
   5. Coverage on a large image: `--sample K --stats --per-fn` (statistics only, no output, no string reads).
+  6. Structured control flow (7.x): `node structure.mjs --selftest`, then `sh structbench.sh BUILD_DIR [check|bench|all]` (variants sw / stl / st / ssa; outputs under `BUILD_DIR/struct/`).
