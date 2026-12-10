@@ -115,6 +115,7 @@ const isS = (o) => o && o.t === 'reg' && o.k === 's';
 //        {k:'stop'} status register after a host call (always "no stop") | {k:'jt', of} cell type byte of a value |
 //        {k:'jm', of, c} JSValue bits minus c | {k:'rt', t} runtime value in the local (t: 'i' int, 'f' double, 'v' JS value)
 const RT = (t) => ({ k: 'rt', t });
+const spSlot = (off) => `s${off < 0 ? 'm' + -off : off}`;
 
 /** argument registers a stub rule reads that the caller may never write itself (it passes them through) */
 function stubReads(name) {
@@ -426,6 +427,7 @@ export class Raiser {
     this.curFn = f;
     const c = this.cfg(f);
     const fb = {};
+    this.inlinePromise = false;
     const out = c.blocks.map(() => []);
     const S = this.summ.get(f);
     const locals = new Set();
@@ -456,7 +458,10 @@ export class Raiser {
         const a = A[k], b = B[k];
         if (a && b && same(a, b)) R[k] = a;
         else if ((a && a.k !== 'rt' && a.k !== 'c') || (b && b.k !== 'rt' && b.k !== 'c')) R[k] = { k: 'conflict' };
-        else { R[k] = RT((a && a.k === 'rt' ? a.t : null) || (b && b.k === 'rt' ? b.t : null) || '?'); if (a && b && a.coll && b.coll) R[k].coll = true; else if (process.env.RAISE_MEETDBG && k === process.env.RAISE_MEETDBG) console.error('  meet', k, JSON.stringify([a, b], (q, v) => typeof v === 'bigint' ? v.toString(16) : v)); }
+        else { R[k] = RT((a && a.k === 'rt' ? a.t : null) || (b && b.k === 'rt' ? b.t : null) || '?'); if (a && b && a.coll && b.coll) R[k].coll = true;
+          // one object of either path's shape (a merge after a shape guard): the union of the shapes
+          else if (a && b && a.k === 'rt' && b.k === 'rt' && a.t === b.t && a.shape != null && b.shape != null) { const u = [...new Set([a.shape, b.shape].flat())]; R[k].shape = u.length === 1 ? u[0] : u; }
+          else if (process.env.RAISE_MEETDBG && k === process.env.RAISE_MEETDBG) console.error('  meet', k, JSON.stringify([a, b], (q, v) => typeof v === 'bigint' ? v.toString(16) : v)); }
       }
       return R;
     };
@@ -496,7 +501,7 @@ export class Raiser {
               continue;
             }
             if (this.fieldAccess(m === 'ldp', [rk(o[0]), rk(o[1])], [isW(o[0]), isW(o[1])], rk(mem.base), F, mem.disp || 0, isW(o[0]) ? 4 : 8, setRt, st, usedLocal, i.writeback)) continue;
-            fail('mem:pair-heap'); continue;
+            fail('mem:pair-heap'); if (process.env.RAISE_DEBUG && emitting) console.error('  pair base', rk(mem.base), JSON.stringify(F[rk(mem.base)])); continue;
           }
           if (m === 'mov' && rk(o[1]) === 'sp' || (m === 'add' || m === 'sub') && (rk(o[1]) === 'sp' || rk(o[1]) === 'x29') && o[2].t === 'imm') {
             const base = F[rk(o[1])];
@@ -596,7 +601,10 @@ export class Raiser {
                   this.statics.add(slot);
                   const e = src === 'zr' ? '0' : sf && sf.k === 'c' ? (src.startsWith('d') ? numText(f64bits(sf.v)) : this.constAs(sf.v, 'num?', slot)) : sf && sf.k === 'rt' ? usedLocal(src) : null;
                   if (e === null) { fail('statics:store-symbolic'); continue; }
-                  if (sf && sf.k === 'c' && !src.startsWith('d')) { this.staticInit.set(slot, sf.v); F['@' + slot] = RT('f'); st(`${slot} = ${numText(f64bits(sf.v))};`); }
+                  // undefined / null stored as a lazily-initialised static's "not yet" mark: the JS value (its
+                  // readers test `=== undefined || === 10`), not the double with those bits
+                  if (sf && sf.k === 'c' && !src.startsWith('d') && (sf.v === 10n || sf.v === 2n)) { F['@' + slot] = RT('v'); st(`${slot} = ${sf.v === 10n ? 'undefined' : 'null'};`); }
+                  else if (sf && sf.k === 'c' && !src.startsWith('d')) { this.staticInit.set(slot, sf.v); F['@' + slot] = RT('f'); st(`${slot} = ${numText(f64bits(sf.v))};`); }
                   else { F['@' + slot] = RT(sf ? sf.t : '?'); st(`${slot} = ${e};`); }
                 } else {
                   F['@' + slot] = sf && sf.k !== 'rt' ? sf : RT(sf ? sf.t : '?');
@@ -649,6 +657,14 @@ export class Raiser {
                 const sf = F[d]; const e = d === 'zr' ? null : sf && sf.k === 'c' ? this.constAs(sf.v, d.startsWith('d') ? 'f' : 'v', d) : sf && sf.k === 'rt' ? usedLocal(d) : null;
                 if (e !== null) { st(`${obj}[${disp / 8}] = ${e};`); continue; }
               }
+            }
+            // an inlined Promise.resolve(v): the compiled code fills the new promise's words itself
+            // (JSPromise: result +0x18, then the flags word +0x10 = fulfilled): settle it with the result
+            if (!isLoad && base && base.k === 'rt' && base.newPromise && (m === 'stur' || m === 'str') && !isW(o[0])) {
+              const sf = F[d], disp = mem.disp || 0;
+              if (disp === 0x10 && sf && sf.k === 'c') continue;
+              const e = disp === 0x18 ? (d === 'zr' ? null : sf && sf.k === 'c' ? this.constAs(sf.v, 'v', d) : sf && sf.k === 'rt' ? usedLocal(d) : null) : null;
+              if (e !== null) { st(`$settle(${usedLocal(br)}, ${e});`); continue; }
             }
             if (['ldr', 'ldur', 'str', 'stur'].includes(m) && this.fieldAccess(isLoad, [d], [isW(o[0])], br, F, mem.disp || 0, 8, setRt, st, usedLocal, i.writeback)) continue;
             fail(isLoad ? 'mem:heap-load' : 'mem:heap-store'); if (process.env.RAISE_DEBUG && emitting) console.error('  base', br, JSON.stringify(base, (k, v) => typeof v === 'bigint' ? v.toString(16) : v)); if (isLoad) F[d] = RT('?'); continue;
@@ -794,6 +810,10 @@ export class Raiser {
               if (D) { setRt(d, 'i', `Math.floor(${F[rk(a)].e} / ${D})`); continue; }
               fail('alu:mul-high'); F[d] = RT('?'); continue;
             }
+            // a cell pointer compressed to 32 bits (>> 3) for a rep-2 field, and back (<< 3): the same JS value
+            if (b && b.t === 'imm' && Number(b.v) === 3 && F[rk(a)] && F[rk(a)].k === 'rt' && ((m === 'lsr' && !w && F[rk(a)].t === 'v') || (m === 'lsl' && F[rk(a)].cptr))) {
+              setRt(d, 'v', usedLocal(rk(a))); if (m === 'lsr') F[d].cptr = true; continue;
+            }
             const ea = this.intExpr(a, F, usedLocal, w || m === 'sxtw'), eb = b ? this.intExpr(b, F, usedLocal, w) : null;
             const ec = o[3] ? this.intExpr(o[3], F, usedLocal, w) : null;
             if (ea === null || (b && eb === null) || (o[3] && ec === null)) { fail('alu:operand-not-int'); F[d] = RT('?'); continue; }
@@ -847,6 +867,9 @@ export class Raiser {
             // the overflow fix-up after adds/subs + b.vs (sign-extend, flip the high word) gives back the
             // exact sum, which an exact register already holds
             if (m === 'eor' && !w && F[rk(a)] && F[rk(a)].exact && eb && eb.c === 0xffffffff00000000n && rk(a) === d) { F[d] = RT('i'); continue; }
+            // a header word with the tag byte set (the first word of a cell the compiled code lays out on
+            // the stack, e.g. the resolve / reject functions of an inlined new Promise): opaque, never a JS value
+            if (e === null && !w && m === 'orr' && eb && eb.c === 0xff00000000000000n) { F[d] = { k: 'cellhdr' }; continue; }
             if (e === null) { fail('alu:' + m + (w ? '32' : '64')); F[d] = RT('?'); continue; }
             if (m === 'sxtw' && e === d) { const ex = F[rk(a)] && F[rk(a)].exact; F[d] = RT('i'); if (ex) F[d].exact = true; continue; }
             setRt(d, w ? 'w' : 'i', e); continue;
@@ -1264,6 +1287,10 @@ export class Raiser {
       const fe = F[r];
       if (fe && fe.k === 'c') sets.push(`G.${r} = ${r.startsWith('d') ? numText(f64bits(fe.v)) : this.constAs(fe.v, '?', r)};`);
       else if (fe && fe.k === 'rt') sets.push(`G.${r} = ${usedLocal(r)};`);
+      // an inlined new Promise(executor): the executor gets resolve / reject as cells laid out on the stack
+      // (header word, ..., the promise at +0x28): pass functions that settle that promise
+      else if (fe && fe.k === 'sp' && (r === 'x0' || r === 'x1') && this.inlinePromise && (F['@' + spSlot(fe.off)] || {}).k === 'cellhdr' && (F['@' + spSlot(fe.off + 0x28)] || {}).k === 'rt')
+        sets.push(`G.${r} = $settler(${usedLocal(spSlot(fe.off + 0x28))}, ${r === 'x0' ? 0 : 1});`);
       else if (!fe || fe.k === 'conflict') { /* never defined here, or defined differently on merging paths: native code would read garbage, so the callee's read is dead (a stub summary's conservative use) */ }
       else { fail('call:symbolic-arg'); if (process.env.RAISE_DEBUG) console.error('  symbolic', r, JSON.stringify(fe), 'callee f' + g, [...C.use].join(',')); }
     }
@@ -1286,8 +1313,10 @@ export class Raiser {
     // the descriptor's arity for a builtin whose body reads more registers than it takes arguments
     const jb = this.desc.jsBuiltins, rr = this.rec(g), key = rr && jb && rr.source ? `${rr.source.slice(jb.sourcePrefix.length)}:${rr.name}` : null;
     if (key && jb.arity && key in jb.arity) k = jb.arity[key];
+    // a builtin that reads its argument count gets it in x1 (boxed int) and its arguments from x2
+    const counted = key && jb.argumentCount && jb.argumentCount.includes(key) && F.x1 && F.x1.k === 'c' ? Number(F.x1.v & 0xffffffffn) : null;
     const v = (r) => { const fe = F[r]; if (fe && fe.k === 'c') return this.constAs(fe.v, 'v', r); if (fe && fe.k === 'rt') return usedLocal(fe.alias || r); if (!fe) return 'undefined'; return null; };
-    const args = ['x0', ...Array.from({ length: k }, (_, a) => 'x' + (a + 1))].map(v);
+    const args = (counted !== null ? ['x0', ...Array.from({ length: counted }, (_, a) => 'x' + (a + 2))] : ['x0', ...Array.from({ length: k }, (_, a) => 'x' + (a + 1))]).map(v);
     if (args.includes(null)) { fail('host:symbolic-arg'); F.x0 = RT('?'); return; }
     usedLocal('x0'); st(`x0 = $B(${JSON.stringify(path)}).call(${args.join(', ')});`);
     F.x0 = RT('v');
@@ -1437,12 +1466,20 @@ export class Raiser {
     this.fieldByOff ||= new Map();
     if (!this.fieldByOff.has(off)) {
       const lays = programTable(this.img, (this.desc.programTables || {}).layoutsIndex);
-      let found;
-      for (let sh = 0; lays && sh < lays.n; sh++) {
-        const fs = this.layoutFields(sh), f = fs && fs.get(off);
-        if (!f) continue;
-        if (found === undefined) found = f; else if (found && (found.name !== f.name || found.rep !== f.rep)) found = null;
-      }
+      const agree = (only) => {
+        let found;
+        for (let sh = 0; lays && sh < lays.n; sh++) {
+          if (only && !only(sh)) continue;
+          const fs = this.layoutFields(sh), f = fs && fs.get(off);
+          if (!f) continue;
+          if (found === undefined) found = f; else if (found && (found.name !== f.name || found.rep !== f.rep)) found = null;
+        }
+        return found;
+      };
+      // else the one every class-instance layout agrees on (an unguarded load the compiler proved to be on
+      // an instance: an inlined getter on a callback's argument)
+      let found = agree(null);
+      if (!found) { const T = this.desc.programTables || {}, img = this.img; found = agree((sh) => { const lo = img.u32(lays.at + 4 * sh); return lo && (img.u32(img.off + img.sections.ProgramTables[0] + lo) & 15) === T.instanceLayoutKind; }); }
       this.fieldByOff.set(off, found || null);
     }
     return this.fieldByOff.get(off);
@@ -1460,7 +1497,7 @@ export class Raiser {
       if (!f || (f === 'internal' && isLoad)) return false;
       if (f === 'internal') { plan.push(null); continue; }                       // an engine word of the new cell: not JS-visible
       const r = regs[k], fp = r.startsWith('d');
-      const t = [0, 1].includes(f.rep) ? (fp ? null : 'v') : [9, 10].includes(f.rep) ? (fp ? 'f' : 'fb') : [4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17].includes(f.rep) ? (fp ? null : ws[k] ? 'w' : 'i') : null;
+      const t = f.rep === 2 ? (fp || !ws[k] || (!isLoad && !(F[r] && F[r].cptr)) ? null : 'cv') : [0, 1].includes(f.rep) ? (fp ? null : 'v') : [9, 10].includes(f.rep) ? (fp ? 'f' : 'fb') : [4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17].includes(f.rep) ? (fp ? null : ws[k] ? 'w' : 'i') : null;
       if (!t || (t === 'v' && ws[k])) return false;
       let e = null;
       if (!isLoad) {
@@ -1476,7 +1513,7 @@ export class Raiser {
     for (const p of plan) {
       if (!p) continue;
       const acc = /^[A-Za-z_$][\w$]*$/.test(p.name) ? `${obj}.${p.name}` : `${obj}[${JSON.stringify(p.name)}]`;
-      if (isLoad) setRt(p.r, p.t, acc); else st(`${acc} = ${p.e};`);
+      if (isLoad && p.t === 'cv') { setRt(p.r, 'v', acc); F[p.r].cptr = true; } else if (isLoad) setRt(p.r, p.t, acc); else st(`${acc} = ${p.e};`);
     }
     return true;
   }
@@ -1577,6 +1614,13 @@ export class Raiser {
       if (m === 'b') return T;
       if ((m === 'mov' || m === 'movz') && i.ops[1].t === 'imm') { T[d] = { k: 'c', v: (BigInt(i.ops[1].v) << BigInt(immShift(i.ops[1]))) & M64 }; continue; }
       if (m === 'movk' && T[d] && T[d].k === 'c') { const sh = BigInt(immShift(i.ops[1])), mask = 0xffffn << sh; T[d] = { k: 'c', v: (T[d].v & ~mask) | ((BigInt(i.ops[1].v) << sh) & mask) }; continue; }
+      // a frame slot the thunk reloads (ReturnAsyncResult: the coroutine's promise from [x29 - k])
+      if ((m === 'ldur' || m === 'ldr') && !isW(i.ops[0]) && i.ops[1].t === 'mem' && rk(i.ops[1].base) === 'x29' && !i.writeback && F.x29 && F.x29.k === 'sp') {
+        const slot = spSlot(F.x29.off + (i.ops[1].disp || 0)), sf = F['@' + slot];
+        if (sf && sf.k === 'rt') { T[d] = { ...sf, alias: slot }; continue; }
+        if (sf && sf.k === 'c') { T[d] = sf; continue; }
+        return F;
+      }
       if (m === 'mov' && i.ops[1].t === 'reg') { const s2 = rk(i.ops[1]); if (s2 === 'zr') T[d] = { k: 'c', v: 0n }; else if (T[s2] && T[s2].k === 'rt') T[d] = { ...T[s2], alias: T[s2].alias || s2 }; else if (T[s2]) T[d] = T[s2]; else delete T[d]; continue; }
       return F;
     }
@@ -1599,6 +1643,13 @@ export class Raiser {
       if (emitting) st(m[1] === 'NotIterable' ? 'throw new TypeError("not iterable");' : `throw new ${m[1] === 'TypeError' ? 'TypeError' : 'Error'}("runtime error");`);
       return;
     }
+    // a compiled Array.prototype method on receiver x8, its arguments in x0.. (Filter.n1 = rs.filter(cb))
+    if ((m = /^CallCompiledMethodOfArray\.(\w+)\.n(\d)(?:\.\w+)?$/.exec(name))) {
+      const recv = val('x8'), args = Array.from({ length: +m[2] }, (_, k) => val('x' + k));
+      if (recv === null || args.includes(null)) return fail('stub:CallCompiledMethodOfArray-args');
+      return set('x0', 'v', `${recv}.${m[1][0].toLowerCase() + m[1].slice(1)}(${args.join(', ')})`);
+    }
+    if ((m = /^ValueIsTruthy\((x\d+)\)$/.exec(name))) { const v = val(m[1]); if (v === null) return fail('stub:ValueIsTruthy-args'); this.stubFlags = { kind: 'bool', eqTrue: `!${v}` }; return; }
     if (name === 'ValueIsTruthy') { const v = val('x0'); if (v === null) return fail('stub:ValueIsTruthy-args'); this.stubFlags = { kind: 'bool', eqTrue: `!${v}` }; return; }
     if (/^DestructureIterable(\.|$)/.test(name)) {
       const it = val('x1'), n = F.x2 && F.x2.k === 'c' ? Number(F.x2.v) : null, at = F.x3;
@@ -1661,7 +1712,8 @@ export class Raiser {
     if ((m = /^AwaitBySavingFrame\.(\w+)$/.exec(name))) {
       if (m[1] === 'ResultOfCallWithoutPromise') { const v = val('x0'); if (v === null) return fail('stub:Await-args'); return set('x0', 'v', `await ${v}`); }
       const v = val('x1'); if (v === null) return fail('stub:Await-args');
-      return set('x1', 'v', `await ${v}`);
+      // the resumed frame finds the result in x0 (p7: `(await f()).text()` reads x0); x1 keeps it too
+      set('x0', 'v', `await ${v}`); return set('x1', 'v', usedLocal('x0'));
     }
     if (name === 'ReturnAsyncResult') {
       const p = val('x1'), v = val('x2');
@@ -1669,7 +1721,7 @@ export class Raiser {
       if (emitting) st(`$ret = ${v}; $settle(${p}, $ret);`);
       return;
     }
-    if (/^NewPromise(\.|$)/.test(name)) return set('x0', 'v', '$newPromise()');
+    if (/^NewPromise(\.|$)/.test(name)) { this.inlinePromise = true; set('x0', 'v', '$newPromise()'); F0.x0.newPromise = true; return; }
     // ---- keyed collections (receiver x8, key x0, value x1; result x0)
     if (/^New(Map|Set|WeakMap|WeakSet)$/.test(name)) { set('x0', 'v', `new ${name.slice(3)}()`); F0.x0.coll = true; return; }
     if (/^FindKeyIn(Map|Set)(\.\w+)?$/.test(name)) {
@@ -1837,11 +1889,13 @@ export class Raiser {
     if (/^IntegerToString(\.|$)/.test(name)) { const v = val('x11'); if (v === null) return fail('stub:IntegerToString-args'); return set('x0', 'v', `String(${v})`); }
     if (/->ToString$/.test(name)) { const v = val('x10'); if (v === null) return fail('stub:ToString-args'); return set('x10', 'v', `String(${v})`); }
     // a site constant (operand x11 = its number) joined with a value: FirstOfTwo = constant + x12, else x12 + constant
-    if ((m = /^ConcatenateWithConstants\.(FirstOfTwo|SecondOfTwo)(?:\.\w+)?$/.exec(name))) {
-      const n = F.x11 && F.x11.k === 'c' ? Number(F.x11.v) : null, v = val('x12');
-      if (n === null || v === null) return fail('stub:ConcatenateWithConstants-args');
-      const c = this.strConst(n);
-      return set('x0', 'v', m[1] === 'FirstOfTwo' ? `${c} + $str(${v})` : `$str(${v}) + ${c}`);
+    // parts in x11, x12 (, x3); the parts the name lists are string constants (their numbers in those
+    // registers): FirstOfTwo = c + v, SecondOfTwo = v + c, SecondOfThree = v + c + v, FirstAndThirdOfThree = c + v + c ...
+    if ((m = /^ConcatenateWithConstants\.((?:First|Second|Third)(?:And(?:First|Second|Third))*)Of(Two|Three)(?:\.\w+)?$/.exec(name))) {
+      const regs = m[2] === 'Two' ? ['x11', 'x12'] : ['x11', 'x12', 'x3'], cs = m[1].split('And').map((w) => ['First', 'Second', 'Third'].indexOf(w));
+      const parts = regs.map((r, k) => cs.includes(k) ? (F[r] && F[r].k === 'c' ? this.strConst(Number(F[r].v)) : null) : val(r) === null ? null : `$str(${val(r)})`);
+      if (parts.includes(null)) return fail('stub:ConcatenateWithConstants-args');
+      return set('x0', 'v', parts.join(' + '));
     }
     // require() of a module compiled into the image: the thunk's x10 = its unit - 1; a Node-compat unit is
     // the host's module of that name (hostModules.modules), loaded through the host's require
@@ -1905,12 +1959,6 @@ export class Raiser {
       if (!nm || thisv === null || args.includes(null)) return fail('stub:CallMethodOfBuiltinClass-args');
       if (m[1] === 'ByValue') { const fn = val('x10'); if (fn === null) return fail('stub:CallMethodOfBuiltinClass-args'); return set('x0', 'v', `${fn}.call(${[thisv, ...args].join(', ')})`); }
       return set('x0', 'v', `${thisv}[${JSON.stringify(nm)}](${args.join(', ')})`);
-    }
-    // x11 + x12 + const(x3)
-    if (/^ConcatenateWithConstants\.ThirdOfThree(\.|$)/.test(name)) {
-      const n = F.x3 && F.x3.k === 'c' ? Number(F.x3.v) : null, a = val('x11'), b = val('x12');
-      if (n === null || a === null || b === null) return fail('stub:ConcatenateWithConstants-args');
-      return set('x0', 'v', `$str(${a}) + $str(${b}) + ${this.strConst(n)}`);
     }
     // o[k] with x0 = o, x1 = k
     if (/^GetByVal(Cached)?(Cells)?$/.test(name)) {
@@ -2014,7 +2062,9 @@ ${this.opts.lib ? '' : '('}function () {
     "%AsyncFunction%": () => Object.getPrototypeOf(async function () {}).constructor, "%TypedArray%": () => Object.getPrototypeOf(Uint8Array) };
   // @module.name: an export of the host's Node layer (claude-qjs: hosts/ios/ClaudeHost/js/node.js; node: its own modules)
   const $mod = (m) => { const r = typeof require === "function" ? require : $glob.require; if (!r) $fb("host module " + m + " (no require on this host)"); return r(m); };
-  const $B = (path) => { const ps = path.split("."); let v = ps[0][0] === "%" ? $intr[ps.shift()]() : ps[0][0] === "@" ? $mod(ps.shift().slice(1)) : $glob; for (const p of ps) v = v[p]; return v; };
+  // with a host runtime loaded (tools/bun-aot/runtime/bunhost.js) every builtin-table name goes through it
+  const $H = $glob.__bunAotHost;
+  const $B = (path) => { const ps = path.split("."); if ($H && !(ps[0] in $intr)) return $H.resolve(path); let v = ps[0][0] === "%" ? $intr[ps.shift()]() : ps[0][0] === "@" ? $mod(ps.shift().slice(1)) : $glob; for (const p of ps) v = v[p]; return v; };
   const $fb = (why) => { throw new Error("raise fallback: " + why); };
   const $wide = (bits) => undefined;
   // a class whose constructor the compiled code never calls (it builds instances itself)
@@ -2042,6 +2092,7 @@ ${this.opts.lib ? '' : '('}function () {
   const $newPromise = () => { let res, rej; const p = new Promise((r, j) => { res = r; rej = j; }); $settlers.set(p, [res, rej]); return p; };
   const $settle = (p, v) => { const r = p !== undefined && p !== null && $settlers.get(p); if (r) r[0](v); };
   const $inTry = (pc, r) => r.includes(pc);
+  const $settler = (p, k) => (v) => { const r = $settlers.get(p); if (r) r[k](v); };
   const $reject = (p, e) => { const r = p !== undefined && p !== null && $settlers.get(p); if (r) r[1](e); };
   const $then = (p, f, r, d) => { const q = Promise.resolve(p).then(f, r); if (d) q.then((v) => $settle(d, v), (e) => $reject(d, e)); };
   ${statics.length ? 'let ' + statics.join(', ') + ';' : ''}

@@ -72,6 +72,13 @@ define('buffer', function () {
     }
     return origToString.call(this, enc, start, end);
   };
+  // Node 19.8+: copy the bytes of a TypedArray view (offset/length in elements)
+  if (!Buffer.copyBytesFrom) Buffer.copyBytesFrom = function (view, offset, length) {
+    if (!ArrayBuffer.isView(view)) throw new TypeError('The "view" argument must be an instance of TypedArray');
+    var es = view.BYTES_PER_ELEMENT || 1, o = offset || 0, n = length === undefined ? view.length - o : Math.min(length, view.length - o);
+    if (n <= 0) return Buffer.alloc(0);
+    return Buffer.from(new Uint8Array(view.buffer, view.byteOffset + o * es, n * es));
+  };
   Buffer.prototype.write = function (str, off, len, enc) {
     if (enc === 'base64url' || off === 'base64url' || len === 'base64url') {
       var buf = Buffer.from(str, 'base64url'); var o = typeof off === 'number' ? off : 0; return buf.copy(this, o);
@@ -1970,7 +1977,7 @@ define('v8', function () {
 define('perf_hooks', function () {
   class PerformanceObserver { constructor(cb) { this.cb = cb; } observe() {} disconnect() {} static get supportedEntryTypes() { return ['mark', 'measure']; } }
   function histogram() { return { enable: function () { return true; }, disable: function () { return true; }, reset: function () {}, percentile: function () { return 0; }, min: 0, max: 0, mean: 0, stddev: 0, count: 0, exceeds: 0, percentiles: new Map(), record: function () {}, recordDelta: function () {} }; }
-  return { performance: G.performance, PerformanceObserver: PerformanceObserver, monitorEventLoopDelay: histogram, createHistogram: histogram, constants: {}, PerformanceEntry: class {}, PerformanceMark: class {} };
+  return { performance: G.performance, PerformanceObserver: G.PerformanceObserver || PerformanceObserver, monitorEventLoopDelay: histogram, createHistogram: histogram, constants: {}, PerformanceEntry: G.PerformanceEntry || class {}, PerformanceMark: G.PerformanceMark || class {}, PerformanceMeasure: G.PerformanceMeasure, PerformanceObserverEntryList: G.PerformanceObserverEntryList, PerformanceResourceTiming: G.PerformanceResourceTiming };
 });
 define('worker_threads', function () {
   return { isMainThread: true, parentPort: null, workerData: null, threadId: 0, resourceLimits: {}, SHARE_ENV: Symbol('SHARE_ENV'),

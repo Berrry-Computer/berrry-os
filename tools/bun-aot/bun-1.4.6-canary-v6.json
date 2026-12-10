@@ -601,7 +601,9 @@
   },
   "arity": {
    "prelude/iterator-consumers.ts:openIterator": 0
-  }
+  },
+  "argumentCount": ["engine/ArrayPrototype.ts:reduce", "engine/ArrayPrototype.ts:reduceRight", "engine/JSIteratorPrototype.ts:reduce"],
+  "argumentCountNote": "builtins that read their argument count: x1 = the count (a boxed int), the arguments from x2"
  },
  "hostModules": {
   "note": "functions whose map source is one of Bun's Node-compat modules (internal:*, node:*) are not raised: a call to one becomes a call of the same-named export of the host's Node layer (hosts/ios/ClaudeHost/js/node.js on claude-qjs, node's own modules on node), path '@<module>.<name>'; 'modules' maps a source to the host module (null = internal helpers with no export, called only from other module code), 'names' maps source:name to a path",

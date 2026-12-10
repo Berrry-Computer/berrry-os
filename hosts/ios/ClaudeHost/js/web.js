@@ -473,6 +473,38 @@ G.performance = {
   timerify: function (f) { return f; },
   nodeTiming: {},
 };
+// The User Timing / Performance Timeline classes (globals in Node and Bun; also perf_hooks').
+// Entries made by mark()/measure() above stay plain objects; these exist for instanceof and
+// for code that constructs or extends them.
+(function () {
+  class PerformanceEntry {
+    constructor(name, type, start, duration, detail) { this.name = name; this.entryType = type; this.startTime = start || 0; this.duration = duration || 0; if (detail !== undefined) this.detail = detail; }
+    toJSON() { return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration, detail: this.detail }; }
+  }
+  class PerformanceMark extends PerformanceEntry { constructor(name, o) { super(name, 'mark', o && o.startTime != null ? o.startTime : G.performance.now(), 0, o && o.detail); } }
+  class PerformanceMeasure extends PerformanceEntry { constructor(name, start, duration, detail) { super(name, 'measure', start, duration, detail); } }
+  class PerformanceResourceTiming extends PerformanceEntry { constructor(name) { super(name, 'resource', 0, 0); } }
+  class PerformanceObserverEntryList {
+    constructor(list) { this._l = list || []; }
+    getEntries() { return this._l.slice(); }
+    getEntriesByType(t) { return this._l.filter(function (e) { return e.entryType === t; }); }
+    getEntriesByName(n, t) { return this._l.filter(function (e) { return e.name === n && (!t || e.entryType === t); }); }
+  }
+  class PerformanceObserver {
+    constructor(cb) { this._cb = cb; }
+    observe() {} disconnect() {} takeRecords() { return []; }
+    static get supportedEntryTypes() { return ['mark', 'measure']; }
+  }
+  function Performance() { throw new TypeError('Illegal constructor'); }
+  Performance.prototype = Object.getPrototypeOf(G.performance) === Object.prototype ? {} : Object.getPrototypeOf(G.performance);
+  Object.setPrototypeOf(G.performance, Performance.prototype);
+  Performance.prototype.constructor = Performance;
+  G.Performance = Performance; G.PerformanceEntry = PerformanceEntry; G.PerformanceMark = PerformanceMark;
+  G.PerformanceMeasure = PerformanceMeasure; G.PerformanceObserver = PerformanceObserver;
+  G.PerformanceObserverEntryList = PerformanceObserverEntryList; G.PerformanceResourceTiming = PerformanceResourceTiming;
+})();
+// reportError (HTML): report as an uncaught exception, outside the caller's stack.
+if (typeof G.reportError !== 'function') G.reportError = function reportError(e) { G.setTimeout(function () { throw e; }, 0); };
 G.navigator = { userAgent: 'Node.js/22', hardwareConcurrency: H.cpus(), language: 'en-US', languages: ['en-US'], platform: 'linux' };
 
 // ---------------------------------------------------------------- crypto (web)
