@@ -41,12 +41,26 @@ export class HeapRules {
   mem(c) {
     const { m, o, F, d, mem, br, isLoad, setRt, st, usedLocal } = c;
     if (!['ldr', 'ldur', 'str', 'stur'].includes(m) || c.i.writeback || mem.index) return false;
+    // a cell's whole 64-bit header word (structure id, indexing type, JSType, flags, cell state): only
+    // compared with the instance's barrier threshold (see compare); any other use falls back there
+    if (isLoad && !isW(o[0]) && !(mem.disp || 0) && !d.startsWith('d') && F[br] && F[br].k === 'rt' && (F[br].t === 'v' || F[br].t === '?') && !this.off('cell-header')) {
+      F[d] = { k: 'hdr', of: br }; return this.hit('heap:cell-header');
+    }
     return this.fieldWords(isLoad, [d], [isW(o[0])], br, F, mem.disp || 0, setRt, st, usedLocal);
   }
   /** ldp / stp of two field words */
   memPair(c) {
     const { m, o, F, i, mem, setRt, st, usedLocal } = c;
     if (!['ldp', 'stp'].includes(m) || i.writeback || mem.index) return false;
+    // a butterfly's length and capacity words in one load (`ldp w2, w3, [bf, #-8]`, the inline push):
+    // obj.length, and a capacity that is never reached (the host array grows itself)
+    const bb = F[rk(mem.base)];
+    if (m === 'ldp' && bb && bb.k === 'rt' && bb.t === 'bf' && (mem.disp || 0) === -8 && isW(o[0]) && isW(o[1]) && !this.off('bf-length-pair')) {
+      const r0 = rk(o[0]), r1 = rk(o[1]), obj = usedLocal(rk(mem.base));
+      setRt(r0, 'w', `${obj}.length`);
+      F[r1] = { k: 'c', v: 0x7fffffffn };
+      return this.hit('heap:bf-length-pair');
+    }
     return this.fieldWords(m === 'ldp', [rk(o[0]), rk(o[1])], [isW(o[0]), isW(o[1])], rk(mem.base), F, mem.disp || 0, setRt, st, usedLocal);
   }
   fieldWords(isLoad, regs, ws, br, F, disp, setRt, st, usedLocal) {
@@ -158,7 +172,7 @@ export class HeapRules {
   meet(A, B, R) {
     for (const k of Object.keys(R)) {
       const a = A[k], b = B[k], r = R[k];
-      if (!a || !b || r.k !== 'rt' || r.shapeOf || !a.shapeOf || a.shapeOf !== b.shapeOf || (a.bias || 0n) !== (b.bias || 0n)) continue;
+      if (!a || !b || r.k !== 'rt' || r.shapeOf || !a.shapeOf || a.shapeOf !== b.shapeOf || a.shapeOf === k || (a.bias || 0n) !== (b.bias || 0n)) continue;
       const o = R[a.shapeOf];
       if (!o || o.k !== 'rt') continue;
       r.shapeOf = a.shapeOf; r.ofFact = o; if (a.bias) r.bias = a.bias;
@@ -172,8 +186,10 @@ export class HeapRules {
     const { m, o, F, usedLocal } = c;
     if (m !== 'cmp' || isW(o[0]) || o[1].t !== 'imm' || this.off('imm-order')) return null;
     const fa = F[rk(o[0])];
-    if (!fa || fa.k !== 'rt' || fa.t !== 'v') return null;   // an untyped word may be a raw count
     const k = Number(BigInt(o[1].v) << BigInt(immShift(o[1])));
+    // an untyped word may be a raw count; against the undefined tag (`cmp x, #0xa; b.ls`, the compiler's
+    // "an immediate, not a cell or a number") it is read as the JS value it is in a callee's arguments
+    if (!fa || fa.k !== 'rt' || !(fa.t === 'v' || (fa.t === '?' && k === 10 && !this.off('imm-order-untyped')))) return null;
     if (k > 16) return null;
     const v = usedLocal(rk(o[0])), IMM = [[2, 'null'], [6, 'false'], [7, 'true'], [10, 'undefined']];
     const any = (pred) => { const l = IMM.filter(([n]) => pred(n)).map(([, j]) => `${v} === ${j}`); return l.length ? `(${l.join(' || ')})` : 'false'; };
@@ -258,6 +274,17 @@ export class HeapRules {
       }
     }
     const ra = rk(o[0]), fa = F[ra];
+    if (m === 'tst' && fa && fa.k === 'either' && o[1].t === 'reg' && rk(o[1]) === this.desc.registers.notCellMask) {
+      this.hit('tag:both-cells');
+      return { kind: 'bool', ne: `!($isCell(${usedLocal(fa.a)}) && $isCell(${usedLocal(fa.b)}))` };
+    }
+    // write-barrier check: a cell's header word against the instance's threshold (`cmp hdr, thr; b.lo slow`).
+    // Raised code has no collector: no cell ever needs the barrier, the header word is always above
+    const fb1 = o[1].t === 'reg' ? F[rk(o[1])] : null, thr = (x) => x && x.k === 'ifld' && x.name === 'barrierThreshold';
+    if (m === 'cmp' && !isW(o[0]) && fa && fb1 && ((fa.k === 'hdr' && thr(fb1)) || (thr(fa) && fb1.k === 'hdr')) && !this.off('barrier')) {
+      this.hit('tag:barrier');
+      return fa.k === 'hdr' ? { kind: 'i', a: { c: 1n, e: '1' }, b: { c: 0n, e: '0' }, w: false } : { kind: 'i', a: { c: 0n, e: '0' }, b: { c: 1n, e: '1' }, w: false };
+    }
     const cst = (op) => (op.t === 'imm' ? (BigInt(op.v) << BigInt(immShift(op))) & (isW(o[0]) ? M32 : M64) : F[rk(op)] && F[rk(op)].k === 'c' ? F[rk(op)].v : rk(op) === 'zr' ? 0n : null);
     // raw double bits (fmov x, d) against a constant: the double is that exact value (-0 included)
     if (m === 'cmp' && !isW(o[0]) && fa && fa.k === 'rt' && fa.t === 'fb' && !this.off('double-bits')) {
@@ -300,6 +327,11 @@ export class HeapRules {
     if (m === 'and' && !isW(o[0]) && o[2] && o[2].t === 'reg' && !o[2].shift && !this.off('both-untyped')) {
       const a = F[rk(o[1])], b = F[rk(o[2])];
       if ([a, b].every((x) => x && x.k === 'rt' && (x.t === 'v' || x.t === '?'))) { F[d] = { k: 'both', a: rk(o[1]), b: rk(o[2]) }; return this.hit('tag:both-int32'); }
+    }
+    // orr of two JS values, then `tst x, notCellMask`: both are cells (no tag bit set in either)
+    if (m === 'orr' && !isW(o[0]) && o[2] && o[2].t === 'reg' && !o[2].shift && !this.off('either-cell')) {
+      const a = F[rk(o[1])], b = F[rk(o[2])];
+      if ([a, b].every((x) => x && x.k === 'rt' && (x.t === 'v' || x.t === '?'))) { F[d] = { k: 'either', a: rk(o[1]), b: rk(o[2]) }; return this.hit('tag:both-cells'); }
     }
     // value - tag of an untyped word (`sub x1, x0, #6; cmp x1, #1; b.ls`: a boolean test), as raise.mjs
     // does for typed values
