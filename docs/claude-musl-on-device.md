@@ -89,8 +89,8 @@ Mac, `adb push` it, and pass `--loader FILE`.
 
 Terminal regenerates `$PREFIX/bin/claude` on every shell start
 (`pty_android_exec_shell` in `hosts/android/jni/pty_android.c`), so a file
-written there is lost at the next tab. That generated `claude` runs
-`claude-musl` when `$PREFIX/opt/claude-musl/default` exists, and the node
+written there is lost at the next tab. That stub execs the tracked
+`agents/claude-node/claude`, which runs `claude-musl` when `$PREFIX/opt/claude-musl/default` exists, and the node
 re-host otherwise:
 
 ```bash

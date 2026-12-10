@@ -44,6 +44,9 @@ rm -f "${PRIV:?}/mode" "${PRIV:?}/boot-guard"
 # here): its tabs run the fallback shell, /bin/sh (PTY_SYSTEM_SH below).
 [ -f "$VROOT/state/app.terminal@full().json" ] || echo '{"setupMode":"skip"}' > "$VROOT/state/app.terminal@full().json"
 ln -sfn "$ROOT/os" "$WORK/os"
+# An old-template ~/.bashrc (no trailing newline): Terminal must append the
+# tracked-rc source line once and keep what is there (checked at the end).
+[ -f "$WORK/.bashrc" ] || printf 'alias harness_old=1' > "$WORK/.bashrc"
 [ -d "$ROOT/vibe/fonts" ] && ln -sfn "$ROOT/vibe/fonts" "$VROOT/fonts"
 # A stand-in bootstrap $PREFIX (pty_android.c PTY_PREFIX): terminal.run picks
 # $PREFIX/bin/bash and finds its tools on the PATH the terminal gets.
@@ -142,6 +145,16 @@ echo dev > "$PRIV/mode"
 rm -f "${PRIV:?}/boot-guard"
 phase healthy 400
 HARNESS_HWKBD=0 phase idle
+# Terminal's shell files (pty_android_write_shell_files): ~/.bashrc carries
+# the tracked-rc source line exactly once however many shells started, and
+# $PREFIX/bin/claude is the stub that execs the tracked wrapper.
+nrc=$(grep -c '# berrry-rc' "$WORK/.bashrc" 2>/dev/null)
+if [ "$nrc" = 1 ] && grep -qx 'alias harness_old=1' "$WORK/.bashrc" && grep -q 'claude-node/claude' "$WORK/usr/bin/claude" 2>/dev/null; then
+  echo "ok    shell files: ~/.bashrc sources the tracked rc once, claude stub written"
+else
+  echo "FAIL  shell files: berrry-rc lines in ~/.bashrc: ${nrc:-none}; claude stub: $(head -3 "$WORK/usr/bin/claude" 2>&1 | tr '\n' ' ')"
+  rc=1
+fi
 set -e
 if grep -qE "JS on the main thread|JS under (the layers|a host) lock|terminal work on the main thread" "$WORK/stderr.txt" "$WORK/logcat.txt" 2>/dev/null; then
   echo "FAIL  JS ran on main or under the layers lock:"

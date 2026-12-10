@@ -30,15 +30,27 @@ The pieces live in `agents/claude-node/`:
 
 ### How `claude()` is wired
 
-`/sdcard/berry-os/.bashrc` (sourced via `.profile`; the terminal sets `HOME=/sdcard/berry-os`) defines:
+The shell policy is tracked in the repo, so a `git pull` changes it with no
+native build:
 
-```sh
-CLAUDE_NODE_DIR=/sdcard/berry-os/agents/claude-node
-claude() {
-  node -r "$CLAUDE_NODE_DIR/bun-shim.js" "$CLAUDE_NODE_DIR/launch.cjs" "$@"
-  status=$?; [ -t 1 ] && printf '\r\n'; return "$status"
-}
-```
+- `agents/claude-node/claude` is the wrapper: `claude-musl` when opted in
+  (`docs/claude-musl-on-device.md`), else `node -r bun-shim.js launch.cjs`. It
+  passes `--messaging-socket-path $PREFIX/tmp/claude-rt/cc-<pid>-<n>.sock`
+  when there is no subcommand (Claude refuses its default socket dir because
+  `/data/data` is owned by system, and `CLAUDE_CODE_TMPDIR`/`XDG_RUNTIME_DIR`
+  do not move it) and removes the socket on exit. It also moves an unpacked
+  bundle left in `vibe/claude-node` by the December layout move, once.
+- `agents/shell/bashrc.sh` is the shell setup (env, prompt, `claude()`, the
+  codex proxy warm-start, `GIT_SSH_COMMAND`).
+
+Native (`pty_android.c`, on every shell start) keeps only the bootstrap:
+`$PREFIX/bin/claude` and `$PREFIX/bin/codex` as stubs that exec the tracked
+wrappers (the claude stub runs the plain node re-host if the wrapper is
+missing), the open-url launchers, `BERRRY_AGENTS` (the agents dir it
+resolves), a `~/.profile`/`~/.bashrc` when missing, and one line marked
+`# berrry-rc` appended to an existing `~/.bashrc` that sources
+`$BERRRY_AGENTS/shell/bashrc.sh`. Appended after the old content, so its
+`claude()` replaces a stale one.
 
 ### Updating to a new version
 
