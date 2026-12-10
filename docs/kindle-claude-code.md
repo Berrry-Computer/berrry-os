@@ -144,3 +144,210 @@ online through `hosts/kindle/usbnet-proxy.sh`):
   credentials can be read and refreshing works; only the expired-at-startup
   path skips it. An interactive `claude` + `/login` gets a fresh token.
 
+
+## claude-qjs on the Kindle (2026-12-09)
+
+Goal: Claude Code 2.1.337 on our QuickJS host (`engine/claude_host`,
+docs/baremetal-claude.md) instead of node 24, so it fits next to Berrry's
+runner. Same bundle, compiled on the Mac to bytecode with everything that
+cut memory there: hot/cold split, `--strip 2`, ROM atoms, run in place
+from a mapped file (`CLAUDE_QBC_MMAP=1`).
+
+```sh
+sh hosts/kindle/claude-qjs-kindle.sh build    # armv7 binary + .qbc + host JS -> build/claude-qjs-kindle/
+sh hosts/kindle/claude-qjs-kindle.sh qemu     # armv7 smoke test, no Kindle needed
+sh hosts/kindle/claude-qjs-kindle.sh push     # -> /opt/claude-qjs in the Alpine chroot (+ /usr/local/bin/claude-qjs)
+sh hosts/kindle/claude-qjs-kindle.sh push-node302   # optional: 2.1.302 on node, for the comparison
+sh hosts/kindle/claude-qjs-kindle.sh bench    # qjs vs node337 (vs node302), Berrry stopped and running
+```
+
+What it is:
+
+```text
+binary     build/claude-qjs-kindle/claude-qjs, 1.2 MB, static ELF 32-bit ARM,
+           musl, hard float, -mcpu=cortex_a53 (the runner's flags), Zig 0.17
+           (hosts/kindle/build-claude-qjs.sh); QuickJS 2026-06-04 + our patches
+crypto     Zig std via engine/claude_host/posix_std.zig (-DCLAUDE_POSIX_STD):
+           sha1/256/384/512, md5, hmac, AES-ECB, PBKDF2, zlib/gzip/raw deflate;
+           the Mac build keeps CommonCrypto + libz. getrandom() for entropy.
+bytecode   cli.qbc 52.5 MB (hot, ROM atoms, mapped) + cli.cold.qbc 18.7 MB
+           (loaded on the first cold init) + cli.bunfs.json 7.1 MB, strip 2;
+           compiled on the Mac (64-bit), loaded as-is on armv7
+host JS    12 MB (tools/baremetal/claude/stage-host.sh; just-bash's jb.cjs.qbc
+           compiled with the device path)
+install    /opt/claude-qjs in the chroot, next to /opt/claude-node; the node
+           install, /usr/local/bin/claude and /root/.claude are not touched
+```
+
+Why the chroot and not `/mnt/us/claude-qjs`: `/mnt/us` is noexec FUSE (the
+binary cannot run from it, Berrry's own runner is copied to `/var/tmp`
+first), and a `.qbc` mapped through fsp would page through the FUSE daemon.
+The chroot image is ext4 on a loop device, so the mapped bytecode is clean
+page cache the kernel can drop and read back. `/var/tmp` would not do
+either: it is RAM.
+
+**64-bit bytecode on 32-bit: works.** The `.qbc` files written by the Mac
+`claude-qjs` (arm64) load on armv7 with the ROM atom table (430k atoms,
+`JS_LoadRomAtoms` checks each index and the table hash) and run in place
+from the map; the cold file and just-bash's `jb.cjs.qbc` load too. Measured
+in qemu, below.
+
+### armv7 in qemu (no Kindle)
+
+`claude-qjs-kindle.sh qemu`: Alpine 3.24's armv7 netboot kernel (6.18) and
+initramfs with the build appended, `qemu-system-arm -M virt -cpu max -smp 2
+-m 512` (TCG on the M1; `-cpu max` is ARMv8 AArch32 like the PW5's
+Cortex-A53, the `cortex_a53` build dies with SIGILL on `-cpu cortex-a15`),
+mock API on the Mac through slirp. Non-interactive runs (no pty in that VM),
+3 runs, median; `hosts/kindle/claude-measure` gives wall, CPU and peak RSS
+(VmHWM). The files sit in the initramfs, so the 52 MB map is shmem there
+and counts in peak RSS; anon is what to compare with the Kindle.
+
+```text
+claude-qjs 2.1.337, armv7 TCG       --version   -p BENCHPING   -p BENCHBASH   mcp list
+ok                                  3/3         3/3            3/3            1/1
+wall = CPU (ms, emulated)           5,801       12,842         17,770         11,144
+peak RSS incl. 52 MB map (MiB)      133.4       154.3          181.4          182.4
+JS heap at top level (MiB)          78.2        78.2           78.2           78.2
+JS heap / anon at exit (MiB)        78.2/81.8   95.8/101.4     101.9/108.7    119.9/130.0
+```
+
+- The Bash turn runs `ls | wc -l` in just-bash and answers `7` (the seven
+  files of the bench project).
+- `mcp list` is not in the hot trace: it loads `cli.cold.qbc` (+18 MiB heap)
+  and prints "No MCP servers configured".
+- 32-bit halves the pointers: the heap at top level is 78.2 MiB on armv7
+  against 103.4 MiB for the same files on the Mac (arm64).
+- Emulated time says nothing about the Kindle's speed.
+
+### Mac driver test (same files, Mac binary)
+
+`kindle-bench.py --local` runs the bench driver, the device script and
+claude-measure on the Mac against a fake root: it checks the flow (pty,
+prompt detection, turns, Ctrl-C, pid file, memstats); one run each, M1,
+`/proc` is absent, so no per-phase CPU there.
+
+```text
+                         claude-qjs (split, strip 2, ROM, mmap)   node 24 + 2.1.337
+--version wall / CPU     444 / 430 ms                              1,622 / 894 ms
+-p ping wall / CPU       852 / 796 ms                              2,534 / 2,591 ms
+TUI: first output        612 ms                                    1,010 ms
+TUI: to the prompt       730 ms                                    1,571 ms
+ping round trip          176 ms                                    424 ms
+Bash turn                208 ms                                    271 ms
+session peak RSS         225 MiB (JS heap 139 MiB at the prompt,   573 MiB
+                         142-144 after the Bash turn; 51 MiB
+                         of the RSS is the mapped file)
+session CPU              1,881 ms                                  3,932 ms
+```
+
+### On the PW5
+
+Measured 2026-12-09 at 16:53-17:20 on the PW5: kernel 4.9.77-lab126,
+28 days up, node v24.18.1 in the chroot. Both `push` and `push-node302`
+went through, about 35 s each over USBNet (75 MB of bytecode plus 12 MB of
+host JS), and both ran `--version` in the chroot. The planned `bench --runs 3`
+got through one stopped run of qjs and node 2.1.337, plus node 2.1.302's
+`--version` and `-p`. Then, during node 2.1.302's first interactive ping
+turn, the Kindle dropped off USBNet: the mock had already answered the
+request, the ssh pty closed, and afterwards `en12` showed `inactive` with
+the RNDIS gadget still enumerated. It answered no ping or ssh for the next
+30+ min. Swap was already full before that turn (SwapFree 1.1 MB of 128 MB,
+MemAvailable 223 MB with Berrry stopped). So a hang or thrash on the
+device is as likely as the device going to sleep. The driver could not
+start Berrry again (rc=255): **Berrry is stopped on the Kindle** until
+someone wakes it and runs `control-berrry-os-usbnet.sh start`. I recorded
+no OOM kill (dmesg had none before or during the run; after the drop it
+could not be read).
+
+Single runs (wall ms; memory in MiB from /proc; MemAvailable is system-wide):
+
+| | qjs, Berrry stopped | node 2.1.337, stopped | node 2.1.302, stopped | qjs, Berrry running |
+|---|---|---|---|---|
+| `--version` | 11,345 | 2,906 (fast path, no bundle) | 1,689 | 10,551 |
+| `-p` BENCHPING | 16,260, peak 151 | 84,276, peak 169 | 47,719, peak 145 | 21,193, peak 113 |
+| first output / prompt | 9,860 / 11,356 | 44,400 / 66,669 | Kindle dropped | 14,799 / 17,400 |
+| ping turn (CPU) | 3,833 (4,930) | 27,404 (33,230) | Kindle dropped | 6,398 (5,990) |
+| Bash turn, `ls \| wc -l` | 4,957 | 17,042 | - | 10,245 |
+| at the prompt: VmRSS / RssAnon / RssFile | 157 / 106 / 51 | 155 / 134 / 22 | - | 114 / 107 / 7 |
+| after Bash: VmRSS / RssAnon (JS heap) | 163 / 112 (106) | 189 / 171 | - | 117 / 112 (106) |
+| session peak RSS (VmHWM) | 163 | 206 | - | 119 |
+| session CPU | 31.3 s | 131.5 s | - | 38.0 s |
+| MemAvailable at prompt / after Bash | 117 / 111 | 87 / 51 | - | 27 / 22 |
+| OOM kills | 0 | 0 | none in dmesg; device lost | 0 |
+
+The qjs "Berrry running" column comes from a one-run smoke test just
+before the full bench (`--configs qjs --berrry running`). Its driver
+restarted Berrry once because of a `ps` name bug, since fixed (`ps` cuts
+the name to `berrry-js-runne`). Berrry was running for all three phases.
+
+What the numbers say:
+- To the prompt claude-qjs is 5.9x faster than node 2.1.337 (11.4 s vs 66.7 s),
+  and its turns are 4-7x faster.
+- Session CPU is 4.2x lower (31 s vs 132 s).
+- Anonymous memory is the number that matters on a 474 MB device with no
+  free swap. After the Bash turn qjs holds 112 MiB of RssAnon and node 171.
+- qjs's RssFile (51 MiB) is the mmap'ed bytecode. The kernel can drop and
+  re-read those pages, and it does under pressure: with Berrry running
+  they fell to 7 MiB and VmRSS to 117, at the cost of a slower run
+  (prompt in 17.4 s).
+- Node 2.1.337's RssAnon grew 37 MiB over two turns. qjs's grew 6.
+- `--version` is the one place node wins: launch.cjs answers it without
+  loading the bundle. qjs evaluates the hot top level (78 MiB heap) before
+  printing.
+- With Berrry running, qjs left 22-27 MB available and nothing was killed.
+  The node rows with Berrry running were not reached. On 2026-12-08, with
+  Berrry running, node 2.1.337 got the runner OOM-killed.
+
+The commands below repeat the run. The driver now survives a dropped pty.
+Wake the Kindle first; `free` should show swap not exhausted. A reboot
+clears it.
+
+```sh
+sh hosts/kindle/claude-qjs-kindle.sh push
+sh hosts/kindle/claude-qjs-kindle.sh push-node302     # optional
+sh hosts/kindle/claude-qjs-kindle.sh bench --runs 3   # ~1 h; Berrry is started again at the end
+```
+
+`bench` (tools/claude-bench/kindle-bench.py) runs the mock on the Mac at
+192.168.15.201:18793 and, per config and run: `--version`, `-p BENCHPING`,
+and an interactive session under `ssh -tt` (first output, time to the
+prompt, BENCHPING round trip, BENCHBASH Bash turn), each one under
+`claude-measure` inside the chroot with a fresh HOME in `/tmp/ckb`. At the
+prompt and after each turn it reads `/proc/<pid>/status` (VmRSS, RssAnon,
+RssFile, VmHWM, VmSwap: the PW5 has zram), CPU from `/proc/<pid>/stat`,
+MemAvailable, and for claude-qjs a `CLAUDE_QJS_MEMSTATS` snapshot
+(SIGUSR1). Node 2.1.337 and 2.1.302 get the same measures. All of it twice:
+Berrry stopped (`control-berrry-os-usbnet.sh stop`) and running; an OOM
+kill shows as a new dmesg line and is recorded, a killed runner is started
+again, and Berrry is started at the end whatever happened. Results:
+`build/claude-qjs-kindle/bench-<date>/{results.json,summary.txt,logs/}`.
+
+### What works, what does not
+
+- Works on armv7 (qemu): `--version`, `-p` turns against the mock, the Bash
+  tool through just-bash (its builtins plus `bin/node`, `bin/git` =
+  isomorphic-git), cold chunks on demand (`mcp list`). On the Mac, same
+  files: the TUI, round trip and Bash turn above, and (docs/baremetal-claude.md,
+  "Hot/cold split") Read/Edit, ten slash commands, `--resume`.
+- No processes: spawn is ENOSYS. Anything that execs a program fails: a
+  real `git`, `rg` for the Grep tool, hooks, stdio MCP servers, `!` shell
+  escapes outside just-bash's builtins.
+- No TLS: the POSIX backend speaks plain http only (`net_connect` refuses
+  `https`; TLS is the bare-metal stack's). So claude-qjs on the Kindle talks
+  to the mock, not to api.anthropic.com; a real session needs TLS in the
+  POSIX platform (or an http-to-https forwarder on the Mac). Plain `claude`
+  (node) stays the way to log in and work.
+- One process, one cwd: `node` inside the Bash tool shares Claude's heap.
+
+Risks:
+
+- The PW5 kernel is 4.9 (qemu ran 6.18): `getrandom` needs 3.17+, fine;
+  anything else kernel-specific shows only on the device.
+- A session that reaches a cold chunk loads the whole 18.7 MB cold file
+  (+18 MiB heap in qemu): `claude mcp list` does.
+- The hot list is per release and per path through the app; a flow the
+  trace missed still works, just with the cold load.
+- Rewriting a mapped `.qbc` under a running claude-qjs is SIGBUS: `push`
+  unpacks into `/opt/claude-qjs.new` and renames it over.
+- The chroot image needs ~90 MB more (`push` prints `df` first).
