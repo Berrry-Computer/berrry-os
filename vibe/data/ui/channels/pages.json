@@ -107,6 +107,19 @@
     },
     {
       "type": "slide",
+      "title": "Platforms",
+      "heading": "Sound filters on each host",
+      "body": "One preset per filter in JS ({eq, noise, wobble}); each host renders it as well as it can.",
+      "bullets": [
+        "Android: audiofx Equalizer + JS-synth AudioTrack noise + PlaybackParams wobble. An approximation.",
+        "iOS: real DSP. MTAudioProcessingTap on the AVPlayer item runs a shared C filter (engine/lofi.c); noise as today's native static.",
+        "Mac, web, PC: no music playback yet. When they get it, they reuse engine/lofi.c.",
+        "Kindle: no audio. The filter chip is hidden (capability: audioFx)."
+      ],
+      "footer": "engine/lofi.c = biquads, hiss, crackle, wow. Same sound wherever we own the PCM."
+    },
+    {
+      "type": "slide",
       "title": "Plan",
       "heading": "What changes",
       "bullets": [
