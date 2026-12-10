@@ -6,6 +6,11 @@
 //! platform_posix.c calls them when built with -DCLAUDE_POSIX_STD.
 const std = @import("std");
 
+// https:// (posix_tls.zig) rides in the same object: one copy of std.crypto.
+comptime {
+    _ = @import("posix_tls.zig");
+}
+
 const sha2 = std.crypto.hash.sha2;
 const Sha1 = std.crypto.hash.Sha1;
 const Md5 = std.crypto.hash.Md5;

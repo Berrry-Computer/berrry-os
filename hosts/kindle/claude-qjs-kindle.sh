@@ -18,9 +18,9 @@
 # it would page through fsp; the chroot image is ext4 (exec, clean page
 # cache the kernel can drop). The node install (/opt/claude-node,
 # /usr/local/bin/claude) is never touched; neither is /root/.claude.
-# claude-qjs has no TLS in the POSIX backend (plain http only) and no
-# processes (spawn is ENOSYS; Bash runs in-process on just-bash): it is for
-# the mock API today, not for a real login.
+# https:// works (Zig std TLS, cacert.pem next to the binary; through the
+# Mac's hosts/kindle/usbnet-proxy.sh when HTTPS_PROXY is set). No processes
+# (spawn is ENOSYS; Bash runs in-process on just-bash).
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 MAIN=$(cd "$ROOT" && git rev-parse --path-format=absolute --git-common-dir)/..
@@ -58,7 +58,7 @@ build() {
 }
 
 need_built() {
-  for f in claude-qjs claude-measure split/cli.qbc split/cli.cold.qbc split/cli.bunfs.json host/js/bootstrap.js; do
+  for f in claude-qjs claude-measure cacert.pem split/cli.qbc split/cli.cold.qbc split/cli.bunfs.json host/js/bootstrap.js; do
     [ -e "$B/$f" ] || { echo "missing $B/$f: run '$0 build'" >&2; exit 1; }
   done
   cp "$KH/claude-bench-remote.sh" "$B/"
@@ -73,14 +73,15 @@ push() {
   # a new name, then rename: a .qbc mapped by a running claude-qjs is never rewritten (SIGBUS)
   ssh_k "$USER@$HOST" "rm -rf $MNT$DST.new && mkdir -p $MNT$DST.new"
   echo "pushing $(du -sh "$B/split" | cut -f1) bytecode + $(du -sh "$B/host" | cut -f1) host JS over usbnet"
-  COPYFILE_DISABLE=1 tar -C "$B" -cf - claude-qjs claude-measure claude-bench-remote.sh host -C "$B/split" cli.qbc cli.cold.qbc cli.bunfs.json \
+  COPYFILE_DISABLE=1 tar -C "$B" -cf - claude-qjs claude-measure claude-bench-remote.sh cacert.pem host -C "$B/split" cli.qbc cli.cold.qbc cli.bunfs.json \
     | ssh_k "$USER@$HOST" "cd $MNT$DST.new && tar -xf -"
   ssh_k "$USER@$HOST" "rm -rf $MNT$DST.old; [ -d $MNT$DST ] && mv $MNT$DST $MNT$DST.old; mv $MNT$DST.new $MNT$DST && rm -rf $MNT$DST.old
     chmod 0755 $MNT$DST/claude-qjs $MNT$DST/claude-measure
     cat > $MNT/usr/local/bin/claude-qjs <<'EOF'
 #!/bin/sh
 # claude-qjs: Claude Code 2.1.337 on the QuickJS host (hosts/kindle/claude-qjs-kindle.sh).
-# Plain http only (no TLS) and no processes; 'claude' is still the node install.
+# No processes (Bash runs on just-bash); 'claude' is still the node install.
+# https:// verifies against \$D/cacert.pem (SSL_CERT_FILE overrides).
 D=$DST
 export CLAUDE_QBC_MMAP=\${CLAUDE_QBC_MMAP:-1}
 exec \$D/claude-qjs --host-dir \$D/host --cli \$D/cli.qbc -- \"\$@\"
