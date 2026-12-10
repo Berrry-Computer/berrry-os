@@ -1238,7 +1238,7 @@ module.exports = {
       // order (Back first, so a widget zone over that corner still wins).
       setAppTask(env, hd.title);
       env.hitZone(hd.bz.x, hd.bz.y, hd.bz.w, hd.bz.h, 'back_btn');
-      if (hd.act) env.hitZone(hd.act.x, hd.act.y, hd.act.w, hd.act.h, hd.act.id);
+      if (hd.act) { var az = uiHeaderActionZone(env, hd.act); env.hitZone(az.x, az.y, az.w, az.h, hd.act.id); }
     } else {
       wxDrawHeader(ctx, env, hd);
       for (var i = 0; i < m.nodes.length; i++) {
