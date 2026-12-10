@@ -40,13 +40,14 @@ function cassette(ctx, env, x, y, w, h) {
   ctx.setLineWidth(1);
 }
 
-function miniBar(ctx, env, text) {
+function miniBar(ctx, env, text, ch) {
+  ch = 'CH ' + (ch || '11');
   var h = uiTouchSize(env, 48), y = env.h - h;
   ctx.fillRect(0, y, env.w, h);
   ctx.setColor(THEME.bg);
   ctx.setFont(FONT.small, 'mono');
-  ctx.fillText('CH 11', PAD, midTextY(ctx, y, h));
-  var cw = ctx.measureText('CH 11').width + GAP * 2;
+  ctx.fillText(ch, PAD, midTextY(ctx, y, h));
+  var cw = ctx.measureText(ch).width + GAP * 2;
   ctx.setFont(FONT.body, 'bold');
   ctx.fillText(truncateText(ctx, text, env.w - PAD * 2 - cw - h), PAD + cw, midTextY(ctx, y, h));
   var s = Math.floor(h * 0.45);
@@ -212,26 +213,23 @@ function add(ctx, env) {
   }
 }
 
-var BANDS = ['FM', 'AM', 'SW', 'PHONO', 'TAPE'];
-var AM_DIAL = [
-  { f: '540', name: 'Suspense', meta: 'old-time radio · 1948' },
-  { f: '680', name: 'X Minus One', meta: 'sci-fi drama · 1956', on: true },
-  { f: '880', name: 'Jazz Age 78s', meta: 'shellac · public domain' },
-  { f: '1010', name: 'News reel', meta: 'talk · live stream' },
-  { f: '1450', name: 'Swing Shift', meta: 'big band · 1938' }
+var BANDS = ['NET', 'ARCHIVE', 'AUDIUS', 'TAPE'];
+var AUDIUS = [
+  { ch: '41', name: 'Trending', meta: 'top 100 this week' },
+  { ch: '42', name: 'Electronic', meta: 'honey · isaak', on: true },
+  { ch: '43', name: 'Hip-Hop/Rap', meta: 'trending' },
+  { ch: '44', name: 'Lo-Fi', meta: 'beats to e-ink to' },
+  { ch: '45', name: 'Hot & New', meta: 'Audius playlist' },
+  { ch: '46', name: 'Underground', meta: 'artists under 1k plays' }
 ];
 
-// A receiver: band keys on top, that band's dial, its stations below.
+// Three bands: keys on top, that band's channels below.
 function bands(ctx, env) {
   var W = env.w, x = PAD, iw = W - PAD * 2, y = top(env);
   ctx.setColor(THEME.ink);
-  ctx.setFont(FONT.label, 'mono');
-  ctx.fillText('BAND', x, y);
-  rightText(ctx, '● ON AIR', y, W);
-  y += FONT.label + GAP;
-  var kh = uiTouchSize(env, 44), cols = layoutX(x, iw).cols(BANDS.length, GAP / 2);
+  var kh = uiTouchSize(env, 48), cols = layoutX(x, iw).cols(BANDS.length, GAP);
   for (var b = 0; b < BANDS.length; b++) {
-    var on = BANDS[b] === 'AM';
+    var on = BANDS[b] === 'AUDIUS';
     if (on) ctx.fillRect(cols[b].x, y, cols[b].w, kh);
     else { ctx.setLineWidth(RULE); ctx.strokeRect(cols[b].x, y, cols[b].w, kh); ctx.setLineWidth(1); }
     if (on) ctx.setColor(THEME.bg);
@@ -241,32 +239,17 @@ function bands(ctx, env) {
     ctx.setColor(THEME.ink);
   }
   y += kh + GAP * 2;
-  // AM dial: 530-1700 kHz
-  var dh = uiPx(env, 64);
-  ctx.setLineWidth(RULE); ctx.strokeRect(x, y, iw, dh); ctx.setLineWidth(1);
-  var fx = function(k) { return Math.round(x + 24 + (k - 530) / (1700 - 530) * (iw - 48)); };
-  var base = y + dh - uiPx(env, 8);
-  ctx.setFont(FONT.label, 'mono');
-  [600, 800, 1000, 1200, 1400, 1600].forEach(function(k) {
-    ctx.fillRect(fx(k) - 1, base - uiPx(env, 14), 2, uiPx(env, 14));
-    var l = String(k / 10 | 0), lw = ctx.measureText(l).width;
-    ctx.fillText(l, fx(k) - Math.floor(lw / 2), y + uiPx(env, 8));
-  });
-  for (var k = 550; k <= 1700; k += 50) ctx.fillRect(fx(k) - 1, base - uiPx(env, 6), 2, uiPx(env, 6));
-  ctx.fillRect(fx(530), base, fx(1700) - fx(530), RULE);
-  var nx = fx(680);
-  ctx.fillRect(nx - 2, y + uiPx(env, 26), 4, base - y - uiPx(env, 26));
-  y += dh + GAP * 2;
   ctx.setFont(FONT.small);
-  ctx.fillText('AM: old-time radio, 78s, talk. Sounds like AM.', x, y);
+  ctx.fillText('AUDIUS: independent artists, streamed free.', x, y);
   y += FONT.small + GAP * 2;
-  var rowH = uiTouchSize(env, 44);
-  for (var i = 0; i < AM_DIAL.length && y + rowH < env.h; i++) {
-    var r = AM_DIAL[i];
+  var rowH = uiTouchSize(env, 48);
+  var bottom = env.h - uiTouchSize(env, 48) - GAP;
+  for (var i = 0; i < AUDIUS.length && y + rowH < bottom; i++) {
+    var r = AUDIUS[i];
     if (r.on) { ctx.fillRect(x, y, iw, rowH); ctx.setColor(THEME.bg); }
     ctx.setFont(FONT.small, 'mono');
-    ctx.fillText(r.f, x + GAP, midTextY(ctx, y, rowH));
-    var cw = ctx.measureText('0000').width + GAP * 2;
+    ctx.fillText(r.ch, x + GAP, midTextY(ctx, y, rowH));
+    var cw = ctx.measureText('00').width + GAP * 2;
     ctx.setFont(FONT.body, 'bold');
     ctx.fillText(r.name, x + GAP + cw, midTextY(ctx, y, rowH));
     ctx.setFont(FONT.small);
@@ -275,6 +258,7 @@ function bands(ctx, env) {
     if (!r.on) ctx.fillRect(x, y + rowH - RULE, iw, RULE);
     y += rowH;
   }
+  miniBar(ctx, env, 'honey · isaak', '42');
 }
 
 var SOUNDS = [

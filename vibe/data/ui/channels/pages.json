@@ -4,7 +4,7 @@
       "type": "slide",
       "title": "Channels",
       "heading": "One app, everything is a channel",
-      "body": "Music and Radio merge. Internet stations, tonight's Archive shows, the classical catalogue and your own files all become numbered channels: one guide, one player.",
+      "body": "Music and Radio merge into four bands: NET (radio), ARCHIVE (concerts, netlabels), AUDIUS (indie) and TAPE (your files). One guide, one player.",
       "bullets": [
         "Today: 2 apps, 4 tabs, 2 transports, Queue + Help screens.",
         "After: 3 screens. Guide, Now playing, Add.",
@@ -40,16 +40,16 @@
     {
       "type": "slide",
       "title": "Bands",
-      "heading": "Bands, like a real receiver",
-      "body": "Band keys replace the guide's sections. Each band has its own dial, its own kind of channel and its own default sound.",
+      "heading": "Four bands: NET, ARCHIVE, AUDIUS, TAPE",
+      "body": "Band keys replace the guide sections. Each band has its own channels and default sound.",
       "bullets": [
-        "FM: live internet stations. Clean.",
-        "AM: old-time radio dramas, 78s, talk (Archive OTR is public domain). AM sound.",
-        "SW: shortwave DX. Scan random far-away stations; static and fading between.",
-        "PHONO: records: albums, saved and tonight's shows. Vinyl.",
-        "TAPE: your Music folders as cassettes. Cassette."
+        "NET: internet radio stations (radio-browser). Clean.",
+        "ARCHIVE: The Vault + Live Wire (shows on this date), Netlabels (CC electronic/ambient), public domain. Vinyl.",
+        "AUDIUS: indie artists; Trending, genres, playlists. Keyless API, tested.",
+        "TAPE: your Music folders as cassettes, plus kept shows. Cassette.",
+        "Maybe later: TALK (podcasts via iTunes search, keyless), ccMixter remixes inside AUDIUS or ARCHIVE."
       ],
-      "footer": "Keyboard: F / A / S / P / T switch band."
+      "footer": "Keyboard: N / R / A / T switch band."
     },
     {
       "title": "2 Now playing",
