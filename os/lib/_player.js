@@ -156,7 +156,9 @@ function fmt(ms) {
 
 function isStream(st) {
   var it = st.queue[st.index];
-  return !!(it && it.stream);
+  // Music's remote album files are finite tracks: preserve their position
+  // and advance at the end. Only live streams need reconnect-on-drop.
+  return !!(it && it.stream && st.source !== 'music');
 }
 
 // ---- media job ------------------------------------------------------------
@@ -578,6 +580,9 @@ function pause(env) {
   }
   if (st.buffering) { stop(env); return; }
   if (!st.playing) { if (st.retries) { st.retries = 0; save(env, st); } return; }
+  // Invalidate pending position/duration/isPlaying replies. Otherwise a
+  // late poll can undo Pause or treat it as a dropped stream and restart.
+  st.seq = (st.seq || 0) + 1;
   st.playing = false;
   st.retries = 0;
   save(env, st);

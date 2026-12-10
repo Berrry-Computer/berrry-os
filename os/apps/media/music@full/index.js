@@ -363,6 +363,14 @@ module.exports = {
         if (!st) {
           // Nothing queued yet (or the radio owns the player): start
           // whatever list is on screen.
+          if (s.tab === 'pd' && !s.album) {
+            // The carousel is an album selection too. Open its visible
+            // album so Play has tracks and a matching queue key.
+            var album = CATALOG[Math.max(0, Math.min(CATALOG.length - 1, s.albPage || 0))];
+            if (!album) return false;
+            s.album = album.id;
+            s.pdScroll = 0;
+          }
           var vi = viewItems(env, s);
           if (!vi || vi.length === 0) return false;
           startQueue(env, s, vi, 0);
