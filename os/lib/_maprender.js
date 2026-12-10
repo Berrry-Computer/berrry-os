@@ -78,6 +78,10 @@ function ringOf(l, r) { return l.pts.subarray(l.at[r], l.at[r + 1]); }
 // -o.rot, here and nowhere else (firstPoint, screenRing, fillArea); labels
 // are placed at the turned point and stay upright. null when north is up.
 var _rot = null;
+// Screen density (env.scale, >= 1): label text, symbols, road and outline
+// widths are px at scale 1 and grow with it, like the rest of the UI.
+var _s = 1;
+function px(n) { return Math.max(1, Math.round(n * _s)); }
 var _rotBuf = new Float32Array(4096);
 
 function turn(x, y) {
@@ -177,7 +181,7 @@ function overlaps(boxes, b) {
 // Horizontal label on a white plate (fillTextRotated does not rotate).
 function placeLabel(ctx, env, o, text, cx, cy, size, bold) {
   ctx.setFont(size, bold ? 'bold' : undefined);
-  var m = ctx.measureText(text), pad = 3;
+  var m = ctx.measureText(text), pad = px(3);
   var b = { x: Math.round(cx - m.width / 2) - pad, y: Math.round(cy - size / 2) - pad, w: m.width + pad * 2, h: size + pad * 2 };
   if (b.x < 4 || b.x + b.w > env.w - 4 || b.y < o.top + 4 || b.y + b.h > o.bottom - 4) return false;
   if (overlaps(o.boxes, b)) return false;
@@ -200,19 +204,19 @@ function drawRoads(ctx, env, tiles, z) {
     // Steps and platforms are short stubs that read as stray marks.
     var sc = prop(l, 'subclass', f);
     if (c === 'path' && (sc === 'footway' || sc === 'pedestrian' || sc === 'steps' || sc === 'platform')) return;
-    roads.push({ t: t, l: l, f: f, e: e, rank: rank, w: Math.max(2, Math.round(ROAD_W[c] * scale)) });
+    roads.push({ t: t, l: l, f: f, e: e, rank: rank, w: Math.max(px(2), Math.round(ROAD_W[c] * scale * _s)) });
   });
   roads.sort(function (a, b) { return a.rank - b.rank; });
   // Casings under fills, so crossings join instead of overlapping outlines.
   setColor(ctx, INK);
   for (var i = 0; i < roads.length; i++) {
     var r = roads[i];
-    if (r.rank >= 4) strokeRings(ctx, env, r.t, r.l, r.f, r.e, r.w + 4);
+    if (r.rank >= 4) strokeRings(ctx, env, r.t, r.l, r.f, r.e, r.w + px(4));
   }
   for (var j = 0; j < roads.length; j++) {
     var q = roads[j];
     if (q.rank >= 4) { setColor(ctx, BG); strokeRings(ctx, env, q.t, q.l, q.f, q.e, q.w); }
-    else { setColor(ctx, INK); strokeRings(ctx, env, q.t, q.l, q.f, q.e, 2); }
+    else { setColor(ctx, INK); strokeRings(ctx, env, q.t, q.l, q.f, q.e, px(2)); }
   }
 }
 
@@ -225,13 +229,13 @@ function drawLabels(ctx, env, tiles, z, o) {
     var pc = prop(l, 'class', f);
     if (z >= 15 && (pc === 'city' || pc === 'town' || pc === 'state' || pc === 'country' || pc === 'continent')) return;
     var p = firstPoint(t, l, f, e);
-    placeLabel(ctx, env, o, name, p[0], p[1], close ? 20 : 18, true);
+    placeLabel(ctx, env, o, name, p[0], p[1], px(close ? 20 : 18), true);
   });
   forFeatures(tiles, 'water_name', function (t, l, f, e) {
     var name = prop(l, 'name', f);
     if (!name || l.type[f] !== 1) return;
     var p = firstPoint(t, l, f, e);
-    placeLabel(ctx, env, o, name, p[0], p[1], 18, true);
+    placeLabel(ctx, env, o, name, p[0], p[1], px(18), true);
   });
   // Street names: on the longest on-screen segment, arterials first.
   var minRank = zget(MIN_NAME_RANK, z), names = [], seen = {};
@@ -248,13 +252,13 @@ function drawLabels(ctx, env, tiles, z, o) {
         if (len > bestLen) { bestLen = len; best = [mx, my]; }
       }
     }
-    if (best && bestLen >= 60 * scale) names.push({ name: name, rank: rank, len: bestLen, at: best });
+    if (best && bestLen >= 60 * scale * _s) names.push({ name: name, rank: rank, len: bestLen, at: best });
   });
   names.sort(function (a, b) { return b.rank - a.rank || b.len - a.len; });
   for (var n = 0; n < names.length; n++) {
     var nm = names[n];
     if ((seen[nm.name] || 0) >= (close ? 2 : 1)) continue;
-    if (placeLabel(ctx, env, o, nm.name, nm.at[0], nm.at[1], close ? 16 : 14, false)) {
+    if (placeLabel(ctx, env, o, nm.name, nm.at[0], nm.at[1], px(close ? 16 : 14), false)) {
       seen[nm.name] = (seen[nm.name] || 0) + 1;
     }
   }
@@ -272,11 +276,11 @@ function drawPois(ctx, env, tiles, z, o) {
     pois.push({ t: t, l: l, f: f, e: e, name: name, pc: pc, rank: rank });
   });
   pois.sort(function (a, b) { return a.rank - b.rank; });
-  var sym = 18, size = 14, pad = 3;
+  var sym = px(18), size = px(14), pad = px(3), edge = px(2);
   for (var k = 0; k < pois.length; k++) {
     var pk = pois[k], pp = firstPoint(pk.t, pk.l, pk.f, pk.e);
     var x = Math.round(pp[0]), y = Math.round(pp[1]);
-    var icon = { x: x - sym / 2 - 2, y: y - sym / 2 - 2, w: sym + 4, h: sym + 4 };
+    var icon = { x: x - sym / 2 - edge, y: y - sym / 2 - edge, w: sym + edge * 2, h: sym + edge * 2 };
     if (icon.x < 4 || icon.x + icon.w > env.w - 4 || icon.y < o.top + 4 || icon.y + icon.h > o.bottom - 4) continue;
     if (overlaps(o.boxes, icon)) continue;
     var label = null;
@@ -305,12 +309,13 @@ function draw(ctx, env, tiles, o) {
   o.boxes = o.boxes || [];
   o.top = o.top || 0;
   o.bottom = o.bottom || env.h;
+  _s = o.scale > 1 ? o.scale : 1;
   _rot = o.rot ? { c: Math.cos(-o.rot), s: Math.sin(-o.rot), px: o.px, py: o.py } : null;
   // The view in 4096-unit tile space, with a margin for road casings. Turned,
   // what lands on screen is the disc around the pivot that covers it.
   var R = _rot ? Math.sqrt(Math.pow(Math.max(o.px, env.w - o.px), 2) + Math.pow(Math.max(o.py - o.top, o.bottom - o.py), 2)) : 0;
   for (var i = 0; i < tiles.length; i++) {
-    var t = tiles[i], k = 4096 / t.size, m = 24 * k;
+    var t = tiles[i], k = 4096 / t.size, m = 24 * _s * k;
     t.view = _rot
       ? { x0: (o.px - R - t.ox) * k - m, y0: (o.py - R - t.oy) * k - m, x1: (o.px + R - t.ox) * k + m, y1: (o.py + R - t.oy) * k + m }
       : { x0: -t.ox * k - m, y0: (o.top - t.oy) * k - m, x1: (env.w - t.ox) * k + m, y1: (o.bottom - t.oy) * k + m };
@@ -332,14 +337,14 @@ function draw(ctx, env, tiles, o) {
     // alone barely survives the panel's dithering). Mid gray at z16 where a
     // block holds dozens of them, ink from z17 where each house reads alone.
     setColor(ctx, z >= 17 ? INK : EDGE);
-    forFeatures(tiles, 'building', function (t, l, f, e) { strokeRings(ctx, env, t, l, f, e, 1, true); });
+    forFeatures(tiles, 'building', function (t, l, f, e) { strokeRings(ctx, env, t, l, f, e, px(1), true); });
   }
   // Edges that cross the pixel grid get AA (16 gray levels on the panel).
   aa(true);
   forFeatures(tiles, 'water', function (t, l, f, e) {
     fillArea(ctx, env, t, l, f, e, WATER);
     setColor(ctx, INK);
-    strokeRings(ctx, env, t, l, f, e, 2, true);
+    strokeRings(ctx, env, t, l, f, e, px(2), true);
   });
   drawRoads(ctx, env, tiles, z);
   drawLabels(ctx, env, tiles, z, o);

@@ -16,6 +16,16 @@ var FIT_MAX_ZOOM = 18;   // fitting pins never opens closer than this
 var PAN_PX = 80;
 var _lastZoomFactor = 0;   // cached Math.pow(2, zoom) * TILE_SIZE
 var _lastZoom = -1;
+// World px per tile = TILE_SIZE * _mapScale: on a dense screen (env.scale > 1)
+// a zoom level covers the same ground as on the 600x800 panel, and the tiles'
+// text and lines scale with the rest of the UI (lib/_maprender.js o.scale).
+var _mapScale = 1;
+function setMapScale(env, s) {
+  var k = Math.max(1, uiScale(env));
+  if (k === _mapScale) return;
+  _mapScale = k; _lastZoom = -1;
+  if (s && typeof s.lat === 'number') { s.cx = lon2x(s.lon, s.zoom); s.cy = lat2y(s.lat, s.zoom); }
+}
 
 // With a layer engine the map is a retained tree (mapTree): a still view
 // group clipped to the map area, a body group inside it and the tiles canvas
@@ -332,7 +342,7 @@ function finishLocate(s) {
 function updateZoomCache(zoom) {
   if (zoom !== _lastZoom) {
     _lastZoom = zoom;
-    _lastZoomFactor = Math.pow(2, zoom) * TILE_SIZE;
+    _lastZoomFactor = Math.pow(2, zoom) * TILE_SIZE * _mapScale;
   }
 }
 
@@ -388,7 +398,7 @@ var _frameTiles = null;  // { until, deferred, ready }: this frame's decode budg
 function drawTiles(ctx, env, s, W, mapH, mapTop, labelBottom, boxes) {
   var st = maptiles.status(env);
   var dz = Math.max(st.minzoom, Math.min(st.maxzoom, s.zoom - 1));
-  var size = TILE_SIZE * Math.pow(2, s.zoom - dz);
+  var size = TILE_SIZE * _mapScale * Math.pow(2, s.zoom - dz);
   var x0 = s.cx - W / 2, y0 = s.cy - mapH / 2;
   var budget = _frameTiles || { until: Date.now() + 250 };
   var list = [], missing = 0;
@@ -407,7 +417,7 @@ function drawTiles(ctx, env, s, W, mapH, mapTop, labelBottom, boxes) {
   budget.ready = list.length;
   if (ctx && list.length) maprender.draw(ctx, env, list, { zoom: s.zoom, top: mapTop, bottom: labelBottom, boxes: boxes,
                                             w: W, h: mapTop + mapH,
-                                            rot: _viewRot, px: W / 2, py: mapTop + mapH / 2 });
+                                            rot: _viewRot, px: W / 2, py: mapTop + mapH / 2, scale: _mapScale });
   return missing;
 }
 
@@ -660,6 +670,7 @@ module.exports = {
       s._gpsLocked = true;
     }
 
+    setMapScale(env, null);
     // Init center from lat/lon
     s.cx = lon2x(s.lon, s.zoom);
     s.cy = lat2y(s.lat, s.zoom);
@@ -800,6 +811,7 @@ function directionsTo(env, q, name, from) {
 // back by venue detail or search, the pins file, the modal chrome, GPS.
 function mapFrameStart(env) {
   var s = env.state;
+  setMapScale(env, s);
   _frameAt = Date.now();
   // Returning from that modal via "Show on map": recenter on the chosen venue.
   if (env.cacheShared) {
