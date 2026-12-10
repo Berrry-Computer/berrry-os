@@ -519,6 +519,8 @@
   "builtinCellsIndex": 59,
   "dataIndex": 57,
   "requestsIndex": 58,
+  "staticDataBase": -1114112,
+  "staticDataNote": "a requests word = a static slot offset from x26 - 0x110000, the word before it = the ProgramTables.data node the loader fills it from (copy-on-write array storage; checked on p7)",
   "layoutsIndex": 2,
   "allocationRowsIndex": 5,
   "layoutDataSize": 32,
@@ -573,7 +575,8 @@
    "string": 2,
    "array": 48,
    "firstObject": 34,
-   "proxy": 76
+   "proxy": 76,
+   "promise": 89
   },
   "note": "JSCell byte 5 = JSType",
   "typeInfoFlagsByte": 15

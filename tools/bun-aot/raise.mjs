@@ -538,6 +538,10 @@ export class Raiser {
               if (!mem.index) { setRt(d, 'w', `$chars(${sv}, ${mem.disp || 0}, ${n})`); continue; }
               if (n === 1 && !mem.amt) { const ie = this.intExpr({ ...mem.index, shift: undefined }, F, usedLocal, false); if (ie) { setRt(d, 'w', `$chars(${sv}, ${ie.e}, 1)`); continue; } }
             }
+            if (base && base.k === 'rt' && base.t === 'scho' && !mem.index && /^ldu?r[bh]?$/.test(m)) {
+              const n = m.endsWith('b') ? 1 : m.endsWith('h') ? 2 : isW(o[0]) ? 4 : 8, sv = usedLocal(br);
+              setRt(d, 'w', `$chars(${sv}[0], ${sv}[1] + ${mem.disp || 0}, ${n})`); continue;
+            }
             if (mem.index && base && base.k === 'ifld' && base.name === 'closureTable' && m.startsWith('ld') && isW(o[0]) && F[rk(mem.index)] && F[rk(mem.index)].k === 'c') { F[d] = { k: 'ctw', n: Number(F[rk(mem.index)].v) }; continue; }
             // a closure's captured values (words 2.. of the callee cell; x10 at entry)
             if (base && base.k === 'rt' && base.callee && m.startsWith('ld') && (m === 'ldur' || m === 'ldr') && !isW(o[0]) && !mem.index && (mem.disp || 0) >= 16 && (mem.disp || 0) % 8 === 0) { setRt(d, 'v', `${usedLocal(br)}.$c[${(mem.disp - 16) / 8}]`); continue; }
@@ -580,6 +584,7 @@ export class Raiser {
                 } else {
                   if (base.k === 'st') this.statics.add(slot);
                   F[d] = RT(d.startsWith('d') ? 'f' : sf ? sf.t : '?');
+                  if (base.k === 'st' && !sf) F[d].staticOff = off;
                   if (emitting) { usedLocal(d); if (base.k === 'sp') usedLocal(slot); st(`${d} = ${slot};`); }
                 }
               } else {
@@ -734,6 +739,11 @@ export class Raiser {
           if (m === 'add' && !isW(o[0]) && o[2].t === 'reg' && o[2].shift === 'lsl' && Number(o[2].amt) === 3 && F[rk(o[1])] && F[rk(o[1])].k === 'rt' && F[rk(o[1])].t === 'bf') {
             const ie = this.intExpr({ ...o[2], shift: undefined, amt: undefined }, F, usedLocal, false);
             if (ie) { F[d] = { k: 'bfp', of: usedLocal(rk(o[1])), e: ie.e }; continue; }
+          }
+          // a pointer into an 8-bit string's characters: the local holds [string, offset]
+          if (m === 'add' && !isW(o[0]) && o[2].t === 'reg' && !o[2].amt && F[rk(o[1])] && F[rk(o[1])].k === 'rt' && F[rk(o[1])].t === 'sch') {
+            const ie = this.intExpr({ ...o[2], shift: undefined }, F, usedLocal, false);
+            if (ie) { const sv = usedLocal(rk(o[1])); setRt(d, 'scho', `[${sv}, ${ie.e}]`); continue; }
           }
           if (m === 'add' && o[2].t === 'imm' && Number(o[2].v) === 1 && F[rk(o[1])] && F[rk(o[1])].k === 'ctw') { F[d] = F[rk(o[1])]; continue; }
           if (m === 'add' && rk(o[1]) === 'x25' && o[2].t === 'reg' && F[rk(o[2])] && F[rk(o[2])].k === 'ctw') { setRt(d, 'v', `$closure(${this.closureId(F[rk(o[2])].n)})`); continue; }
@@ -1115,6 +1125,12 @@ export class Raiser {
       if (m === 'cmp' && rk(o[1]) === regs.numberTag) return { kind: 'bool', hs: `$isInt32(${v})` };
       return null;
     }
+    // an untyped word against the undefined tag (a generic entry's this / new.target check): a JS undefined
+    // or the raw word 10 both pass
+    if (fa && fa.k === 'rt' && fa.t === '?' && m === 'cmp' && !isW(o[0]) && o[1].t === 'imm' && !o[1].shift && BigInt(o[1].v) === BigInt(tags.undefined)) {
+      const v = usedLocal(ra);
+      return { kind: 'bool', eqTrue: `(${v} === undefined || ${v} === ${Number(tags.undefined)})` };
+    }
     // stack-limit check at a prologue (sp against the instance's limit word): raised code never overflows here
     if (fa && fa.k === 'sp' && m === 'cmp' && F[rk(o[1])] && F[rk(o[1])].k === 'ifld' && F[rk(o[1])].name === 'stackLimit') return { kind: 'i', a: { c: 1n, e: '1' }, b: { c: 0n, e: '0' }, w: false };
     if (fa && fa.k === 'stop') {   // status word of a host call: never "stop" in raised code
@@ -1203,6 +1219,8 @@ export class Raiser {
       // a proxy object (Array.isArray looks through it): raised code never makes one
       if (ty.proxy !== undefined && flags.c === ty.proxy && (cc === 'eq' || cc === 'ne')) return cc === 'ne';
       if (flags.c === ty.string && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? isStr : `!(${isStr})`;
+      // a native promise (the await fast path): any host promise
+      if (ty.promise !== undefined && flags.c === ty.promise && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? `${t} instanceof Promise` : `!(${t} instanceof Promise)`;
       if (ty.array !== undefined && flags.c === ty.array && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? `Array.isArray(${t})` : `!Array.isArray(${t})`;
       if (flags.c === ty.firstObject && (cc === 'lo' || cc === 'hs')) return cc === 'hs' ? isObj : `!(${isObj})`;
       return null;
@@ -1480,6 +1498,16 @@ export class Raiser {
     for (let k = 0; k < count; k++) { const e = this.dataWord(word(first + 2 + k), depth); if (e === null) return null; out.push(e); }
     return out;
   }
+  /** a static slot the loader fills with constant data: the requests word holding its offset from the
+   *  statics base (programTables.staticDataBase) follows the data node it is built from */
+  staticData(off) {
+    const pt = this.desc.programTables, r = programTable(this.img, pt && pt.requestsIndex);
+    if (!r || typeof pt.staticDataBase !== 'number') return null;
+    const want = off - pt.staticDataBase;
+    if (want < 0) return null;
+    for (let k = 1; k < r.n; k++) if (this.img.u32(r.at + 4 * k) === want) { const a = this.dataArray(this.img.u32(r.at + 4 * k - 4)); if (a) return a; }
+    return null;
+  }
   /** NewSetFromData / NewMapFromData request (a byte offset into ProgramTables.requests) -> element list */
   collectionData(request) {
     const r = programTable(this.img, this.desc.programTables && this.desc.programTables.requestsIndex);
@@ -1739,6 +1767,13 @@ export class Raiser {
       const req = F.x1 && F.x1.k === 'c' ? Number(F.x1.v) : null, proto = val('x2'), parent = F.x3 ? val('x3') : 'undefined', pproto = F.x4 ? val('x4') : 'undefined';
       if (req === null || proto === null || parent === null || pproto === null) return fail('stub:NewClass-args');
       return set('x0', 'v', `$newClass(${req}, ${proto}, ${parent}, ${pproto})`);
+    }
+    // ---- a copy-on-write array literal: x11 = its storage, a static slot the loader fills from a
+    // ProgramTables.requests entry (data node, slot offset from the statics base) -> a fresh array
+    if (/^NewCopyOnWriteArray\./.test(name)) {
+      const els = F.x11 && F.x11.k === 'rt' && typeof F.x11.staticOff === 'number' ? this.staticData(F.x11.staticOff) : null;
+      if (!els) return fail('stub:NewCopyOnWriteArray-storage');
+      return set('x0', 'v', `[${els.join(', ')}]`);
     }
     // ---- constant collections built from ProgramTables.data: x1 = request
     if ((m = /->New(Set|Map)FromData$/.exec(name))) {
