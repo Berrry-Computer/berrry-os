@@ -60,6 +60,7 @@
 #include "host_android_boot.h"
 #include "pty_android.h"
 #include "vibe_api.h"
+#include "glue_guard.h"
 #include "webview.h"
 
 #include "stb_image_write.h"   /* implementation lives in engine/raster.c */
@@ -2150,7 +2151,10 @@ static void apply_launch_intent(struct android_app *app) {
     jmethodID get_data = (*env)->GetMethodID(env, icls, "getDataString", "()Ljava/lang/String;");
 
     /* HOME has no navigate extra. Route it through the existing root-unwind
-     * path so pressing Home leaves any Berrry screen, including Terminal. */
+     * path so pressing Home leaves any Berrry screen, including Terminal.
+     * The Home button reaches us through HomeActivity, which marks the
+     * forward with the com.vibe.os.HOME extra; a bare HOME intent (an older
+     * manifest) still counts. */
     jmethodID get_action = (*env)->GetMethodID(env, icls, "getAction", "()Ljava/lang/String;");
     jmethodID has_category = (*env)->GetMethodID(env, icls, "hasCategory", "(Ljava/lang/String;)Z");
     jstring action = get_action ? (jstring)(*env)->CallObjectMethod(env, intent, get_action) : NULL;
@@ -2158,6 +2162,13 @@ static void apply_launch_intent(struct android_app *app) {
     const char *action_text = action ? (*env)->GetStringUTFChars(env, action, NULL) : NULL;
     int is_home = action_text && strcmp(action_text, "android.intent.action.MAIN") == 0 &&
         has_category && (*env)->CallBooleanMethod(env, intent, has_category, home_category);
+    if (!is_home) {
+        jmethodID get_bool = (*env)->GetMethodID(env, icls, "getBooleanExtra", "(Ljava/lang/String;Z)Z");
+        jstring home_extra = (*env)->NewStringUTF(env, "com.vibe.os.HOME");
+        is_home = get_bool && (*env)->CallBooleanMethod(env, intent, get_bool, home_extra, JNI_FALSE);
+        (*env)->DeleteLocalRef(env, home_extra);
+        jni_clear_exception(env);
+    }
     if (action_text) (*env)->ReleaseStringUTFChars(env, action, action_text);
     if (action) (*env)->DeleteLocalRef(env, action);
     (*env)->DeleteLocalRef(env, home_category);
@@ -2634,6 +2645,13 @@ static void host_restart(void) {
 }
 
 static void a_startup(struct android_app *app, int reload) {
+    /* A second activity in this process (an older loader without
+     * glue_guard.h): touch no global, the live engine owns them all. */
+    if (!reload && g_blk && g_blk->app != app) {
+        LOGE("startup: second activity while the engine runs for another; refused");
+        if (app->activity) gg_yield(app);
+        return;
+    }
     g_app = app;
     HostBlock *b = reload ? (HostBlock *)app->userData : NULL;
     if (b && (b->magic != BQJS_MAGIC || b->version != BQJS_VERSION ||
@@ -3297,7 +3315,7 @@ static int32_t handle_input_inner(struct android_app *app, AInputEvent *event) {
 }
 
 static void a_shutdown(struct android_app *app, int preserve) {
-    if (!g_blk) return;
+    if (!g_blk || g_blk->app != app) return;   /* not the engine's activity */
     LOGI("Shutdown (%s)", preserve ? "preserve for .so swap" : "exit");
     /* Exit: the JS thread frees the context without running JS (the UI thread
      * is waiting in onDestroy); a .so swap still saves and calls destroy(). */
@@ -3420,9 +3438,10 @@ VibeAPI *vibe_get_api(void) {
 
 /* Direct build (no loader): the same loop the loader runs. */
 void android_main(struct android_app *app) {
+    if (!glue_guard_enter(app, TAG)) return;
     a_startup(app, 0);
     HostBlock *b = (HostBlock *)app->userData;
-    if (!b) return;
+    if (!b) { glue_guard_leave(app); return; }
     app->onAppCmd = a_handle_cmd;
     app->onInputEvent = a_handle_input;
     int want = 0;
@@ -3440,4 +3459,5 @@ void android_main(struct android_app *app) {
         if (want && b->window_ready && app->window) a_render(app);
     }
     a_shutdown(app, 0);
+    glue_guard_leave(app);
 }

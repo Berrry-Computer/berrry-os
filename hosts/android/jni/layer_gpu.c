@@ -929,6 +929,8 @@ static void render_frame(long frame_time_nanos, void* data) {
 
 static void* render_thread_main(void* data) {
     LayerEngine* e = (LayerEngine*)data;
+    /* Made on the JS thread: without a name it reads as a second "berrry.js". */
+    pthread_setname_np(pthread_self(), "berrry.gl");
     ALooper* looper = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
     AChoreographer* choreographer = AChoreographer_getInstance();
     layer_engine_app_lock(e);

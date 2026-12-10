@@ -35,6 +35,7 @@
 #include <errno.h>
 
 #include "vibe_api.h"
+#include "glue_guard.h"
 
 #define TAG "VibeLoader"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -273,10 +274,16 @@ static void so_watcher_destroy(SOWatcher* w) {
 void android_main(struct android_app* app) {
     LOGI("Loader android_main starting");
 
+    /* One engine per process: a second activity never loads or starts it
+     * (glue_guard.h). Before load_real_so, which may copy over the .so the
+     * live engine is running. */
+    if (!glue_guard_enter(app, TAG)) return;
+
     /* Load the real .so */
     LoadedSO so = load_real_so();
     if (!so.api) {
         LOGE("Failed to load real .so, exiting");
+        glue_guard_leave(app);
         return;
     }
 
@@ -381,6 +388,7 @@ void android_main(struct android_app* app) {
         dlclose(so.handle);
     }
     so_watcher_destroy(&watcher);
+    glue_guard_leave(app);
 
     LOGI("Loader main loop exited");
 }

@@ -718,6 +718,44 @@ block. `HARNESS_W=1084 HARNESS_H=2412 HARNESS_DPI=420` runs the A142
 geometry. Device checks (GL, IME, WebView, e-ink): the checklist in the
 step 6 merge notes.
 
+### Home button: one activity, one engine
+
+Berrry can be the Android default Home (Settings > Default Home opens
+`android.settings.HOME_SETTINGS`; the role also gives the process launcher
+oom priority, `oom_score_adj` 600 in the background). The HOME intent filter
+is on `HomeActivity`, not on `VibeNativeActivity`:
+
+- Android 10+ starts a HOME intent in the home-type root task and does not
+  reuse a singleTask instance that lives in a standard task (opened from
+  another launcher, `am start -n`, `make loader-push-so`). With the filter on
+  `VibeNativeActivity`, a Home press made a second one in the same process,
+  a second `android_main`, and a second engine over the first one's globals
+  (`host_android.c`): two JS threads, a black screen, or a SIGSEGV.
+- `HomeActivity` (`Theme.NoDisplay`, own `taskAffinity`, excluded from
+  Recents) starts `VibeNativeActivity` with `FLAG_ACTIVITY_NEW_TASK` and the
+  `com.vibe.os.HOME` extra and finishes in `onCreate`. The one
+  `VibeNativeActivity` task comes forward (`onNewIntent`), and
+  `apply_launch_intent` treats the extra like the HOME category: back to
+  `app.home.launcher` at the root of the nav stack. A bare HOME intent still
+  counts, for an older manifest.
+- Backstop: `hosts/android/jni/glue_guard.h`, used by both `android_main`
+  loops (loader.c, and the direct build in host_android.c). A second activity
+  that reaches `android_main` while the engine runs for another never loads
+  or starts it: `VibeNativeActivity.yieldToLiveInstance` makes it a dormant
+  activity that only moves the live task to the front (`REORDER_TASKS`), and
+  its glue thread serves the looper with no handlers until its destroy. It
+  does not finish and does not forward with `startActivity`: on MP01 with
+  HOME on `VibeNativeActivity` both looped (a finished home-task activity
+  makes the system start Home again at once; a singleTask forward comes back
+  to the duplicate's own `onNewIntent`). An older instance that is finishing
+  or being recreated is waited for instead. A `.so` swap does not go through
+  the guard. `a_startup` also refuses a second activity and `a_shutdown`
+  ignores one, for an older loader without the guard.
+
+Check on a phone: `dumpsys activity activities | grep -c 'Hist.*VibeNativeActivity'`
+is 1, and `/proc/<pid>/task/*/comm` has one `berrry.js` (the JNI workers are
+`berrry.jni`, the GL render thread `berrry.gl`).
+
 ### Accessibility (screen readers, Switch Access, UI automation)
 
 The canvas is one native surface, so the host has to tell the platform what is
