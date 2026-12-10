@@ -1306,9 +1306,169 @@ function labelNodes(env) {
   return out;
 }
 
+// VSYNC: the tiles texture is a grid of CHUNK px squares fixed in the
+// world at the view's zoom, one ui.canvas each, keyed by zoom and cell,
+// under one group per zoom. A pan only moves them (a square keeps its
+// texture while its deps hold) and paints the squares it uncovers. Squares
+// paint about CHUNK_FRAME_MS a frame, the view's first, nearest the centre
+// first; the rest come in the next frames. After a zoom the last complete
+// group stays underneath, scaled to the new zoom, until the new one covers
+// the view. INK, a turned view and the risk overlay keep the one texture
+// (a turned square would not meet its neighbours).
+var CHUNK = 512, CHUNK_FRAME_MS = 30;
+var _zg = null;          // the zoom's group {zk, zoom, cx, cy, list, full}
+var _zb = null;          // the backdrop group, same shape, or null
+var _zbTo = null;        // the backdrop's last transform
+var _chunkDone = {};     // key -> the square as last painted
+// Squares out of the tree keep their texture in the ui's spare pool (LRU,
+// 32 MB) for a while: only the most recent CHUNK_SPARE count as painted.
+var CHUNK_SPARE = 16, _chunkSeen = {}, _chunkTick = 0;
+var _chunkMs = {};       // whole zoom -> running mean paint per square
+var _chunkProf = { n: 0, ms: 0, tree: 0 };
+function chunkSpecs(env, tv, texW, texH, m, W, viewH, labelBottom, backdrop) {
+  var C = CHUNK, wx0 = tv.cx - texW / 2, wy0 = tv.cy - texH / 2;
+  var i0 = Math.floor(wx0 / C), i1 = Math.floor((wx0 + texW - 1) / C);
+  var j0 = Math.floor(wy0 / C), j1 = Math.floor((wy0 + texH - 1) / C);
+  var mc = env._ctx;
+  mc.save();
+  var pl = layoutPins(mc, tv, texW, texH, 0, labelBottom);
+  mc.restore();
+  // What a square costs is known only after; one of a zoom's dense squares
+  // runs 10-40 ms on a phone, open water 1.
+  var zk = tv.zoom.toFixed(4), est = Math.max(10, _chunkMs[Math.floor(tv.zoom)] || 15);
+  var base = [zk, C, tv.bookmarks.length, directions.lineDeps(env), THEME.gen, _mapScale];
+  // The GPS dot is in the deps of the squares it touches only: a fix
+  // moving a few metres repaints those, not the map.
+  var gpsOn = _gps.valid && !directions.isNav(env), gp = null, gR = 0;
+  if (gpsOn) { gp = toScreen(_gps.lat, _gps.lon, tv.cx, tv.cy, tv.zoom, texW, texH); gR = gpsReach(env, tv); }
+  var out = [], todo = [];
+  // One frame: the squares' tiles are the texture's, reserved once.
+  if (!_frameTiles.reserved) { maptiles.reserve(tileCount(env, tv, texW, texH)); _frameTiles.reserved = true; }
+  for (var j = j0; j <= j1; j++) {
+    for (var i = i0; i <= i1; i++) {
+      var x = Math.round(i * C - wx0), y = Math.round(j * C - wy0);
+      var sv = { zoom: tv.zoom, cx: i * C + C / 2, cy: j * C + C / 2, bookmarks: tv.bookmarks };
+      var miss = drawTiles(null, env, sv, C, C, 0, 0, null), ready = _frameTiles.ready;
+      // Pins on this square, where they sit on it.
+      var pins = [];
+      for (var p = 0; p < pl.placed.length; p++) {
+        var pd = pl.placed[p], lb = pd.label;
+        var bx0 = pd.x - 22, by0 = pd.y - 34, bx1 = pd.x + 22, by1 = pd.y + 14;
+        if (lb) { bx0 = Math.min(bx0, lb.x - 2); by0 = Math.min(by0, lb.y - 2);
+                  bx1 = Math.max(bx1, lb.x + lb.w + 2); by1 = Math.max(by1, lb.y + lb.h + 2); }
+        if (bx1 <= x || bx0 >= x + C || by1 <= y || by0 >= y + C) continue;
+        pins.push([pd.pin.name, Math.round(pd.x - x), Math.round(pd.y - y),
+                   lb ? [Math.round(lb.x - x), Math.round(lb.y - y), lb.w, lb.h] : 0]);
+      }
+      var key = 'c' + zk + ':' + i + ':' + j;
+      var gd = gp && gp.x + gR > x && gp.x - gR < x + C && gp.y + gR > y && gp.y - gR < y + C
+        ? [_gps.lat, _gps.lon, _gps.acc] : 0;
+      var deps = base.concat([i, j, ready, miss, pins, gd]), sig = JSON.stringify(deps);
+      var c = { key: key, sig: sig, deps: deps, x: x - m, y: y - m, sv: sv, pins: { layout: pl, x: x, y: y } };
+      var was = _chunkDone[key];
+      if (was && was.sig === sig) { out.push(c); continue; }
+      c.was = was || null;
+      var dx = x + C / 2 - (m + W / 2), dy = y + C / 2 - (m + viewH / 2);
+      c.vis = x < m + W && x + C > m && y < m + viewH && y + C > m;
+      c.d = dx * dx + dy * dy;
+      todo.push(c);
+    }
+  }
+  todo.sort(function (a, b) { return (b.vis ? 1 : 0) - (a.vis ? 1 : 0) || a.d - b.d; });
+  // Nothing under the view: its squares all paint now. A square painted
+  // before (a tile has landed since, a pin moved) shows that until its turn.
+  var spent = 0, deferred = false, visLeft = false;
+  for (var t = 0; t < todo.length; t++) {
+    var q = todo[t], must = q.vis && !backdrop && !q.was;
+    if (!must && t > 0 && spent + est > CHUNK_FRAME_MS) {
+      deferred = true;
+      if (q.was) out.push({ key: q.key, sig: q.was.sig, deps: q.was.deps, x: q.x, y: q.y, sv: q.was.sv, pins: q.was.pins });
+      else if (q.vis) visLeft = true;
+      continue;
+    }
+    spent += est;
+    out.push(q);
+  }
+  return { list: out, deferred: deferred, full: !visLeft };
+}
+function chunkGroup(env, g, W, viewH) {
+  return ui.group({ key: 'zg' + g.zk, parent: MAP_BODY, x: 0, y: 0, w: W, h: viewH,
+                    driven: ['cx', 'cy', 'scale'], transition: _UI_CUT }, [])
+         .enter({ opacity: 1, scale: 1 });
+}
+function chunkNode(env, c, gk) {
+  return ui.canvas({
+    key: c.key, parent: 'root/map/zg' + gk, x: c.x, y: c.y, w: CHUNK, h: CHUNK, zones: true,
+    deps: c.deps, transition: _UI_CUT,
+    draw: function (g) {
+      var t0 = Date.now();
+      g.setColor(THEME.bg);
+      g.fillRect(0, 0, CHUNK, CHUNK);
+      _frameTiles.until = 0;
+      var zones = [];
+      drawMapArea(g, env, c.sv, CHUNK, CHUNK, 0, CHUNK, zones, null, c.pins);
+      for (var zi = 0; zi < zones.length; zi++) env.hitZone.apply(env, zones[zi]);
+      var dt = Date.now() - t0, zf = Math.floor(c.sv.zoom);
+      _chunkMs[zf] = _chunkMs[zf] == null ? dt : _chunkMs[zf] * 0.7 + dt * 0.3;
+      _texPaintMs += dt;
+      c.was = null;
+      _chunkDone[c.key] = c;
+      _chunkProf.n++; _chunkProf.ms += dt;
+    }
+  }).enter({ opacity: 1, scale: 1 });
+}
+// The tree's squares for view tv: the zoom's group, and under it the
+// backdrop while the zoom's squares do not cover the view yet.
+function chunkNodes(env, tv, texW, texH, m, W, viewH, labelBottom, repaint) {
+  if (repaint || !_zg) {
+    var zk = tv.zoom.toFixed(4);
+    if (_zg && _zg.zk !== zk) {
+      // The backdrop: the last group that covered the view.
+      if (_zg.full) _zb = _zg;
+      _zg = null;
+    }
+    if (_zb && _zb.zk === zk) _zb = null;
+    var cs = chunkSpecs(env, tv, texW, texH, m, W, viewH, labelBottom, !!_zb);
+    var was = _zg;
+    _zg = { zk: zk, zoom: tv.zoom, cx: tv.cx, cy: tv.cy, list: cs.list, full: cs.full };
+    if (cs.full) _zb = null;
+    if (cs.deferred) env.timeout(16);
+    // A group that was the backdrop before goes back to rest.
+    if (!was && _zbTo && _zbTo.zk === zk) ui.to(env, 'zg' + zk, { cx: W / 2, cy: viewH / 2, scale: 1, duration: 0 });
+    _zbTo = null;
+    if (_zb) {
+      var k = Math.pow(2, tv.zoom - _zb.zoom);
+      _zbTo = { zk: _zb.zk, cx: W / 2 + _zb.cx * k - tv.cx, cy: viewH / 2 + _zb.cy * k - tv.cy, scale: k, duration: 0 };
+      ui.to(env, 'zg' + _zb.zk, _zbTo);
+    }
+    _texDrawnAt = Date.now();
+    _texPaintMs = 0;
+  }
+  var nodes = [], gs = _zb ? [_zb, _zg] : [_zg], tick = ++_chunkTick;
+  for (var gi = 0; gi < gs.length; gi++) {
+    nodes.push(chunkGroup(env, gs[gi], W, viewH));
+    for (var ci = 0; ci < gs[gi].list.length; ci++) {
+      nodes.push(chunkNode(env, gs[gi].list[ci], gs[gi].zk));
+      _chunkSeen[gs[gi].list[ci].key] = tick;
+    }
+  }
+  var gone = [];
+  for (var dk in _chunkDone) if (_chunkSeen[dk] !== tick) gone.push(dk);
+  if (gone.length > CHUNK_SPARE) {
+    gone.sort(function (a, b) { return (_chunkSeen[b] || 0) - (_chunkSeen[a] || 0); });
+    for (var gk = CHUNK_SPARE; gk < gone.length; gk++) { delete _chunkDone[gone[gk]]; delete _chunkSeen[gone[gk]]; }
+  }
+  return nodes;
+}
+
 var _labelLayer = false;  // names on the label layer (tree mode), not in the texture
 function mapTree(env) {
   var W = env.w, s = env.state;
+  if (PROFILE && (_chunkProf.n || _chunkProf.tree)) {
+    env.log('map prof frame tree=' + _chunkProf.tree + 'ms squares=' + _chunkProf.n + ' paint=' + _chunkProf.ms + 'ms group=' + (_zg ? _zg.zk + (_zg.full ? '' : '+') : '-') + ' back=' + (_zb ? _zb.zk : '-'));
+    _chunkProf = { n: 0, ms: 0, tree: 0 };
+  }
+  var tree0 = Date.now();
   mapFrameStart(env);
   _labelLayer = true;
   var live = mapLive(env);
@@ -1431,6 +1591,12 @@ function mapTree(env) {
     _bodyOff = false;
   }
   _bodyRest = rest;
+  var chunked = live && !_viewRot && !riskShown(env, tv);
+  if (chunked) {
+    // A gesture holding the view keeps the squares it started on.
+    nodes = nodes.concat(chunkNodes(env, tv, texW, texH, m, W, L.viewH, texLabelBottom, repaint));
+  } else {
+  _zg = _zb = _zbTo = null;
   nodes.push(ui.canvas({
     key: 'tiles', parent: MAP_BODY, x: -m, y: -m, w: texW, h: texH, zones: true,
     deps: _tilesDeps, transition: _UI_CUT,
@@ -1447,6 +1613,7 @@ function mapTree(env) {
       for (var zi = 0; zi < zones.length; zi++) env.hitZone.apply(env, zones[zi]);
     }
   }).enter({ opacity: 1, scale: 1 }));
+  }
 
   nodes = nodes.concat(labelNodes(env));
 
@@ -1473,6 +1640,7 @@ function mapTree(env) {
   // Labels kept from the last layout go where the new one put them (new
   // ones are created there by the reconcile).
   if (labelsLaid) moveLabels(env, labelC, 0);
+  _chunkProf.tree = Date.now() - tree0;
   return tree;
 }
 
@@ -1682,6 +1850,15 @@ function drawCrosshair(ctx, env, cx, cy) {
 
 // You are here: a dot in a white ring (blue on color) and, when the fix is
 // rough, a ring as wide as its accuracy.
+// How far from its centre the GPS dot draws (the accuracy ring included).
+function gpsReach(env, s) {
+  var r = uiPx(env, 12);
+  if (!_gps.acc) return r;
+  var mpp = 156543.03392 * Math.cos(_gps.lat * Math.PI / 180) / Math.pow(2, s.zoom) / _mapScale;
+  var ar = Math.round(_gps.acc / mpp);
+  return ar < Math.max(env.w, env.h) ? Math.max(r, ar + uiLine(env, 2)) : r;
+}
+
 function drawYouAreHere(ctx, env, s, x, y) {
   var r = uiPx(env, 9), color = mapColor(env), dot = color ? '#1A73E8' : THEME.ink;
   if (_gps.acc) {
@@ -1750,12 +1927,15 @@ function mapLayout(ctx, env, hdrY) {
 // Labels stay inside lab {top, left, right} (default the whole canvas below
 // top) and above labelBottom.
 var _lab = null;
-function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones, lab) {
+// pins {layout, x, y}: a chunk of a bigger texture (chunkNode) draws the
+// pins laid out over the whole texture, shifted by -x, -y.
+function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones, lab, pins) {
   _lab = lab || { top: top, left: 0, right: w };
   // Curated pins outrank base-map text (as in Google Maps): place every pin
   // marker and label first, then the tile labels skip whatever they would hit.
-  var pinLayout = layoutPins(ctx, s, w, h, top, labelBottom);
-  var pinBoxes = pinLayout.boxes.slice();
+  var pinLayout = pins ? pins.layout : layoutPins(ctx, s, w, h, top, labelBottom);
+  var pdx = pins ? -pins.x : 0, pdy = pins ? -pins.y : 0;
+  var pinBoxes = pins ? [] : pinLayout.boxes.slice();
   // The floating keys at the top: no tile label under them.
   if (_lab.avoid) pinBoxes = pinBoxes.concat(_lab.avoid);
   _prof = PROFILE ? {} : null;
@@ -1773,7 +1953,7 @@ function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones, lab) {
 
   if (_gps.valid && !directions.isNav(env)) {
     var gp = toScreen(_gps.lat, _gps.lon, s.cx, s.cy, s.zoom, w, h);
-    var gr = uiPx(env, 12);
+    var gr = gpsReach(env, s);
     if (gp.x > -gr && gp.x < w + gr && gp.y > -gr && gp.y < h + gr) drawYouAreHere(ctx, env, s, gp.x, gp.y + top);
   }
 
@@ -1789,6 +1969,9 @@ function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones, lab) {
   }
 
   // Curated food pins (labeled, on top of map data)
+  if (!pinLayout.placed.length) return missing;
+  ctx.save();
+  if (pins) ctx.translate(pdx, pdy);
   for (var pm = 0; pm < pinLayout.placed.length; pm++) {
     drawPinMarker(ctx, pinLayout.placed[pm].x, pinLayout.placed[pm].y);
   }
@@ -1797,9 +1980,10 @@ function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones, lab) {
     if (pd.label) paintPinLabel(ctx, pd.label);
     // Whole marker AND label are tappable -> open the venue detail page.
     var pinId = 'pin#' + pd.pin.name;
-    zones.push([pd.x - 22, pd.y - 34, 44, 48, pinId]);
-    if (pd.label) zones.push([pd.label.x - 2, pd.label.y - 2, pd.label.w + 4, pd.label.h + 4, pinId]);
+    zones.push([pd.x - 22 + pdx, pd.y - 34 + pdy, 44, 48, pinId]);
+    if (pd.label) zones.push([pd.label.x - 2 + pdx, pd.label.y - 2 + pdy, pd.label.w + 4, pd.label.h + 4, pinId]);
   }
+  ctx.restore();
   return missing;
 }
 

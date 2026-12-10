@@ -373,7 +373,7 @@ When sending this in a live agent response, omit the code fence and put a blank 
 
 **Stroke style & paths (canvas 2D subset):**
 - `ctx.setLineCap('butt'|'round'|'square')`, `ctx.setLineJoin('miter'|'round'|'bevel')`, `ctx.setMiterLimit(n)`, `ctx.setLineDash([on, off, ...])` (≤16 entries, `[]` = solid), `ctx.getLineDash()`, `ctx.setLineDashOffset(n)` — used by `stroke`, `strokePolyline` and `drawLine` (which keeps its old look while cap is butt and no dash is set)
-- `ctx.strokePolyline(points, closed)` — flat Array or Int16/Float32/Float64Array of x,y pairs, joined with the current join/cap; a translucent stroke blends once (no darker joints)
+- `ctx.strokePolyline(points, closed)` — flat Array or Int16/Float32/Float64Array of x,y pairs, joined with the current join/cap; a translucent stroke blends once (no darker joints). `ctx.strokePolyline(points, closed, scale, dx, dy, tol, cut)` strokes a raw tile ring: `x*scale+dx`, drops points within `tol` px, and with `cut > 0` skips segments along the 0..cut tile edge; round cap + join with no dash takes a fast capsule rasterizer (the map's roads). Engines that have it report `ctx.strokePolyline.length >= 7`
 - `ctx.beginPath()`, `moveTo`, `lineTo`, `quadraticCurveTo`, `bezierCurveTo`, `arc(x, y, r, a0, a1, ccw)`, `ellipse(x, y, rx, ry, rotation, a0, a1, ccw)`, `rect`, `roundRect(x, y, w, h, r)`, `closePath()`, then `ctx.fill('nonzero'|'evenodd')` / `ctx.stroke()` — multiple subpaths, so holes work (ring = two arcs + evenodd, or opposite directions + nonzero). The path is captured through the transform at add time and lives until the next `beginPath`/frame
 - Line width and dash lengths are device pixels and do not scale with the transform (same as `setLineWidth`)
 

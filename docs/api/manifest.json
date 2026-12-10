@@ -50,7 +50,7 @@
   "ctx.setTextBaseline": "fn/1",
   "ctx.setTransform": "fn/6",
   "ctx.stroke": "fn/0",
-  "ctx.strokePolyline": "fn/2",
+  "ctx.strokePolyline": "fn/7",
   "ctx.strokeRect": "fn/4",
   "ctx.translate": "fn/2",
   "ctx.unclip": "fn/0",
