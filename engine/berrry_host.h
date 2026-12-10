@@ -334,7 +334,9 @@ typedef struct BerrryHost {
     /* An action from the built-in rescue screen (env.rescue.act) or
      * env.system.rescue(): "restart" (leave rescue, boot the code tree),
      * "enter" (open rescue), "choose" / "mode" (arg "normal"|"dev"), "reset"
-     * (shipped code), "logs". Runs on the JS thread; anything that replaces
+     * (shipped code), "logs", "storage" (ask the OS for the storage access
+     * the Dev home needs; the host reopens the screen when it is answered,
+     * with env.rescue.auto "dev" once granted). Runs on the JS thread; anything that replaces
      * the JS context is deferred to the host's next tick. Writes a one-line
      * result into msg; returns 1 on success. NULL -> env.rescue.act answers
      * "not on this host" and env.system.rescue is undefined. */

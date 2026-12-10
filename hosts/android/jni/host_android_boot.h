@@ -38,6 +38,10 @@ int hab_retry_on_edit(void);
 void hab_request_rescue(const char *reason);
 /* 1 when the activity's intent asks for rescue. Needs a JNI-attached thread. */
 int hab_intent_wants_rescue(struct android_app *app);
+/* Java's answer to a storage request (VibeNativeActivity, UI thread):
+ * reopens the chooser/rescue screen, which then goes on to Dev or says why
+ * not. */
+void hab_storage_result(int granted);
 /* BerrryHost.rescue_action. */
 int hab_rescue_action(const char *action, const char *arg, char *msg, size_t n);
 

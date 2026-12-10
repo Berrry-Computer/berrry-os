@@ -3205,6 +3205,14 @@ static void a11y_read_state(JNIEnv* env) {
     a11y_set(on);
 }
 
+/* VibeNativeActivity.onRequestPermissionsResult / onResume after the All
+ * files access screen: the answer to jni_bridge_request_storage. */
+void hab_storage_result(int granted);   /* host_android_boot.h (engine.h clashes with input.h) */
+static void JNICALL on_storage_access(JNIEnv* env, jclass cls, jboolean granted) {
+    (void)env; (void)cls;
+    hab_storage_result(granted ? 1 : 0);
+}
+
 static void register_ime_natives(JNIEnv* env) {
     jclass cls = find_app_class(env, "com/vibe/os/VibeNativeActivity");
     if (!cls) {
@@ -3223,6 +3231,7 @@ static void register_ime_natives(JNIEnv* env) {
         { "nativeOnNewIntent",    "()V",                   (void*)on_new_intent    },
         { "nativeOnAccessibility", "(Z)V",                 (void*)on_accessibility },
         { "nativeOnAccessibilityClick", "(II)V",           (void*)on_accessibility_click },
+        { "nativeOnStorageAccess", "(Z)V",                 (void*)on_storage_access },
     };
     if ((*env)->RegisterNatives(env, cls, methods,
             sizeof(methods) / sizeof(methods[0])) < 0) {
@@ -3285,6 +3294,29 @@ static int call_activity_string(const char* method_name, const char* arg) {
     (*env)->DeleteLocalRef(env, cls);
     jni_bridge_release_env(attached);
     return called;
+}
+
+int jni_bridge_storage_access(void) {
+    if (!g_vm || !g_activity) return -1;
+    int attached = 0;
+    JNIEnv* env = jni_bridge_get_env(&attached);
+    if (!env) return -1;
+    int r = -1;
+    jclass cls = (*env)->GetObjectClass(env, g_activity);
+    jmethodID m = (*env)->GetMethodID(env, cls, "hasStorageAccess", "()Z");
+    if (m) r = (*env)->CallBooleanMethod(env, g_activity, m) ? 1 : 0;
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+        r = -1;
+    }
+    (*env)->DeleteLocalRef(env, cls);
+    jni_bridge_release_env(attached);
+    return r;
+}
+
+int jni_bridge_request_storage(void) {
+    return call_activity_void("requestStorageAccess");
 }
 
 /* JS thread, on change: dark status-bar icons over a light screen top. */

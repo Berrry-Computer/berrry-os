@@ -212,13 +212,15 @@ install: apk
 	@$(PICK) set -x; $$A install -r $(OUT)/$(APK_NAME)
 	@echo "\n✓ Installed"
 
-# Push widget files to device (new tree structure)
-# Push to the PARENT dir, not /vibe/android — adb push copies LOCAL into an
-# existing REMOTE dir, so a /android suffix double-nests to android/android.
+# Push the code tree to a Dev-mode device: os/ -> /sdcard/berry-os/os (the
+# layout paths.h reads; vibe/ beside it holds state, data and fonts). Push to
+# the PARENT dir, not /sdcard/berry-os/os — adb push copies LOCAL into an
+# existing REMOTE dir, so an /os suffix double-nests to os/os. A Normal-mode
+# phone keeps its tree in app-private storage, which adb cannot write.
 push:
 	@$(PICK) set -x; \
 	$$A shell mkdir -p /sdcard/berry-os/vibe/state /sdcard/berry-os/vibe/data /sdcard/berry-os/vibe/fonts && \
-	$$A push vibe/android /sdcard/berry-os/vibe
+	$$A push os /sdcard/berry-os
 	@$(PICK) for f in vibe/fonts/*; do [ -f "$$f" ] && $$A push "$$f" "/sdcard/berry-os/vibe/fonts/$$(basename $$f)" || true; done
 	@$(PICK) for f in vibe/*.css; do [ -f "$$f" ] && $$A push "$$f" "/sdcard/berry-os/vibe/$$(basename $$f)" || true; done
 	@echo "\n✓ Widgets pushed"

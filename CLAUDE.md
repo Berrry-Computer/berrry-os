@@ -99,7 +99,7 @@ Widget JS files live under `/sdcard/berry-os/os/`. Writing/editing files there i
 make ndk                    # Build native .so via ndk-build (shared engine/ + hosts/android/jni/host_android.c on QuickJS)
 make apk                    # Package APK (includes ndk step)
 make install                # Build + install on device
-make push                   # Push vibe/ widget files to device (adb copy: leaves the device repo dirty)
+make push                   # Push os/ to /sdcard/berry-os/os, Dev mode only (adb copy: leaves the device repo dirty)
 make sync-device            # git way: device repo `git pull --ff-only origin main` via terminal.run (DRY=1 = checks only)
 make run                    # install + push + launch app
 make clean                  # Clean build artifacts

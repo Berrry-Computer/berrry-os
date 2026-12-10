@@ -159,6 +159,14 @@ void jni_bridge_forget_js(void) {}
 JNIEnv *jni_bridge_get_env(int *was_attached) { if (was_attached) *was_attached = 0; return NULL; }
 void jni_bridge_release_env(int was_attached) { (void)was_attached; }
 jobject jni_bridge_get_activity(void) { return NULL; }
+/* Storage access (Dev mode's /sdcard home): HARNESS_STORAGE=0 starts refused;
+ * the nostorage phase grants it by hand. Asks are counted. */
+static volatile int g_storage = -2, g_storage_asks;
+int jni_bridge_storage_access(void) {
+    if (g_storage == -2) g_storage = !getenv("HARNESS_STORAGE") || atoi(getenv("HARNESS_STORAGE"));
+    return g_storage;
+}
+int jni_bridge_request_storage(void) { g_storage_asks++; return 1; }
 /* Accessibility: a service is always on here, so every run publishes; the
  * last list is kept for the checks (JS thread writes, main reads). */
 #define A11Y_MAX 512
@@ -842,6 +850,26 @@ static int boot_phase(const char *phase) {
         CHECK(d == 1 && ls && strstr(ls, "\"page\": -1"), "idle home: swiped to the agent panel (%s, depth %d)", top, d);
         free(ls);
         CHECK(fps <= 2.5, "idle home: %.1f presents/s over 4 s at rest", fps);
+    } else if (!strcmp(phase, "nostorage")) {
+        /* Dev mode without the storage permission (a fresh install that
+         * picked Dev): rescue offers Grant; Dev is refused until it is
+         * allowed; the grant reopens the screen, which goes on into the code. */
+        hab_request_rescue("manual");
+        run_for(800);
+        save_window("14-rescue-no-storage.png");
+        char msg[512] = "", pend[600];
+        snprintf(pend, sizeof(pend), "%s/storage-pending", VIBE_PRIVATE_DIR);
+        int refused = !hab_rescue_action("choose", "dev", msg, sizeof(msg)) && strstr(msg, "storage");
+        CHECK(refused, "no storage: choosing Dev refused (%s)", msg);
+        int ok = hab_rescue_action("storage", NULL, msg, sizeof(msg));
+        CHECK(ok && g_storage_asks == 1 && access(pend, F_OK) == 0,
+              "no storage: Grant asks the OS once, marker written (%s)", msg);
+        g_storage = 1;
+        hab_storage_result(1);
+        run_for(1500);
+        int d = route_depth(top, sizeof(top));
+        CHECK(log_has("Storage access granted") && d == 1 && strstr(top, "launcher") && access(pend, F_OK) != 0,
+              "no storage: grant reopens rescue, which goes on into the code tree (depth %d %s)", d, top);
     } else if (!strcmp(phase, "healthy")) {
         int sha_ok = strlen(bi.last_good) == 40 && strspn(bi.last_good, "0123456789abcdef") == 40;
         CHECK(log_has("Healthy start") && bi.starts == 0 && sha_ok,

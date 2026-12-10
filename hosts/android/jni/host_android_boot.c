@@ -16,6 +16,7 @@
 
 #include "boot.h"
 #include "paths.h"
+#include <sys/system_properties.h>
 
 #define TAG "VibeBoot"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -34,6 +35,16 @@ static char g_err_seen[64];            /* berrry_last_error() prefix at that poi
 static int g_healthy_done;
 static AAssetManager *g_assets;
 static char *g_info_json;
+
+/* Dev keeps its home on /sdcard, which needs the storage permission (the
+ * runtime prompt on API <= 29, All files access on 30+; the Java side,
+ * VibeNativeActivity.requestStorageAccess, picks). This marker says Dev was
+ * picked (chooser) or Grant tapped (rescue) and the answer is still owed; it
+ * survives the process being killed while Settings is open. */
+#define STORAGE_PENDING VIBE_PRIVATE_DIR "/storage-pending"
+/* jni_bridge_qjs.c (its header pulls input.h, which clashes with engine.h). */
+int jni_bridge_storage_access(void);
+int jni_bridge_request_storage(void);
 
 static long long now_s(void) { return (long long)time(NULL); }
 
@@ -185,6 +196,20 @@ static const char *rescue_info(void) {
     int good = bi.last_good[0] && repo[0] && !strcmp(bi.last_good_repo, repo);
     char logs[600];
     snprintf(logs, sizeof(logs), "%slogs", vibe_data_dir());
+    /* Storage: only the Dev home (or a chooser that may pick it) needs it.
+     * -1 = no Java to ask (stock NativeActivity): assume it is there. */
+    int needs = g_screen == HAB_CHOOSE || g_mode == BERRRY_MODE_DEV;
+    int access = needs ? jni_bridge_storage_access() : -1;
+    const char *auto_action = NULL, *notice = NULL;
+    if (needs && exists(STORAGE_PENDING)) {
+        if (access != 0) {
+            auto_action = "dev";
+        } else {
+            unlink(STORAGE_PENDING);
+            notice = "Dev mode needs storage access, and it was not allowed. "
+                     "Allow it to use Dev, or pick Normal: it needs none.";
+        }
+    }
     BerrryRescueInfo info = {
         .screen = g_screen == HAB_CHOOSE ? "choose" : "rescue",
         .reason = g_reason,
@@ -204,6 +229,9 @@ static const char *rescue_info(void) {
         .shipped = "the copy inside this app",
         .shell = "/system/bin/sh",
         .logs_dir = logs,
+        .storage = access < 0 ? NULL : access ? "ok" : "missing",
+        .notice = notice,
+        .auto_action = auto_action,
     };
     g_info_json = berrry_rescue_info_json(&info);
     return g_info_json;
@@ -223,6 +251,7 @@ static long long mono_ms(void) {
 void hab_loaded(int ok) {
     if (g_screen != HAB_CODE) { g_loaded_at = 0; return; }
     if (ok) {
+        unlink(STORAGE_PENDING);   /* the code tree runs: nothing owed */
         g_loaded_at = mono_ms();
         snprintf(g_err_seen, sizeof(g_err_seen), "%s", berrry_last_error());
         return;
@@ -359,7 +388,46 @@ static int switch_mode(int to, char *msg, size_t n) {
     return 1;
 }
 
+static int api_level(void) {
+    char v[PROP_VALUE_MAX] = "";
+    __system_property_get("ro.build.version.sdk", v);
+    return atoi(v);
+}
+
+/* "storage": ask for it; the answer reopens the screen (hab_storage_result). */
+static int request_storage(char *msg, size_t n) {
+    if (jni_bridge_storage_access() != 0) {
+        snprintf(msg, n, "Storage access is already allowed");
+        return 1;
+    }
+    FILE *f = fopen(STORAGE_PENDING, "w");
+    if (f) { fputs("dev\n", f); fclose(f); }
+    if (!jni_bridge_request_storage()) {
+        unlink(STORAGE_PENDING);
+        snprintf(msg, n, "this build cannot ask for storage access");
+        return 0;
+    }
+    if (api_level() >= 30)
+        snprintf(msg, n, "Turn on \"Allow access to manage all files\" for Berrry OS, then go back.");
+    else
+        snprintf(msg, n, "Allow storage access to continue.");
+    LOGI("Storage: asked (API %d)", api_level());
+    return 1;
+}
+
+void hab_storage_result(int granted) {
+    LOGI("Storage access %s", granted ? "granted" : "refused");
+    /* Reopen the chooser/rescue: rescue_info turns the marker into the
+     * automatic Dev step (granted) or a notice (refused). */
+    if (g_screen != HAB_CODE && exists(STORAGE_PENDING)) g_restart = 1;
+}
+
 static int choose_mode(int to, char *msg, size_t n) {
+    if (to == BERRRY_MODE_DEV && jni_bridge_storage_access() == 0) {
+        snprintf(msg, n, "Dev mode needs storage access (Normal needs none)");
+        return 0;
+    }
+    unlink(STORAGE_PENDING);
     vibe_paths_init(to == BERRRY_MODE_DEV);
     char stdlib[700];
     snprintf(stdlib, sizeof(stdlib), "%s/lib/_stdlib.js", vibe_platform_dir());
@@ -458,6 +526,7 @@ int hab_rescue_action(const char *action, const char *arg, char *msg, size_t n) 
         return 1;
     }
     if (!strcmp(action, "logs")) return save_logs(msg, n);
+    if (!strcmp(action, "storage")) return request_storage(msg, n);
     snprintf(msg, n, "unknown action %s", action);
     return 0;
 }

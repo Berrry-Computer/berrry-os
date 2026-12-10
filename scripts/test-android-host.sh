@@ -112,6 +112,8 @@ rc=$?
 #              over the broken tree (moved aside) and restarts into it
 #   healthy    BERRRY_BOOT_HEALTHY_MS after a clean load -> guard reset,
 #              last-good commit recorded (the checkout's HEAD)
+#   nostorage  Dev without the storage permission: rescue's Grant, then
+#              the grant goes on into the code tree
 #   idle       home swiped to page -1 on a touch-only phone, then at rest:
 #              (almost) no frames
 NHOME="$PRIV/berry-os"
@@ -144,6 +146,8 @@ BERRRY_PAYLOAD_TAR="$WORK/payload.tar" phase reset
 echo dev > "$PRIV/mode"
 rm -f "${PRIV:?}/boot-guard"
 phase healthy 400
+rm -f "${PRIV:?}/boot-guard" "${PRIV:?}/storage-pending"
+HARNESS_STORAGE=0 phase nostorage
 HARNESS_HWKBD=0 phase idle
 # Terminal's shell files (pty_android_write_shell_files): ~/.bashrc carries
 # the tracked-rc source line exactly once however many shells started, and
