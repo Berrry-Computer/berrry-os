@@ -102,7 +102,13 @@ function pinchView(env, s, g, n) {
 function moveBody(env, c, duration) {
   _bodyOff = true;
   ui.to(env, 'body', { cx: c.x, cy: c.y - _mapRect.top, scale: c.k, duration: duration });
+  if (_labelLayer) {
+    var t0 = PROFILE ? Date.now() : 0;
+    moveLabels(env, c, duration);
+    if (PROFILE) { var dt = Date.now() - t0; _labelProf.n++; _labelProf.sum += dt; _labelProf.max = Math.max(_labelProf.max, dt); }
+  }
 }
+var _labelProf = { n: 0, sum: 0, max: 0 };
 
 function syncLatLon(s) {
   s.lat = y2lat(s.cy, s.zoom);
@@ -128,7 +134,12 @@ function mapPinch(env, p, layered) {
     var pnow = Date.now(), pr = _gest.pr || (_gest.pr = { at: pnow, gap: 0, n: 0 });
     if (!p.ended) pr.gap = Math.max(pr.gap, pnow - pr.at);
     pr.at = pnow; pr.n++;
-    if (p.ended) env.log('map prof pinch events=' + pr.n + ' maxGap=' + pr.gap + 'ms scale=' + p.scale.toFixed(2));
+    if (p.ended) {
+      env.log('map prof pinch events=' + pr.n + ' maxGap=' + pr.gap + 'ms scale=' + p.scale.toFixed(2) +
+              ' labels=' + _labels.length + ' moveLabels avg=' + (_labelProf.n ? (_labelProf.sum / _labelProf.n).toFixed(2) : 0) +
+              'ms max=' + _labelProf.max + 'ms n=' + _labelProf.n);
+      _labelProf = { n: 0, sum: 0, max: 0 };
+    }
   }
   if (!p.ended) {
     if (!layered) return false;
@@ -503,7 +514,7 @@ function drawTiles(ctx, env, s, W, mapH, mapTop, labelBottom, boxes, lab) {
   if (_prof) _prof.standinT0 = Date.now();
   if (!_viewRot && holes.length) drawStandIns(ctx, env, o, G, dz, holes, list, detail, mapTop, mapH);
   if (_prof) { _prof.standins = (_prof.standins || 0) + Date.now() - _prof.standinT0; delete _prof.standinT0; _prof.holes = holes.length; }
-  if (list.length) maprender.draw(ctx, env, list, { prof: _prof, zoom: s.zoom, detailZoom: o.detailZoom, color: o.color, top: lab ? lab.top : mapTop,
+  if (list.length) maprender.draw(ctx, env, list, { labels: !_labelLayer, prof: _prof, zoom: s.zoom, detailZoom: o.detailZoom, color: o.color, top: lab ? lab.top : mapTop,
                                             bottom: labelBottom, left: lab ? lab.left : 0, right: lab ? lab.right : W, boxes: boxes, w: W, h: mapTop + mapH,
                                             rot: _viewRot, px: W / 2, py: mapTop + mapH / 2, scale: _mapScale });
   return missing;
@@ -874,6 +885,7 @@ module.exports = {
     var W = env.w, s = env.state;
     ctx.clear(THEME.bg);
     if (uiTreeMode(env)) return;
+    _labelLayer = false;
     ctx.setColor(THEME.ink);
     mapFrameStart(env);
 
@@ -1047,9 +1059,227 @@ function mapFrameStart(env) {
 
 // The retained tree: view (still, clipped) > body (moved by a gesture) >
 // tiles, and the floating controls above.
+// ---- label layer ----------------------------------------------------------
+// Place, water, street, landmark and POI names are not drawn into the tiles
+// texture: each is its own small layer over the map at screen size
+// (lib/_maprender.js collect() gives the candidates). A pinch or drag moves
+// every label to where its anchor is now (moveLabels, a to() per label, no
+// paint), so the text keeps its size while the map scales under it.
+// The set is stable: a layout places the labels already shown first, where
+// they are (same anchor), and only adds others where they fit. A label shown
+// at zoom z therefore stays at z+1 while its anchor is on screen; zooming out
+// hides the lower ranked of two that collide.
+// Anchors are world px divided by 2^zoom, so they compare across zooms.
+var _labels = [];        // placed: {key, base, node, kind, text, sym, size, bold, form, wx, wy, w, h, ax, ay, prio, vis}
+var _labelView = null;   // the texture the labels are anchored to: {cx, cy, zoom, texW, texH, rot}
+var _labelBand = null;   // screen band labels must sit in: {top, bottom, left, right, avoid, viewTop}
+var _labelLayoutKey = '';
+var _labelC = null;      // the last display transform labels were moved to
+var _textW = {};         // measured widths, by size|bold|text
+var LABEL_TEXT_MAX = 4000;
+
+// A short layer key per label (layer keys are length-capped; names are not).
+function labelNodeKey(str) {
+  var h1 = 0x811c9dc5, h2 = 5381;
+  for (var i = 0; i < str.length; i++) {
+    var c = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 16777619) >>> 0;
+    h2 = (Math.imul(h2, 33) + c) >>> 0;
+  }
+  return 'lb' + h1.toString(36) + h2.toString(36);
+}
+function labelTextW(ctx, text, size, bold) {
+  var k = size + (bold ? 'b' : '') + '|' + text, w = _textW[k];
+  if (w != null) return w;
+  if (++_textW._n > LABEL_TEXT_MAX) _textW = { _n: 0 };
+  ctx.setFont(size, bold ? 'bold' : undefined);
+  return (_textW[k] = ctx.measureText(text).width);
+}
+_textW._n = 0;
+
+// Texture px of world anchor (wx, wy) on texture view v (turned like the
+// tiles: about the texture centre by -rot).
+function labelTex(v, wx, wy) {
+  var f = Math.pow(2, v.zoom), x = wx * f - v.cx + v.texW / 2, y = wy * f - v.cy + v.texH / 2;
+  if (v.rot) {
+    var c = Math.cos(-v.rot), sn = Math.sin(-v.rot), dx = x - v.texW / 2, dy = y - v.texH / 2;
+    x = v.texW / 2 + dx * c - dy * sn; y = v.texH / 2 + dx * sn + dy * c;
+  }
+  return { x: x, y: y };
+}
+// Screen px of a world anchor with the texture centre at c (x, y, scale k).
+function labelScreen(v, c, wx, wy) {
+  var t = labelTex(v, wx, wy);
+  return { x: c.x + (t.x - v.texW / 2) * c.k, y: c.y + (t.y - v.texH / 2) * c.k };
+}
+
+// The box of a label (size w x h, anchor at ax, ay) for a candidate form.
+function labelShape(ctx, S, c, form) {
+  var tw = form === 'sym' ? 0 : labelTextW(ctx, c.text, c.size, c.bold);
+  if (!c.sym) return { w: Math.ceil(tw) + S.pad * 2, h: c.size + S.pad * 2, ax: (Math.ceil(tw) + S.pad * 2) / 2, ay: (c.size + S.pad * 2) / 2 };
+  var ib = S.sym + S.edge * 2;
+  if (form === 'sym') return { w: ib, h: ib, ax: ib / 2, ay: ib / 2 };
+  return { w: ib + Math.ceil(tw) + S.pad * 2, h: ib, ax: ib / 2, ay: ib / 2 };
+}
+
+function labelFits(B, b, placed, obstacles) {
+  if (b.x < B.left + 4 || b.x + b.w > B.right - 4 || b.y < B.top + 4 || b.y + b.h > B.bottom - 4) return false;
+  return !overlapsAny(placed, b) && !overlapsAny(obstacles, b);
+}
+function overlapsAny(boxes, b) {
+  for (var i = 0; i < boxes.length; i++) {
+    var o = boxes[i];
+    if (b.x < o.x + o.w && o.x < b.x + b.w && b.y < o.y + o.h && o.y < b.y + b.h) return true;
+  }
+  return false;
+}
+
+// The tiles under texture view v that are decoded now (no fetch, no decode:
+// this frame's decode pass already ran), and the texture rects of the
+// missing ones (holes: a label already shown there is kept, its data is not
+// in yet).
+function labelTiles(env, v) {
+  var G = tileGrid(env, v, v.texW, v.texH), detail = tileDetail(v.zoom), list = [], holes = [];
+  for (var ty = G.ty0; ty <= G.ty1; ty++) {
+    for (var tx = G.tx0; tx <= G.tx1; tx++) {
+      var ox = Math.round(tx * G.size - G.x0), oy = Math.round(ty * G.size - G.y0);
+      var t = maptiles.peek(G.dz, tx, ty, detail);
+      if (t) list.push({ tile: t, ox: ox, oy: oy, size: G.size });
+      if (!t || maptiles.peek.detail < detail) holes.push({ x: ox, y: oy, w: G.size, h: G.size });
+    }
+  }
+  return { list: list, holes: holes };
+}
+
+// Lay the labels out for texture view v shown at c. obstacles: screen boxes
+// no label may cover (curated pins, floating keys).
+function layoutLabels(env, v, c, band, obstacles) {
+  var ctx = env._ctx, S = maprender.labelSizes(_mapScale), f = Math.pow(2, v.zoom);
+  var lt = labelTiles(env, v);
+  var cands = lt.list.length ? maprender.collect(env, lt.list, { zoom: v.zoom, detailZoom: detailZoom(v.zoom), scale: _mapScale,
+                                                                w: v.texW, h: v.texH }) : [];
+  var prev = {};
+  for (var i = 0; i < _labels.length; i++) if (_labels[i].vis) prev[_labels[i].base] = _labels[i];
+  // World anchor of a texture point (unturned).
+  function world(x, y) { return [(x - v.texW / 2 + v.cx) / f, (y - v.texH / 2 + v.cy) / f]; }
+  var seen = {}, placed = [], out = [], order = [];
+  for (var ci = 0; ci < cands.length; ci++) {
+    var cd = cands[ci], pv = prev[cd.key];
+    seen[cd.key] = 1;
+    if (cd.sticky && !pv) continue;
+    order.push({ c: cd, pv: pv });
+  }
+  // Shown before, no data now: kept as it was while its tile is still
+  // loading, or up to two zooms out from the last zoom whose tiles had it (a lower
+  // zoom's tiles leave minor streets out; the rank order drops them as
+  // the map gets crowded).
+  for (var pk in prev) {
+    if (seen[pk]) continue;
+    var p0 = prev[pk], t0 = labelTex(v, p0.wx, p0.wy), inHole = false;
+    for (var hi = 0; hi < lt.holes.length && !inHole; hi++) {
+      var h = lt.holes[hi];
+      inHole = t0.x >= h.x && t0.x < h.x + h.w && t0.y >= h.y && t0.y < h.y + h.h;
+    }
+    if (inHole || v.zoom >= p0.dz - 2) order.push({ c: p0, pv: p0, keep: true });
+  }
+  order.sort(function (a, b) { return (a.pv ? 0 : 1) - (b.pv ? 0 : 1) || a.c.prio - b.c.prio; });
+  for (var oi = 0; oi < order.length; oi++) {
+    var it = order[oi], cd2 = it.c, pv2 = it.pv;
+    // Where it may sit: the previous anchor's nearest segment for a street
+    // shown before, else its segments longest first; a point otherwise.
+    var spots;
+    if (it.keep) spots = [[pv2.wx, pv2.wy]];
+    else if (cd2.alts) {
+      spots = [];
+      for (var ai = 0; ai < cd2.alts.length; ai++) spots.push(world(cd2.alts[ai][0], cd2.alts[ai][1]));
+      // Shown before: where it was (the street is still there), else its
+      // segment nearest to that.
+      if (pv2) {
+        spots.sort(function (a, b) {
+          return Math.abs(a[0] - pv2.wx) + Math.abs(a[1] - pv2.wy) - Math.abs(b[0] - pv2.wx) - Math.abs(b[1] - pv2.wy);
+        });
+        spots.length = Math.min(spots.length, 1);
+        spots.unshift([pv2.wx, pv2.wy]);
+      } else spots.length = Math.min(spots.length, 3);
+    } else spots = [world(cd2.x, cd2.y)];
+    var forms = it.keep ? [pv2.form] : !cd2.sym ? ['text'] : cd2.symOnly ? ['sym'] : ['full', 'sym'];
+    var done = false;
+    for (var si = 0; si < spots.length && !done; si++) {
+      var sp = labelScreen(v, c, spots[si][0], spots[si][1]);
+      for (var fi = 0; fi < forms.length && !done; fi++) {
+        var shp = labelShape(ctx, S, cd2, forms[fi]);
+        var b = { x: Math.round(sp.x - shp.ax), y: Math.round(sp.y - shp.ay), w: shp.w, h: shp.h };
+        if (!labelFits(band, b, placed, obstacles)) continue;
+        placed.push(b);
+        var base = it.keep ? pv2.base : cd2.key;
+        out.push({ base: base, node: labelNodeKey(base + '|' + forms[fi]),
+                   kind: cd2.kind, text: cd2.text, sym: cd2.sym, size: cd2.size, bold: cd2.bold, form: forms[fi],
+                   wx: spots[si][0], wy: spots[si][1], w: shp.w, h: shp.h, ax: shp.ax, ay: shp.ay,
+                   prio: it.pv && !it.keep ? Math.min(cd2.prio, pv2.prio) : cd2.prio, vis: true, x: b.x, y: b.y,
+                   dz: it.keep ? pv2.dz : v.zoom });
+        done = true;
+      }
+    }
+  }
+  out.sort(function (a, b) { return a.prio - b.prio; });
+  _labels = out;
+}
+
+// Move every label to its anchor with the texture centre at c; on a zoom out
+// the lower ranked of two that now collide hides (and shows again if they
+// part). No paint: one to() per label.
+function moveLabels(env, c, duration) {
+  if (!_labelView || !_labels.length) return;
+  _labelC = c;
+  var B = _labelBand, shown = [], top = B.viewTop;
+  for (var i = 0; i < _labels.length; i++) {
+    var lb = _labels[i], sp = labelScreen(_labelView, c, lb.wx, lb.wy);
+    var b = { x: Math.round(sp.x - lb.ax), y: Math.round(sp.y - lb.ay), w: lb.w, h: lb.h };
+    var vis = labelFits(B, b, shown, B.avoid);
+    if (vis) shown.push(b);
+    lb.x = b.x; lb.y = b.y; lb.vis = vis;
+    ui.to(env, lb.node, { cx: b.x + b.w / 2, cy: b.y + b.h / 2 - top, opacity: vis ? 1 : 0, duration: duration || 0 });
+  }
+}
+
+function drawLabelNode(ctx, lb) {
+  var S = maprender.labelSizes(_mapScale);
+  ctx.setColor(THEME.bg);
+  ctx.fillRect(0, 0, lb.w, lb.h);
+  ctx.setColor(THEME.ink);
+  if (lb.sym) {
+    ctx.setFont(S.sym);
+    var gw = ctx.measureText(lb.sym).width;
+    ctx.fillText(lb.sym, Math.round(lb.ax - gw / 2), Math.round(lb.ay - S.sym / 2));
+    if (lb.form === 'sym') return;
+    ctx.setFont(lb.size, lb.bold ? 'bold' : undefined);
+    ctx.fillText(lb.text, S.sym + S.edge * 2 + S.pad, Math.round((lb.h - lb.size) / 2));
+    return;
+  }
+  ctx.setFont(lb.size, lb.bold ? 'bold' : undefined);
+  ctx.fillText(lb.text, S.pad, S.pad);
+}
+
+// The label nodes for this frame's tree (children of the map view, over the
+// tiles, under the floating keys).
+function labelNodes(env) {
+  var out = [], top = _labelBand ? _labelBand.viewTop : 0;
+  for (var i = 0; i < _labels.length; i++) {
+    (function (lb) {
+      out.push(ui.canvas({ key: lb.node, parent: MAP_VIEW, x: lb.x, y: lb.y - top, w: lb.w, h: lb.h,
+                           opacity: lb.vis ? 1 : 0, driven: ['cx', 'cy', 'opacity'],
+                           deps: [lb.text, lb.size, lb.form, lb.w, lb.h, THEME.gen], transition: _UI_CUT,
+                           draw: function (c) { drawLabelNode(c, lb); } }).enter({ opacity: lb.vis ? 1 : 0, scale: 1 }));
+    })(_labels[i]);
+  }
+  return out;
+}
+
+var _labelLayer = false;  // names on the label layer (tree mode), not in the texture
 function mapTree(env) {
   var W = env.w, s = env.state;
   mapFrameStart(env);
+  _labelLayer = true;
   var live = mapLive(env);
   // Decoding is the slow part (100ms+ for a downtown tile on a phone). On a
   // VSYNC host the finger moves the map through onInput, so a frame decodes
@@ -1110,6 +1340,36 @@ function mapTree(env) {
                   ready, _lastMissing, _gps.valid ? [_gps.lat, _gps.lon, _gps.acc] : 0,
                   s.bookmarks.length, directions.lineDeps(env), _viewRot, riskDeps(env)];
   }
+  // Labels: laid out again when the texture shows another view or more
+  // tiles, at the transform the texture is shown with (after a rebase too).
+  var restC = { x: W / 2, y: L.viewTop + L.viewH / 2, k: 1 };
+  var labelC = pg ? gestureCardCenter(env, pg) : _gest ? gestureCardCenter(env, _gest) : restC;
+  _labelBand = { top: L.mapTop, bottom: L.labelBottom, left: 0, right: W, avoid: controlBoxes(env, L, 0, 0), viewTop: L.viewTop };
+  var labelsLaid = false;
+  if (repaint) {
+    var lkey = JSON.stringify([tv.zoom, tv.cx, tv.cy, texW, texH, ready, _lastMissing, _viewRot, _pinsKey, _placePin ? 1 : 0,
+                               L.mapTop, L.labelBottom, L.viewTop, env.h, THEME.gen]);
+    if (lkey !== _labelLayoutKey) {
+      _labelLayoutKey = lkey;
+      var lt0 = Date.now();
+      _labelView = { cx: tv.cx, cy: tv.cy, zoom: tv.zoom, texW: texW, texH: texH, rot: _viewRot };
+      // Curated pins and their labels outrank base-map names.
+      mc.save();
+      var pl = layoutPins(mc, tv, texW, texH, 0, texLabelBottom), obst = _labelBand.avoid.slice();
+      mc.restore();
+      for (var pb = 0; pb < pl.boxes.length; pb++) {
+        var bx = pl.boxes[pb];
+        obst.push({ x: labelC.x + (bx.x - texW / 2) * labelC.k, y: labelC.y + (bx.y - texH / 2) * labelC.k, w: bx.w * labelC.k, h: bx.h * labelC.k });
+      }
+      // The centre crosshair (keyboard hosts) stays clear at rest.
+      if (!L.touch) { var ch = uiPx(env, 16); obst.push({ x: W / 2 - ch, y: L.viewTop + L.viewH / 2 - ch, w: 2 * ch, h: 2 * ch }); }
+      mc.save();
+      layoutLabels(env, _labelView, labelC, _labelBand, obst);
+      mc.restore();
+      labelsLaid = true;
+      if (PROFILE) env.log('map prof labels layout ' + (Date.now() - lt0) + 'ms n=' + _labels.length + ' z' + tv.zoom);
+    }
+  }
   // The body moves onto a new texture only once that texture is painted
   // (bodyAfter, at the end): moved first, the old texture would show at the
   // new transform for the whole paint, a jump to the wrong zoom.
@@ -1131,7 +1391,10 @@ function mapTree(env) {
   // that ended, or a new rest (rotation, inset), goes straight back.
   var rest = W + ',' + L.viewH;
   if (!_gest && !_holdUntil && (_bodyOff || _bodyRest !== rest)) {
-    if (_bodyRest !== null) bodyAfter = function () { ui.to(env, 'body', { cx: W / 2, cy: L.viewH / 2, scale: 1, duration: 0 }); };
+    if (_bodyRest !== null) bodyAfter = function () {
+      ui.to(env, 'body', { cx: W / 2, cy: L.viewH / 2, scale: 1, duration: 0 });
+      moveLabels(env, restC, 0);
+    };
     _bodyOff = false;
   }
   _bodyRest = rest;
@@ -1151,6 +1414,8 @@ function mapTree(env) {
       for (var zi = 0; zi < zones.length; zi++) env.hitZone.apply(env, zones[zi]);
     }
   }).enter({ opacity: 1, scale: 1 }));
+
+  nodes = nodes.concat(labelNodes(env));
 
   // Floating controls over the map, transparent elsewhere.
   nodes.push(ui.canvas({
@@ -1172,6 +1437,9 @@ function mapTree(env) {
     if (PROFILE) env.log('map prof prewarm ' + (Date.now() - pw0) + 'ms (draw ' + _texPaintMs + 'ms) ' + texW + 'x' + texH);
     bodyAfter();
   }
+  // Labels kept from the last layout go where the new one put them (new
+  // ones are created there by the reconcile).
+  if (labelsLaid) moveLabels(env, labelC, 0);
   return tree;
 }
 

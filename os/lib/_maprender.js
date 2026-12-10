@@ -399,6 +399,137 @@ function drawPois(ctx, env, tiles, z, o) {
   }
 }
 
+// ---- label candidates (the map's label layer) ------------------------------
+// collect(env, tiles, o) -> candidates for a label layout done by the caller
+// in screen space, kept stable across zooms, instead of labels drawn into the
+// texture. Points are unturned texture px (the caller applies o.rot). Each:
+// {key, kind, text, sym, x, y, size, bold, prio, sticky, alts, symOnly}.
+// prio: lower places first. sticky: this zoom's thresholds leave it out, so
+// it is kept only if it is already shown (a label shown at z stays at z+1).
+// Streets carry alts, on-tile segment midpoints [x, y, len], longest first,
+// so a layout can keep a name where it was.
+// Text sizes do not change with zoom: a label keeps its size through a pinch.
+var LABEL_SIZE = { place: 18, water: 18, street: 15, landmark: 14, poi: 14, sym: 18 };
+function labelSizes(scale) {
+  _s = scale > 1 ? scale : 1;
+  var out = {};
+  for (var k in LABEL_SIZE) out[k] = px(LABEL_SIZE[k]);
+  out.pad = px(3); out.edge = px(2);
+  return out;
+}
+function rawPoint(t, l, i, extent) {
+  var k = t.size / extent, q = l.at[l.rings[i]];
+  return [t.ox + l.pts[q] * k, t.oy + l.pts[q + 1] * k];
+}
+function collect(env, tiles, o) {
+  var z = o.zoom, zd = o.detailZoom != null ? o.detailZoom : z;
+  var W = o.w, H = o.h, out = [], byKey = {}, S = labelSizes(o.scale);
+  _rot = null;
+  for (var ti = 0; ti < tiles.length; ti++) {
+    var tt = tiles[ti], kk = 4096 / tt.size;
+    tt.view = { x0: -tt.ox * kk, y0: -tt.oy * kk, x1: (W - tt.ox) * kk, y1: (H - tt.oy) * kk };
+  }
+  function add(c) {
+    var prev = byKey[c.key];
+    if (prev) {
+      // The same name from two tiles (a street crossing a tile edge): one
+      // label, every segment a place it may sit.
+      if (c.alts && prev.alts) prev.alts = prev.alts.concat(c.alts);
+      if (prev.sticky && !c.sticky) { prev.sticky = false; prev.prio = Math.min(prev.prio, c.prio); }
+      return;
+    }
+    byKey[c.key] = c; out.push(c);
+  }
+  forFeatures(tiles, 'place', function (t, l, f, e) {
+    var name = prop(l, 'name', f);
+    if (!name) return;
+    var pc = prop(l, 'class', f), p = rawPoint(t, l, f, e), rank = prop(l, 'rank', f);
+    // A city's name in the middle of a street map is noise: from detail 15
+    // none is added (one already shown stays).
+    var big = pc === 'city' || pc === 'town' || pc === 'state' || pc === 'country' || pc === 'continent';
+    add({ key: 'pl:' + name, kind: 'place', text: name, x: p[0], y: p[1], size: S.place, bold: true,
+          prio: rank == null ? 50 : rank, sticky: zd >= 15 && big });
+  });
+  forFeatures(tiles, 'water_name', function (t, l, f, e) {
+    var name = prop(l, 'name', f);
+    if (!name || l.type[f] !== 1) return;
+    var p = rawPoint(t, l, f, e);
+    add({ key: 'wa:' + name, kind: 'water', text: name, x: p[0], y: p[1], size: S.water, bold: true, prio: 1000 });
+  });
+  // Landmarks from detail 15 on (stations, campuses, hospitals, stadiums,
+  // zoos; big named parks from the park layer): a few at 15, more at 16, as
+  // many as fit from 17 on.
+  if (zd >= 15) {
+    var lm = [];
+    forFeatures(tiles, 'poi', function (t, l, f, e) {
+      var pc = prop(l, 'class', f), name = prop(l, 'name', f), rank = prop(l, 'rank', f);
+      if (!name || !LANDMARK_SYMBOL[pc]) return;
+      var p = rawPoint(t, l, f, e);
+      lm.push({ name: name, pc: pc, x: p[0], y: p[1], rank: rank == null ? 1e9 : rank });
+    });
+    var bigPark = Math.min(W, H) / 5;
+    forFeatures(tiles, 'park', function (t, l, f, e) {
+      var name = prop(l, 'name', f);
+      if (!name || l.type[f] !== 3) return;
+      var k = t.size / e, bw = (l.box[f * 4 + 2] - l.box[f * 4]) * k, bh = (l.box[f * 4 + 3] - l.box[f * 4 + 1]) * k;
+      if (Math.min(bw, bh) < bigPark) return;
+      lm.push({ name: name, pc: 'park', x: t.ox + (l.box[f * 4] + l.box[f * 4 + 2]) / 2 * k,
+                y: t.oy + (l.box[f * 4 + 1] + l.box[f * 4 + 3]) / 2 * k,
+                rank: 3 - Math.min(2, bw * bh / (bigPark * bigPark * 25)) });
+    });
+    lm.sort(function (a, b) { return a.rank - b.rank; });
+    var maxL = zd >= 17 ? 1e9 : zd >= 16 ? 10 : 6, nl = 0;
+    for (var li = 0; li < lm.length; li++) {
+      var q = lm[li];
+      if (byKey['lm:' + q.name]) continue;
+      add({ key: 'lm:' + q.name, kind: 'landmark', text: q.name, sym: LANDMARK_SYMBOL[q.pc], x: q.x, y: q.y,
+            size: S.landmark, bold: true, prio: 2000 + li, sticky: nl++ >= maxL });
+    }
+  }
+  // Street names: every on-texture segment long enough to hold one,
+  // arterials first.
+  var scale = zget(ZOOM_SCALE, z), minRank = zget(MIN_NAME_RANK, zd), minLen = 60 * scale * _s;
+  forFeatures(tiles, 'transportation_name', function (t, l, f, e) {
+    var rank = ROAD_RANK[prop(l, 'class', f)], name = prop(l, 'name', f);
+    if (!name || rank == null) return;
+    var k = t.size / e, alts = [];
+    for (var ri = l.rings[f]; ri < l.rings[f + 1]; ri++) {
+      var src = ringOf(l, ri);
+      for (var p = 0; p + 3 < src.length; p += 2) {
+        var x0 = t.ox + src[p] * k, y0 = t.oy + src[p + 1] * k, x1 = t.ox + src[p + 2] * k, y1 = t.oy + src[p + 3] * k;
+        var mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+        if (mx < 0 || mx > W || my < 0 || my > H) continue;
+        var dx = x1 - x0, dy = y1 - y0, len = Math.sqrt(dx * dx + dy * dy);
+        if (len >= minLen) alts.push([mx, my, len]);
+      }
+    }
+    if (!alts.length) return;
+    alts.sort(function (a, b) { return b[2] - a[2]; });
+    if (alts.length > 8) alts.length = 8;
+    add({ key: 'st:' + name, kind: 'street', text: name, x: alts[0][0], y: alts[0][1], alts: alts,
+          size: S.street, bold: false, prio: 3000 + (10 - rank) * 100, sticky: rank < minRank });
+  });
+  // POIs from detail 17: symbol and name, or the symbol alone where the
+  // name does not fit or past the name budget (the layout decides).
+  if (zd >= 17) {
+    var maxRank = zget(POI_RANK, zd), maxN = zget(POI_MAX, zd), pois = [];
+    forFeatures(tiles, 'poi', function (t, l, f, e) {
+      var pc = prop(l, 'class', f), name = prop(l, 'name', f), rank = prop(l, 'rank', f);
+      if (!name || POI_SKIP[pc] || rank == null) return;
+      var p = rawPoint(t, l, f, e);
+      pois.push({ name: name, pc: pc, rank: rank, x: p[0], y: p[1] });
+    });
+    pois.sort(function (a, b) { return a.rank - b.rank; });
+    for (var pi = 0; pi < pois.length; pi++) {
+      var pq = pois[pi];
+      if (byKey['lm:' + pq.name]) continue;
+      add({ key: 'po:' + pq.name, kind: 'poi', text: pq.name, sym: POI_SYMBOL[pq.pc] || '•', x: pq.x, y: pq.y,
+            size: S.poi, bold: false, prio: 5000 + pi, sticky: pq.rank > maxRank, symOnly: pi >= maxN });
+    }
+  }
+  return out;
+}
+
 function draw(ctx, env, tiles, o) {
   var z = o.zoom, zd = o.detailZoom != null ? o.detailZoom : z;
   _color = null;   // the caller drew in its own colors
@@ -466,4 +597,4 @@ function draw(ctx, env, tiles, o) {
   if (o.labels !== false) { drawLabels(ctx, env, tiles, z, zd, o); mark('labels'); }
 }
 
-module.exports = { draw: draw };
+module.exports = { draw: draw, collect: collect, labelSizes: labelSizes };

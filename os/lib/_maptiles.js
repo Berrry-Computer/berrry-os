@@ -6,6 +6,7 @@
 //   tiles.status(env)                  // { loading, error, attribution, maxzoom }
 //   tiles.reserve(n)                   // keep at least n decoded (tiles in the view)
 //   tiles.peek(z, x, y, detail)        // decoded tile at any detail, or null: no fetch, no decode
+//                                      // (tiles.peek.detail: the detail it had)
 //
 // get() never blocks on the network: a miss starts a binary env.http fetch and
 // returns null; the reply lands on disk and the repaint that follows decodes
@@ -260,6 +261,7 @@ function peek(z, x, y, detail) {
     if (!t) continue;
     if (_peeked[dk] !== _frame) { _peeked[dk] = _frame; _capacity++; }
     remember(dk, t);
+    peek.detail = order[i];
     return t;
   }
   return null;
