@@ -265,7 +265,7 @@ function frame(env) {
     var L0 = A.layout();
     s.zoom = Math.max(s.zoom, 17);
     s.cx = A.lon2x(d.to.lon, s.zoom);
-    s.cy = A.lat2y(d.to.lat, s.zoom) + (L0 ? (L0.controlY + L0.btnSz - (L0.btnSz + 150)) / 2 - (L0.mapTop + L0.mapH / 2) : 0) * -1;
+    s.cy = A.lat2y(d.to.lat, s.zoom) + (L0 ? (L0.controlY + L0.btnSz - (L0.btnSz + 150)) / 2 - (L0.viewTop + L0.viewH / 2) : 0) * -1;
     A.sync(s);
     bump();
     return;
@@ -311,7 +311,7 @@ function centreFor(env, lat, lon, at) {
   var tx = A.lon2x(lon, s.zoom), ty = A.lat2y(lat, s.zoom);
   if (!L) return [tx, ty];
   var top = bannerBottom(env, L);
-  var d = top + (L.controlY - top) * at - (L.mapTop + L.mapH / 2);
+  var d = top + (L.controlY - top) * at - (L.viewTop + L.viewH / 2);
   return [tx + d * Math.sin(r), ty - d * Math.cos(r)];
 }
 

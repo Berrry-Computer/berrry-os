@@ -12,6 +12,12 @@
 // their own labels win); labels stay between top and bottom. w/h are the
 // canvas being drawn (default the screen): a texture wider than the screen
 // must pass its own, or everything past env.w is culled.
+// detailZoom (default zoom) picks what is shown (buildings, road and name
+// ranks, POIs): a dense screen shows more at the same ground scale. zoom keeps
+// picking widths and text sizes. cull {x0, y0, x1, y1} is the canvas rect
+// features are drawn for (default the whole canvas; labels still stay between
+// top and bottom, left and right: the visible part of a texture with a
+// margin); labels: false draws no text (a stand-in tile).
 
 var BG = '#FFFFFF', WATER = '#B8B8B8', PARK = '#E4E4E4', BLOCK = '#D0D0D0', EDGE = '#808080', INK = '#000000';
 
@@ -179,11 +185,15 @@ function overlaps(boxes, b) {
 }
 
 // Horizontal label on a white plate (fillTextRotated does not rotate).
-function placeLabel(ctx, env, o, text, cx, cy, size, bold) {
+function placeLabel(ctx, env, o, text, cx, cy, size, bold, nudge) {
   ctx.setFont(size, bold ? 'bold' : undefined);
   var m = ctx.measureText(text), pad = px(3);
   var b = { x: Math.round(cx - m.width / 2) - pad, y: Math.round(cy - size / 2) - pad, w: m.width + pad * 2, h: size + pad * 2 };
-  if (b.x < 4 || b.x + b.w > env.w - 4 || b.y < o.top + 4 || b.y + b.h > o.bottom - 4) return false;
+  // A place or water name at the side edge slides inward; a street name is
+  // skipped (it would leave its street).
+  if (nudge && b.x < o.left + 4) b.x = o.left + 4;
+  if (nudge && b.x + b.w > o.right - 4) b.x = o.right - 4 - b.w;
+  if (b.x < o.left + 4 || b.x + b.w > o.right - 4 || b.y < o.top + 4 || b.y + b.h > o.bottom - 4) return false;
   if (overlaps(o.boxes, b)) return false;
   o.boxes.push(b);
   setColor(ctx, BG);
@@ -193,8 +203,8 @@ function placeLabel(ctx, env, o, text, cx, cy, size, bold) {
   return true;
 }
 
-function drawRoads(ctx, env, tiles, z) {
-  var scale = zget(ZOOM_SCALE, z), minRank = zget(MIN_ROAD_RANK, z);
+function drawRoads(ctx, env, tiles, z, zd) {
+  var scale = zget(ZOOM_SCALE, z), minRank = zget(MIN_ROAD_RANK, zd);
   var roads = [];
   forFeatures(tiles, 'transportation', function (t, l, f, e) {
     var c = prop(l, 'class', f), rank = ROAD_RANK[c];
@@ -220,25 +230,25 @@ function drawRoads(ctx, env, tiles, z) {
   }
 }
 
-function drawLabels(ctx, env, tiles, z, o) {
-  var scale = zget(ZOOM_SCALE, z), close = z >= 17;
+function drawLabels(ctx, env, tiles, z, zd, o) {
+  var scale = zget(ZOOM_SCALE, z), close = z >= 17, closeD = zd >= 17;
   forFeatures(tiles, 'place', function (t, l, f, e) {
     var name = prop(l, 'name', f);
     if (!name) return;
     // A city's name in the middle of a street map is noise.
     var pc = prop(l, 'class', f);
-    if (z >= 15 && (pc === 'city' || pc === 'town' || pc === 'state' || pc === 'country' || pc === 'continent')) return;
+    if (zd >= 15 && (pc === 'city' || pc === 'town' || pc === 'state' || pc === 'country' || pc === 'continent')) return;
     var p = firstPoint(t, l, f, e);
-    placeLabel(ctx, env, o, name, p[0], p[1], px(close ? 20 : 18), true);
+    placeLabel(ctx, env, o, name, p[0], p[1], px(close ? 20 : 18), true, true);
   });
   forFeatures(tiles, 'water_name', function (t, l, f, e) {
     var name = prop(l, 'name', f);
     if (!name || l.type[f] !== 1) return;
     var p = firstPoint(t, l, f, e);
-    placeLabel(ctx, env, o, name, p[0], p[1], px(18), true);
+    placeLabel(ctx, env, o, name, p[0], p[1], px(18), true, true);
   });
   // Street names: on the longest on-screen segment, arterials first.
-  var minRank = zget(MIN_NAME_RANK, z), names = [], seen = {};
+  var minRank = zget(MIN_NAME_RANK, zd), names = [], seen = {};
   forFeatures(tiles, 'transportation_name', function (t, l, f, e) {
     var rank = ROAD_RANK[prop(l, 'class', f)], name = prop(l, 'name', f);
     if (!name || rank == null || rank < minRank) return;
@@ -247,7 +257,7 @@ function drawLabels(ctx, env, tiles, z, o) {
       var r = screenRing(t, ringOf(l, ri), e);
       for (var p = 0; p + 3 < r.length; p += 2) {
         var mx = (r[p] + r[p + 2]) / 2, my = (r[p + 1] + r[p + 3]) / 2;
-        if (mx < 0 || mx > env.w || my < o.top || my > o.bottom) continue;
+        if (mx < o.left || mx > o.right || my < o.top || my > o.bottom) continue;
         var dx = r[p + 2] - r[p], dy = r[p + 3] - r[p + 1], len = Math.sqrt(dx * dx + dy * dy);
         if (len > bestLen) { bestLen = len; best = [mx, my]; }
       }
@@ -257,12 +267,12 @@ function drawLabels(ctx, env, tiles, z, o) {
   names.sort(function (a, b) { return b.rank - a.rank || b.len - a.len; });
   for (var n = 0; n < names.length; n++) {
     var nm = names[n];
-    if ((seen[nm.name] || 0) >= (close ? 2 : 1)) continue;
+    if ((seen[nm.name] || 0) >= (closeD ? 2 : 1)) continue;
     if (placeLabel(ctx, env, o, nm.name, nm.at[0], nm.at[1], px(close ? 16 : 14), false)) {
       seen[nm.name] = (seen[nm.name] || 0) + 1;
     }
   }
-  if (close) drawPois(ctx, env, tiles, z, o);
+  if (closeD) drawPois(ctx, env, tiles, zd, o);
 }
 
 // Symbol at the point, name to its right; the pair collides as one box.
@@ -281,14 +291,14 @@ function drawPois(ctx, env, tiles, z, o) {
     var pk = pois[k], pp = firstPoint(pk.t, pk.l, pk.f, pk.e);
     var x = Math.round(pp[0]), y = Math.round(pp[1]);
     var icon = { x: x - sym / 2 - edge, y: y - sym / 2 - edge, w: sym + edge * 2, h: sym + edge * 2 };
-    if (icon.x < 4 || icon.x + icon.w > env.w - 4 || icon.y < o.top + 4 || icon.y + icon.h > o.bottom - 4) continue;
+    if (icon.x < o.left + 4 || icon.x + icon.w > o.right - 4 || icon.y < o.top + 4 || icon.y + icon.h > o.bottom - 4) continue;
     if (overlaps(o.boxes, icon)) continue;
     var label = null;
     if (k < maxN) {
       ctx.setFont(size);
       var tw = ctx.measureText(pk.name).width;
       var b = { x: icon.x, y: y - size / 2 - pad, w: icon.w + tw + pad * 2, h: size + pad * 2 };
-      if (b.x + b.w <= env.w - 4 && !overlaps(o.boxes, b)) label = b;
+      if (b.x + b.w <= o.right - 4 && !overlaps(o.boxes, b)) label = b;
     }
     var box = label || icon;
     o.boxes.push(box);
@@ -303,22 +313,25 @@ function drawPois(ctx, env, tiles, z, o) {
 }
 
 function draw(ctx, env, tiles, o) {
-  var z = o.zoom;
+  var z = o.zoom, zd = o.detailZoom != null ? o.detailZoom : z;
   _color = null;   // the caller drew in its own colors
   env = { w: o.w || env.w, h: o.h || env.h };   // only the canvas size is read
   o.boxes = o.boxes || [];
   o.top = o.top || 0;
   o.bottom = o.bottom || env.h;
+  o.left = o.left || 0;
+  o.right = o.right || env.w;
+  var cv = o.cull || { x0: 0, y0: 0, x1: env.w, y1: env.h };
   _s = o.scale > 1 ? o.scale : 1;
   _rot = o.rot ? { c: Math.cos(-o.rot), s: Math.sin(-o.rot), px: o.px, py: o.py } : null;
   // The view in 4096-unit tile space, with a margin for road casings. Turned,
   // what lands on screen is the disc around the pivot that covers it.
-  var R = _rot ? Math.sqrt(Math.pow(Math.max(o.px, env.w - o.px), 2) + Math.pow(Math.max(o.py - o.top, o.bottom - o.py), 2)) : 0;
+  var R = _rot ? Math.sqrt(Math.pow(Math.max(o.px - cv.x0, cv.x1 - o.px), 2) + Math.pow(Math.max(o.py - cv.y0, cv.y1 - o.py), 2)) : 0;
   for (var i = 0; i < tiles.length; i++) {
     var t = tiles[i], k = 4096 / t.size, m = 24 * _s * k;
     t.view = _rot
       ? { x0: (o.px - R - t.ox) * k - m, y0: (o.py - R - t.oy) * k - m, x1: (o.px + R - t.ox) * k + m, y1: (o.py + R - t.oy) * k + m }
-      : { x0: -t.ox * k - m, y0: (o.top - t.oy) * k - m, x1: (env.w - t.ox) * k + m, y1: (o.bottom - t.oy) * k + m };
+      : { x0: (cv.x0 - t.ox) * k - m, y0: (cv.y0 - t.oy) * k - m, x1: (cv.x1 - t.ox) * k + m, y1: (cv.y1 - t.oy) * k + m };
   }
   // Area fills stay aliased: AA leaves light seams where blocks touch.
   var aa = function (on) { if (ctx.setAntialias) ctx.setAntialias(on); };
@@ -331,12 +344,12 @@ function draw(ctx, env, tiles, o) {
     var c = prop(l, 'class', f);
     if (c === 'grass' || c === 'wood') fillArea(ctx, env, t, l, f, e, PARK);
   });
-  if (z >= 16) {
+  if (zd >= 16) {
     forFeatures(tiles, 'building', function (t, l, f, e) { fillArea(ctx, env, t, l, f, e, BLOCK); });
     // Outlines, or touching buildings melt into one gray block (the fill
     // alone barely survives the panel's dithering). Mid gray at z16 where a
     // block holds dozens of them, ink from z17 where each house reads alone.
-    setColor(ctx, z >= 17 ? INK : EDGE);
+    setColor(ctx, zd >= 17 ? INK : EDGE);
     forFeatures(tiles, 'building', function (t, l, f, e) { strokeRings(ctx, env, t, l, f, e, px(1), true); });
   }
   // Edges that cross the pixel grid get AA (16 gray levels on the panel).
@@ -346,8 +359,8 @@ function draw(ctx, env, tiles, o) {
     setColor(ctx, INK);
     strokeRings(ctx, env, t, l, f, e, px(2), true);
   });
-  drawRoads(ctx, env, tiles, z);
-  drawLabels(ctx, env, tiles, z, o);
+  drawRoads(ctx, env, tiles, z, zd);
+  if (o.labels !== false) drawLabels(ctx, env, tiles, z, zd, o);
 }
 
 module.exports = { draw: draw };

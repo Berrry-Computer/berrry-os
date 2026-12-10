@@ -5,6 +5,7 @@
 //   budget = { until: Date.now() + ms }               // how long this frame may decode
 //   tiles.status(env)                  // { loading, error, attribution, maxzoom }
 //   tiles.reserve(n)                   // keep at least n decoded (tiles in the view)
+//   tiles.peek(z, x, y, detail)        // decoded tile at any detail, or null: no fetch, no decode
 //
 // get() never blocks on the network: a miss starts a binary env.http fetch and
 // returns null; the reply lands on disk and the repaint that follows decodes
@@ -227,6 +228,28 @@ function get(env, z, x, y, budget, detail) {
   return tile;
 }
 
+// A tile already decoded, for drawing a stand-in (an ancestor or children of
+// a tile still loading): no fetch, no disk read, no decode. Prefers `detail`,
+// then more, then less. It is touched in the LRU like a drawn tile, and the
+// capacity grows by one for the rest of this frame so keeping it never evicts
+// a tile the view reserved.
+var _peeked = {};
+function peek(z, x, y, detail) {
+  var n = 1 << z;
+  if (z < 0 || y < 0 || y >= n) return null;
+  x = ((x % n) + n) % n;
+  var key = tileKey(z, x, y), d = detail > 2 ? 2 : detail > 0 ? detail | 0 : 0;
+  var order = d === 2 ? [2, 1, 0] : d === 1 ? [1, 2, 0] : [0, 1, 2];
+  for (var i = 0; i < 3; i++) {
+    var dk = order[i] ? key + '+' + order[i] : key, t = _decoded[dk];
+    if (!t) continue;
+    if (_peeked[dk] !== _frame) { _peeked[dk] = _frame; _capacity++; }
+    remember(dk, t);
+    return t;
+  }
+  return null;
+}
+
 // The view needs n tiles at once. Below that the LRU evicts tiles still on
 // screen and every frame decodes again: a 2x iPad canvas needs ~24.
 // Called once per frame: also drops half-done decodes of tiles the last frame
@@ -234,6 +257,7 @@ function get(env, z, x, y, budget, detail) {
 function reserve(n) {
   _capacity = Math.max(MAX_DECODED, n + 4);
   for (var k in _jobs) if (_jobs[k].frame < _frame) delete _jobs[k];
+  _peeked = {};
   _frame++;
 }
 
@@ -264,4 +288,4 @@ function trim() {
   while (_order.length > _capacity) delete _decoded[_order.shift()];
 }
 
-module.exports = { get: get, status: status, source: source, release: release, trim: trim, reserve: reserve };
+module.exports = { get: get, peek: peek, status: status, source: source, release: release, trim: trim, reserve: reserve };
