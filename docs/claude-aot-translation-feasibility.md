@@ -765,6 +765,69 @@ So *exact* and *high* are trustworthy at family level and *low* is not. The desc
 
 That is about the 75–160 of section 7, plus the runtime work it left out, minus naming and layouts, which this run did in ~3 agent-hours. Each Bun release then needs a rebuilt reference (`stubmatch.mjs refs`, under a minute of builds) and a descriptor check.
 
+### 7.z Round 5: heap + tags (measured)
+
+The rules live in `tools/bun-aot/rules-heap.mjs`. `raise.mjs` calls them through about ten one-line hooks (`this.heap.*`), and `RAISE_HEAP_OFF=<rule,...>` turns rules off for A/B runs. Each rule is backed by a program in `corpus/heap/` (h1–h8, built with the canary `--aot`, ground truth = the JS). The one exception is tail entry, noted below.
+
+- **Field words of objects whose shape is not known.** A 64-bit load or store at a fixed offset (also `ldp`/`stp`) becomes `$heapGet(o, off)` / `$heapSet(o, off, v)`.
+  - At run time the helper resolves the name through the object's own shape (`$shapes`) and a per-offset `shape -> name` table that the prelude emits for the offsets in use.
+  - An object with no field at that offset stops with `$fb`. The helper never guesses.
+  - The word's type comes from the field reps of every layout with a whole-word field there: 0/1 a JS value, 9/10 double bits, 8 int64. Layouts with a narrow u8/u32 field at the offset are skipped. When the layouts disagree, the word is read as untyped.
+  - In v5, every offset from 16 up is untyped this way, because Bun's own layouts mix reps.
+- **Untyped tag tests.**
+  - Shape-word ranges: `cmn w,#2` / `add w,#k; cmp; b.hs` give a set of shapes.
+  - `cmp x,#2|6|7` on an untyped word becomes the null/false/true test, or the raw count.
+  - `sub x,#6; cmp #1; b.ls` is a boolean test.
+  - `cmp x,#0xa; b.ls` means "is an immediate".
+  - A word tested against the number tag or not-cell mask becomes a JS value.
+  - `and` of two untyped words is the both-int32 test.
+  - W compares of proven-int32 values compare their payloads.
+  - Double-bit compares become `Object.is`.
+- **NaN-box arithmetic.**
+  - `orr x,x,#6` on a 0/1 word boxes a boolean (`!!x`).
+  - `BinaryWithDouble.*` and `UnaryOperation.*` stubs become JS operators. `+` is left out because it may concatenate.
+  - The pass-through argument registers of value-operator stubs now count in summaries.
+- **Calls and tail jumps past a callee's argument moves.**
+  - In v5, a method's first instructions are `mov x2,x1; mov x1,x0; mov x0,x8`, and `b`/`bl fn+0xc` skips them.
+  - The raise undoes the moves with one parallel assignment and calls the function from its start.
+  - The canary emits this only inside host builtins, so no corpus program reaches it.
+- **Generic fixes.**
+  - Post-index `ldp` writeback (the offset is in operand 3).
+  - Frame-link facts are restored after a mid-function epilogue.
+  - A raw `GetByValAtIndex` index.
+  - A 32-bit butterfly index (`[bf, w, uxtw #3]`).
+  - Flags carried into a block that starts with `csel`.
+  - A stub-name bounds guard (the v5 sample crashed without it).
+
+**Effect.** Same sample as 7.y: `--sample 500 --stats --per-fn`, 573 functions, the stubmatch map, statistics only.
+
+| run | no fallback | ceiling: all stubs | + heap | + tags |
+| --- | ---: | ---: | ---: | ---: |
+| before (HEAD + bounds guard) | 15.4% | 24.4% | 40.3% | 59.5% |
+| + tag / shape / math rules | 15.2% | 24.1% | 40.0% | 60.2% |
+| + boolean boxing, tail entry (field words off) | 16.1% | 26.9% | 48.0% | 72.8% |
+| + field words (tail / boxing off) | 20.1% | 36.0% | 40.0% | 60.2% |
+| all of round 5 | **21.6%** | **40.8%** | **48.0%** | **72.8%** |
+
+- **Fallback sites in the sample:**
+  - heap loads 2,089 → 1,276
+  - heap stores 796 → 261
+  - heap pairs 224 → 38
+  - `orr` 306 → 75
+- **Tag rules alone move nothing at the function level.** The functions they fix still fall back for other reasons, mostly stubs. They raise the ceilings: with stub rules in place, the tag family is now worth 24.8 points.
+- **Fallbacks left (share of functions):**
+  - untyped branch conditions: 41.0%
+  - heap loads: 27.6%
+  - instance-field statics: 17.1%
+  - `cmp:untyped`: 12.4%
+  - tail jumps into blob stubs: 11.2%
+  - `ldursb`: 9.6%
+  - non-int ALU operands: 10.1%
+  - Stubs without a rule are still in 72% of functions.
+- **What the heap loads left are.** They are mostly 32-bit cell-header words on untyped bases (`ldur w,[x,#4]`; the v5 descriptor has no `cell.arrayHeaderWord`) and `ldursb` type-info flags.
+- **Corpus.** The 21 programs plus h1–h8 all pass on node and qjs; h3-math is still blocked on stubs that have no rule yet.
+- **Time.** ~2.5 agent-hours.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
