@@ -131,17 +131,6 @@ function turnedRing(t, src, extent) {
   return _rotBuf.subarray(0, n);
 }
 
-function onScreen(r, W, H) {
-  var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (var i = 0; i < r.length; i += 2) {
-    if (r[i] < minX) minX = r[i];
-    if (r[i] > maxX) maxX = r[i];
-    if (r[i + 1] < minY) minY = r[i + 1];
-    if (r[i + 1] > maxY) maxY = r[i + 1];
-  }
-  return maxX >= 0 && minX <= W && maxY >= 0 && minY <= H;
-}
-
 // Outer rings fill with `color`; holes (l.hole, from the decoder) punch back
 // to the land. The tile ring goes to ctx.fillPolygon as-is with its scale and
 // offset, so the engine transforms and culls it (a z16 downtown view fills
@@ -168,17 +157,35 @@ function offTile(a, b, extent) {
 
 // cut: polygons are clipped at the tile buffer, so their outlines run along
 // it; skip segments that lie outside or on the tile edge.
-function strokeRings(ctx, env, t, l, f, extent, w, cut) {
+// Points are projected into a reused buffer (no array per ring), offscreen
+// and (minSize) tiny rings are skipped before any draw call. A segment is a
+// drawLine; from 4 px a disc at each vertex rounds the joins.
+// (strokePolyline was tried: its join geometry plus a polygon fill cost
+// more than the lines and discs.)
+var _lineBuf = new Float32Array(4096);
+// minSize: skip a ring whose screen box is smaller than that both ways.
+function strokeRings(ctx, env, t, l, f, extent, w, cut, minSize) {
   ctx.setLineWidth(w);
+  var k = t.size / extent, r = _rot, W = env.w, H = env.h, disc = w >= 4, hw = w / 2;
   for (var i = l.rings[f]; i < l.rings[f + 1]; i++) {
-    var src = ringOf(l, i), r = screenRing(t, src, extent);
-    if (!onScreen(r, env.w, env.h)) continue;
-    for (var p = 0; p + 3 < r.length; p += 2) {
-      if (cut && (offTile(src[p], src[p + 2], extent) || offTile(src[p + 1], src[p + 3], extent))) continue;
-      ctx.drawLine(r[p], r[p + 1], r[p + 2], r[p + 3]);
+    var src = ringOf(l, i), n = src.length;
+    if (n < 4) continue;
+    if (_lineBuf.length < n) _lineBuf = new Float32Array(n * 2);
+    var buf = _lineBuf, minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (var q = 0; q < n; q += 2) {
+      var x = t.ox + src[q] * k, y = t.oy + src[q + 1] * k;
+      if (r) { var dx = x - r.px, dy = y - r.py; x = r.px + dx * r.c - dy * r.s; y = r.py + dx * r.s + dy * r.c; }
+      buf[q] = x; buf[q + 1] = y;
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
     }
-    // Round joins: thick segments otherwise leave notches at every vertex.
-    if (w >= 4) for (var q = 0; q < r.length; q += 2) ctx.fillCircle(r[q], r[q + 1], w / 2);
+    if (maxX < -w || minX > W + w || maxY < -w || minY > H + w) continue;
+    if (minSize && maxX - minX < minSize && maxY - minY < minSize) continue;
+    for (var p = 0; p + 3 < n; p += 2) {
+      if (cut && (offTile(src[p], src[p + 2], extent) || offTile(src[p + 1], src[p + 3], extent))) continue;
+      ctx.drawLine(buf[p], buf[p + 1], buf[p + 2], buf[p + 3]);
+    }
+    if (disc) for (var v = 0; v < n; v += 2) ctx.fillCircle(buf[v], buf[v + 1], hw);
   }
 }
 
@@ -416,6 +423,9 @@ function draw(ctx, env, tiles, o) {
   }
   // Area fills stay aliased: AA leaves light seams where blocks touch.
   var aa = function (on) { if (ctx.setAntialias) ctx.setAntialias(on); };
+  // o.prof {phase: ms}: where a paint goes (the map's PROFILE switch).
+  var P = o.prof, pt = P ? Date.now() : 0;
+  var mark = P ? function (k) { var n = Date.now(); P[k] = (P[k] || 0) + n - pt; pt = n; } : function () {};
   aa(false);
   // 'historic' parks are heritage districts (whole neighborhoods), not green space.
   forFeatures(tiles, 'park', function (t, l, f, e) {
@@ -425,13 +435,23 @@ function draw(ctx, env, tiles, o) {
     var c = prop(l, 'class', f);
     if (c === 'grass' || c === 'wood') fillArea(ctx, env, t, l, f, e, _pal.park);
   });
+  mark('green');
   if (zd >= 16) {
     forFeatures(tiles, 'building', function (t, l, f, e) { fillArea(ctx, env, t, l, f, e, BLOCK); });
+    mark('bldFill');
     // Outlines, or touching buildings melt into one gray block (the fill
     // alone barely survives the panel's dithering). Mid gray at z16 where a
     // block holds dozens of them, ink from z17 where each house reads alone.
-    setColor(ctx, zd >= 17 ? INK : EDGE);
-    forFeatures(tiles, 'building', function (t, l, f, e) { strokeRings(ctx, env, t, l, f, e, px(1), true); });
+    // A dense screen shows detail 16 at zoom 15, where a house is a few
+    // dp across: fills only there (the outlines were half the paint and only
+    // turned the blocks gray). From 17 a building under ~8 dp gets none
+    // either (per ring: one feature is often a block of merged houses).
+    if (zd >= 17 || _s < 2) {
+      setColor(ctx, zd >= 17 ? INK : EDGE);
+      var minB = _s >= 2 ? 8 * _s : 0;
+      forFeatures(tiles, 'building', function (t, l, f, e) { strokeRings(ctx, env, t, l, f, e, px(1), true, minB); });
+    }
+    mark('bldEdge');
   }
   // Edges that cross the pixel grid get AA (16 gray levels on the panel).
   aa(true);
@@ -440,8 +460,10 @@ function draw(ctx, env, tiles, o) {
     setColor(ctx, _pal.shore);
     strokeRings(ctx, env, t, l, f, e, px(2), true);
   });
+  mark('water');
   drawRoads(ctx, env, tiles, z, zd);
-  if (o.labels !== false) drawLabels(ctx, env, tiles, z, zd, o);
+  mark('roads');
+  if (o.labels !== false) { drawLabels(ctx, env, tiles, z, zd, o); mark('labels'); }
 }
 
 module.exports = { draw: draw };

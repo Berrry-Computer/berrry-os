@@ -45,6 +45,12 @@ var _areaRev = 0;        // bumped while the raster map area is incomplete
 var _tilesDeps = null;   // what the tiles canvas shows; kept while a gesture holds it
 var _texDrawnAt = 0;     // when the tiles canvas last repainted
 var PINCH_REPAINT_MS = 400;
+// A texture repaint holds the JS thread (100-300 ms on a phone), and the body
+// only follows the fingers from JS: mid-pinch it repaints once the fingers
+// have held still this long, and the old texture keeps scaling until then.
+var PINCH_STILL_MS = 120;
+// Logs where each map paint goes (phases in ms, decode time); dev only.
+var PROFILE = false, _prof = null, _texPaintMs = 0;
 var _bodyRest = null, _bodyOff = false;
 var _L = null;           // the last frame's mapLayout, for directions
 var _card = null;        // the place whose card is up (a tapped pin, a search result)
@@ -108,8 +114,22 @@ function syncLatLon(s) {
 // fingers where it is.
 function mapPinch(env, p, layered) {
   var s = env.state;
-  if (p.began || !_gest || !_gest.pinch) _gest = { pinch: true, f0x: p.x, f0y: p.y, k: 1, fx: p.x, fy: p.y };
+  if (p.began || !_gest || !_gest.pinch)
+    _gest = { pinch: true, f0x: p.x, f0y: p.y, k: 1, fx: p.x, fy: p.y, moveAt: Date.now(), at: { k: 1, x: p.x, y: p.y } };
+  // Still: within 2% of scale and a few px of where it was when it last
+  // moved (a slow pinch creeps under any per-event threshold).
+  var ga = _gest.at;
+  if (Math.abs(Math.log(p.scale / ga.k)) > 0.02 || Math.abs(p.x - ga.x) + Math.abs(p.y - ga.y) > uiPx(env, 3)) {
+    _gest.moveAt = Date.now(); _gest.at = { k: p.scale, x: p.x, y: p.y };
+  }
   _gest.k = p.scale; _gest.fx = p.x; _gest.fy = p.y;
+  if (PROFILE) {
+    // The longest wait between two pinch events: how long the body froze.
+    var pnow = Date.now(), pr = _gest.pr || (_gest.pr = { at: pnow, gap: 0, n: 0 });
+    if (!p.ended) pr.gap = Math.max(pr.gap, pnow - pr.at);
+    pr.at = pnow; pr.n++;
+    if (p.ended) env.log('map prof pinch events=' + pr.n + ' maxGap=' + pr.gap + 'ms scale=' + p.scale.toFixed(2));
+  }
   if (!p.ended) {
     if (!layered) return false;
     moveBody(env, gestureCardCenter(env, _gest), 0);
@@ -480,14 +500,10 @@ function drawTiles(ctx, env, s, W, mapH, mapTop, labelBottom, boxes, lab) {
   var o = { zoom: s.zoom, detailZoom: detailZoom(s.zoom), scale: _mapScale, w: W, h: mapTop + mapH, color: mapColor(env) };
   // Stand-ins go under everything else; a rotated view cannot clip a tile's
   // turned square, so heading-up shows only same-tile stand-ins.
-  if (!_viewRot) {
-    for (var hi = 0; hi < holes.length; hi++) {
-      var hq = holes[hi], sq = { x: hq.x, y: hq.y, w: Math.round((hq.tx + 1) * size - x0) - hq.x,
-                                 h: Math.round((hq.ty + 1) * size - y0) + mapTop - hq.y };
-      drawStandIn(ctx, env, o, G, dz, hq.tx, hq.ty, sq, detail, mapTop, mapH);
-    }
-  }
-  if (list.length) maprender.draw(ctx, env, list, { zoom: s.zoom, detailZoom: o.detailZoom, color: o.color, top: lab ? lab.top : mapTop,
+  if (_prof) _prof.standinT0 = Date.now();
+  if (!_viewRot && holes.length) drawStandIns(ctx, env, o, G, dz, holes, list, detail, mapTop, mapH);
+  if (_prof) { _prof.standins = (_prof.standins || 0) + Date.now() - _prof.standinT0; delete _prof.standinT0; _prof.holes = holes.length; }
+  if (list.length) maprender.draw(ctx, env, list, { prof: _prof, zoom: s.zoom, detailZoom: o.detailZoom, color: o.color, top: lab ? lab.top : mapTop,
                                             bottom: labelBottom, left: lab ? lab.left : 0, right: lab ? lab.right : W, boxes: boxes, w: W, h: mapTop + mapH,
                                             rot: _viewRot, px: W / 2, py: mapTop + mapH / 2, scale: _mapScale });
   return missing;
@@ -507,18 +523,43 @@ function drawClipped(ctx, env, o, tile, ox, oy, size, r, mapTop, mapH) {
   ctx.restore();
 }
 
-// The square of missing tile (dz, tx, ty), rect sq: the nearest decoded
-// ancestor, then decoded descendants over it (each on cleared paper, or the
-// ancestor's lines would show through).
-function drawStandIn(ctx, env, o, G, dz, tx, ty, sq, detail, mapTop, mapH) {
-  for (var k = 1; k <= STANDIN_UP && dz - k >= G.minzoom; k++) {
-    var a = maptiles.peek(dz - k, tx >> k, ty >> k, detail);
-    if (!a) continue;
-    var as = G.size * (1 << k);
-    drawClipped(ctx, env, o, a, Math.round((tx >> k) * as - G.x0), Math.round((ty >> k) * as - G.y0) + mapTop, as, sq, mapTop, mapH);
-    break;
+// Stand-ins for the missing tiles (holes): the nearest decoded ancestor of
+// each, drawn once per ancestor clipped to the box round its holes (one
+// paint for the four quarters of a parent, not four), then decoded
+// descendants per hole (each on cleared paper, or the ancestor's lines would
+// show through). The real tiles inside such a box get paper first, as they
+// draw no background of their own.
+function drawStandIns(ctx, env, o, G, dz, holes, list, detail, mapTop, mapH) {
+  var groups = {}, keys = [], boxes = [];
+  for (var hi = 0; hi < holes.length; hi++) {
+    var hq = holes[hi], sq = { x: hq.x, y: hq.y, w: Math.round((hq.tx + 1) * G.size - G.x0) - hq.x,
+                               h: Math.round((hq.ty + 1) * G.size - G.y0) + mapTop - hq.y };
+    hq.sq = sq;
+    for (var k = 1; k <= STANDIN_UP && dz - k >= G.minzoom; k++) {
+      var ax = hq.tx >> k, ay = hq.ty >> k, a = maptiles.peek(dz - k, ax, ay, detail);
+      if (!a) continue;
+      var key = k + '/' + ax + '/' + ay, gr = groups[key];
+      if (!gr) { gr = groups[key] = { a: a, k: k, ax: ax, ay: ay, x0: sq.x, y0: sq.y, x1: sq.x + sq.w, y1: sq.y + sq.h }; keys.push(key); }
+      gr.x0 = Math.min(gr.x0, sq.x); gr.y0 = Math.min(gr.y0, sq.y);
+      gr.x1 = Math.max(gr.x1, sq.x + sq.w); gr.y1 = Math.max(gr.y1, sq.y + sq.h);
+      break;
+    }
   }
-  drawDescendants(ctx, env, o, G, dz, tx, ty, detail, mapTop, mapH, 1);
+  for (var gi = 0; gi < keys.length; gi++) {
+    var g = groups[keys[gi]], as = G.size * (1 << g.k), box = { x: g.x0, y: g.y0, w: g.x1 - g.x0, h: g.y1 - g.y0 };
+    drawClipped(ctx, env, o, g.a, Math.round(g.ax * as - G.x0), Math.round(g.ay * as - G.y0) + mapTop, as, box, mapTop, mapH);
+    boxes.push(box);
+  }
+  for (var di = 0; di < holes.length; di++) drawDescendants(ctx, env, o, G, dz, holes[di].tx, holes[di].ty, detail, mapTop, mapH, 1);
+  if (!boxes.length) return;
+  ctx.setColor(THEME.bg);
+  for (var li = 0; li < list.length; li++) {
+    var t = list[li];
+    for (var bi = 0; bi < boxes.length; bi++) {
+      var bx = boxes[bi];
+      if (t.ox < bx.x + bx.w && bx.x < t.ox + t.size && t.oy < bx.y + bx.h && bx.y < t.oy + t.size) { ctx.fillRect(t.ox, t.oy, t.size, t.size); break; }
+    }
+  }
 }
 
 function drawDescendants(ctx, env, o, G, z, tx, ty, detail, mapTop, mapH, depth) {
@@ -1032,15 +1073,20 @@ function mapTree(env) {
   // The next zoom in the direction of the pinch (nb) is fetched and decoded
   // with what is left of the frame's budget.
   var tv = s, nb = null, rebased = false, pg = live && _gest && _gest.pinch ? _gest : null;
+  var still = pg && Date.now() - pg.moveAt >= PINCH_STILL_MS;
   if (pg) {
     var pn = pinchLevel(s, pg.k), cur = pg.tex ? pg.tex.n : 0;
-    if (pn !== cur) {
+    if (pn !== cur && still) {
       pg.tex = { n: pn, K: Math.pow(2, pn), fx: pg.fx, fy: pg.fy, view: pinchView(env, s, pg, pn) };
       cur = pn; rebased = true;
     }
     if (pg.tex) tv = pg.tex.view;
-    var lk = Math.log(pg.k) / Math.LN2, nn = pinchLevel(s, Math.pow(2, lk > cur ? cur + 1 : cur - 1));
+    // Decoded ahead: the zoom a rebase is waiting on (the fingers still
+    // moving), else the next one in the pinch's direction.
+    var lk = Math.log(pg.k) / Math.LN2;
+    var nn = pn !== cur ? pn : pinchLevel(s, Math.pow(2, lk > cur ? cur + 1 : cur - 1));
     if (nn !== cur) nb = pinchView(env, s, pg, nn);
+    if (pn !== cur) env.timeout(PINCH_STILL_MS);
   }
   // A finger down or a pinch settling keeps the texture it started on (a
   // pinch: the one at its current zoom). Else decode this frame's share
@@ -1048,20 +1094,29 @@ function mapTree(env) {
   // ready, and draws only what is ready now.
   // A texture repaint is a few hundred ms of drawing; mid-pinch only a new
   // zoom repaints at once, more tiles ready at most every PINCH_REPAINT_MS.
-  var pinchStale = pg && (rebased || Date.now() - _texDrawnAt >= PINCH_REPAINT_MS);
-  if (!(_gest || _holdUntil) || !_tilesDeps || pinchStale) {
+  var pinchStale = pg && (rebased || (still && Date.now() - _texDrawnAt >= PINCH_REPAINT_MS));
+  // A moving pinch decodes (its frame's budget) but keeps the texture.
+  var repaint = !(_gest || _holdUntil) || !_tilesDeps || pinchStale;
+  if (repaint || pg) {
     maptiles.reserve(tileCount(env, tv, texW, texH) + (nb ? tileCount(env, nb, texW, texH) : 0));
     _frameTiles.reserved = true;
-    _lastMissing = drawTiles(null, env, tv, texW, texH, 0, 0, null);
+    var miss = drawTiles(null, env, tv, texW, texH, 0, 0, null);
     var ready = _frameTiles.ready;
     if (nb) drawTiles(null, env, nb, texW, texH, 0, 0, null);
+  }
+  if (repaint) {
+    _lastMissing = miss;
     _tilesDeps = [tv.zoom, tv.cx, tv.cy, texW, texH, L.mapTop, texLabelBottom, _pinsKey, _placePin,
                   ready, _lastMissing, _gps.valid ? [_gps.lat, _gps.lon, _gps.acc] : 0,
                   s.bookmarks.length, directions.lineDeps(env), _viewRot, riskDeps(env)];
   }
-  if (rebased) moveBody(env, gestureCardCenter(env, pg), 0);
+  // The body moves onto a new texture only once that texture is painted
+  // (bodyAfter, at the end): moved first, the old texture would show at the
+  // new transform for the whole paint, a jump to the wrong zoom.
+  var bodyAfter = null;
+  if (rebased) bodyAfter = function () { moveBody(env, gestureCardCenter(env, pg), 0); };
   // Mid-pinch tiles still decoding: come back for them.
-  if (pg && !pinchStale && _lastMissing) env.timeout(PINCH_REPAINT_MS);
+  if (pg && !pinchStale && _lastMissing) env.timeout(still ? PINCH_REPAINT_MS : PINCH_STILL_MS);
   // The rest of a deferred decode, soon: input runs in between.
   if (_frameTiles.deferred) env.timeout(live ? 16 : 50);
 
@@ -1076,7 +1131,7 @@ function mapTree(env) {
   // that ended, or a new rest (rotation, inset), goes straight back.
   var rest = W + ',' + L.viewH;
   if (!_gest && !_holdUntil && (_bodyOff || _bodyRest !== rest)) {
-    if (_bodyRest !== null) ui.to(env, 'body', { cx: W / 2, cy: L.viewH / 2, scale: 1, duration: 0 });
+    if (_bodyRest !== null) bodyAfter = function () { ui.to(env, 'body', { cx: W / 2, cy: L.viewH / 2, scale: 1, duration: 0 }); };
     _bodyOff = false;
   }
   _bodyRest = rest;
@@ -1092,6 +1147,7 @@ function mapTree(env) {
       _texDrawnAt = Date.now();
       drawMapArea(c, env, tv, texW, texH, 0, texLabelBottom, zones, { top: texLabelTop, left: m, right: m + W,
                                                                 avoid: controlBoxes(env, L, m, m - L.viewTop) });
+      _texPaintMs = Date.now() - _texDrawnAt;
       for (var zi = 0; zi < zones.length; zi++) env.hitZone.apply(env, zones[zi]);
     }
   }).enter({ opacity: 1, scale: 1 }));
@@ -1106,7 +1162,17 @@ function mapTree(env) {
     transition: _UI_CUT,
     draw: function (c) { drawMapOverlays(c, env, s, L, _lastMissing, tileStatus); }
   }).enter({ opacity: 1, scale: 1 }));
-  return ui.zstack({ key: 'map' }, nodes);
+  var tree = ui.zstack({ key: 'map' }, nodes);
+  if (bodyAfter) {
+    // Paint the tiles texture now (the reconcile finds it and only binds
+    // it): a paint swaps the texture in when it is done, so the body moves
+    // right after, in the same instant, not before a 100-300 ms paint.
+    var pw0 = Date.now();
+    uiPrewarm(env, tree);
+    if (PROFILE) env.log('map prof prewarm ' + (Date.now() - pw0) + 'ms (draw ' + _texPaintMs + 'ms) ' + texW + 'x' + texH);
+    bodyAfter();
+  }
+  return tree;
 }
 
 // Header row: title, back, zoom level and the GPS dot. Returns its bottom.
@@ -1380,7 +1446,16 @@ function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones, lab) {
   var pinBoxes = pinLayout.boxes.slice();
   // The floating keys at the top: no tile label under them.
   if (_lab.avoid) pinBoxes = pinBoxes.concat(_lab.avoid);
+  _prof = PROFILE ? {} : null;
+  var pt0 = Date.now(), ds = PROFILE ? maptiles.stats().decodeMs : 0;
   var missing = drawTiles(ctx, env, s, w, h, top, labelBottom, pinBoxes, _lab);
+  if (_prof) {
+    var parts = [];
+    for (var pk in _prof) parts.push(pk + '=' + _prof[pk]);
+    env.log('map prof z' + s.zoom + ' ' + w + 'x' + h + ' paint=' + (Date.now() - pt0) + 'ms ' + parts.join(' ') +
+            ' missing=' + missing + ' decodeTotal=' + maptiles.stats().decodeMs + 'ms/' + maptiles.stats().decoded);
+    _prof = null;
+  }
   drawRisk(ctx, env, s, w, h, top);
   directions.drawLine(ctx, env, s, w, h, top);
 

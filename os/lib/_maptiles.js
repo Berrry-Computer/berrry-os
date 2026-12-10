@@ -79,6 +79,8 @@ var _writes = 0;
 var _capacity = MAX_DECODED;
 
 function now() { return Date.now(); }
+// Decode time and tiles finished, since load (the map's PROFILE switch).
+var _stats = { decodeMs: 0, decoded: 0 };
 
 function readJson(env, path) {
   var raw = env.fs.read(path);
@@ -221,7 +223,8 @@ function get(env, z, x, y, budget, detail) {
   job.frame = _frame;
   if (budget && now() >= budget.until) { budget.deferred = true; return null; }
   var tile;
-  try { tile = job.dec.step(budget ? budget.until : Infinity); } catch (e) {
+  var t0 = now();
+  try { tile = job.dec.step(budget ? budget.until : Infinity); _stats.decodeMs += now() - t0; } catch (e) {
     // Let go of the half-decoded tile before allocating anything else.
     job = null;
     delete _jobs[dkey];
@@ -235,6 +238,7 @@ function get(env, z, x, y, budget, detail) {
   }
   if (!tile) { budget.deferred = true; return null; }
   delete _jobs[dkey];
+  _stats.decoded++;
   remember(dkey, tile);
   return tile;
 }
@@ -299,4 +303,5 @@ function trim() {
   while (_order.length > _capacity) delete _decoded[_order.shift()];
 }
 
-module.exports = { get: get, peek: peek, status: status, source: source, release: release, trim: trim, reserve: reserve };
+module.exports = { get: get, peek: peek, status: status, source: source, release: release, trim: trim, reserve: reserve,
+                   stats: function () { return _stats; } };
