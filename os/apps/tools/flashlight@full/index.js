@@ -53,9 +53,9 @@ function drawScreenLight(ctx, env) {
   var smallW = Math.max(uiTouchSize(env, 76), Math.floor(panelW * 0.16));
   var exitW = Math.max(uiSize(130, env), Math.floor(panelW * 0.24));
   var meterW = panelW - smallW * 2 - exitW - GAP * 3;
-  var titleFont = uiSize(FONT.title, env, { max: FONT.title * 2 });
-  var bodyFont = uiSize(FONT.body, env, { max: FONT.body * 2 });
-  var smallFont = uiSize(FONT.small, env, { max: FONT.small * 2 });
+  var titleFont = uiSize(FONT.title, env, { max: FONT.title * 2, px: true });
+  var bodyFont = uiSize(FONT.body, env, { max: FONT.body * 2, px: true });
+  var smallFont = uiSize(FONT.small, env, { max: FONT.small * 2, px: true });
 
   ctx.clear(THEME.bg);
   ctx.setColor(THEME.ink);

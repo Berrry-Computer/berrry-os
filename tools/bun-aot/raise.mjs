@@ -98,6 +98,11 @@ function jsConst(v, desc) {
   if (v & NT) { const b = new DataView(new ArrayBuffer(8)); b.setBigUint64(0, (v - (1n << 49n)) & M64); return numText(b.getFloat64(0)); }
   return null;
 }
+// unnamed v5 blob entries recognized by their first instructions (labels left out): name -> code
+const INLINE_SIGS = [
+  // d0 -> x10 as a JS number: an int32 when d0 is integral (and not -0), else the boxed double
+  ['BoxNumber.DoubleToX10', ['fcvtns w10,d0', 'scvtf d31,w10', 'fcmp d0,d31', 'b.ne ', 'cbnz w10', 'fmov x17,d0', 'tbnz x17,#0x3f', 'add x10,x27,w10', 'ret ']],
+];
 const numText = (x) => (Object.is(x, -0) ? '-0' : Number.isNaN(x) ? 'NaN' : x === Infinity ? 'Infinity' : x === -Infinity ? '-Infinity' : String(x));
 const f64bits = (v) => { const b = new DataView(new ArrayBuffer(8)); b.setBigUint64(0, v & M64); return b.getFloat64(0); };
 
@@ -233,7 +238,28 @@ export class Raiser {
       }
     }
     const k = stubKind(this.img, t);
-    return k.kind === 'keyed' ? k.family : k.kind === 'slot' ? 'slot#' + k.slot : 'inline@' + t.toString(16);
+    if (k.kind === 'keyed') return k.family;
+    if (k.kind === 'slot') return 'slot#' + k.slot;
+    return this.inlineSig(t) || 'inline@' + t.toString(16);
+  }
+
+  /** a mid-body entry of a v5 stub blob (no name) recognized by its code: INLINE_SIGS name, else null */
+  inlineSig(t) {
+    if (this._sig && this._sig.has(t)) return this._sig.get(t);
+    let name = null;
+    for (const [nm, sig] of INLINE_SIGS) {
+      let ok = true;
+      for (let k = 0; k < sig.length && ok; k++) {
+        const a = t + 4 * k;
+        if (a < 0 || this.img.codeFile + a + 4 > this.img.data.length) { ok = false; break; }
+        const i = decode(this.img.word(a), a);
+        const txt = i.mnemonic + ' ' + (i.ops || []).filter((o) => o.t !== 'label').map((o) => o.r || (o.t === 'imm' ? '#' + o.v : '')).join(',');
+        if (txt !== sig[k]) ok = false;
+      }
+      if (ok) { name = nm; break; }
+    }
+    (this._sig = this._sig || new Map()).set(t, name);
+    return name;
   }
 
   cellName(n) {
@@ -382,6 +408,18 @@ export class Raiser {
   // ------------------------------------------------ interprocedural summaries
   /** registers a function reads before writing (use) and may write (def), callee calls included */
   summaries() {
+    // RAISE_SUMM_CACHE=FILE: load the summaries from FILE when it exists, else compute and save them
+    // (debugging loops on a large image; the cache goes stale when summary rules change)
+    const cache = process.env.RAISE_SUMM_CACHE;
+    if (cache && fs.existsSync(cache)) {
+      for (const [f, S] of JSON.parse(fs.readFileSync(cache, 'utf8'))) this.summ.set(f, { use: new Set(S.use), def: new Set(S.def), calls: [], reads: new Set(S.reads), exp: new Set(S.exp), async: S.async });
+      return;
+    }
+    this.summariesCompute();
+    if (cache) fs.writeFileSync(cache, JSON.stringify([...this.summ].map(([f, S]) => [f, { use: [...S.use], def: [...S.def], reads: [...S.reads], exp: [...S.exp], async: S.async }])));
+  }
+
+  summariesCompute() {
     const n = this.starts.length;
     const raw = [];
     for (let f = 0; f < n; f++) {
@@ -616,6 +654,9 @@ export class Raiser {
               if (inst && isLoad && this.desc.instance.fields && this.desc.instance.fields[off]) { F[d] = { k: 'ifld', name: this.desc.instance.fields[off] }; continue; }
               if (inst && isLoad) { fail('statics:instance-field@' + off.toString(16)); F[d] = RT('?'); continue; }
               if (isLoad && base.k === 'st' && isW(o[0]) && this.siteSlots && this.siteSlots.has(off)) { F[d] = { k: 'csite', ...this.siteSlots.get(off) }; continue; }
+              // a static word the loader fills (descriptor instance.staticValues): its JS value
+              const sv = this.desc.instance.staticValues;
+              if (isLoad && base.k === 'st' && !isW(o[0]) && !d.startsWith('d') && sv && sv[off] !== undefined && !F['@' + slot]) { setRt(d, 'v', JSON.stringify(sv[off])); if (typeof sv[off] === 'string') F[d].isStr = true; continue; }
               if (isLoad) {
                 const sf = F['@' + slot];
                 if (sf && sf.k !== 'rt') {
@@ -991,6 +1032,19 @@ export class Raiser {
         if (this.hostFnAt(B.tail) >= 0) { this.callHost(this.hostFnAt(B.tail), F, st, usedLocal, fail); term.ret = true; }
         else if (this.startSet.has(B.tail)) { this.callFunction(this.startSet.get(B.tail), F, st, usedLocal, fail); term.ret = true; }
         else if (this.heap.tailEntry(B.tail)) { this.heap.tailCall(B.tail, F, st, usedLocal); this.callFunction(this.heap.tailEntry(B.tail).g, F, st, usedLocal, fail); term.ret = true; }
+        // a tail call into a named stub (`b CallValueCell` after the frame is torn down): the stub returns
+        // to our caller with its result in x0, the same as calling it and returning
+        else if (!process.env.RAISE_NO_TAIL_STUB && /^[A-Z]/.test(this.stubName(B.tail) || '')) {
+          const t = B.tail;
+          this.curOperand = undefined; this.stubFlags = null;
+          for (const [to, from] of this.thunkMoves(t)) {
+            if (typeof from === 'bigint') { F[to] = { k: 'c', v: from }; continue; }
+            const sf = F[from];
+            F[to] = sf; if (sf && sf.k === 'rt') { F[to] = { ...sf }; if (emitting) { usedLocal(to); st(`${to} = ${usedLocal(from)};`); } }
+          }
+          this.callStub(this.stubName(t), F, st, usedLocal, fail, emitting, t);
+          term.ret = true;
+        }
       }
       return { F, term };
     };
@@ -1066,7 +1120,7 @@ export class Raiser {
         else if (term.cond === null) { fall('branch:untyped-condition', B.b); if (process.env.RAISE_DEBUG) console.error('  untyped branch at', (c.start + 4 * B.e).toString(16), c.ins[B.e].mnemonic, JSON.stringify(term.flags, (k, v) => typeof v === 'bigint' ? v.toString(16) : v)); }
         else { emit(B.b, `if (${term.cond}) { ${goto(taken)} }`); opsOut++; const g = goto(fallThrough); if (g) emit(B.b, g); }
       } else if (B.succ.length === 1) { const g = goto(B.succ[0]); if (g) emit(B.b, g); }
-      else if (B.tail !== undefined && !this.heap.tailEntry(B.tail)) { fall('tail-jump', B.b); }
+      else if (B.tail !== undefined && !this.heap.tailEntry(B.tail)) { fall('tail-jump', B.b); if (process.env.RAISE_DEBUG) console.error('  tail to', B.tail.toString(16), this.stubName(B.tail), this.startSet.has(B.tail) ? 'fn-start' : this.img.functionAt(B.tail)); }
       else if (!B.succ.length && !['ret', 'udf', 'brk'].includes(c.ins[B.e].mnemonic)) fall('end:' + c.ins[B.e].mnemonic, B.b);
     }
     // assemble
@@ -1188,6 +1242,10 @@ export class Raiser {
       if (m === 'tst' && o[1].t === 'reg' && rk(o[1]) === regs.numberTag) return { kind: 'bool', ne: `typeof ${v} === "number"` };
       if (m === 'cmp' && o[1].t === 'imm') { const j = jsConst(BigInt(o[1].v), this.desc); if (j !== null) return { kind: 'eq', a: v, b: j }; }
       if (m === 'cmp' && rk(o[1]) === regs.numberTag) return { kind: 'bool', hs: `$isInt32(${v})` };
+      // a JS value word against a constant word in a register (a number literal too wide for an immediate)
+      if (m === 'cmp' && !isW(o[0]) && o[1].t === 'reg' && F[rk(o[1])] && F[rk(o[1])].k === 'c' && fa.t === 'v') { const j = jsConst(F[rk(o[1])].v, this.desc); if (j !== null) return { kind: 'eq', a: v, b: j }; }
+      // a JS value word against an untyped word (a value loaded from the heap): the same value (eq / ne only)
+      if (m === 'cmp' && !isW(o[0]) && fa.t === 'v' && o[1].t === 'reg' && F[rk(o[1])] && F[rk(o[1])].k === 'rt' && F[rk(o[1])].t === '?' && !process.env.RAISE_NO_UNTYPED_EQ) return { kind: 'eq', a: v, b: usedLocal(rk(o[1])) };
       return null;
     }
     // an untyped word against the undefined tag (a generic entry's this / new.target check): a JS undefined
@@ -1223,7 +1281,11 @@ export class Raiser {
     }
     const w = isW(o[0]);
     const A = this.intExpr(o[0], F, usedLocal, w), B = o[1].t === 'imm' ? this.intExpr(o[1], F, usedLocal, w) : this.intExpr(o[1], F, usedLocal, w);
-    if (!A || !B) return null;
+    if (!A || !B) {
+      // an untyped word against a JS value word or another untyped word (64-bit, eq / ne only): the same value
+      if (m === 'cmp' && !w && o[1].t === 'reg' && fa && fa.k === 'rt' && fa.t === '?' && fb0 && fb0.k === 'rt' && (fb0.t === 'v' || fb0.t === '?') && !process.env.RAISE_NO_UNTYPED_EQ) return { kind: 'eq', a: usedLocal(ra), b: usedLocal(rk(o[1])) };
+      return null;
+    }
     // shape test: on the equal edge the object has that shape (its fields are known there)
     if (fa && fa.shapeOf && (m === 'cmp' || m === 'cmn') && B.c !== undefined) {
       const c = Number(BigInt.asIntN(32, m === 'cmn' ? -B.c : B.c));
@@ -1285,6 +1347,10 @@ export class Raiser {
       // a proxy object (Array.isArray looks through it): raised code never makes one
       if (ty.proxy !== undefined && flags.c === ty.proxy && (cc === 'eq' || cc === 'ne')) return cc === 'ne';
       if (flags.c === ty.string && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? isStr : `!(${isStr})`;
+      // JSType <= HeapBigInt (string 2, bigint 3; 0 / 1 are not values): a string or a bigint
+      if (ty.bigint !== undefined && flags.c === ty.bigint && (cc === 'ls' || cc === 'hi')) { const e = `(${isStr} || typeof ${t} === "bigint")`; return cc === 'ls' ? e : `!${e}`; }
+      if (ty.bigint !== undefined && flags.c === ty.bigint && (cc === 'eq' || cc === 'ne')) return `typeof ${t} ${cc === 'eq' ? '===' : '!=='} "bigint"`;
+      if (ty.symbol !== undefined && flags.c === ty.symbol && (cc === 'eq' || cc === 'ne')) return `typeof ${t} ${cc === 'eq' ? '===' : '!=='} "symbol"`;
       // a native promise (the await fast path): any host promise
       if (ty.promise !== undefined && flags.c === ty.promise && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? `${t} instanceof Promise` : `!(${t} instanceof Promise)`;
       if (ty.array !== undefined && flags.c === ty.array && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? `Array.isArray(${t})` : `!Array.isArray(${t})`;
@@ -1366,7 +1432,7 @@ export class Raiser {
       F.x0 = RT('v'); return;
     }
     const args = (counted !== null ? ['x0', ...Array.from({ length: counted }, (_, a) => 'x' + (a + 2))] : ['x0', ...Array.from({ length: k }, (_, a) => 'x' + (a + 1))]).map(v);
-    if (args.includes(null)) { fail('host:symbolic-arg'); F.x0 = RT('?'); return; }
+    if (args.includes(null)) { if (process.env.RAISE_DEBUG) console.error('  host-arg', JSON.stringify(['x0','x1','x2','x3'].map((r) => F[r]), (q, w) => (typeof w === 'bigint' ? String(w) : w))); fail('host:symbolic-arg'); F.x0 = RT('?'); return; }
     if (this.hostRestFns.has(g) && args.length > 1) args[args.length - 1] = '...' + args[args.length - 1];
     usedLocal('x0'); st(`x0 = $B(${JSON.stringify(path)}).call(${args.join(', ')});`);
     F.x0 = RT('v');
@@ -1695,6 +1761,19 @@ export class Raiser {
       if (callee === null || thisv === null || args.includes(null)) return fail('stub:CallValue-args');
       return set('x0', 'v', `${callee}.call(${[thisv, ...args].join(', ')})`);
     }
+    // `new Set(iterable)` / `new Map(iterable)`: x1 = the iterable
+    if ((m = /->New(Set|Map)FromIterable$/.exec(name))) {
+      const it = val('x1');
+      if (it === null) return fail('stub:NewFromIterable-args');
+      return set('x0', 'v', `new ${m[1]}(${it})`);
+    }
+    // `throw v`: x1 = the value
+    if (/->Throw$/.test(name)) {
+      const v = val('x1');
+      if (v === null) return fail('stub:Throw-args');
+      if (emitting) st(`throw ${v};`);
+      return;
+    }
     if ((m = /->Throw(NotIterable|RuntimeError|TypeError)$/.exec(name))) {
       if (emitting) st(m[1] === 'NotIterable' ? 'throw new TypeError("not iterable");' : `throw new ${m[1] === 'TypeError' ? 'TypeError' : 'Error'}("runtime error");`);
       return;
@@ -1715,9 +1794,16 @@ export class Raiser {
       if (emitting) st(`[${slots.join(', ')}] = ${it};`);
       return;
     }
+    // ---- a store by identifier: x0 = object, x1 = value, x9 = the identifier number (no access site)
+    if ((m = /^PutById(?:AtSite)?(?:\.(Strict|Sloppy|Define))?(?:\.n\d+)?$/.exec(name))) {
+      const nm = this.ident(F.x9 && F.x9.k === 'c' ? Number(F.x9.v) : null), o = val('x0'), v = val('x1');
+      if (nm === null || o === null || v === null) return fail('stub:PutById-args');
+      if (emitting) st(m[1] === 'Define' ? `Object.defineProperty(${o}, ${JSON.stringify(nm)}, { value: ${v}, writable: true, enumerable: true, configurable: true });` : `${this.prop(o, nm)} = ${v};`);
+      return;
+    }
     if ((m = /^ReadAtSite\w*\.Of(?:AnyValue|Cell)UnderName\w*$/.exec(name))) {
       const nm = this.siteName(F.x9 && F.x9.k === 'c' ? F.x9.v : null), o = val('x2');
-      if (nm === null || o === null) return fail('stub:ReadAtSite-args');
+      if (nm === null || o === null) { if (process.env.RAISE_DEBUG) console.error("  readsite", JSON.stringify([F.x9, F.x2], (k, v) => typeof v === "bigint" ? v.toString(16) : v), this.siteName(F.x9 && F.x9.k === "c" ? F.x9.v : null)); return fail("stub:ReadAtSite-args"); }
       return set('x0', 'v', this.prop(o, nm));
     }
     if (/^UnaryOperation\.ToString(\.|$)/.test(name)) { const v = val('x0'); if (v === null) return fail('stub:ToString-args'); return set('x0', 'v', `String(${v})`); }
@@ -2075,7 +2161,10 @@ export class Raiser {
     this.summaries();
     const fns = [];
     if (this.opts.sample) {   // statistics only: every k-th function, nothing emitted
-      for (let f = 0; f < this.starts.length; f += this.opts.sample) { if (this.hostFns.has(f)) { this.stats.hostBuiltins = (this.stats.hostBuiltins || 0) + 1; continue; } try { this.raiseFunction(f); } catch (e) { this.stats.functions++; const k = 'crash:' + String(e.message).slice(0, 40); this.stats.fallbacks[k] = (this.stats.fallbacks[k] || 0) + 1; } }
+      // RAISE_FNS=a,b,c: only those function indices (with --sample; debugging)
+      const only = process.env.RAISE_FNS ? new Set(process.env.RAISE_FNS.split(',').map(Number)) : null;
+      for (let f = 0; f < this.starts.length; f += this.opts.sample) { if (only && !only.has(f)) continue;
+        if (this.hostFns.has(f)) { this.stats.hostBuiltins = (this.stats.hostBuiltins || 0) + 1; continue; } try { this.raiseFunction(f); } catch (e) { this.stats.functions++; const k = 'crash:' + String(e.message).slice(0, 40); this.stats.fallbacks[k] = (this.stats.fallbacks[k] || 0) + 1; } }
       return '';
     }
     const srcOf = new Map();
@@ -2166,6 +2255,7 @@ export function raise(binPath, builtinsPath, opts = {}) {
   const builtins = builtinsPath ? JSON.parse(fs.readFileSync(builtinsPath, 'utf8')) : null;
   const R = new Raiser(img, builtins, opts);
   const code = R.program(0);
+  if (Object.keys(R.heap.counts).length) R.stats.heapRules = R.heap.counts;   // rules-heap.mjs hits (corpus coverage)
   return { code, stats: R.stats };
 }
 

@@ -1288,7 +1288,7 @@ function headerActions(env, s) {
 // Right edge of the Back chevron + label, using drawHeader's own metrics.
 function headerBackRight(ctx, env) {
     ctx.setFont(FONT.back);
-    var iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });
+    var iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8), px: true });
     return PAD + iconSz + Math.floor(GAP / 2) + ctx.measureText('Back').width;
 }
 

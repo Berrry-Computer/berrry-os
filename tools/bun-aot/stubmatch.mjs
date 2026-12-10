@@ -174,6 +174,13 @@ export function matchImage(img, refs, extra = []) {
     tryset(byShape.get(s.shape), 'shape', 'high');
     tryset(byBody.get(s.bodyShape), 'body', 'high');
     if (!r && s.w9 !== null && slotOp.has(s.w9) && s.n <= 3) tryset(slotOp.get(s.w9), 'slot', 'low');
+    // a CallOperation thunk named only by its family (the operations share one body): the operation is
+    // the runtime-table slot its `mov w9,#slot` picks, when the slot's names are of the same family
+    if (r && r.level === 'family' && /^CallOperation/.test(r.fam) && s.w9 !== null && slotOp.has(s.w9)) {
+      const prev = r, cands = new Set([...slotOp.get(s.w9)].filter((nm) => family(nm) === prev.fam));
+      r = null; tryset(cands, 'slot', 'low');
+      if (!r || r.level === 'family') r = prev;
+    }
     if (!r) {   // fuzzy: best Jaccard over shared 3-grams; the variant (else family) must beat the runner-up
       const cnt = new Map();
       for (const g of s.grams) for (const ref of gidx.get(g) || []) cnt.set(ref, (cnt.get(ref) || 0) + 1);

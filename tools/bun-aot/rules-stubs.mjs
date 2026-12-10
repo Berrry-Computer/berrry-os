@@ -22,7 +22,7 @@ const reg = (o) => (o && o.t === 'reg' ? (o.k === 'sp' || o.k === 'wsp' ? 'sp' :
 const immOf = (o) => Number(o.v) * 2 ** (typeof o.shift === 'number' ? o.shift : o.shift === 'lsl' ? o.amt : 0);
 
 /** families refineStub resolves from code (RAISE_FAMILY_NAMES degrades these to the family) */
-const REFINED = /^(CallMethodById|ArrayLiteral|StoreStringConstant|Concatenate|BinaryOperation|ValueEqualsCharacters|StringEqualsCharacters|ValueEqualsLiteralOfLength|StringEqualsLiteralOfLength|UnaryOperation|AllocateCell|CallValue|CallValueWithoutThis|CallValueCell|CallValueCellWithoutThis|CallMethodAtSite|CallMethodAtSiteLending|ReadAtSite|ReadAtSiteAskingStructureFirst|WriteBarrier)$/;
+const REFINED = /^(BuiltinCell|CallMethodById|ArrayLiteral|StoreStringConstant|Concatenate|BinaryOperation|ValueEqualsCharacters|StringEqualsCharacters|ValueEqualsLiteralOfLength|StringEqualsLiteralOfLength|UnaryOperation|AllocateCell|CallValue|CallValueWithoutThis|CallValueCell|CallValueCellWithoutThis|CallMethodAtSite|CallMethodAtSiteLending|ReadAtSite|ReadAtSiteAskingStructureFirst|WriteBarrier)$/;
 
 /** the family part of a stub name (`CallValue.Ordinary.n2` -> CallValue) */
 const familyOf = (name) => name.replace(/->.*$/, '').replace(/#\d+$/, '').split('.')[0];
@@ -43,6 +43,11 @@ export function callArgc(R, t) {
         // a method call's dispatch into the shared call trampoline: mov w9, #n; ldr x13, [x26, #T]; add; br
         const k = decode(R.img.word(a + 12), a + 12);
         if ((j.mnemonic === 'ldr' || j.mnemonic === 'ldur') && j.ops[1].t === 'mem' && reg(j.ops[1].base) === 'x26' && k.mnemonic === 'br') return immOf(i.ops[1]);
+        // v5: a stack-limit check sits between them (mov w9, #n; ldr x17, [x26, #L]; cmp sp, x17; b.lo; ldr; add; br)
+        if (j.mnemonic === 'ldr' && j.ops[1].t === 'mem' && reg(j.ops[1].base) === 'x26' && reg(j.ops[0]) === 'x17') {
+          const c = decode(R.img.word(a + 8), a + 8), l = decode(R.img.word(a + 16), a + 16), br = decode(R.img.word(a + 24), a + 24);
+          if (c.mnemonic === 'cmp' && reg(c.ops[0]) === 'sp' && l.mnemonic === 'ldr' && l.ops[1].t === 'mem' && reg(l.ops[1].base) === 'x26' && br.mnemonic === 'br') return immOf(i.ops[1]);
+        }
       }
       if (m === 'ret' || m === 'br' || m === 'blr' || m === 'udf' || m === 'brk') break;
       if (m === 'b') { a = i.sem.br.target - 4; continue; }
@@ -65,7 +70,7 @@ function readsSiteTable(R, t) {
 
 // the operand registers of stubs these rules raise (a caller may pass its own argument straight through)
 const OPERANDS = [[/^UnaryOperation(\.|$)/, ['x0']], [/^BinaryOperation(\.|$)/, ['x0', 'x1']], [/^GetByValAtKnownIndex\./, ['x0']], [/^ValueIsTruthy\(x\d+\)$/, null], [/^ToBoolean\(x\d+\)$/, null], [/^ToBoolean$/, ['x0']], [/^ValueIsTruthy$/, ['x0']], [/^Equal\./, ['x0', 'x1']], [/^DistinctStringsAreEqual(\.|$)/, ['x11', 'x12']],
-  [/^GetByValKeepingRegisters(\.|$)/, ['x0', 'x1']]];
+  [/^GetByValKeepingRegisters(\.|$)/, ['x0', 'x1']], [/^ReadLengthAtSite(\.|$)/, ['x2']], [/^ArrayPush(\.|$)/, ['x1', 'x2']], [/^BoxNumber\.DoubleToX10$/, ['d0']], [/^PutById(AtSite)?(\.(Strict|Sloppy|Define))?(\.n\d+)?$/, ['x0', 'x1', 'x9']]];
 const ENTRY_READS = /^((Value|String)Equals(LiteralOfLength|Characters)\.|ReadTruthAtSite)/;
 
 /** registers a stub entry reads before it writes them: its thunk moves (`mov x11, x0`) and the first
@@ -98,6 +103,13 @@ export function refineStub(R, name, target) {
   if (!name || target === undefined) return name;
   if (process.env.RAISE_FAMILY_NAMES && REFINED.test(familyOf(name)) && !name.includes('->')) name = familyOf(name);
   const fam = familyOf(name);
+  // a builtin cell whose number the map does not carry (v5): `ldur x0, [x26, #-24]; ldr x0, [x0, #8n]; cbz x0,
+  // slow; ret` + slow `mov w9, #n`: the entry reads cell n of the instance's cell table
+  if (name === 'BuiltinCell#N' || name === 'BuiltinCell') {
+    const a = decode(R.img.word(target), target), b = decode(R.img.word(target + 4), target + 4), w = decode(R.img.word(target + 16), target + 16);
+    if (a.mnemonic === 'ldur' && reg(a.ops[1].base) === 'x26' && (b.mnemonic === 'ldr' || b.mnemonic === 'ldur') && b.ops[1].t === 'mem' && reg(b.ops[1].base) === reg(a.ops[0]) && (w.mnemonic === 'mov' || w.mnemonic === 'movz') && reg(w.ops[0]) === 'x9' && w.ops[1].t === 'imm' && Number(w.ops[1].v) * 8 === b.ops[1].disp) return `BuiltinCell#${Number(w.ops[1].v)}`;
+    return name;
+  }
   // a by-name property read whose variant was not told apart (v5: the shared body `ReadAtSite.OfAnyValue`)
   if ((fam === 'ReadAtSite' || fam === 'ReadAtSiteAskingStructureFirst') && !/UnderName/.test(name)) {
     const of = /\.OfCell/.test(name) ? 'OfCell' : 'OfAnyValue';
@@ -356,6 +368,24 @@ export function stubRule(R, name, c) {
     const e = { Negate: `-(${v})`, BitNot: `~(${v})`, ToNumeric: num, Increment: `${num} + (typeof (${v}) === "bigint" ? 1n : 1)`,
       Decrement: `${num} - (typeof (${v}) === "bigint" ? 1n : 1)`, AddToEmptyString: `"" + (${v})` }[m[1]];
     set('x0', 'v', `(${e})`); return true;
+  }
+  // ---- array.push(v): x1 = the array, x2 = v -> x0 = the new length
+  if (/^ArrayPush(\.|$)/.test(name)) {
+    const a = val('x1'), v = val('x2');
+    if (a === null || v === null) { fail('stub:ArrayPush-args'); return true; }
+    set('x0', 'v', `${a}.push(${v})`); return true;
+  }
+  // ---- a double in d0 as a JS number in x10 (an unnamed v5 blob entry, raise.mjs INLINE_SIGS)
+  if (name === 'BoxNumber.DoubleToX10') {
+    const d = F.d0 && F.d0.k === 'rt' ? val('d0') : null;
+    if (d === null) { fail('stub:BoxNumber.DoubleToX10-args'); return true; }
+    set('x10', 'v', d); return true;
+  }
+  // ---- o.length: x2 = o (x9 = the access site) -> x0
+  if (/^ReadLengthAtSite(\.|$)/.test(name)) {
+    const o = val('x2');
+    if (o === null) { fail('stub:ReadLengthAtSite-args'); return true; }
+    set('x0', 'v', `${o}.length`); return true;
   }
   // ---- o[K] for a constant index K: x0 = o -> x0
   if ((m = /^GetByValAtKnownIndex\.n(\d+)$/.exec(name))) {

@@ -51,7 +51,7 @@ function rowGeom(env) {
 function headerTop(env) { return uiHeaderHeight(env); }
 
 function backIconSize(env) {
-  return uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });
+  return uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8), px: true });
 }
 
 // Width of a header action. Layout cannot measure text, so this is a generous
@@ -143,19 +143,22 @@ function header(env, title, actions) {
   for (var i = 0; i < acts.length; i++) {
     var a = acts[i], aw = actionWidth(a.label), ax = ar - aw;
     var down = pressing(env, ax, g.rowY, aw, g.rowH);
+    // The card spans drawHeader's touch target (the header band, at least
+    // uiMinTouchPx wide); the key itself is drawn at (ox, oy) inside it.
+    var az = uiHeaderActionZone(env, { x: ax, y: g.rowY, w: aw, h: g.rowH });
     nodes.push(ui_.canvas({
-      key: 'hdr:act:' + a.id, x: ax, y: g.rowY, w: aw, h: g.rowH, z: 12,
-      deps: [a.label, aw, g.rowH, down],
-      draw: (function(label, isDown) {
+      key: 'hdr:act:' + a.id, x: az.x, y: az.y, w: az.w, h: az.h, z: 12,
+      deps: [a.label, aw, g.rowH, down, az.x, az.y, az.w, az.h],
+      draw: (function(label, isDown, ox, oy, kw, kh) {
         return function(c, e, it) {
-          if (isDown) { c.setColor(THEME.ink); c.fillRect(0, 0, it.w, it.h); }
+          if (isDown) { c.setColor(THEME.ink); c.fillRect(ox, oy, kw, kh); }
           c.setColor(isDown ? '#FFFFFF' : '#000000');
           c.setFont(FONT.back);
           var m = c.measureText(label);
           // Right edge where drawHeader puts it: 12px inside the action.
-          c.fillText(label, it.w - 12 - Math.ceil(m.width), Math.floor((it.h - m.height) / 2));
+          c.fillText(label, ox + kw - 12 - Math.ceil(m.width), oy + Math.floor((kh - m.height) / 2));
         };
-      })(a.label, down)
+      })(a.label, down, ax - az.x, g.rowY - az.y, aw, g.rowH)
     }).on({ tap: a.id }).transition(ui_.FADE).enter(SETTLED));
     ar = ax - GAP;
   }

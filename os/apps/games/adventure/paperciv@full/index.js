@@ -4100,7 +4100,7 @@ function drawSetupScreen(ctx, env, s, W, H) {
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
   var y = drawHeader(ctx, env, 'New game'), S = s.setup;
-  var th = Math.max(48, FONT.body + 24);
+  var th = Math.max(48, FONT.body + 24, uiMinTouchPx(env));
   for (var i = 0; i < SETUP_ROWS.length; i++) {
     var R = SETUP_ROWS[i];
     ctx.setColor('#000000'); ctx.setFont(FONT.body, 'bold'); ctx.fillText(R.label, PAD, y);

@@ -334,7 +334,7 @@ module.exports = {
     ctx.setFont(FONT.title, 'bold');
     var btnW = Math.min(W - PAD * 2, uiTouchSize(env, 560, { min: Math.min(560, W - PAD * 2), max: 760 }));
     var btnH = uiTouchSize(env, 62, { min: 56, max: 84 });
-    var gap = uiTouchSize(env, 20, { min: GAP * 2, max: GAP * 4 });
+    var gap = uiTouchSize(env, 20, { min: GAP * 2, max: GAP * 4, px: true });
     // Anchored under the header like every other menu screen. Centring it in
     // the free area floated the block ~700 px down a 1084x2412 phone (and
     // stranded it mid-screen on the Kindle) with nothing above it.

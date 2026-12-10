@@ -1320,13 +1320,22 @@ function uiComfortTouchPx(env) {
   return uiMm(env, 9);
 }
 
+// uiSize(base, env, {min, max, gain, px}): base dp (px at 160 dpi) at this
+// screen's density, with a small width-based bump. min/max are dp too: a cap
+// written for a 160-dpi panel must grow with density, or a 420-dpi phone is
+// pinned to the same pixel count (a 3 mm button). max is scaled by
+// env.scale; min is not (the value only falls below it on a narrow low-dpi
+// panel, where min is already right). px: true = min/max are device px
+// already (they came from FONT/RULE/PAD, which the engine scales).
 function uiSize(base, env, opts) {
   opts = opts || {};
   var room = uiRoomScale(env);
   var gain = opts.gain != null ? opts.gain : 0.75;
-  var scale = uiScale(env) * (1 + (room - 1) * gain);
+  var s = uiScale(env);
+  var scale = s * (1 + (room - 1) * gain);
   var min = opts.min != null ? opts.min : 0;
   var max = opts.max != null ? opts.max : 1000000;
+  if (opts.max != null && !opts.px) max = Math.round(max * Math.max(1, s));
   return clamp(Math.round(base * scale), min, max);
 }
 
@@ -1335,24 +1344,32 @@ function uiIconSize(env, base, opts) {
   return uiSize(base, env, {
     gain: opts.gain != null ? opts.gain : 0.9,
     min: opts.min != null ? opts.min : base,
-    max: opts.max != null ? opts.max : Math.round(base * 1.4)
+    max: opts.max != null ? opts.max : Math.round(base * 1.4),
+    px: opts.px
   });
 }
 
+// uiTouchSize: a touch target of base dp, never below the physical minimum
+// (7 mm, uiMinTouchPx). The default cap (1.5 x base) is dp, like uiSize's.
 function uiTouchSize(env, base, opts) {
   opts = opts || {};
   var physicalMin = opts.physical === false ? base : Math.max(base, uiMinTouchPx(env));
+  var max = opts.max != null ? opts.max : Math.round(base * 1.5);
+  if (!opts.px) max = Math.round(max * Math.max(1, uiScale(env)));
   return uiSize(base, env, {
     gain: opts.gain != null ? opts.gain : 1.0,
     min: opts.min != null ? opts.min : physicalMin,
-    max: opts.max != null ? opts.max : Math.max(physicalMin, Math.round(base * 1.5))
+    max: opts.max != null ? max : Math.max(physicalMin, max),
+    px: true
   });
 }
 
 function uiControlStroke(env) {
-  return uiSize(Math.max(1, Math.round(RULE / 2)), env, { min: 1, max: RULE });
+  return uiSize(Math.max(1, Math.round(RULE / 2)), env, { min: 1, max: RULE, px: true });
 }
 
+// Pager band height: base/min/max are dp, so the band keeps its physical
+// height on a dense phone (it used to stop at 80 px: 5 mm at 420 dpi).
 function uiPagerHeight(env, opts) {
   opts = opts || {};
   var tall = uiTallScale(env);
@@ -1360,8 +1377,9 @@ function uiPagerHeight(env, opts) {
   var gain = opts.gain != null ? opts.gain : 1.0;
   var min = opts.min != null ? opts.min : 56;
   var max = opts.max != null ? opts.max : 80;
-  var scale = uiScale(env) * (1 + (tall - 1) * gain);
-  return clamp(Math.round(base * scale), min, max);
+  var s = uiScale(env);
+  var scale = s * (1 + (tall - 1) * gain);
+  return clamp(Math.round(base * scale), min, Math.round(max * Math.max(1, s)));
 }
 
 function uiCompactPagerHeight(env) {
@@ -2018,11 +2036,11 @@ var _backZone = { x: 0, y: 0, w: 120, h: 48 };
 function _updateBackZone(env) {
   // Zone covers the visible back icon+label with generous slop for big touch targets.
   // Sized from scaled stdlib constants so it grows on high-dpi displays.
-  var iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });
+  var iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8), px: true });
   _backZone.x = 0;
   _backZone.y = uiHeaderTopInset(env);
   _backZone.w = Math.max(120, PAD * 2 + iconSz * 4);
-  _backZone.h = Math.max(48, PAD + iconSz + GAP);
+  _backZone.h = Math.max(48, PAD + iconSz + GAP, uiMinTouchPx(env));
 }
 
 // True when the widget is rendered into a slot smaller than full-screen
@@ -2221,7 +2239,7 @@ function _uiHeaderGeom(env, title, opts, M) {
   g.back = { x: _backZone.x, y: _backZone.y, w: _backZone.w, h: _backZone.h };
   M.font(FONT.back);
   var backTm = M.measure('Back');
-  g.iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });
+  g.iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8), px: true });
   g.backTextX = PAD + g.iconSz + Math.floor(GAP / 2);
   g.backTextY = g.rowY + Math.floor((g.rowH - backTm.height) / 2);
   g.backIconY = g.rowY + Math.floor((g.rowH - g.iconSz) / 2);
@@ -2328,7 +2346,7 @@ function _backFallbackWanted(env, mod) {
 function _backFallbackGeom(env, ctx) {
   var g = _uiHeaderGeom(env, '', null, _uiMeasurer(env, ctx));
   var sz = Math.max(g.rowH, g.iconSz + GAP * 2), x = PAD - GAP, y = g.rowY - Math.floor((sz - g.rowH) / 2);
-  var t = Math.max(sz, 72);
+  var t = Math.max(sz, 72, uiMinTouchPx(env));
   return { x: x, y: y, sz: sz, icon: g.iconSz,
            tx: Math.max(0, x - Math.floor((t - sz) / 2)), ty: Math.max(0, y - Math.floor((t - sz) / 2)), t: t };
 }
@@ -2373,6 +2391,20 @@ function __berrryBackFallback(ctx, env, hasBack, mod) {
   _drawBackFallback(ctx, env, _backFallbackGeom(env, ctx));
 }
 
+// uiHeaderActionZone(env, rect) -> the touch target for a header action
+// drawn at rect. The key is one text row tall (FONT.back + 14: 61 px, under
+// 4 mm at 420 dpi); its target is the whole header band, like Back's, and at
+// least the physical touch minimum (uiMinTouchPx) wide. Only the zone grows,
+// never the pixels. Hand-built headers (weather, gallery) use it too.
+function uiHeaderActionZone(env, a) {
+  _updateBackZone(env);
+  var bz = _backZone, W = env.w;
+  var zy = Math.min(a.y, bz.y), zh = Math.max(a.y + a.h, bz.y + bz.h) - zy;
+  var zw = Math.max(a.w, uiMinTouchPx(env)), zx = a.x - Math.floor((zw - a.w) / 2);
+  if (zx + zw > W) zx = W - zw;
+  return { x: zx, y: zy, w: zw, h: zh };
+}
+
 function drawHeader(ctx, env, title, opts) {
   if (isEmbedded(env)) return PAD;
   // The top-of-stack full screen owns the recents card identity.
@@ -2415,7 +2447,7 @@ function drawHeader(ctx, env, title, opts) {
       else ctx.fillText(act.label, a.textX, a.textY);
       if (afill) ctx.setColor(THEME.ink);
     }
-    if (act.id) env.hitZone(a.x, a.y, a.w, a.h, act.id);
+    if (act.id) { var az = uiHeaderActionZone(env, a); env.hitZone(az.x, az.y, az.w, az.h, act.id); }
   }
 
   // opts.tabs puts joined keys in the header row instead of a title (round 4:
@@ -2856,9 +2888,11 @@ function _fieldVisualLines(ctx, env, text, width) {
 }
 
 // Height an auto-expanding (multiline) text field needs for `text` at width w.
-// Single-line fields stay at the base 48px. Caps growth at opts.maxLines.
+// Single-line fields stay at the base 48px, or one body line + PAD where the
+// type is bigger (a dense phone: 47px text would not fit 48px). Caps growth at
+// opts.maxLines.
 function textFieldHeight(ctx, text, w, opts) {
-  if (!(opts && opts.multiline)) return 48;
+  if (!(opts && opts.multiline)) return Math.max(48, FONT.body + PAD);
   var lineH = FONT.body + 8;
   var maxLines = opts.maxLines || 6;
   var lines = text ? _fieldVisualLines(ctx, null, text, w - GAP * 2) : [];
@@ -3458,7 +3492,7 @@ function inputField(ctx, env, state, key, opts) {
   var value = String(state[key] == null ? '' : state[key]);
   var display = value || opts.emptyDisplay || '';
   var baseLine = opts.lineWidth || uiControlStroke(env);
-  var line = focused ? (opts.focusLineWidth || Math.max(baseLine, uiSize(RULE, env, { min: RULE, max: RULE + 2 }))) : baseLine;
+  var line = focused ? (opts.focusLineWidth || Math.max(baseLine, uiSize(RULE, env, { min: RULE, max: RULE + 2, px: true }))) : baseLine;
   ctx.setLineWidth(line);
   drawTextField(ctx, env, display, x, y, w, h, id, {
     focused: focused,
@@ -3760,7 +3794,7 @@ function flowRow(ctx, env, opts) {
   var ox = opts.x || 0;
   var oy = opts.y || 0;
   var areaW = opts.w;
-  var rowH = opts.rowH || 36;
+  var rowH = opts.rowH || Math.max(36, FONT.small + GAP * 2);
   var gap = opts.gap != null ? opts.gap : GAP;
   var renderFn = opts.render;
 

@@ -74,7 +74,7 @@ module.exports = {
 
     ctx.setFont(FONT.small);
     var lineM = ctx.measureText('M');
-    var lineGap = uiSize(GAP, env, { min: GAP, max: GAP * 2 });
+    var lineGap = uiSize(GAP, env, { min: GAP, max: GAP * 2, px: true });
     var lineH = lineM.height + lineGap;
     var content = readFile(env, path);
     var lines = (content || '(empty)').split('\n');
