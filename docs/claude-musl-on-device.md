@@ -1,11 +1,10 @@
 # Claude Code as the native musl binary on Android
 
-Status (2026-12-08): **not yet run on a phone.** Neither MP01 nor the A142 was
-attached when this was written, and an Android emulator was not an option, so
-everything below was checked in Linux arm64 containers (Docker on an M-series
-Mac), with the Android conditions reproduced where possible: no `/lib/ld-musl*`,
-no DNS in the Claude process, the phone's `$PREFIX` layout. The on-device steps
-and the device benchmark are listed under "To do on the phone".
+Status (2026-12-09): **verified on MP01** (Minimal Phone, Android, loader APK
+1783), 2.1.337 and 2.1.341 (latest), and the default `claude` there. First
+written (2026-12-08) from Linux arm64 containers; the phone run found one
+thing the containers could not: tmux's `LD_PRELOAD` (below). Checks and phone
+numbers: "On the phone".
 
 ## Why
 
@@ -33,6 +32,7 @@ loader instead: `ld-musl-aarch64.so.1 ./claude --version` works (checked on
 | CA store | None needed: Bun carries its own roots (TLS to api.anthropic.com works with no `/etc/ssl`). `SSL_CERT_FILE` is set to the bootstrap bundle anyway. | wrapper |
 | `/tmp` | `TMPDIR=$PREFIX/tmp` | wrapper |
 | Native auto-updater (writes `~/.local/...`) | `DISABLE_AUTOUPDATER=1`; versions are pinned by the install script | wrapper |
+| The bootstrap's tmux sets `LD_PRELOAD=$PREFIX/lib/libtermux-exec-ld-preload.so` (bionic) in every pane; the musl loader honours it and exits 127 (`Error relocating ...: __strlen_chk: symbol not found`). Found on the phone only. | `unset LD_PRELOAD` before the loader. `LD_LIBRARY_PATH` stays (Terminal sets it, it is harmless to musl). | wrapper |
 
 Only `HTTPS_PROXY` is set, not `HTTP_PROXY`/`ALL_PROXY` as the codex wrapper
 does: the variables reach the Bash tool's commands, and curl would send plain
@@ -63,8 +63,10 @@ Claude's own re-execs do. Without it the loader is stock musl
 The loader is built from the upstream tarball (sha256
 `a9a118bb...c75e4`, checked), freestanding for `aarch64-linux-musl` with the
 compiler-rt builtins of the Android target: `make lib/libc.so` (musl's libc is
-its dynamic loader). The bootstrap clang builds it on the phone; on a Mac
-`--build-loader` uses NDK 28 clang (22 s). Two NDK builds were byte-identical.
+its dynamic loader). The bootstrap clang (21) builds it on the phone (MP01:
+about 4 min, 922,392 bytes; the loader needs no EGL or other Android
+headers); on a Mac `--build-loader` uses NDK 28 clang (22 s, 934,400 bytes).
+Two NDK builds were byte-identical.
 It is installed as `$PREFIX/opt/claude-musl/bin/claude`, so
 `process.execPath` ends in `/claude`.
 
@@ -107,15 +109,48 @@ node-only `claude`.
 Auth and settings are shared with the node `claude`: same `HOME`, same
 `~/.claude/.credentials.json` and `~/.claude.json`. Nothing is copied.
 
-## Numbers
+## On the phone
 
-Container numbers, not phone numbers: Linux arm64 VM under Docker Desktop on
-an M-series Mac, node 25.9.0 for the re-host, 3 runs, median, page cache warm,
-re-host bundle already rooted. Measured with `tools/android/bench-claude.sh`
-(the device script, run in a replica of the phone's `$PREFIX`). `-p` used an
-invalid API key, so it is start-up + one HTTPS round trip to a 401, not a
-model turn. Peak RSS: GNU time `%M` for `--version`/`-p`, `VmHWM` polled every
-20 ms for the TUI.
+MP01 (Minimal Phone, 8 cores, Android, Berrry loader APK 1783, Dev mode),
+2026-12-09. All runs in a scratch `HOME`/`CLAUDE_CONFIG_DIR` with a fake key;
+the user's login was not touched.
+
+| Check | Result |
+|---|---|
+| Install | `install-claude-musl.sh 2.1.337` downloaded on the phone (~3 min for 399 MB) and built the loader with the bootstrap clang; 2.1.341 (latest) installed with `--binary` from an `adb push` (USB: 5 s). Both pass the manifest sha256. |
+| `--version` | 2.1.337, 2.1.341 |
+| `-p` with `ANTHROPIC_API_KEY=sk-fake` | `Invalid API key` from the real API, through the codex proxy (with `CLAUDE_MUSL_NO_PROXY=1` it hangs until killed at 30 s, as in the container) |
+| TUI in tmux | starts, first frame ~1 s, `/exit` returns 0. Through the default `claude` (Terminal stub -> `agents/claude-node/claude` -> `claude-musl`) the wrapper's `--messaging-socket-path` is taken: `[uds-messaging] Listening: $PREFIX/tmp/claude-rt/cc-*.sock`, no "Cross-session messaging is off". |
+| Bash tool `grep -r` / `find -name` | work in `-p` and in the TUI (mock API, below). `CLAUDE_CODE_EXECPATH` is the loader and the output has ugrep's `sub/a.txt:` form, so the embedded ugrep/bfs ran through `MUSL_LDSO_EXEC`. |
+| `flock` on `/sdcard` | ENOSYS (`flock(1)`: "Function not implemented"), as for codex, but Claude does not need it: `-p` and the TUI with `CLAUDE_CONFIG_DIR` on `/sdcard` run with no lock errors in `--debug-file`. The real config stays at `~/.claude` = `/sdcard/berry-os/.claude`. |
+| SELinux / seccomp | no SIGSYS. Denials from `claude`: `read`/`getattr` `/proc/version` (Claude logs "Failed to read /proc/version for WSL detection" and goes on), `/proc/sys/kernel/overflowuid`, one `ioctl` on a unix socket. All harmless. |
+| tmux | the bootstrap's tmux exports `LD_PRELOAD=libtermux-exec-ld-preload.so` into its panes and the loader died on it (exit 127). Fixed in the wrapper (`unset LD_PRELOAD`); a Terminal tab never had it. |
+
+Benchmark: `tools/android/bench-claude.sh 3` with `VARIANTS` for the four
+builds, against `tools/claude-bench/mock-api.mjs` running on the Mac behind
+`adb reverse tcp:18791` (`ANTHROPIC_BASE_URL=http://127.0.0.1:18791`, fake key;
+`-p BENCHPING` = start-up + one streamed mock turn). Median of 3, after one
+warm-up `--version`; node bundles already rooted. Peak RSS is `VmHWM` polled
+every 20 ms (no GNU `time` on the phone), which misses peaks under ~20 ms, so
+no RSS is given for musl `--version`.
+
+| | node 2.1.283 (was default) | node 2.1.337 | musl 2.1.337 | musl 2.1.341 (default now) |
+|---|---|---|---|---|
+| `--version` | 468 ms, 46.6 MB | 472 ms, 47.9 MB | 87 ms | 89 ms |
+| first TUI frame | 12214 ms, 262 MB | 18111 ms, 351 MB | 1735 ms, 248 MB | 695 ms, 152 MB |
+| `-p` to the mock | 13685 ms, 267 MB | 21992 ms, 345 MB | 2261 ms, 231 MB | 1149 ms, 144 MB |
+| on disk | bundle 65.8 MB (`/sdcard`) + node 45.3 MB | bundle 127 MB + node | 389.6 MB + loader 0.9 MB (`/data`) | 310.4 MB + loader 0.9 MB |
+
+musl 2.1.341 reaches the first TUI frame 17x sooner than the node re-host it
+replaces, with 58% of its memory. The node re-host stays as the fallback
+(`CLAUDE_NODE=1 claude`, or `install-claude-musl.sh --no-default`).
+
+### Container numbers (2026-12-08)
+
+Linux arm64 VM under Docker Desktop on an M-series Mac, node 25.9.0 for the
+re-host, 3 runs, median, page cache warm, re-host bundle already rooted. `-p`
+used an invalid API key (start-up + one HTTPS round trip to a 401). Peak RSS:
+GNU time `%M` for `--version`/`-p`, `VmHWM` polled every 20 ms for the TUI.
 
 | | re-host 2.1.337 (node) | musl 2.1.337 | musl 2.1.340 |
 |---|---|---|---|
@@ -128,18 +163,10 @@ A second harness (Python, `wait4` `ru_maxrss`) gave the same picture: re-host
 2.1.302 TUI 2826 ms / 287 MB, `-p` 4679 ms / 311 MB; 2.1.337 re-host TUI
 4414 ms / 375 MB; musl 2.1.340 TUI 362 ms / 121 MB.
 
-## To do on the phone
+## Still open
 
-1. `bash scripts/install-claude-musl.sh 2.1.337`, then `bash scripts/install-claude-musl.sh` (latest), in Terminal
-   or `node scripts/vibe-data --dev mp01 run --timeout 600 -- bash scripts/install-claude-musl.sh`.
-   Watch for: the on-device clang build of the loader (`configure.log`/`make.log`
-   are kept on failure), Android's app seccomp filter killing the loader or Bun
-   (SIGSYS; the old glibc-loader path ran Bun's TUI under it, which is a good
-   sign), `flock` ENOSYS on `/sdcard` (codex needed `CODEX_HOME` on ext4; set
-   `CLAUDE_CONFIG_DIR` to `/data/data/com.vibe.os/files/home/.claude` if so).
-2. `claude-musl --version`, `--help`, `-p "say hi"` (real auth), then the TUI.
-3. In the TUI, a Bash-tool `grep -r foo .` and `find . -name x`: proves the
-   loader patch on Android.
-4. `bash tools/android/bench-claude.sh 3` and replace the table above with the
-   phone's numbers (re-host 2.1.302/2.1.337 vs musl 2.1.337/latest; `-p` is
-   then a real turn).
+- A real model turn on the phone: its login had expired, so only the fake-key
+  401 and the mock were run. Run `/login` in `claude` once.
+- The Grep tool (embedded `rg`, the same re-exec path as ugrep) was not driven
+  through the mock; only the Bash tool's `grep`/`find`.
+- The A142 (LCD, touch-only) is untested.

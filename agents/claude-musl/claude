@@ -62,5 +62,13 @@ mkdir -p "$TMPDIR"
 # PATH at it; versions are pinned by the install script instead.
 export DISABLE_AUTOUPDATER=1
 
+# The bootstrap's tmux puts LD_PRELOAD=$PREFIX/lib/libtermux-exec-ld-preload.so
+# (a bionic library) into every pane. The musl loader honours LD_PRELOAD and
+# dies relocating it ("__strlen_chk: symbol not found", exit 127), so it must
+# not see it. The Bash tool's commands then run without it too, like in a
+# Terminal tab (pty_android.c sets no preload). LD_LIBRARY_PATH=$PREFIX/lib
+# stays: Terminal sets it, bootstrap binaries need it, and musl finds nothing
+# it wants there (its only library, libc, is the loader itself).
+unset LD_PRELOAD
 export MUSL_LDSO_EXEC="$BIN"
 exec -a claude "$LOADER" "$@"
