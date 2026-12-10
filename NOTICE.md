@@ -462,6 +462,15 @@ at play time; no audio is redistributed by this repo or its release artifacts.
 | Beethoven, Moonlight Sonata (III) | Paul Pitman / Musopen | Public Domain Mark 1.0 | https://archive.org/details/MoonlightSonata_845 |
 | Beethoven, Symphony No. 5 (I) | Musopen | Public Domain Mark 1.0 | https://archive.org/details/SymphonyNo.5 |
 
+The Music app's Discover view also queries Internet Archive's public search
+and metadata APIs at runtime (`archive.org/advancedsearch.php` and
+`archive.org/metadata/`). Search results and MP3 audio are supplied by Internet
+Archive and its uploaders; no additional recordings are bundled. Recording
+licenses are displayed from item metadata, with a Source link to the original
+item. Live Music Archive / Grateful Dead recordings have artist-specific
+permissions and are streaming-only in this app. Downloading is offered for
+non-restricted recordings marked CC0 or Public Domain Mark.
+
 ### Map tiles
 
 The Map app (`apps/internet/map@full`, via `lib/_maptiles.js`) fetches vector
