@@ -22,7 +22,7 @@ const reg = (o) => (o && o.t === 'reg' ? (o.k === 'sp' || o.k === 'wsp' ? 'sp' :
 const immOf = (o) => Number(o.v) * 2 ** (typeof o.shift === 'number' ? o.shift : o.shift === 'lsl' ? o.amt : 0);
 
 /** families refineStub resolves from code (RAISE_FAMILY_NAMES degrades these to the family) */
-const REFINED = /^(BinaryOperation|ValueEqualsCharacters|StringEqualsCharacters|ValueEqualsLiteralOfLength|StringEqualsLiteralOfLength|UnaryOperation|AllocateCell|CallValue|CallValueWithoutThis|CallValueCell|CallValueCellWithoutThis|CallMethodAtSite|CallMethodAtSiteLending|ReadAtSite|ReadAtSiteAskingStructureFirst|WriteBarrier)$/;
+const REFINED = /^(CallMethodById|ArrayLiteral|StoreStringConstant|Concatenate|BinaryOperation|ValueEqualsCharacters|StringEqualsCharacters|ValueEqualsLiteralOfLength|StringEqualsLiteralOfLength|UnaryOperation|AllocateCell|CallValue|CallValueWithoutThis|CallValueCell|CallValueCellWithoutThis|CallMethodAtSite|CallMethodAtSiteLending|ReadAtSite|ReadAtSiteAskingStructureFirst|WriteBarrier)$/;
 
 /** the family part of a stub name (`CallValue.Ordinary.n2` -> CallValue) */
 const familyOf = (name) => name.replace(/->.*$/, '').replace(/#\d+$/, '').split('.')[0];
@@ -40,6 +40,9 @@ export function callArgc(R, t) {
       if ((m === 'mov' || m === 'movz') && reg(i.ops[0]) === 'x9' && i.ops[1].t === 'imm' && i.ops[0].k === 'w') {
         const j = decode(R.img.word(a + 4), a + 4);
         if (j.mnemonic === 'ldur' && j.ops[1].t === 'mem' && reg(j.ops[1].base) === 'x26' && j.ops[1].disp === 0x28) return immOf(i.ops[1]);
+        // a method call's dispatch into the shared call trampoline: mov w9, #n; ldr x13, [x26, #T]; add; br
+        const k = decode(R.img.word(a + 12), a + 12);
+        if ((j.mnemonic === 'ldr' || j.mnemonic === 'ldur') && j.ops[1].t === 'mem' && reg(j.ops[1].base) === 'x26' && k.mnemonic === 'br') return immOf(i.ops[1]);
       }
       if (m === 'ret' || m === 'br' || m === 'blr' || m === 'udf' || m === 'brk') break;
       if (m === 'b') { a = i.sem.br.target - 4; continue; }
@@ -115,6 +118,10 @@ export function refineStub(R, name, target) {
   }
   if (name === 'AllocateCell') return 'AllocateCell.Any';
   if (name === 'UnaryOperation') return unaryKind(R, target) || name;
+  if (name === 'StoreStringConstant') return storeStringSlot(R, target) || name;
+  if (name === 'Concatenate') return concatArity(R, target) || name;
+  if (name === 'ArrayLiteral') return arrayLiteralLength(R, target) || name;
+  if (name === 'CallMethodById') { const n = callArgc(R, target); return n === null ? name : `CallMethodById.n${n}`; }
   if (name === 'BinaryOperation') { const k = binaryKind(R, target); return k ? `BinaryOperation.${k}` : name; }
   // a string compare whose length was not told apart: the body's length check `ldur w17, [xS, 4]; cmp w17, #n`
   if (/^(Value|String)Equals(Characters|LiteralOfLength)$/.test(name)) { const n = lengthChecked(R, target); return n === null ? name : `${name}.n${n}`; }
@@ -142,6 +149,46 @@ function bodyOf(R, t) {
     return a;
   }
   return t;
+}
+
+/** StoreStringConstant: the slot store `stur x16, [xR, #8n]` -> StoreStringConstant.n<n>(xR) */
+function storeStringSlot(R, t) {
+  t = bodyOf(R, t);
+  for (let a = t, n = 0; n < 10 && a + 4 <= R.img.codeSize; n++, a += 4) {
+    const i = decode(R.img.word(a), a), o = i.ops;
+    if (i.mnemonic === 'ret' || (i.sem.br && i.sem.br.kind === 'call')) return null;
+    if ((i.mnemonic === 'stur' || i.mnemonic === 'str') && reg(o[0]) === 'x16' && o[1].t === 'mem' && !o[1].index && o[1].disp > 0 && o[1].disp % 8 === 0)
+      return `StoreStringConstant.n${o[1].disp / 8}(${reg(o[1].base)})`;
+  }
+  return null;
+}
+
+/** ArrayLiteral: the butterfly header it writes, `mov x16, #(capacity << 32 | length)` -> ArrayLiteral.n<length> */
+function arrayLiteralLength(R, t) {
+  t = bodyOf(R, t);
+  for (let a = t, n = 0; n < 12 && a + 4 <= R.img.codeSize; n++, a += 4) {
+    const i = decode(R.img.word(a), a), o = i.ops;
+    if (i.mnemonic === 'ret' || (i.sem.br && i.sem.br.kind === 'call')) return null;
+    if ((i.mnemonic === 'mov' || i.mnemonic === 'movz') && reg(o[0]) === 'x16' && o[1].t === 'imm') {
+      let v = BigInt(immOf(o[1]));
+      const k = decode(R.img.word(a + 4), a + 4);   // movk x16, #capacity, lsl #32
+      if (k.mnemonic === 'movk' && reg(k.ops[0]) === 'x16') v |= BigInt(immOf(k.ops[1]));
+      return v >> 32n ? `ArrayLiteral.n${Number(v & 0xffffffffn)}` : null;
+    }
+  }
+  return null;
+}
+
+/** Concatenate: the parts are x11, x12 (n2), then x3 (n3): n3 alone loads through x3 */
+function concatArity(R, t) {
+  t = bodyOf(R, t);
+  let seen = false;
+  for (let a = t, n = 0; n < 48 && a + 4 <= R.img.codeSize; n++, a += 4) {
+    const i = decode(R.img.word(a), a), o = i.ops;
+    if (i.mnemonic === 'ret') break;
+    if (/^ld/.test(i.mnemonic)) { seen = true; if (o[1] && o[1].t === 'mem' && reg(o[1].base) === 'x3') return 'Concatenate.n3'; }
+  }
+  return seen ? 'Concatenate.n2' : null;
 }
 
 /** which BinaryOperation a body is: the first arithmetic, compare-result or float op of its straight-line
