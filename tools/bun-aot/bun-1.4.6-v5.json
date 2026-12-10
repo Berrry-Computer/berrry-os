@@ -537,14 +537,21 @@
   "note": "[x26+0x70] = Instance*; [x26+off] for 0<=off<staticsAbove = Instance fields, above and below = static slots",
   "staticsAbove": 4096,
   "fields": {
+   "16": "vm",
    "40": "stackLimit",
-   "88": "singleCharacterStrings"
+   "80": "closureTable",
+   "88": "singleCharacterStrings",
+   "128": "barrierThreshold"
   },
   "constants": {
    "60": 0
   },
   "constantsNote": "InstanceHeader byte 0x3c = mutatorShouldBeFenced: 0, raised code runs on one thread with no concurrent marker",
-  "fieldsNote": "InstanceHeader words (runtime/AOTInstance.h), byte offset from x26: 0x28 stack limit (stackMirror; prologues compare sp with it), 0x58 singleCharacterStrings (one JSString* per char code)"
+  "fieldsNote": "InstanceHeader words (runtime/AOTInstance.h), byte offset from x26: 0x28 stack limit (stackMirror; prologues compare sp with it), 0x58 singleCharacterStrings (one JSString* per char code); 0x10 vm, 0x50 closureTable (as v6: `ldr wN, [table, id, lsl #2]; cbz`); 0x80 barrierThreshold: a cell's 64-bit header word is compared unsigned with it (b.lo = the cell needs a write barrier; the cell-state byte is the top byte)",
+  "staticValues": {
+   "-8": ""
+  },
+  "staticValuesNote": "static words the loader fills before any code runs, as JS values: x26-8 = the empty string (a recursion's `return \"\"` reads it; strings are compared with it)"
  },
  "cell": {
   "typeByte": 5,
@@ -559,9 +566,26 @@
   "layoutNote": "JSObject: byte 4 = IndexingType (IsArray 1 | shape 0x0e, ContiguousShape 8), word 8 = butterfly (length u32 at -8, capacity u32 at -4, elements at +0)",
   "types": {
    "string": 2,
-   "firstObject": 34
+   "bigint": 3,
+   "symbol": 4,
+   "firstObject": 34,
+   "array": 48,
+   "proxy": 76,
+   "promise": 89
   },
-  "note": "JSCell byte 5 = JSType"
+  "note": "JSCell byte 5 = JSType",
+  "arrayHeaderWord": 4194313,
+  "arrayHeaderNote": "u32 at byte 4 read whole: IndexingType 9 | inline flag bit 22 (the for-of fast path over an array requires it set; else ThrowAtSite)",
+  "stringImpl": {
+   "characters": 8,
+   "length": 4,
+   "flags": 16,
+   "flags8Bit": 4,
+   "note": "JSString word 8 = impl (bit 0 = rope); impl+8 characters, u32 impl+4 length, u32 impl+0x10 flags (bit 2 = 8-bit)"
+  },
+  "typeInfoFlagsByte": 15,
+  "v5Note": "arrayHeaderWord, stringImpl, typeInfoFlagsByte and types copied from the v6 descriptor (same JSC; v5 code tests the same JSType numbers, e.g. 48 at array checks)",
+  "typesNote": "JSType numbers (JSC JSType.h order: CellType 0, StructureType 1, StringType 2, HeapBigIntType 3, SymbolType 4, ...)"
  },
  "jsBuiltins": {
   "note": "functions whose map source starts with sourcePrefix are Bun's own JS builtins compiled into the image: they are not raised, and a call to one becomes a call of the host engine's builtin (x0 = this, x1.. = arguments). Path rule: engine/<X>Prototype.ts -> <X>.prototype.<name>, engine/<X>Constructor.ts -> <X>.<name>; 'files' maps a whole file to a holder, 'names' maps file:name to a path (null = no host equivalent); %Name% = a host intrinsic with no global path",
@@ -577,5 +601,12 @@
   "names": {
    "prelude/array-sort.ts:sort": "Array.prototype.sort"
   }
+ },
+ "vm": {
+  "note": "VM words read through the instance vm field: [[x26+0x10]+off]",
+  "fields": {
+   "100560": "iterationDone"
+  },
+  "fieldsNote": "0x188d0: compared with the iterator-step call's result at a for-of loop exit (v6: 0x9c90); one symbolic marker, so raised code agrees with itself whichever VM word it is"
  }
 }
