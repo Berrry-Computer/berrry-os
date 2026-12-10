@@ -6,6 +6,8 @@
  *       CLAUDE_QBC_MMAP=1 to use the bytecode in place from a mapped file
  *   claude-qjs --compile-module mod.cjs NAME mod.cjs.qbc [--strip 0|1|2]
  *       NAME: the path the host loads it under (/claude/host/just-bash/jb.cjs)
+ *   claude-qjs --host-dir DIR --node script.js [args...]
+ *       a plain node script on the same runtime (no bun shim, no cli)
  *
  * tools/baremetal/claude/build-mac.sh builds it; tools/baremetal/claude/
  * stage-host.sh stages DIR. docs/baremetal-claude.md.
@@ -37,7 +39,7 @@ static void *run(void *arg) {
 int main(int argc, char **argv) {
     const char *host_dir = getenv("CLAUDE_HOST_DIR"), *cli = getenv("CLAUDE_CLI_JS");
     const char **args = calloc(argc + 2, sizeof(char *));
-    int n = 0, rest = 0, timing = 0, strip = 2;
+    int n = 0, rest = 0, timing = 0, strip = 2, node = 0;
     args[n++] = "claude";
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -57,6 +59,7 @@ int main(int argc, char **argv) {
         }
         if (!strcmp(a, "--host-dir") && i + 1 < argc) host_dir = argv[++i];
         else if (!strcmp(a, "--cli") && i + 1 < argc) cli = argv[++i];
+        else if (!strcmp(a, "--node") && i + 1 < argc) { node = 1; cli = argv[++i]; args[0] = cli; rest = 1; }
         else if (!strcmp(a, "--timing")) timing = 1;
         else if (!strcmp(a, "--")) rest = 1;
         else { rest = 1; args[n++] = a; }
@@ -82,6 +85,7 @@ int main(int argc, char **argv) {
     cfg.envp = (const char *const *)environ;
     cfg.interactive = isatty(0) && isatty(1);
     cfg.report_timing = timing;
+    cfg.node_mode = node;
     cfg.stack_size = 48u << 20;
     /* QuickJS recursion while compiling 20+ MB scripts: a big thread stack */
     pthread_attr_t at;

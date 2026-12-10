@@ -31,7 +31,7 @@ fi
 # shellcheck disable=SC2086
 clang -O2 -g -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION='"2026-06-04"' -I"$QJS" -I"$H" -w \
   -o "$OUT/claude-qjs" \
-  "$H/claude_host.c" "$H/claude_http.c" "$H/platform_posix.c" "$H/main_posix.c" \
+  "$H/claude_host.c" "$H/claude_http.c" "$H/platform_posix.c" "$H/proc_posix.c" "$H/main_posix.c" \
   "$QJS/quickjs.c" "$QJS/libregexp.c" "$QJS/libunicode.c" "$QJS/cutils.c" "$QJS/dtoa.c" \
   $TLS -lm -lz -lpthread
 rm -f "$OUT/posix_tls.o"

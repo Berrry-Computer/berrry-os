@@ -21,7 +21,7 @@ H=$ROOT/engine/claude_host
 mkdir -p "$W/bin"
 sh "$ROOT/hosts/kindle/patch-quickjs.sh" "$QJS"
 clang -O2 -g -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION='"2026-06-04"' -I"$QJS" -I"$H" -w -o "$W/bin/claude-qjs" \
-  "$H/claude_host.c" "$H/claude_http.c" "$H/platform_posix.c" "$H/main_posix.c" \
+  "$H/claude_host.c" "$H/claude_http.c" "$H/platform_posix.c" "$H/proc_posix.c" "$H/main_posix.c" \
   "$QJS/quickjs.c" "$QJS/libregexp.c" "$QJS/libunicode.c" "$QJS/cutils.c" "$QJS/dtoa.c" -lm -lz -lpthread
 clang -fobjc-arc -O2 -g -w -DBERRRY_CLAUDE_HOST=1 -I "$ROOT/hosts/ios/ClaudeHost" -I "$ROOT/hosts/ios" \
   "$ROOT/tools/ios/claude-host-mac.m" "$ROOT/hosts/ios/ClaudeHost/ClaudeHost.m" \

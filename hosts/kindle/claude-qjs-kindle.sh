@@ -19,8 +19,9 @@
 # cache the kernel can drop). The node install (/opt/claude-node,
 # /usr/local/bin/claude) is never touched; neither is /root/.claude.
 # https:// works (Zig std TLS, cacert.pem next to the binary; through the
-# Mac's hosts/kindle/usbnet-proxy.sh when HTTPS_PROXY is set). No processes
-# (spawn is ENOSYS; Bash runs in-process on just-bash).
+# Mac's hosts/kindle/usbnet-proxy.sh when HTTPS_PROXY is set). Processes are
+# real (engine/claude_host/proc_posix.c, posix_spawn); the Bash tool needs bash
+# or zsh in the chroot (CLAUDE_QJS_NO_SPAWN=1 brings back just-bash).
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 MAIN=$(cd "$ROOT" && git rev-parse --path-format=absolute --git-common-dir)/..
@@ -80,7 +81,7 @@ push() {
     cat > $MNT/usr/local/bin/claude-qjs <<'EOF'
 #!/bin/sh
 # claude-qjs: Claude Code 2.1.337 on the QuickJS host (hosts/kindle/claude-qjs-kindle.sh).
-# No processes (Bash runs on just-bash); 'claude' is still the node install.
+# Processes are real (bash or zsh needed); 'claude' is still the node install.
 # https:// verifies against \$D/cacert.pem (SSL_CERT_FILE overrides).
 D=$DST
 export CLAUDE_QBC_MMAP=\${CLAUDE_QBC_MMAP:-1}

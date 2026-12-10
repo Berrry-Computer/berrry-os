@@ -19,7 +19,7 @@ typedef struct ClaudeEvent {
     int nheaders;
 } ClaudeEvent;
 
-enum { EV_FETCH = 1, EV_STDIN, EV_TTY };
+enum { EV_FETCH = 1, EV_STDIN, EV_TTY, EV_CHILD };
 enum { FETCH_RESPONSE = 1, FETCH_DATA, FETCH_END, FETCH_ERROR };
 
 #define CLAUDE_MAX_FETCH 64

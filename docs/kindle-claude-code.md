@@ -326,17 +326,47 @@ again, and Berrry is started at the end whatever happened. Results:
 ### What works, what does not
 
 - Works on armv7 (qemu): `--version`, `-p` turns against the mock, the Bash
-  tool through just-bash (its builtins plus `bin/node`, `bin/git` =
-  isomorphic-git), cold chunks on demand (`mcp list`). On the Mac, same
+  tool on real processes (below; just-bash with `CLAUDE_QJS_NO_SPAWN=1`),
+  cold chunks on demand (`mcp list`). On the Mac, same
   files: the TUI, round trip and Bash turn above, and (docs/baremetal-claude.md,
   "Hot/cold split") Read/Edit, ten slash commands, `--resume`.
-- No processes: spawn is ENOSYS. Anything that execs a program fails: a
-  real `git`, `rg` for the Grep tool, hooks, stdio MCP servers, `!` shell
-  escapes outside just-bash's builtins.
+- Real processes (2026-12-09): `child_process` spawn/exec/execFile and
+  spawnSync/execSync run programs with posix_spawn
+  (`engine/claude_host/proc_posix.c`; pipes in the host's poll loop, exit
+  code + signal, kill, `process.kill(-pgid)`, cwd/env, detached = setsid,
+  timeout/killSignal/maxBuffer, extra stdio fds as socketpairs). No pty:
+  the Bash tool spawns `bash -c` with stdio `[pipe, file, file]`. The
+  Bash tool needs bash or zsh on PATH (Claude Code refuses `sh`); check
+  the Kindle chroot has it (`apk add bash`). `CLAUDE_QJS_NO_SPAWN=1`
+  brings back just-bash; bare metal keeps it (no proc hooks there). Hooks, stdio MCP servers and `!` escapes
+  go through the same spawn, not tested yet; the Grep tool also wants
+  `Bun.ant.withThreadWorkingDirectory`, which the shim does not have.
+  Unit test: `claude-qjs --host-dir DIR --node
+  tools/claude-bench/child-process-test.js` (21 cases; Mac 0.5 s, armv7
+  qemu 5.3 s). Measured (mock API, `-p` turns, Bash tool time = mock's tool_use sent ->
+  tool_result received):
+
+  ```text
+  Mac M1, real /bin/bash      git status 147-233 ms, echo hi | wc -c 133-161,
+                              seq 1 220000 (1.4 MB, persisted) 618-622,
+                              exit 3 -> "Exit code 3" 140-157, timeout 2s ->
+                              "Exit code 143 ... timed out", sleep killed;
+                              TUI: prompt 1,460, Bash turns 322-463 ms
+  Mac, BENCHBASH -p wall      procs 1,532-1,592 ms, just-bash 2,116-2,199;
+                              JS heap at exit 209.9 vs 229.5 MiB
+  armv7 qemu (TCG), Alpine    ls | wc -l, busybox, git status, exit 3, 1.4 MB,
+  bash 5.3 + git 2.54         3 s timeout all correct; Bash tool 2.6-6.8 s
+                              emulated; BENCHBASH heap/peak RSS at exit
+                              123.1 / 195.8 MiB vs 129.5 / 213.3 just-bash
+  ```
+
+  The PW5 run (Bash turn vs just-bash's 4,957 ms Berrry stopped / 10,245
+  running) is still to do: the Kindle was off USBNet for this change.
 - https works (since 2026-12-09, "TLS" below): claude-qjs reaches
   api.anthropic.com itself, directly or through `usbnet-proxy.sh`. Plain
   `claude` (node) is still the way to log in (`/login` is untested on qjs).
-- One process, one cwd: `node` inside the Bash tool shares Claude's heap.
+- With `CLAUDE_QJS_NO_SPAWN=1` (just-bash): one process, one cwd, `node`
+  inside the Bash tool shares Claude's heap.
 
 ### TLS
 
