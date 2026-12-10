@@ -238,6 +238,8 @@ static int layout_shaped(TtfFont *font, float scale, const char *s, int len,
         if (!face) {
             if (ign) {
                 face = font;
+            } else if (mark) {
+                continue; /* an accent nothing can draw: the base alone, not "g?" */
             } else if (qmark) {
                 cp = '?'; /* nothing in the chain has it: the legacy '?' */
                 face = font;

@@ -182,6 +182,93 @@ static TtfFont *append_fallback_face(TtfFont ***tailp, const char *path) {
     return fb;
 }
 
+/* Script faces our fonts dir lacks, read on first use (TtfFont.lazy): the
+ * CJK face is 16MB, and most screens never draw a Thai or Han character. A
+ * relative name is looked up in the fonts dir, an absolute one is a system
+ * font (Android ships these; elsewhere they are absent and skipped). Before
+ * this the chain had no CJK on Android (no fallback.conf there), so a map
+ * label like "Unbound Bookstore 格外书店" drew as "Unbound Bookstore ????". */
+#define CJK_RANGES 0x2E80, 0x9FFF, 0xAC00, 0xD7AF, 0xF900, 0xFAFF, 0xFE30, 0xFE4F, \
+                   0xFF00, 0xFFEF, 0x20000, 0x2FA1F
+static const struct { const char *path; uint32_t ranges[12]; } LAZY_FACES[] = {
+    {"NotoSansCJKsc-Regular.otf", {CJK_RANGES}},
+    {"/system/fonts/NotoSansCJK-Regular.ttc", {CJK_RANGES}},
+    {"/system/fonts/NotoSansHebrew-Regular.ttf", {0x0590, 0x05FF, 0xFB1D, 0xFB4F}},
+    {"/system/fonts/NotoNaskhArabic-Regular.ttf", {0x0600, 0x06FF, 0x0750, 0x077F, 0x08A0, 0x08FF,
+                                                   0xFB50, 0xFDFF, 0xFE70, 0xFEFF}},
+    {"/system/fonts/NotoSansArmenian-VF.ttf", {0x0530, 0x058F, 0xFB13, 0xFB17}},
+    {"/system/fonts/NotoSansDevanagari-VF.ttf", {0x0900, 0x097F, 0xA8E0, 0xA8FF}},
+    {"/system/fonts/NotoSansBengali-VF.ttf", {0x0980, 0x09FF}},
+    {"/system/fonts/NotoSansGurmukhi-VF.ttf", {0x0A00, 0x0A7F}},
+    {"/system/fonts/NotoSansGujarati-Regular.ttf", {0x0A80, 0x0AFF}},
+    {"/system/fonts/NotoSansTamil-VF.ttf", {0x0B80, 0x0BFF}},
+    {"/system/fonts/NotoSansTelugu-VF.ttf", {0x0C00, 0x0C7F}},
+    {"/system/fonts/NotoSansKannada-VF.ttf", {0x0C80, 0x0CFF}},
+    {"/system/fonts/NotoSansMalayalam-VF.ttf", {0x0D00, 0x0D7F}},
+    {"/system/fonts/NotoSansSinhala-VF.ttf", {0x0D80, 0x0DFF}},
+    {"/system/fonts/NotoSansThai-Regular.ttf", {0x0E00, 0x0E7F}},
+    {"/system/fonts/NotoSansLao-Regular.ttf", {0x0E80, 0x0EFF}},
+    {"/system/fonts/NotoSansMyanmar-Regular.otf", {0x1000, 0x109F}},
+    {"/system/fonts/NotoSansGeorgian-VF.ttf", {0x10A0, 0x10FF, 0x2D00, 0x2D2F}},
+    {"/system/fonts/NotoSansEthiopic-VF.ttf", {0x1200, 0x139F}},
+    {"/system/fonts/NotoSansCherokee-Regular.ttf", {0x13A0, 0x13FF}},
+    {"/system/fonts/NotoSansCanadianAboriginal-Regular.ttf", {0x1400, 0x167F, 0x18B0, 0x18FF}},
+    {"/system/fonts/NotoSansKhmer-VF.ttf", {0x1780, 0x17FF}},
+};
+
+static const char *path_base(const char *p) {
+    const char *b = strrchr(p, '/');
+    return b ? b + 1 : p;
+}
+
+/* Appends each LAZY_FACES entry whose file exists, unloaded. One face per
+ * file name: a fallback.conf that already lists the CJK face (iOS) keeps its
+ * eager copy, and the system CJK collection is only the fallback for a fonts
+ * dir without NotoSansCJKsc. */
+static void append_lazy_faces(TtfFont ***tailp, TtfFont *head, const char *fonts_dir) {
+    int have_cjk = 0;
+    for (TtfFont *f = head; f; f = f->fallback)
+        if (strstr(path_base(f->path), "CJK")) have_cjk = 1;
+    for (size_t i = 0; i < sizeof(LAZY_FACES) / sizeof(LAZY_FACES[0]); i++) {
+        const char *name = LAZY_FACES[i].path;
+        if (strstr(path_base(name), "CJK") && have_cjk) continue;
+        char path[512];
+        if (*name == '/') snprintf(path, sizeof(path), "%s", name);
+        else snprintf(path, sizeof(path), "%s/%s", fonts_dir, name);
+        if (!file_exists(path)) continue;
+        int dup = 0;
+        for (TtfFont *f = head; f; f = f->fallback)
+            if (!strcmp(path_base(f->path), path_base(path))) dup = 1;
+        if (dup) continue;
+        TtfFont *fb = (TtfFont *)calloc(1, sizeof(TtfFont));
+        if (!fb) return;
+        snprintf(fb->path, sizeof(fb->path), "%s", path);
+        fb->lazy = 1;
+        memcpy(fb->lazy_ranges, LAZY_FACES[i].ranges, sizeof(fb->lazy_ranges));
+        **tailp = fb;
+        *tailp = &fb->fallback;
+        if (!head) head = fb;
+        if (strstr(path_base(name), "CJK")) have_cjk = 1;
+    }
+}
+
+/* Reads a lazy face the first time a codepoint in its ranges reaches it.
+ * Once only: a face that fails to load stays unloaded and is skipped. */
+static int lazy_face_wants(TtfFont *f, int cp) {
+    if (!f->lazy) return 0;
+    for (int i = 0; i + 1 < 12 && f->lazy_ranges[i]; i += 2)
+        if ((uint32_t)cp >= f->lazy_ranges[i] && (uint32_t)cp <= f->lazy_ranges[i + 1]) {
+            char path[512];
+            snprintf(path, sizeof(path), "%s", f->path);
+            TtfFont *next = f->fallback;
+            if (!load_ttf_face(f, path)) snprintf(f->path, sizeof(f->path), "%s", path);
+            f->fallback = next;
+            f->lazy = 0;
+            return f->loaded;
+        }
+    return 0;
+}
+
 static TtfFont *build_fallback_chain(const char *fonts_dir) {
     if (g_fallback_built) return g_fallback_chain;
     g_fallback_built = 1;
@@ -218,6 +305,7 @@ static TtfFont *build_fallback_chain(const char *fonts_dir) {
         }
         free(conf);
         if (n > 0) {
+            append_lazy_faces(&tail, head, fonts_dir);
             g_fallback_chain = head;
             return head;
         }
@@ -241,17 +329,7 @@ static TtfFont *build_fallback_chain(const char *fonts_dir) {
         snprintf(path, sizeof(path), "%s/%s", fonts_dir, defaults[i]);
         append_fallback_face(&tail, path);
     }
-    /* Scripts the shaper handles but our fonts don't cover. Android ships
-     * these (each a few hundred KB); elsewhere they are absent and skipped.
-     * CJK stays out: its face is ~16MB and the chain is loaded eagerly. */
-    const char *system_faces[] = {
-        "/system/fonts/NotoSansHebrew-Regular.ttf",
-        "/system/fonts/NotoNaskhArabic-Regular.ttf",
-        "/system/fonts/NotoSansDevanagari-VF.ttf",
-        NULL,
-    };
-    for (int i = 0; system_faces[i]; i++)
-        if (file_exists(system_faces[i])) append_fallback_face(&tail, system_faces[i]);
+    append_lazy_faces(&tail, head, fonts_dir);
     g_fallback_chain = head;
     return head;
 }
@@ -1586,7 +1664,7 @@ float ttf_face_scale(TtfFont *primary, TtfFont *face, float primary_scale) {
  * the first fallback that does. NULL when nothing in the chain covers it. */
 TtfFont *ttf_face_for(TtfFont *font, int cp) {
     for (TtfFont *f = font; f; f = f->fallback) {
-        if (f->loaded && stbtt_FindGlyphIndex(&f->info, cp) != 0) {
+        if ((f->loaded || lazy_face_wants(f, cp)) && stbtt_FindGlyphIndex(&f->info, cp) != 0) {
             return f;
         }
     }

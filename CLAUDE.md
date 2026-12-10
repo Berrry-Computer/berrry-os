@@ -656,7 +656,7 @@ Note: a brand-new widget directory won't appear until something forces a reload 
 - `ctx.clear()` (`js_ctx_clear` in `engine/canvas.c`) goes through `fill_rect`, so it respects the active clip rect
 - `ALooper_pollOnce` not `pollAll` (removed in NDK 28)
 - `APP_STL := none`: nothing links libc++, so the APK ships no `libc++_shared.so`
-- Text is UTF-8 with a glyph fallback chain (`vibe/fonts/fallback.conf`: Noto Symbols, Emoji, CJK) on all three hosts; glyphs the primary face lacks come from the chain, so use real symbols (× ÷ → ✓) instead of ASCII stand-ins
+- Text is UTF-8 with a glyph fallback chain (`vibe/fonts/fallback.conf`, else the defaults in `build_fallback_chain`: Noto Symbols, Emoji) on all three hosts, plus script faces read on first use (`LAZY_FACES` in `engine/raster.c`: `NotoSansCJKsc-Regular.otf` from the fonts dir, and on Android the system Thai, Hebrew, Arabic, Indic, Cree... faces); glyphs the primary face lacks come from the chain, so use real symbols (× ÷ → ✓) instead of ASCII stand-ins. A combining mark nothing can draw is dropped; a base character nothing can draw is `?`
 
 ## Input Handling
 

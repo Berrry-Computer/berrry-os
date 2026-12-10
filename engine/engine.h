@@ -262,6 +262,11 @@ typedef struct TtfFont {
      * or a box on Kindle, which is why widgets had started degrading their
      * glyphs to ASCII and making the phone worse in the process. */
     struct TtfFont *fallback;
+    /* A script face (CJK, Thai, ...) in the chain that is read from `path`
+     * the first time a codepoint in one of its ranges (lo,hi pairs; 0,0 ends)
+     * reaches it, so a 16MB CJK face costs nothing until a label needs it. */
+    int lazy;
+    uint32_t lazy_ranges[12];
     /* The HarfBuzz font over the same bytes (hb_font_t *), made on first
      * shape by engine/shape.c and destroyed with the face. */
     void *hb_font;
