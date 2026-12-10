@@ -6,8 +6,22 @@
   "hood": "_",
   "address": "10753 San Pablo Ave",
   "url": "https://littlehillelcerrito.com/",
-  "access": "image",
+  "access": "js-api",
   "genre": "jazz / rock / blues / varied",
   "active": true,
-  "notes": "Neighborhood bar with live music essentially every night; residencies (Eli Knowles & Rent Romus 1st/3rd Tue). Own site shows an image 'COMING UP'; full listings on Bandsintown/Songkick/DoTheBay. 21+, 7 days 5pm-12am."
+  "notes": "Website now has a public JSON calendar, not an image. December 9 is karaoke, not a live band.",
+  "backend": {
+    "kind": "json-map",
+    "api": "https://littlehillelcerrito.com/api/events?limit=250&months=3",
+    "parser": {
+      "root": "items",
+      "act": "summary",
+      "date": "start.dateTime",
+      "start": "start.dateTime",
+      "end": "end.dateTime",
+      "url": "htmlLink",
+      "desc": "description"
+    }
+  },
+  "recipe": "Public calendar JSON used by the venue website. Local ISO start/end; builder excludes karaoke."
 }

@@ -5,12 +5,12 @@
   "city": "berkeley",
   "hood": "downtown",
   "address": "2181 Shattuck Ave",
-  "url": "http://www.jupiterbeer.com/events",
-  "access": "js-aggregator",
-  "recipe": "Own calendar at /events (also /calendar-events) is a SPA that doesn't render event data to a plain fetch; confirm the night's act via aggregator or phone (510.843.8277). Wednesday Jazzschool/CJC jam is listed at jazzschool.org / concerts.jazzschool.org.",
+  "url": "https://www.jupiterbeer.com/events",
+  "access": "js-api",
+  "recipe": "Public Squarespace GetItemsByMonth endpoint from calendar block collectionId. Convert epoch timestamps to America/Los_Angeles.",
   "genre": "jazz",
   "active": true,
-  "notes": "Free live jazz on the back patio. Music nights are Thu/Fri/Sat evenings (spring-fall) plus the Wed Jazzschool jam. DARK for music Sun-Tue. Beer garden, all ages until evening.",
+  "notes": "December 2026 official calendar has no Dec 9 event. KALX lists a Wednesday Jazzschool jam, which remains unconfirmed by the venue calendar.",
   "dark_days": [
     "sun",
     "mon",
@@ -21,5 +21,9 @@
     "thu",
     "fri",
     "sat"
-  ]
+  ],
+  "backend": {
+    "kind": "squarespace-calendar",
+    "collectionId": "60e3faf6704c791a20f482c0"
+  }
 }

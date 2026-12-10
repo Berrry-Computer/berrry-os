@@ -11,10 +11,23 @@
   "url": "https://www.thegrovesf.com/live-music",
   "access": "direct",
   "backend": {
-    "kind": "html-list"
+    "kind": "html-list",
+    "parser": {
+      "item": ".calendar_item-wrap",
+      "date": ".is-large-bold",
+      "act": ".is-large",
+      "defaultStart": 17,
+      "defaultEnd": 20
+    }
   },
-  "recipe": "Official site lists a recurring Grove Bar live-music series Tue-Sat 5:00 PM-8:00 PM; no per-artist feed found yet.",
+  "recipe": "Parse official Webflow calendar cards: numeric month/day and artist, with fixed 5-8pm series hours. Official lineup takes priority over aggregators.",
   "genre": "restaurant/bar live music",
-  "music_days": ["tue", "wed", "thu", "fri", "sat"],
+  "music_days": [
+    "tue",
+    "wed",
+    "thu",
+    "fri",
+    "sat"
+  ],
   "notes": "At 3rd & Mission near SFMOMA/Moscone. Treat as recurring live music unless the official page changes."
 }

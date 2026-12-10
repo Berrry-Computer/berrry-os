@@ -8,8 +8,7 @@
   "url": "https://boomboomroom.com/",
   "access": "direct",
   "backend": {
-    "kind": "etix",
-    "api": "etix.com partner_id=100"
+    "kind": "rhp-events"
   },
   "recipe": "WordPress event cards render inline w/ doors/show/age; ticket buttons deep-link Etix.",
   "genre": "funk/soul/blues",

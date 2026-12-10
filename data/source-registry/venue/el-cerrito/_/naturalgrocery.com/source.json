@@ -1,0 +1,16 @@
+{
+  "host": "naturalgrocery.com",
+  "type": "venue",
+  "name": "The Annex",
+  "city": "el-cerrito",
+  "hood": "_",
+  "address": "10387 San Pablo Ave",
+  "url": "https://naturalgrocery.com/events/",
+  "access": "direct",
+  "backend": {
+    "kind": "the-events-calendar"
+  },
+  "genre": "jazz / world music",
+  "active": true,
+  "recipe": "Official WordPress Tribe REST event calendar. The Annex Sessions are at the El Cerrito Natural Grocery Prepared Food Annex, not RootStock Arts Center."
+}

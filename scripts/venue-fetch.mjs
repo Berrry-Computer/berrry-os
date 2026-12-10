@@ -170,7 +170,7 @@ function parseSel(sel) { const at = String(sel).split("@"); const s = at[0]; con
 function selectBlocks(html, sel) {
   const { cls, tag } = parseSel(sel), blocks = [];
   if (cls) {
-    const re = new RegExp("<([a-z0-9]+)[^>]*class\\s*=\\s*['\"][^'\"]*\\b" + cls + "\\b[^'\"]*['\"][^>]*>", "gi");
+    const re = new RegExp("<([a-z0-9]+)[^>]*class\\s*=\\s*['\"][^'\"]*\\b" + cls + "(?![\\w-])[^'\"]*['\"][^>]*>", "gi");
     const idx = []; let m; while ((m = re.exec(html))) idx.push(m.index);
     for (let i = 0; i < idx.length; i++) blocks.push(html.slice(idx[i], idx[i + 1] ?? html.length));
   } else if (tag) { const re = new RegExp("<" + tag + "\\b[\\s\\S]*?</" + tag + ">", "gi"); let m; while ((m = re.exec(html))) blocks.push(m[0]); }
@@ -181,7 +181,7 @@ function fieldFromBlock(block, sel) {
   let spec = sel, re = null; if (Array.isArray(sel)) { spec = sel[0]; re = sel[1]; }
   const { cls, tag, attr } = parseSel(spec);
   let frag = block;
-  if (cls) { const m = block.match(new RegExp("<([a-z0-9]+)[^>]*class\\s*=\\s*['\"][^'\"]*\\b" + cls + "\\b[^'\"]*['\"][^>]*>([\\s\\S]*?)</\\1>", "i")) || block.match(new RegExp("<[a-z0-9]+[^>]*class\\s*=\\s*['\"][^'\"]*\\b" + cls + "\\b[^'\"]*['\"][^>]*>", "i")); frag = m ? m[0] : ""; }
+  if (cls) { const m = block.match(new RegExp("<([a-z0-9]+)[^>]*class\\s*=\\s*['\"][^'\"]*\\b" + cls + "(?![\\w-])[^'\"]*['\"][^>]*>([\\s\\S]*?)</\\1>", "i")) || block.match(new RegExp("<[a-z0-9]+[^>]*class\\s*=\\s*['\"][^'\"]*\\b" + cls + "(?![\\w-])[^'\"]*['\"][^>]*>", "i")); frag = m ? m[0] : ""; }
   else if (tag) { const m = block.match(new RegExp("<" + tag + "\\b[\\s\\S]*?</" + tag + ">", "i")); frag = m ? m[0] : ""; }
   let val;
   if (attr) { const am = frag.match(new RegExp(attr + "\\s*=\\s*['\"]([^'\"]*)['\"]", "i")); val = am ? am[1] : null; }
@@ -202,6 +202,8 @@ async function hHtmlList(entry, month) {
   for (const blk of selectBlocks(r.text, pr.item)) {
     const dRaw = fieldFromBlock(blk, pr.date);
     let date = normDate(dRaw);
+    // Numeric yearless venue calendars (e.g. The Grove's 12/5 cards).
+    if (!date && dRaw) { const md = String(dRaw).trim().match(/^(\d{1,2})\/(\d{1,2})$/); if (md) date = `${month.slice(0, 4)}-${md[1].padStart(2, "0")}-${md[2].padStart(2, "0")}`; }
     // Month page listing only the day ("17th Tue"): parser.dayOfMonth resolves it in the target month.
     if (!date && dRaw && pr.dayOfMonth) { const d = String(dRaw).match(/^\s*(\d{1,2})(?:st|nd|rd|th)?\b/i); if (d) date = `${month}-${("0" + d[1]).slice(-2)}`; }
     // Yearless date ("Wed, Jul 8") — infer the year from the target month.
@@ -213,7 +215,7 @@ async function hHtmlList(entry, month) {
     let start = parseTime(fieldFromBlock(blk, pr.start) ?? dRaw);
     if (start == null && pr.defaultStart != null) start = pr.defaultStart;
     const ev = { date, act: String(act).trim().slice(0, 120), genre: pr.genre ? (fieldFromBlock(blk, pr.genre) || "") : "",
-      start, end: pr.end ? parseTime(fieldFromBlock(blk, pr.end)) : null,
+      start, end: pr.end ? parseTime(fieldFromBlock(blk, pr.end)) : (pr.defaultEnd ?? null),
       url: pr.url ? fieldFromBlock(blk, pr.url) : url };
     if (ev.doors == null && pr.defaultDoors != null) ev.doors = pr.defaultDoors;
     for (const k of ["doors", "price", "age", "desc", "note"]) {
@@ -257,6 +259,46 @@ async function hWeeblyBlog(entry, month) {
       const price = /\b(free|no cover)\b/i.test(txt) ? "Free" : ((txt.match(/\$\d+(?:\.\d\d)?/) || [])[0] || "");
       out.push({ date, act: act.slice(0, 120), genre: "", start: parseTime(show ? show[1] : txt), end: null,
         ...(doors ? { doors: parseTime(doors[1]) } : {}), price, desc: decodeEntities(txt).slice(0, 300), url });
+    }
+  }
+  return out;
+}
+
+async function hPrekindle(entry, month) {
+  const r = await getPage(entry.host, entry.url, BROWSER);
+  if (!r.text) return null;
+  const events = parseLdEvents(r.text, month);
+  for (const ev of events) {
+    const card = selectBlocks(r.text, ".pk-eachevent").find(b =>
+      fieldFromBlock(b, ".pk-headline") === ev.act);
+    if (!card) continue;
+    const times = fieldFromBlock(card, ".pk-times") || "";
+    ev.start = parseTime((times.match(/Start\s+([^,]+)/i) || [])[1]);
+    ev.doors = parseTime((times.match(/Doors\s+([^,]+)/i) || [])[1]);
+    ev.url = fieldFromBlock(card, ".pk-title-link@href") || ev.url;
+    ev.src = entry.url;
+    ev.verified = true;
+  }
+  return events;
+}
+
+// Student festivals use a multi-day overview plus dated headings and set lists.
+async function hJazzschool(entry, month) {
+  const out = await hHtmlList(entry, month) || [];
+  const home = await getPage(entry.host, entry.url, BROWSER);
+  const urls = [...new Set([...home.text.matchAll(/href="([^"]+)"[^>]*>Jazzschool Student Performance Series/gi)].map(m => m[1]))];
+  for (const url of urls) {
+    const page = await getPage(entry.host + ".series", url, BROWSER);
+    for (const section of page.text.split(/<h3[^>]*>/).slice(1)) {
+      const heading = stripTags(section.split("</h3>")[0]);
+      const date = normDate(heading + ", " + month.slice(0, 4));
+      if (!date || !date.startsWith(month)) continue;
+      for (const li of section.matchAll(/<li>([\s\S]*?)<\/li>/g)) {
+        const txt = stripTags(decodeEntities(li[1]).replace(/&middot;/g, "·"));
+        const m = txt.match(/^(\d{1,2}:\d{2})\s*[–-]\s*(\d{1,2}:\d{2})\s*([ap])\.?m\.?\s*·?\s*(.*)$/i);
+        if (!m) continue;
+        out.push({date, act:m[4], start:parseTime(m[1]+m[3]+"m"), end:parseTime(m[2]+m[3]+"m"), genre:"jazz / student performance", price:"Free", url, src:url, verified:true});
+      }
     }
   }
   return out;
@@ -495,6 +537,22 @@ async function hSquarespace(entry, month) {
   }
   return out;
 }
+// Squarespace calendar blocks expose a public month feed with epoch timestamps.
+async function hSquarespaceCalendar(entry, month) {
+  const origin = new URL(entry.url).origin;
+  const monthName = new Date(month + "-15T12:00:00Z").toLocaleString("en-US", {month:"long", timeZone:"UTC"});
+  const url = `${origin}/api/open/GetItemsByMonth?collectionId=${encodeURIComponent(entry.backend.collectionId)}&month=${monthName}-${month.slice(0, 4)}`;
+  const r = await getPage(entry.host, url, BROWSER);
+  let items; try { items = JSON.parse(r.text); } catch { return null; }
+  if (!Array.isArray(items)) return null;
+  return items.filter(it => it.structuredContent?.startDate).map(it => {
+    const start = laParts(new Date(it.structuredContent.startDate));
+    const end = it.structuredContent.endDate ? laParts(new Date(it.structuredContent.endDate)) : null;
+    return {date:start.date, act:decodeEntities(it.title), start:start.hour,
+      end:end ? end.hour + (end.date > start.date ? 24 : 0) : null,
+      url:new URL(it.fullUrl, origin).href, src:url, verified:true};
+  }).filter(e => e.date.startsWith(month));
+}
 async function hWpTribe(entry, month) {
   const base = (entry.url.match(/^https?:\/\/[^/]+/) || [""])[0];
   const url = `${base}/wp-json/tribe/events/v1/events?start_date=${month}-01&per_page=50`;
@@ -505,7 +563,11 @@ async function hWpTribe(entry, month) {
     const st = ev.start_date || "";
     if (!st.startsWith(month)) continue;
     const hh = st.length >= 16 ? Number(st.slice(11, 13)) + Number(st.slice(14, 16)) / 60 : 20;
-    out.push({ date: st.slice(0, 10), act: ev.title || "", genre: "", start: hh, end: null, url: ev.url || entry.url });
+    const en = ev.end_date || "";
+    out.push({ date: st.slice(0, 10), act: decodeEntities(ev.title || ""), genre: "", start: hh,
+      end: en.length >= 16 ? Number(en.slice(11, 13)) + Number(en.slice(14, 16)) / 60 : null,
+      price: ev.cost || "", desc: stripTags(decodeEntities(ev.description || "")),
+      url: ev.url || entry.url, src: url, verified: true });
   }
   return out;
 }
@@ -680,7 +742,28 @@ async function hYoshis(entry, month) {
         price, ...(sold ? { note: "Sold out" } : {}), url });
     }
   }
-  return out;
+  // Calendar cards show only the first set. Detail pages list each performance
+  // separately, including late sets and their own availability and price.
+  const enriched = [];
+  for (const url of new Set(out.map(e => e.url))) {
+    const fallback = out.filter(e => e.url === url);
+    const detail = await getPage(entry.host + "." + url.split("/").slice(-2, -1)[0], url, BROWSER);
+    const sets = [];
+    for (const block of (detail.text || "").split(/<li\s+class="event-indv">/).slice(1)) {
+      const label = decodeEntities((block.match(/aria-label="([^"]+)"/) || [])[1] || "");
+      const dm = label.match(/([A-Za-z]+) (\d{1,2}), (\d{4}) - (\d{1,2}:\d{2}\s*[AP]M)/i);
+      if (!dm) continue;
+      const date = `${dm[3]}-${MONTHS[dm[1].slice(0, 3).toLowerCase()]}-${dm[2].padStart(2, "0")}`;
+      if (!date.startsWith(month)) continue;
+      const price = stripTags((block.match(/class="price">([\s\S]*?)<\/p>/) || [])[1] || "");
+      const doors = parseTime((stripTags(block).match(/Doors:\s*([\d:]+\s*[AP]M)/i) || [])[1]);
+      const { note, ...base } = fallback[0];
+      sets.push({ ...base, date, start: parseTime(dm[4]), doors, price,
+        verified: true, src: url, ...(/sold out/i.test(label) ? { note: "Sold out" } : {}) });
+    }
+    enriched.push(...(sets.length ? sets : fallback));
+  }
+  return enriched;
 }
 
 // Elementor event grids (Crystal Bay Casino): each event is an <h3> date link
@@ -1647,7 +1730,8 @@ const HANDLERS = {
   "spotapps-calendar": hSpotappsCalendar,
   "simple-events-calendar": hSimpleEventsCalendar,
   "tupelo-calendar": hTupeloCalendar,
-  "cornerstone-webflow": hCornerstoneWebflow,
+  "cornerstone-webflow": hCornerstoneWebflow, prekindle: hPrekindle, jazzschool: hJazzschool,
+  "squarespace-calendar": hSquarespaceCalendar,
   "html-list": hHtmlList, "json-map": hJsonMap, "weebly-blog": hWeeblyBlog, "yoshis": hYoshis, "elementor-events": hElementorEvents,   // semi-universal, selector-configured
   etix: hEtix, seetickets: hSeetickets, ticketweb: hTicketweb,
   wix: hWix, "wix-events": hWix,

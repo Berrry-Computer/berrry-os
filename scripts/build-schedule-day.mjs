@@ -62,6 +62,8 @@ function isMusic(act, cat) {
   if (!act) return false;
   const a = String(act).trim();
   if (!a || a[0] === "(") return false;   // empty / "(needs title pass)" stubs
+  if (/^(reserved|private reservation|closed)$/i.test(a)) return false;
+  if (/\b(poets|karaokiki|the good talks|sports end of year celebration)\b/i.test(a)) return false;
   return !NONMUSIC.test(a);
 }
 // Decode HTML entities so cached acts (e.g. "Vito &amp; Friends") render clean.
@@ -106,14 +108,20 @@ function scheduleEvent(e) {
     lon: typeof e.lon === "number" ? e.lon : undefined,
     url: e.url || undefined,
     // The venue's own page, shown beside the event page as a source link.
-    src: e.srcUrl && e.srcUrl !== e.url ? e.srcUrl : undefined,
-    doors: Number.isFinite(Number(e.doors)) ? fmtHour(e.doors) : undefined,
+    src: e.src || e.srcUrl || e.url || e.host,
+    verified: e.verified === true,
+    doors: e.doors != null && Number.isFinite(Number(e.doors)) ? fmtHour(e.doors) : undefined,
     priceAge: priceAge(e),
-    desc: shortDesc(e.desc || "")
+    desc: shortDesc([e.note, e.desc].filter(Boolean).join(". "))
   };
 }
 function regionRank(e) {
   const city = String(e.city || "").toLowerCase();
+  if (args.includes("--east-bay-first")) {
+    if (cityPresets["east-bay"].includes(city)) return 0;
+    if (city === "san-francisco") return 1;
+    return 2;
+  }
   if (city === "san-francisco") return 0;
   if (["oakland", "berkeley", "albany", "emeryville", "richmond", "el-cerrito"].includes(city)) return 1;
   return 2;
@@ -161,6 +169,7 @@ const cityPresets = {
   ],
 };
 const preset = opt("--preset", null);
+cityPresets["east-bay-sf"] = [...cityPresets["east-bay"], "san-francisco"];
 const cityOpt = opt("--cities", null);
 const hoodOpt = opt("--hoods", null);
 const targetCities = new Set(
