@@ -347,22 +347,22 @@ There is one program per feature. Each counts only when the raised JS prints the
 
 | program | arm64 insns | JS ops out | ratio | functions w/o fallback | node / qjs |
 | --- | ---: | ---: | ---: | --- | --- |
-| 01-hello | 24 | 7 | 0.29 | 1/1 | ok / ok |
-| 02-arith-loop | 91 | 59 | 0.65 | 1/1 | ok / ok |
-| 03-closure | 49 | 29 | 0.59 | 4/4 | ok / ok |
-| 04-object | 27 | 11 | 0.41 | 1/1 | ok / ok |
-| 07-string | 24 | 7 | 0.29 | 1/1 | ok / ok |
-| s1-intloop | 145 | 87 | 0.60 | 1/1 | ok / ok |
-| s2-closure | 152 | 94 | 0.62 | 3/3 | ok / ok |
-| s3-nested | 125 | 84 | 0.67 | 1/1 | ok / ok |
-| 05-class | 77 | 29 | 0.38 | 2/4 | fallback |
-| 06-array | 1,498 | 682 | 0.46 | 0/6 | fallback |
-| 08-trycatch | 271 | 112 | 0.41 | 0/2 | fallback |
-| 09-async | 83 | 51 | 0.61 | 1/4 | fallback |
-| 10-generator | 571 | 252 | 0.44 | 0/6 | fallback |
-| 11-mapset | 336 | 149 | 0.44 | 0/2 | fallback |
-| 12-json | 74 | 36 | 0.49 | 0/1 | fallback |
-| 13-regex | 91 | 34 | 0.37 | 0/1 | fallback |
+| 01-hello | 24 | 6 | 0.25 | 1/1 | ok / ok |
+| 02-arith-loop | 91 | 50 | 0.55 | 1/1 | ok / ok |
+| 03-closure | 49 | 28 | 0.57 | 4/4 | ok / ok |
+| 04-object | 27 | 10 | 0.37 | 1/1 | ok / ok |
+| 07-string | 24 | 6 | 0.25 | 1/1 | ok / ok |
+| 09-async | 83 | 54 | 0.65 | 4/4 | ok / ok |
+| 12-json | 74 | 39 | 0.53 | 1/1 | ok / ok |
+| 13-regex | 91 | 44 | 0.48 | 1/1 | ok / ok |
+| s1-intloop | 145 | 86 | 0.59 | 1/1 | ok / ok |
+| s2-closure | 152 | 85 | 0.56 | 3/3 | ok / ok |
+| s3-nested | 125 | 83 | 0.66 | 1/1 | ok / ok |
+| 05-class | 77 | 28 | 0.36 | 2/4 | fallback |
+| 06-array | 1,498 | 575 | 0.38 | 0/6 | fallback |
+| 08-trycatch | 271 | 111 | 0.41 | 0/2 | fallback |
+| 10-generator | 571 | 254 | 0.45 | 0/6 | fallback |
+| 11-mapset | 336 | 155 | 0.46 | 0/2 | fallback |
 
 **Ratio.** The raiser emits 0.3–0.7 JS operations per arm64 instruction. In loop-heavy code those operations are plain number arithmetic (`Math.imul`, `| 0`, `Math.floor(x / D)`). In call code they are host builtin calls.
 
@@ -396,20 +396,33 @@ There is one program per feature. Each counts only when the raised JS prints the
   - `CallHostFunctionCheckingResult.String.nN` becomes a method call.
   - BuiltinCells of kind Value (3) are supported as well as kind Object (0).
 
+- **09: async functions.** A function that calls `AwaitBySavingFrame.*` or `ReturnAsyncResult` is emitted as `async function` and returns `$ret`. `AwaitBySavingFrame.Value` (operand and result in x1) becomes `x1 = await x1`. `.ResultOfCallWithoutPromise` becomes `x0 = await x0`, where x0 is the promise the callee returned (a call to an async body assigns its result to x0). `NewPromise` makes a promise with its resolver kept aside, and `ReturnAsyncResult` (x1 = that promise or undefined, x2 = value) resolves it. `BinaryOperation.<Op>` becomes the JS operator on x0 and x1. The prologue stack check (`cmp sp,[x26,#0x28]`, instance field `stackLimit`) folds to "no overflow", and `PollAtPrologue` counts as no-return. Branches whose condition folds to a constant now feed only the taken edge in the fixpoint.
+- **12: property names and boxed builtins.** `GetById*` sites take the identifier number from the w9 the per-site thunk loads; identifier N of kind Text is StringID N (`ImageText.identifier`). `CallMethodOf(Proven)BuiltinClass.<Form>.nN#ID` is `x8[name](args)`. `CallBoxedBuiltin.<Form>.nN` maps the BoxedCallForm onto a builtin path (`JSON.stringify`, `Math.max`, `Map.prototype.get`, getters such as `Map.prototype.size`). Instance field 0x58 (`singleCharacterStrings`) is read as one-character strings. Arrays are modelled by their JS values: the IndexingType byte is constant `ArrayWithContiguous`, the butterfly is an alias of the array, `[bf,#-8]` is `.length` and `[bf,x,lsl #3]` is `a[x]`.
+- **13: regular expressions.** `SharedRegExpLiteral` (x11 = record) reads the 32-byte `RegExps` record (pattern StringID at +0, Yarr flags at +28, bit order `dgimsuvy`) and becomes `new RegExp(src, flags)`. `RegExpMatchLiteral.{Test,Exec,Search,Match}WithoutObject` and `StringReplaceRegExp*` become the String/RegExp methods.
+
 **What the failing rungs still need:**
 
 | Rung | Needs |
 | --- | --- |
-| 05 | `AllocateCell.*` + `NewClass` and inline object initialisation, which means the Structure layouts |
-| 06 / 10 | butterfly/indexed loads, `GetByValCached`, `ArrayGetAtIndex`, iterator stubs |
-| 08 | `NewError`, the `Catch` handler entry → `try/catch` |
-| 09 | `AwaitBySavingFrame.*` / `ReturnAsyncResult` / `NewPromise` → `async`/`await` |
-| 10 | `StepGenerator` / resume points → generator functions |
-| 11 | `NewMap` / `MapSet.String` / `MapGet.String` → `Map` methods |
-| 12 | `GetById` site → property name (empty `NamesOfSites` in small images; the name must come from the inline-cache site record), `ArrayPush`, `CallBoxedBuiltin` callee |
-| 13 | `RegExpMatchLiteral`, `StringReplaceRegExp*`, `SharedRegExpLiteral` |
+| 05 | `AllocateCell.*` + `NewClass` and inline object initialisation: field offsets must come from the `layouts`/`fieldTable` ProgramTables (`LayoutData`), and `NewClass` takes a `NewClassRequest` (class index) |
+| 06 / 10 | `NewEmptyArray`, `ArrayLiteral`, `GetByValCached`, `GetLengthAtSite`, iterator stubs; 06 also runs Bun's own `ArrayIteratorPrototype.next` (980 insns), which every program that iterates carries |
+| 08 | `NewError`, the `Catch` handler entry from SideTables → `try/catch`; the bundled `ArrayIteratorPrototype.next` again |
+| 10 | `StepGenerator` / `ResumeGenerator` → generator functions, `Substring`, `CharacterAt`, `PutById` |
+| 11 | done: `NewMap`, `Map/Set{Set,Get,Has,Add,Delete}.*`. Left: `NewSetFromData` (a `CollectionDataRequest` into the data-builder tables), `Set.size` read inline as `[set+0x10]` then `[storage+0xc]`, int32 `adds` on a value whose int-ness a branch proved |
 
 Every rung also needs tag tests on values whose type the raiser has not inferred (`cmp:untyped`): `tst x,x28`, `ldurb [x,#5]` (JSType) and the boolean/null/undefined compares become `typeof` tests.
+
+**Bigger programs (ours, `tools/bun-aot/corpus/programs/`):**
+
+| program | arm64 insns | JS ops out | ratio | functions w/o fallback | node / qjs |
+| --- | ---: | ---: | ---: | --- | --- |
+| p5-asyncsum (two awaited adds) | 58 | 34 | 0.59 | 3/3 | ok / ok |
+| p4-shapes (class hierarchy, super) | 838 | 380 | 0.45 | 7/15 | fallback |
+| p3-asyncpipe (async + try/catch) | 932 | 378 | 0.41 | 0/12 | fallback |
+| p2-wordfreq (Map, split, sort) | 6,460 | 3,517 | 0.54 | 3/39 | fallback |
+| p1-jsonpretty (recursive pretty-printer) | 77,534 | 36,788 | 0.47 | 95/414 | fallback |
+
+Their fallbacks are the 05/08/10/11 gaps plus the Bun builtins written in JS that get compiled into the image (`Array.prototype.map`/`join`, the array iterator, `Object.keys`): p1 is 21 lines and carries 414 functions. Lifting those builtins is wasted work; the next generic step is to recognise a function whose source is `/$bun/js/...` (the `F` record's file) and call the host's builtin instead.
 
 ### Synthetic example (made up, not from any binary)
 

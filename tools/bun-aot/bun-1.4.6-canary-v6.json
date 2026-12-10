@@ -522,10 +522,16 @@
  "instance": {
   "offset": 112,
   "note": "[x26+0x70] = Instance*; [x26+off] for 0<=off<staticsAbove = Instance fields, above and below = static slots",
-  "staticsAbove": 4096
+  "staticsAbove": 4096,
+  "fields": { "40": "stackLimit", "88": "singleCharacterStrings" },
+  "fieldsNote": "InstanceHeader words (runtime/AOTInstance.h), byte offset from x26: 0x28 stack limit (stackMirror; prologues compare sp with it), 0x58 singleCharacterStrings (one JSString* per char code)"
  },
  "cell": {
   "typeByte": 5,
+  "indexingTypeByte": 4,
+  "contiguousArrayIndexingType": 9,
+  "butterfly": 8,
+  "layoutNote": "JSObject: byte 4 = IndexingType (IsArray 1 | shape 0x0e, ContiguousShape 8), word 8 = butterfly (length u32 at -8, capacity u32 at -4, elements at +0)",
   "types": {
    "string": 2,
    "firstObject": 34
