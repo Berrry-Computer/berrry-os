@@ -142,6 +142,10 @@ export class Image {
   stubs() {
     if (this._stubs) return this._stubs;
     const s = this.section('StubAddresses'), K = this.desc.stubKey, fams = this.desc.stubFamilies;
+    // keyed offsets are relative to the shared code copy (SharedCodeCopies word 0: 0 in small images,
+    // far into the code in big v5 images, which place the copy where every function can reach it)
+    const sc = this.sections.SharedCodeCopies, base = sc && sc[1] >= 4 ? this.u32(this.off + sc[0]) : 0;
+    this.sharedBase = base;
     const field = (key, [sh, w]) => Number((key >> BigInt(sh)) & ((1n << BigInt(w)) - 1n));
     const out = [];
     for (let i = 0; i < s.size / K.entryBytes; i++) {
@@ -149,7 +153,7 @@ export class Image {
       const key = this.dv.getBigUint64(at, true), off = this.u32(at + 8);
       if (off === 0xffffffff) continue;
       const fi = field(key, K.family) - K.familyBias;
-      out.push({ off, familyIndex: fi, family: fams[fi] || `family${fi}`, form: field(key, K.form),
+      out.push({ off: off + base, familyIndex: fi, family: fams[fi] || `family${fi}`, form: field(key, K.form),
         imm: field(key, K.hasImmediate) ? field(key, K.immediate) : null, count: field(key, K.count) });
     }
     out.sort((a, b) => a.off - b.off);

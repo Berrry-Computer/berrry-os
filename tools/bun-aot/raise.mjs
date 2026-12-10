@@ -1,6 +1,6 @@
 // Bun-aware raise: Bun AOT arm64 functions -> JS over real JS values.
 //
-//   node raise.mjs BIN [--builtins builtins.json] [--out prog.js] [--stats] [--count] [--lib] [--sample K]
+//   node raise.mjs BIN [--builtins builtins.json] [--out prog.js] [--stats] [--count] [--lib] [--sample K] [--map FILE]
 //
 // --lib emits `function () { ...; return main; }` (a factory, for benchmarks);
 // --sample K raises every K-th function for --stats only (no output);
@@ -142,6 +142,8 @@ class Raiser {
     this.img = img; this.desc = img.desc;
     // --sample (statistics only) never reads string text: constants stay opaque K[i] slots
     this.text = opts.sample ? null : new ImageText(img);
+    // --sample: identifiers are checked by number and kind only (a placeholder name, no text read)
+    this.idCheck = opts.sample && img.desc.header.numbers ? new ImageText(img) : null;
     this.cells = builtinCells(img);
     this.builtins = builtins;
     this.map = img.map;
@@ -1137,7 +1139,10 @@ class Raiser {
     if (tableInImage) return null;                                               // compact tables in the image: not yet
     return this.dataArray(elements);
   }
-  ident(n) { const s = this.text && n !== null ? this.text.identifier(n) : null; return s === null ? null : s; }
+  ident(n) {
+    if (this.idCheck && n !== null) return this.idCheck.isTextIdentifier(n) ? '$id' + n : null;
+    const s = this.text && n !== null ? this.text.identifier(n) : null; return s === null ? null : s;
+  }
 
   /** facts after a per-site argument thunk (only movs, then a jump to the shared body), else F itself */
   thunkFacts(t, F) {
@@ -1372,7 +1377,8 @@ ${fns.join('')}
 }
 
 export function raise(binPath, builtinsPath, opts = {}) {
-  const img = Image.open(binPath);
+  // --map: a map other than BIN.map, e.g. the stub names stubmatch.mjs recovered for a v5 image
+  const img = Image.open(binPath, opts.map || binPath + '.map');
   const builtins = builtinsPath ? JSON.parse(fs.readFileSync(builtinsPath, 'utf8')) : null;
   const R = new Raiser(img, builtins, opts);
   const code = R.program(0);
@@ -1382,7 +1388,7 @@ export function raise(binPath, builtinsPath, opts = {}) {
 if (process.argv[1] && process.argv[1].endsWith('raise.mjs')) {
   const args = process.argv.slice(2);
   const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
-  const { code, stats } = raise(args[0], opt('--builtins', null), { count: args.includes('--count'), lib: args.includes('--lib'), sample: +opt('--sample', 0), structure: !args.includes('--no-structure'), letLocals: args.includes('--let'), alias: !args.includes('--no-alias'), ssa: args.includes('--ssa') });
+  const { code, stats } = raise(args[0], opt('--builtins', null), { count: args.includes('--count'), lib: args.includes('--lib'), sample: +opt('--sample', 0), map: opt('--map', null), structure: !args.includes('--no-structure'), letLocals: args.includes('--let'), alias: !args.includes('--no-alias'), ssa: args.includes('--ssa') });
   if (opt('--out', null)) fs.writeFileSync(opt('--out'), code); else process.stdout.write(code);
   if (args.includes('--stats')) {
     const s = { ...stats }; delete s.perFn;

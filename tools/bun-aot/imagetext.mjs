@@ -69,6 +69,11 @@ export class ImageText {
     return this.view(this.img.u32(this.constants.at + 4 * n));
   }
 
+  /** is n an identifier of kind Text (what identifier(n) would name), without reading any text */
+  isTextIdentifier(n) {
+    return !!n && n < this.numbers.endOfIdentifiers && ((this.img.data[this.img.off + this.img.sections.Identifiers[0] + n] >>> 0) & 7) === 0;
+  }
+
   /** property-name identifier number (GetById's name operand, CallMethod...#N) -> text, or null for
    *  symbols / listed identifiers: ImageText::identifier() + ImageStringWord::ofIdentifier() */
   identifier(n) {
