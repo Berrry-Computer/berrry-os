@@ -861,6 +861,67 @@ These are the stub and heap families of 7.y.
 - p8 + p9 raised end to end: 6–10. These hours overlap the stub and heap rows; they are not added to them.
 - New total for Claude startup to the prompt: **~85–150 agent hours.**
 
+### 7.z2 Round 5: stub rules (measured)
+
+The stub-operation rules now live in their own module, `tools/bun-aot/rules-stubs.mjs`. `raise.mjs` calls it through four small hooks: `refineStub` on the stub name, `stubRule` before the "no rule" failure, `siteTable`, and `stubEntryReads` in the summary pass. Same measurement as 7.y: `raise.mjs --map <stubmatch, exact/high> --sample 500 --stats` over the same 573 functions. Only aggregate counts were kept; the scratchpad was deleted.
+
+| step | raised without fallback |
+| --- | ---: |
+| main (round 4 rules + 7.y names) | 87 = 15.2% |
+| + per-image site table base, v5 family names refined from code, WriteBarrier | 104 = 18.2% |
+| + equality / string-literal / unary / truth stubs, stub operands as caller uses | 109 = 19.0% |
+| + BinaryOperation kinds, GetByValAtKnownIndex, thunk fix, ReadSizeOfTableAtSite, ConvertAndConcatenate, StoreStringConstant / Concatenate / ArrayLiteral / CallMethodById arity from code | 118 = 20.6% |
+
+What changed:
+
+- **Site table base.** The site table (`x9 = base + 2*site`) is found per image. The v6 descriptor's 0x68000 is only right for small images: it is 0x244000 for TypeScript and 0x11f4000 for Claude. With the wrong base, every `*AtSite` name resolved to garbage.
+- **Variants from code.** For the 32.5% of call sites that stubmatch names only down to the family, `refineStub` reads the variant from the stub body:
+  - BinaryOperation: the ALU or FP op, or the `cset` condition.
+  - UnaryOperation: negs, adds/subs #1, mvn, or the tag test.
+  - `*Equals*`: the length compare.
+  - StoreStringConstant: the slot store.
+  - Concatenate: whether it reads `x3`.
+  - ArrayLiteral: the butterfly header immediate.
+  - CallValue* / CallMethodById: the argument count handed to the call trampoline.
+  - Check against every variant of these families in the canary TypeScript image (map = truth): 182 + 9 + 36 right. The one confusion is UnaryOperation.AddToEmptyString, which is taken as ToString and has the same semantics. `RAISE_FAMILY_NAMES=1` degrades the names to the family, so the corpus also exercises this path.
+- **Rules added:**
+  - WriteBarrier: a no-op.
+  - Equal.Strict/Loose, including the InFlags variants.
+  - DistinctStringsAreEqual.
+  - Value/StringEqualsLiteralOfLength and Value/StringEqualsCharacters.
+  - UnaryOperation: Negate, Increment, Decrement, BitNot, ToNumeric, ToString.
+  - BinaryOperation: 15 kinds.
+  - ValueIsTruthy(xN), ToBoolean(xN) and ReadTruthAtSite.
+  - GetByValAtKnownIndex.nK and GetByValKeepingRegisters.
+  - ReadSizeOfTableAtSite.
+  - ConvertAndConcatenate.AddendBetweenStrings.
+  - CallMethodByIdLending, raised as CallMethodById.
+- **Core fixes found on the way:**
+  - The leading register moves of an argument thunk were applied twice (by `thunkMoves`, then again by `thunkFacts`). This gave wrong operands, e.g. `mov x1,x0; mov x0,x4; b body`.
+  - Stub operand registers did not count as uses in the summary pass, so a function argument passed straight to a stub became null.
+  - GetById ids are now followed through chained thunks.
+  - `mvn` is now an ALU op.
+- **Corpus:**
+  - `corpus/stubs/r1-equals`, `r3-unary`, `r4-binary` and `r5-props` pass on node and qjs, with and without `RAISE_FAMILY_NAMES=1`. So do the 21 earlier programs.
+  - `r2-equal-ops` (=== / == on mixed values) fails on an inline `orr` tag test before it reaches the Equal stubs. That is the tag-test track.
+  - No small passing program yet reaches a chained GetById thunk; TypeScript has many.
+  - Seen while writing corpus programs, not fixed: two closures of one function raised as the same `$closure(n)` (ClosureOfTable id mixup), and boxed-int arithmetic in recursive walkers.
+- **What blocks next** (functions in the sample hitting the key):
+
+  | key | functions |
+  | --- | ---: |
+  | CallOperation (runtime-slot calls) | 57 |
+  | ReadAtSite with unresolved arguments | 44 |
+  | BuiltinCell | 38 |
+  | CallOperationPreservingRegisters | 27 |
+  | GetGlobalBinding | 25 |
+  | BinaryOperation with untyped operands | 24 |
+  | CallMethodOfBuiltinClassAtSite | 21 |
+  | ConcatenateWithConstants | 21 |
+
+  "Stub named, no rule" fell from 72.1% to 48.0% of functions. Heap reads (53.2%) are now the largest category, which is the heap track's.
+- **Gains are flattening:** about +1.5 points per batch. Each further stub family now unblocks fewer than 10 of the 573 functions on its own, because most functions also fail in another category. Time: ~2.5 agent-hours.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).

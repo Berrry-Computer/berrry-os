@@ -1,0 +1,373 @@
+// Stub-operation rules for raise.mjs that work from the stub's code as well as its name.
+//
+// A v5 image has no map; stubmatch.mjs names its stub entries by matching code against canary
+// builds, and where several variants share one body it can only give the family
+// (`CallValueWithoutThis`, `AllocateCell`, `CallMethodAtSite`) or a body name
+// (`ReadAtSite.OfAnyValue`). raise.mjs keys its rules on variants (`CallValue.Ordinary.n2`), so
+// those calls fell back. This module:
+//
+//   refineStub(R, name, target)  family / body name -> the variant raise.mjs has a rule for, read from
+//                                the stub's own code (argument count, by-name site load), or the name
+//   stubRule(R, name, c)         rules for operations raise.mjs has none for; true = handled
+//   siteTable(R)                 the by-name access-site table: x9 = base + 2 * site (base found from
+//                                the image's own call sites; it moves with the image's statics layout)
+//
+// Generic: nothing here is specific to one program. Every rule is exercised by our corpus
+// (tools/bun-aot/corpus) built with the public canary; RAISE_FAMILY_NAMES=1 makes raise.mjs see only
+// the family of every stub refineStub handles, which is how the v5 naming looks, so the corpus also
+// checks the refinement.
+import { decode } from './arm64-decode.mjs';
+
+const reg = (o) => (o && o.t === 'reg' ? (o.k === 'sp' || o.k === 'wsp' ? 'sp' : 'x' + o.i) : null);
+const immOf = (o) => Number(o.v) * 2 ** (typeof o.shift === 'number' ? o.shift : o.shift === 'lsl' ? o.amt : 0);
+
+/** families refineStub resolves from code (RAISE_FAMILY_NAMES degrades these to the family) */
+const REFINED = /^(CallMethodById|ArrayLiteral|StoreStringConstant|Concatenate|BinaryOperation|ValueEqualsCharacters|StringEqualsCharacters|ValueEqualsLiteralOfLength|StringEqualsLiteralOfLength|UnaryOperation|AllocateCell|CallValue|CallValueWithoutThis|CallValueCell|CallValueCellWithoutThis|CallMethodAtSite|CallMethodAtSiteLending|ReadAtSite|ReadAtSiteAskingStructureFirst|WriteBarrier)$/;
+
+/** the family part of a stub name (`CallValue.Ordinary.n2` -> CallValue) */
+const familyOf = (name) => name.replace(/->.*$/, '').replace(/#\d+$/, '').split('.')[0];
+
+/** the argument count a call stub passes: `mov w9, #n` right before the stack check
+ *  (`ldur x17, [x26, #0x28]`) on the path that calls a cell; depth-first, fall-through first */
+export function callArgc(R, t) {
+  const seen = new Set(), stack = [t];
+  let budget = 160;
+  while (stack.length && budget > 0) {
+    let a = stack.pop();
+    for (let n = 0; n < 48 && budget-- > 0 && a >= 0 && a + 8 <= R.img.codeSize && !seen.has(a); n++, a += 4) {
+      seen.add(a);
+      const i = decode(R.img.word(a), a), m = i.mnemonic;
+      if ((m === 'mov' || m === 'movz') && reg(i.ops[0]) === 'x9' && i.ops[1].t === 'imm' && i.ops[0].k === 'w') {
+        const j = decode(R.img.word(a + 4), a + 4);
+        if (j.mnemonic === 'ldur' && j.ops[1].t === 'mem' && reg(j.ops[1].base) === 'x26' && j.ops[1].disp === 0x28) return immOf(i.ops[1]);
+        // a method call's dispatch into the shared call trampoline: mov w9, #n; ldr x13, [x26, #T]; add; br
+        const k = decode(R.img.word(a + 12), a + 12);
+        if ((j.mnemonic === 'ldr' || j.mnemonic === 'ldur') && j.ops[1].t === 'mem' && reg(j.ops[1].base) === 'x26' && k.mnemonic === 'br') return immOf(i.ops[1]);
+      }
+      if (m === 'ret' || m === 'br' || m === 'blr' || m === 'udf' || m === 'brk') break;
+      if (m === 'b') { a = i.sem.br.target - 4; continue; }
+      if (i.sem && i.sem.br && i.sem.br.kind !== 'call' && i.sem.br.target !== undefined && m !== 'bl') stack.push(i.sem.br.target);
+    }
+  }
+  return null;
+}
+
+/** true when the stub body loads its site record from the x9 site table first (`ldrh wN, [x26, x9]`) */
+function readsSiteTable(R, t) {
+  for (let a = t, n = 0, jumps = 0; n < 8 && a >= 0 && a + 4 <= R.img.codeSize; n++, a += 4) {
+    const i = decode(R.img.word(a), a);
+    if (i.mnemonic === 'ldrh' && i.ops[1].t === 'mem' && reg(i.ops[1].base) === 'x26' && i.ops[1].index && reg(i.ops[1].index) === 'x9') return true;
+    if (i.mnemonic === 'b' && jumps++ < 2) { a = i.sem.br.target - 4; continue; }   // a thunk into the shared body
+    if (i.mnemonic === 'b' || i.mnemonic === 'ret') return false;
+  }
+  return false;
+}
+
+// the operand registers of stubs these rules raise (a caller may pass its own argument straight through)
+const OPERANDS = [[/^UnaryOperation(\.|$)/, ['x0']], [/^BinaryOperation(\.|$)/, ['x0', 'x1']], [/^GetByValAtKnownIndex\./, ['x0']], [/^ValueIsTruthy\(x\d+\)$/, null], [/^ToBoolean\(x\d+\)$/, null], [/^ToBoolean$/, ['x0']], [/^ValueIsTruthy$/, ['x0']], [/^Equal\./, ['x0', 'x1']], [/^DistinctStringsAreEqual(\.|$)/, ['x11', 'x12']],
+  [/^GetByValKeepingRegisters(\.|$)/, ['x0', 'x1']]];
+const ENTRY_READS = /^((Value|String)Equals(LiteralOfLength|Characters)\.|ReadTruthAtSite)/;
+
+/** registers a stub entry reads before it writes them: its thunk moves (`mov x11, x0`) and the first
+ *  straight-line stretch of its body, through unconditional jumps (up to the first branch or call).
+ *  raise.mjs's summaries count them as uses of the caller, so an argument only a stub reads is passed in. */
+export function stubEntryReads(R, t) {
+  // only the stubs these rules raise whose entry moves an argument (`mov x11, x0`): other stub bodies read
+  // scratch registers in their prologue, which would make every caller pass them all
+  const nm = R.stubName(t) || '';
+  for (const [re, regs] of OPERANDS) if (re.test(nm)) return regs || [/\((x\d+)\)/.exec(nm)[1]];
+  if (!ENTRY_READS.test(nm)) return [];
+  R._entryReads ||= new Map();
+  if (R._entryReads.has(t)) return R._entryReads.get(t);
+  const reads = new Set(), written = new Set();
+  for (let a = t, n = 0, jumps = 0; n < 16 && a >= 0 && a + 4 <= R.img.codeSize; n++, a += 4) {
+    const i = decode(R.img.word(a), a), m = i.mnemonic;
+    if (m === 'b' && jumps++ < 2) { a = i.sem.br.target - 4; continue; }
+    if (i.sem.br || m === 'ret' || m === 'udf' || m === '.unknown') break;
+    // a store (register spill on the stack) is no use of the value
+    if (!/^st/.test(m)) for (const r of i.sem.reads) if (/^x([0-9]|1[0-5])$/.test(r) && !written.has(r)) reads.add(r);
+    for (const r of i.sem.writes) written.add(r);
+  }
+  const out = [...reads];
+  R._entryReads.set(t, out);
+  return out;
+}
+
+/** family / body name -> the variant name raise.mjs's rules key on (or the name unchanged) */
+export function refineStub(R, name, target) {
+  if (!name || target === undefined) return name;
+  if (process.env.RAISE_FAMILY_NAMES && REFINED.test(familyOf(name)) && !name.includes('->')) name = familyOf(name);
+  const fam = familyOf(name);
+  // a by-name property read whose variant was not told apart (v5: the shared body `ReadAtSite.OfAnyValue`)
+  if ((fam === 'ReadAtSite' || fam === 'ReadAtSiteAskingStructureFirst') && !/UnderName/.test(name)) {
+    const of = /\.OfCell/.test(name) ? 'OfCell' : 'OfAnyValue';
+    if (readsSiteTable(R, target) || readsSiteTable(R, target + 4)) return `${fam}.${of}UnderNameWithColumn`;
+    return name;
+  }
+  if (/^(CallValue|CallValueWithoutThis|CallValueCell|CallValueCellWithoutThis)$/.test(name)) {
+    const n = callArgc(R, target);
+    return n === null ? name : `${name}.Ordinary.n${n}`;
+  }
+  // a method call whose receiver is the previous call's result ("lending"): the same registers as the plain one
+  let m;
+  if ((m = /^CallMethodByIdLending\.\w+\.n(\d+)$/.exec(name))) return `CallMethodById.n${m[1]}`;
+  if (name === 'CallMethodAtSite' || name === 'CallMethodAtSiteLending') {
+    if (!readsSiteTable(R, target) && !readsSiteTable(R, target + 8)) return name;
+    const n = callArgc(R, target);
+    return n === null ? name : `${name}.UnderNameWithColumn.n${n}`;
+  }
+  if (name === 'AllocateCell') return 'AllocateCell.Any';
+  if (name === 'UnaryOperation') return unaryKind(R, target) || name;
+  if (name === 'StoreStringConstant') return storeStringSlot(R, target) || name;
+  if (name === 'Concatenate') return concatArity(R, target) || name;
+  if (name === 'ArrayLiteral') return arrayLiteralLength(R, target) || name;
+  if (name === 'CallMethodById') { const n = callArgc(R, target); return n === null ? name : `CallMethodById.n${n}`; }
+  if (name === 'BinaryOperation') { const k = binaryKind(R, target); return k ? `BinaryOperation.${k}` : name; }
+  // a string compare whose length was not told apart: the body's length check `ldur w17, [xS, 4]; cmp w17, #n`
+  if (/^(Value|String)Equals(Characters|LiteralOfLength)$/.test(name)) { const n = lengthChecked(R, target); return n === null ? name : `${name}.n${n}`; }
+  return name;
+}
+
+function lengthChecked(R, t) {
+  let lenReg = null;
+  for (let a = t, n = 0, jumps = 0; n < 16 && a >= 0 && a + 4 <= R.img.codeSize; n++, a += 4) {
+    const i = decode(R.img.word(a), a), m = i.mnemonic, o = i.ops;
+    if (m === 'b' && jumps++ < 2) { a = i.sem.br.target - 4; continue; }
+    if (m === 'ret') return null;
+    if (m === 'ldur' && o[1] && o[1].t === 'mem' && o[1].disp === 4 && o[0].t === 'reg' && o[0].k === 'w') { lenReg = reg(o[0]); continue; }
+    if (m === 'cmp' && lenReg && o[0].t === 'reg' && reg(o[0]) === lenReg && o[1].t === 'imm') return immOf(o[1]);
+  }
+  return null;
+}
+
+/** a stub entry past its thunk: leading register moves, then up to two unconditional jumps */
+function bodyOf(R, t) {
+  for (let a = t, n = 0, jumps = 0; n < 8 && a >= 0 && a + 4 <= R.img.codeSize; n++, a += 4) {
+    const i = decode(R.img.word(a), a);
+    if (i.mnemonic === 'b' && jumps++ < 2) { a = i.sem.br.target - 4; continue; }
+    if (i.mnemonic === 'mov' && i.ops[1] && i.ops[1].t === 'reg') continue;
+    return a;
+  }
+  return t;
+}
+
+/** StoreStringConstant: the slot store `stur x16, [xR, #8n]` -> StoreStringConstant.n<n>(xR) */
+function storeStringSlot(R, t) {
+  t = bodyOf(R, t);
+  for (let a = t, n = 0; n < 10 && a + 4 <= R.img.codeSize; n++, a += 4) {
+    const i = decode(R.img.word(a), a), o = i.ops;
+    if (i.mnemonic === 'ret' || (i.sem.br && i.sem.br.kind === 'call')) return null;
+    if ((i.mnemonic === 'stur' || i.mnemonic === 'str') && reg(o[0]) === 'x16' && o[1].t === 'mem' && !o[1].index && o[1].disp > 0 && o[1].disp % 8 === 0)
+      return `StoreStringConstant.n${o[1].disp / 8}(${reg(o[1].base)})`;
+  }
+  return null;
+}
+
+/** ArrayLiteral: the butterfly header it writes, `mov x16, #(capacity << 32 | length)` -> ArrayLiteral.n<length> */
+function arrayLiteralLength(R, t) {
+  t = bodyOf(R, t);
+  for (let a = t, n = 0; n < 12 && a + 4 <= R.img.codeSize; n++, a += 4) {
+    const i = decode(R.img.word(a), a), o = i.ops;
+    if (i.mnemonic === 'ret' || (i.sem.br && i.sem.br.kind === 'call')) return null;
+    if ((i.mnemonic === 'mov' || i.mnemonic === 'movz') && reg(o[0]) === 'x16' && o[1].t === 'imm') {
+      let v = BigInt(immOf(o[1]));
+      const k = decode(R.img.word(a + 4), a + 4);   // movk x16, #capacity, lsl #32
+      if (k.mnemonic === 'movk' && reg(k.ops[0]) === 'x16') v |= BigInt(immOf(k.ops[1]));
+      return v >> 32n ? `ArrayLiteral.n${Number(v & 0xffffffffn)}` : null;
+    }
+  }
+  return null;
+}
+
+/** Concatenate: the parts are x11, x12 (n2), then x3 (n3): n3 alone loads through x3 */
+function concatArity(R, t) {
+  t = bodyOf(R, t);
+  let seen = false;
+  for (let a = t, n = 0; n < 48 && a + 4 <= R.img.codeSize; n++, a += 4) {
+    const i = decode(R.img.word(a), a), o = i.ops;
+    if (i.mnemonic === 'ret') break;
+    if (/^ld/.test(i.mnemonic)) { seen = true; if (o[1] && o[1].t === 'mem' && reg(o[1].base) === 'x3') return 'Concatenate.n3'; }
+  }
+  return seen ? 'Concatenate.n2' : null;
+}
+
+/** which BinaryOperation a body is: the first arithmetic, compare-result or float op of its straight-line
+ *  code (the int32 fast path, or the double path of an AfterInt32Check body); null when nothing tells */
+const BIN_INT = { adds: 'Add', subs: 'Sub', smull: 'Mul', sdiv: 'Mod', and: 'BitAnd', orr: 'BitOr', eor: 'BitXor', lsl: 'LShift', asr: 'RShift', lsr: 'URShift' };
+const BIN_FP = { fadd: 'Add', fsub: 'Sub', fmul: 'Mul', fdiv: 'Div' };
+const BIN_CC = { gt: 'Greater', ge: 'GreaterEq', lt: 'Less', mi: 'Less', lo: 'Less', le: 'LessEq', ls: 'LessEq' };
+export function binaryKind(R, t) {
+  t = bodyOf(R, t);
+  // Add alone first checks both operands for strings (concatenation): tst x0, x28; b.ne; tst x1, x28
+  const w = (k) => decode(R.img.word(t + 4 * k), t + 4 * k);
+  const tst = (i, r) => i.mnemonic === 'tst' && reg(i.ops[0]) === r && i.ops[1].t === 'reg' && reg(i.ops[1]) === 'x28';
+  if (t + 12 <= R.img.codeSize && tst(w(0), 'x0') && tst(w(2), 'x1')) return 'Add';
+  for (let a = t, n = 0; n < 96 && a >= 0 && a + 4 <= R.img.codeSize; n++, a += 4) {
+    const i = decode(R.img.word(a), a), m = i.mnemonic, o = i.ops;
+    if (m === 'cset' && reg(o[0]) === 'x0' && BIN_CC[i.cc]) return BIN_CC[i.cc];
+    if (BIN_FP[m] && o.length === 3) return BIN_FP[m];
+    // int ops of two registers (not the tag arithmetic on x27/x28, not immediates)
+    if (BIN_INT[m] && o.length >= 3 && o[1].t === 'reg' && o[2].t === 'reg' && reg(o[0]) === 'x11'
+        && ![reg(o[1]), reg(o[2])].some((r) => r === 'x27' || r === 'x28')) return BIN_INT[m];
+  }
+  return null;
+}
+
+/** which UnaryOperation a body is, from its int32 fast path (Bun 1.4.6 canary bodies):
+ *  cmp x0,x27 / negs | adds #1 | subs #1 | mvn;  tst x0,x27 = ToNumeric;  tst x0,x28 = string check
+ *  (AddToEmptyString and ToString share the fast path: taken as ToString) */
+function unaryKind(R, t) {
+  const ins = [];
+  for (let a = t, n = 0, jumps = 0; n < 8 && a >= 0 && a + 4 <= R.img.codeSize; n++, a += 4) {
+    const i = decode(R.img.word(a), a);
+    if (i.mnemonic === 'b' && jumps++ < 2 && ins.length === 0) { a = i.sem.br.target - 4; continue; }
+    if (/^mov/.test(i.mnemonic) && ins.length === 0) continue;   // thunk moves
+    ins.push(i);
+    if (i.mnemonic === 'ret') break;
+  }
+  if (!ins.length) return null;
+  const op0 = (i, k) => i.ops[k] && i.ops[k].t === 'reg' ? reg(i.ops[k]) : null;
+  const i0 = ins[0];
+  if (i0.mnemonic === 'tst' && op0(i0, 0) === 'x0' && op0(i0, 1) === 'x27') return 'UnaryOperation.ToNumeric';
+  if (i0.mnemonic === 'tst' && op0(i0, 0) === 'x0' && op0(i0, 1) === 'x28') return 'UnaryOperation.ToString';
+  if (!(i0.mnemonic === 'cmp' && op0(i0, 0) === 'x0' && op0(i0, 1) === 'x27')) return null;
+  for (const i of ins.slice(1, 6)) {
+    const imm1 = i.ops[2] && i.ops[2].t === 'imm' && immOf(i.ops[2]) === 1;
+    if (i.mnemonic === 'negs') return 'UnaryOperation.Negate';
+    if (i.mnemonic === 'adds' && imm1) return 'UnaryOperation.Increment';
+    if (i.mnemonic === 'subs' && imm1) return 'UnaryOperation.Decrement';
+    if (i.mnemonic === 'mvn') return 'UnaryOperation.BitNot';
+  }
+  return null;
+}
+
+/** x9 of a by-name access site = base + 2 * site; the base is the lowest x9 any by-name stub call in
+ *  the image sets, rounded down to 4 KiB, and must hold every site (NamesOfSites entries) */
+export function siteTable(R) {
+  if (R._siteTable !== undefined) return R._siteTable;
+  R._siteTable = R.desc.sites || null;
+  const sec = R.img.section('NamesOfSites');
+  if (!sec || !sec.size) return R._siteTable;
+  const nSites = sec.size / 2, names = new Map();
+  let lo = Infinity, hi = -1;
+  const img = R.img, starts = R.starts, end = img.codeSize;
+  const from = starts && starts.length ? starts[0] : 0;
+  for (let a = from; a < end; a += 4) {
+    const w = img.word(a);
+    if (((w & 0xfc000000) >>> 0) !== 0x94000000) continue;
+    const t = a + (((w & 0x3ffffff) << 6) >> 4);
+    if (t < 0 || t + 4 > end || R.startSet.has(t)) continue;
+    let nm = names.get(t);
+    if (nm === undefined) { nm = R.stubName(t) || ''; names.set(t, nm); }
+    if (!/UnderName|^ReadAtSite|^CallMethodAtSite$/.test(nm)) continue;
+    let v = null;
+    for (let k = a - 4; k >= a - 32 && k >= 0; k -= 4) {
+      const i = decode(img.word(k), k);
+      if (!(i.ops[0] && reg(i.ops[0]) === 'x9' && i.ops[0].t === 'reg')) continue;
+      if (i.mnemonic === 'movk') { v = (v || 0) + immOf(i.ops[1]); continue; }
+      if ((i.mnemonic === 'mov' || i.mnemonic === 'movz') && i.ops[1].t === 'imm') v = (v || 0) + immOf(i.ops[1]); else v = null;
+      break;
+    }
+    if (v === null) continue;
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  if (hi < 0) return R._siteTable;
+  const base = lo - (lo % 0x1000);
+  if (hi < base + 2 * nSites) R._siteTable = { base, stride: 2 };
+  return R._siteTable;
+}
+
+/** rules for operations raise.mjs has none for. c = {F, F0, val, set, fail, st, emitting, usedLocal, target};
+ *  returns true when the call is handled (raised or failed with a reason) */
+export function stubRule(R, name, c) {
+  const { val, set, fail, F } = c;
+  const flags = (e) => { R.stubFlags = { kind: 'bool', eqTrue: e }; return true; };
+  let m;
+  // GC store barrier: raised code has no collector to tell
+  if (/^WriteBarrier(\.|$)/.test(name)) return true;
+  // ---- equality. Equal.<Kind>: x0, x1 -> w0 = 0/1; Equal.<Kind>InFlags: Z set when equal
+  if ((m = /^Equal\.(Strict|Loose)(InFlags)?(?:\.\w+)?$/.exec(name))) {
+    const a = val('x0'), b = val('x1');
+    if (a === null || b === null) { fail('stub:Equal-args'); return true; }
+    const e = `${a} ${m[1] === 'Strict' ? '===' : '=='} ${b}`;
+    if (m[2]) return flags(e);
+    set('x0', 'w', `(${e} ? 1 : 0)`); return true;
+  }
+  // two string cells (x11, x12) that are not the same cell -> w0 = 0/1
+  if (/^DistinctStringsAreEqual(\.|$)/.test(name)) {
+    const a = val('x11'), b = val('x12');
+    if (a === null || b === null) { fail('stub:DistinctStringsAreEqual-args'); return true; }
+    set('x0', 'w', `(${a} === ${b} ? 1 : 0)`); return true;
+  }
+  // a value (Value*: any value, String*: a string cell) in x11 against a short literal whose 8-bit characters
+  // are packed little-endian into x9 -> Z set when equal
+  if ((m = /^(?:Value|String)EqualsLiteralOfLength\.n(\d+)(?:\.\w+)?$/.exec(name))) {
+    const v = val('x11'), n = +m[1], w = F.x9 && F.x9.k === 'c' ? F.x9.v : null;
+    if (v === null || w === null || n > 8) { fail('stub:EqualsLiteralOfLength-args'); return true; }
+    let s = '';
+    for (let k = 0; k < n; k++) s += String.fromCharCode(Number((w >> BigInt(8 * k)) & 0xffn));
+    return flags(`${v} === ${JSON.stringify(s)}`);
+  }
+  // a value in x11 against n 8-bit characters at byte w9 of the image's Text -> Z set when equal
+  if ((m = /^(?:Value|String)EqualsCharacters\.n(\d+)(?:\.\w+)?$/.exec(name))) {
+    const v = val('x11'), n = +m[1], off = F.x9 && F.x9.k === 'c' ? Number(F.x9.v & 0xffffffffn) : null;
+    if (v === null || off === null) { fail('stub:EqualsCharacters-args'); return true; }
+    if (!R.text) return flags(`${v} === $text(${off}, ${n})`);     // --sample: no string reads
+    if (off + n > R.text.text.size) { fail('stub:EqualsCharacters-range'); return true; }
+    return flags(`${v} === ${JSON.stringify(R.text._chars(off, n, false))}`);
+  }
+  // ---- o.size-like read (a Map/Set size or a property of that name): x2 = o, x9 = the access site -> x0
+  if (/^ReadSizeOfTableAtSite(\.|$)/.test(name)) {
+    const nm = R.siteName(F.x9 && F.x9.k === 'c' ? F.x9.v : null), o = val('x2');
+    if (nm === null || o === null) { fail('stub:ReadSizeOfTableAtSite-args'); return true; }
+    set('x0', 'v', R.prop(o, nm)); return true;
+  }
+  // ---- string x11 + String(x12) + string x3 (a converted addend between two strings)
+  if (/^ConvertAndConcatenate\.AddendBetweenStrings(\.|$)/.test(name)) {
+    const a = val('x11'), v = val('x12'), b = val('x3');
+    if (a === null || v === null || b === null) { fail('stub:ConvertAndConcatenate-args'); return true; }
+    set('x0', 'v', `$str(${a}) + String(${v}) + $str(${b})`); return true;
+  }
+  // ---- o.name tested for truth: x2 = o, x9 = the access site (its name) -> x0 = the value, Z set when falsy
+  if (/^ReadTruthAtSite\w*\.Of(AnyValue|Cell)UnderName\w*$/.test(name)) {
+    const nm = R.siteName(F.x9 && F.x9.k === 'c' ? F.x9.v : null), o = val('x2');
+    if (nm === null || o === null) { fail('stub:ReadTruthAtSite-args'); return true; }
+    set('x0', 'v', R.prop(o, nm));
+    return flags(`!${c.val('x0')}`);
+  }
+  // ---- the value in register r as a boolean -> w0 = 0/1
+  if ((m = /^ToBoolean(?:\((x\d+)\))?$/.exec(name))) {
+    const v = val(m[1] || 'x0');
+    if (v === null) { fail('stub:ToBoolean-args'); return true; }
+    set('x0', 'w', `(${v} ? 1 : 0)`); return true;
+  }
+  // ---- truthiness of the value in register r: Z set when falsy
+  if ((m = /^ValueIsTruthy\((x\d+)\)$/.exec(name))) {
+    const v = val(m[1]);
+    if (v === null) { fail('stub:ValueIsTruthy-args'); return true; }
+    return flags(`!${v}`);
+  }
+  // ---- unary operators: x0 -> x0
+  if ((m = /^UnaryOperation\.(Negate|Increment|Decrement|BitNot|ToNumeric|AddToEmptyString)(?:\.\w+)?$/.exec(name))) {
+    const v = val('x0');
+    if (v === null) { fail('stub:UnaryOperation-args'); return true; }
+    const num = `(typeof (${v}) === "bigint" ? (${v}) : +(${v}))`;
+    const e = { Negate: `-(${v})`, BitNot: `~(${v})`, ToNumeric: num, Increment: `${num} + (typeof (${v}) === "bigint" ? 1n : 1)`,
+      Decrement: `${num} - (typeof (${v}) === "bigint" ? 1n : 1)`, AddToEmptyString: `"" + (${v})` }[m[1]];
+    set('x0', 'v', `(${e})`); return true;
+  }
+  // ---- o[K] for a constant index K: x0 = o -> x0
+  if ((m = /^GetByValAtKnownIndex\.n(\d+)$/.exec(name))) {
+    const o = val('x0');
+    if (o === null) { fail('stub:GetByValAtKnownIndex-args'); return true; }
+    set('x0', 'v', `${o}[${m[1]}]`); return true;
+  }
+  // ---- o[k]: x0 = o, x1 = k -> x0, every other register kept
+  if (/^GetByValKeepingRegisters(\.|$)/.test(name)) {
+    const o = val('x0'), k = val('x1');
+    if (o === null || k === null) { fail('stub:GetByVal-args'); return true; }
+    set('x0', 'v', `${o}[${k}]`); return true;
+  }
+  return false;
+}
