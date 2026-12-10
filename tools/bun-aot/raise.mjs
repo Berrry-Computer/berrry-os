@@ -1353,9 +1353,11 @@ export class Raiser {
 
   /** immediate a per-site stub thunk loads into w9 before jumping to the shared body (site / name number) */
   thunkImm(t) {
-    for (let a = t, n = 0; n < 4; n++, a += 4) {
+    for (let a = t, n = 0, jumps = 0; n < 6; n++, a += 4) {
       const i = decode(this.img.word(a), a);
       if ((i.mnemonic === 'mov' || i.mnemonic === 'movz') && rk(i.ops[0]) === 'x9' && i.ops[1].t === 'imm') return Number(i.ops[1].v) * 2 ** immShift(i.ops[1]);
+      // a register-move thunk that jumps into the per-site thunk setting x9 (v5: mov x0, x1; b <mov w9, #id; b body>)
+      if (i.mnemonic === 'b' && jumps++ < 2 && n > 0) { a = i.sem.br.target - 4; continue; }
       if (i.sem.br) break;
     }
     return null;

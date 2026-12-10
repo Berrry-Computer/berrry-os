@@ -270,6 +270,18 @@ export function stubRule(R, name, c) {
     if (off + n > R.text.text.size) { fail('stub:EqualsCharacters-range'); return true; }
     return flags(`${v} === ${JSON.stringify(R.text._chars(off, n, false))}`);
   }
+  // ---- o.size-like read (a Map/Set size or a property of that name): x2 = o, x9 = the access site -> x0
+  if (/^ReadSizeOfTableAtSite(\.|$)/.test(name)) {
+    const nm = R.siteName(F.x9 && F.x9.k === 'c' ? F.x9.v : null), o = val('x2');
+    if (nm === null || o === null) { fail('stub:ReadSizeOfTableAtSite-args'); return true; }
+    set('x0', 'v', R.prop(o, nm)); return true;
+  }
+  // ---- string x11 + String(x12) + string x3 (a converted addend between two strings)
+  if (/^ConvertAndConcatenate\.AddendBetweenStrings(\.|$)/.test(name)) {
+    const a = val('x11'), v = val('x12'), b = val('x3');
+    if (a === null || v === null || b === null) { fail('stub:ConvertAndConcatenate-args'); return true; }
+    set('x0', 'v', `$str(${a}) + String(${v}) + $str(${b})`); return true;
+  }
   // ---- o.name tested for truth: x2 = o, x9 = the access site (its name) -> x0 = the value, Z set when falsy
   if (/^ReadTruthAtSite\w*\.Of(AnyValue|Cell)UnderName\w*$/.test(name)) {
     const nm = R.siteName(F.x9 && F.x9.k === 'c' ? F.x9.v : null), o = val('x2');
