@@ -243,10 +243,13 @@ session CPU              1,881 ms                                  3,932 ms
 
 ### On the PW5
 
-Not run yet: the Kindle was off USBNet the whole time (en12 down, ssh to
-192.168.15.244 timing out, checked every 10 min for 2 h). Everything is
-ready; with the Kindle on USBNet (and `hosts/kindle/configure-usbnet-macos.sh`
-done):
+Not run yet. ssh to 192.168.15.244 timed out at 15:12, 15:22 and 15:32,
+and again after the Kindle was reported plugged in. At that point the Mac
+saw no USB device under either XHCI controller (`ioreg -p IOUSB`) and no
+RNDIS interface (no en12; en1-en4 inactive), so the Kindle had not
+enumerated at all: it was asleep, the cable was charge-only, or USBNet was
+off. Everything is ready. With the Kindle on USBNet (and
+`hosts/kindle/configure-usbnet-macos.sh` done):
 
 ```sh
 sh hosts/kindle/claude-qjs-kindle.sh push
