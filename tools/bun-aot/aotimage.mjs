@@ -11,6 +11,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { BunMap } from './bunmap.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -58,7 +59,12 @@ export class Image {
     this._starts = null;
   }
 
-  static open(file) { return new Image(fs.readFileSync(file)); }
+  /** FILE.map (written by BUN_JSC_aotMapFilePath at build time), when present, names functions and stubs */
+  static open(file, mapFile = file + '.map') {
+    const img = new Image(fs.readFileSync(file));
+    img.map = BunMap.open(mapFile);
+    return img;
+  }
 
   u32(o) { return this.dv.getUint32(o, true); }
   u16(o) { return this.dv.getUint16(o, true); }
@@ -101,7 +107,9 @@ export class Image {
 
   functionEnd(f) {
     const st = this.starts();
-    return f + 1 < st.length ? st[f + 1] : this.codeSize;
+    if (f + 1 < st.length) return st[f + 1];
+    const fe = this.desc.header.functionsEnd ? this.u32(this.off + this.desc.header.functionsEnd) : 0;
+    return fe > st[f] && fe <= this.codeSize ? fe : this.codeSize;
   }
 
   /** ImageFunctions encoding: side table offset per function */
@@ -148,21 +156,27 @@ export class Image {
     return (this._stubs = out);
   }
 
-  /** the stub blob: the function holding most stub entry points (the largest one) */
+  /**
+   * the stub blob: a "function" item far larger than any compiled function
+   * (>= 1 MiB; v5 images put the shared stubs there), else index -1. The
+   * shared code before function 0 (keyed stubs, and all stubs in small v6
+   * images) is stub code too: see isStub.
+   */
   stubBlob() {
     if (this._blob) return this._blob;
     const st = this.starts();
     let best = 0, bs = 0;
     for (let f = 0; f + 1 < st.length; f++) if (st[f + 1] - st[f] > bs) { bs = st[f + 1] - st[f]; best = f; }
+    if (bs < (1 << 20)) return (this._blob = { index: -1, lo: 0, hi: st[0] });
     return (this._blob = { index: best, lo: st[best], hi: st[best + 1] });
   }
 
-  /** is code offset t a stub entry (inside the blob, or keyed) */
+  /** is code offset t a stub entry (shared code before function 0, the blob, or keyed) */
   isStub(t) {
     if (t == null) return false;
     if (!this._keyed) this._keyed = new Map(this.stubs().map(s => [s.off, s]));
     const b = this.stubBlob();
-    return (t >= b.lo && t < b.hi) || this._keyed.has(t);
+    return t < this.starts()[0] || (t >= b.lo && t < b.hi) || this._keyed.has(t) || !!(this.map && this.map.target(t));
   }
 
   stubAt(t) {

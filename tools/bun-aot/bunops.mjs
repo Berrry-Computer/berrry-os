@@ -435,8 +435,9 @@ export function stubKind(img, t) {
   if (!img._stubKinds) img._stubKinds = new Map();
   if (img._stubKinds.has(t)) return img._stubKinds.get(t);
   let r = { kind: 'inline' };
-  const st = img.stubAt(t);
-  if (st) r = { kind: 'keyed', family: st.family };
+  const st = img.stubAt(t), mt = img.map && img.map.target(t);
+  if (mt) r = { kind: 'keyed', family: mt.name + (mt.operation ? '->' + mt.operation : ''), map: mt };
+  else if (st) r = { kind: 'keyed', family: st.family };
   else {
     let a = t, slot = null;
     for (let n = 0; n < 16; n++) {
