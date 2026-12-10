@@ -519,6 +519,8 @@
   "builtinCellsIndex": 59,
   "dataIndex": 57,
   "requestsIndex": 58,
+  "staticDataBase": -1114112,
+  "staticDataNote": "a requests word = a static slot offset from x26 - 0x110000, the word before it = the ProgramTables.data node the loader fills it from (copy-on-write array storage; checked on p7)",
   "layoutsIndex": 2,
   "allocationRowsIndex": 5,
   "layoutDataSize": 32,
@@ -528,27 +530,56 @@
   "layoutNote": "layouts[shape] = offset of LayoutData (32 bytes; word 0 bits 0-3 kind, 28 hasExtraPropertiesSlot, 29 hasExtensionData; u16 numberOfFields at 16, numberOfFieldOperands at 18), then FieldData[12 bytes: name24, flags, type, SlotData offset24|rep8], u32 field operands, MethodData[8 bytes: name, FunctionID]; Instance layouts have ClassData (56 bytes, numberOfMethods at 16) before it",
   "note": "ProgramTables: magic, ..., TableRange ranges[] at +68; builtinCells = FOR_EACH_AOT_PROGRAM_TABLE index 59 (27 object + 18 function + 14)"
  },
+ "sites": {
+  "base": 425984,
+  "stride": 2,
+  "note": "x9 at a by-name access stub = statics offset 0x68000 + 2*site; NamesOfSites = u16 identifier per site"
+ },
  "instance": {
   "offset": 112,
   "note": "[x26+0x70] = Instance*; [x26+off] for 0<=off<staticsAbove = Instance fields, above and below = static slots",
   "staticsAbove": 4096,
-  "fields": { "40": "stackLimit", "88": "singleCharacterStrings" },
-  "constants": { "60": 0 },
+  "fields": {
+   "16": "vm",
+   "40": "stackLimit",
+   "88": "singleCharacterStrings",
+   "80": "closureTable"
+  },
+  "constants": {
+   "60": 0
+  },
   "constantsNote": "InstanceHeader byte 0x3c = mutatorShouldBeFenced: 0, raised code runs on one thread with no concurrent marker",
-  "fieldsNote": "InstanceHeader words (runtime/AOTInstance.h), byte offset from x26: 0x28 stack limit (stackMirror; prologues compare sp with it), 0x58 singleCharacterStrings (one JSString* per char code)"
+  "fieldsNote": "InstanceHeader words (runtime/AOTInstance.h), byte offset from x26: 0x28 stack limit (stackMirror; prologues compare sp with it), 0x58 singleCharacterStrings (one JSString* per char code); 0x50 closureTable (u32 per function-table entry, 1-based: the constant-cell index of its function object minus 1, 0 = not made yet)"
  },
  "cell": {
   "typeByte": 5,
-  "collection": { "storage": 16, "liveCount": 12, "note": "JSSet/JSMap: word 0x10 = storage (null while empty), u32 storage+0xc = live entries (.size)" },
+  "collection": {
+   "storage": 16,
+   "liveCount": 12,
+   "note": "JSSet/JSMap: word 0x10 = storage (null while empty), u32 storage+0xc = live entries (.size)"
+  },
   "indexingTypeByte": 4,
   "contiguousArrayIndexingType": 9,
+  "arrayHeaderWord": 4194313,
+  "arrayHeaderNote": "u32 at byte 4 read whole: IndexingType 9 | inline flag bit 22 (the for-of fast path over an array requires it set; else ThrowAtSite)",
+  "stringImpl": {
+   "characters": 8,
+   "length": 4,
+   "flags": 16,
+   "flags8Bit": 4,
+   "note": "JSString word 8 = impl (bit 0 = rope); impl+8 characters, u32 impl+4 length, u32 impl+0x10 flags (bit 2 = 8-bit)"
+  },
   "butterfly": 8,
   "layoutNote": "JSObject: byte 4 = IndexingType (IsArray 1 | shape 0x0e, ContiguousShape 8), word 8 = butterfly (length u32 at -8, capacity u32 at -4, elements at +0)",
   "types": {
    "string": 2,
-   "firstObject": 34
+   "array": 48,
+   "firstObject": 34,
+   "proxy": 76,
+   "promise": 89
   },
-  "note": "JSCell byte 5 = JSType"
+  "note": "JSCell byte 5 = JSType",
+  "typeInfoFlagsByte": 15
  },
  "jsBuiltins": {
   "note": "functions whose map source starts with sourcePrefix are Bun's own JS builtins compiled into the image: they are not raised, and a call to one becomes a call of the host engine's builtin (x0 = this, x1.. = arguments). Path rule: engine/<X>Prototype.ts -> <X>.prototype.<name>, engine/<X>Constructor.ts -> <X>.<name>; 'files' maps a whole file to a holder, 'names' maps file:name to a path (null = no host equivalent); %Name% = a host intrinsic with no global path",
@@ -562,7 +593,53 @@
    "engine/SetIteratorPrototype.ts": "%SetIterator%.prototype"
   },
   "names": {
-   "prelude/array-sort.ts:sort": "Array.prototype.sort"
+   "prelude/array-sort.ts:sort": "Array.prototype.sort",
+   "prelude/iterator-consumers.ts:openIterator": "%IteratorConsumers%.openIterator",
+   "prelude/iterator-consumers.ts:wayToStepIterator": "=10",
+   "prelude/iterator-consumers.ts:stepIteratorInWay": "%IteratorConsumers%.stepIteratorInWay",
+   "prelude/iterator-consumers.ts:stepIterator": "%IteratorConsumers%.stepIterator"
+  },
+  "arity": {
+   "prelude/iterator-consumers.ts:openIterator": 0
   }
+ },
+ "hostModules": {
+  "note": "functions whose map source is one of Bun's Node-compat modules (internal:*, node:*) are not raised: a call to one becomes a call of the same-named export of the host's Node layer (hosts/ios/ClaudeHost/js/node.js on claude-qjs, node's own modules on node), path '@<module>.<name>'; 'modules' maps a source to the host module (null = internal helpers with no export, called only from other module code), 'names' maps source:name to a path",
+  "prefixes": [
+   "internal:",
+   "node:"
+  ],
+  "modules": {
+   "internal:util/inspect": "util",
+   "node:util": "util",
+   "node:url": "url",
+   "internal:url": "url",
+   "node:path": "path",
+   "node:fs": "fs",
+   "node:events": "events",
+   "node:os": "os",
+   "node:buffer": "buffer",
+   "node:child_process": "child_process",
+   "node:crypto": "crypto",
+   "node:stream": "stream",
+   "node:string_decoder": "string_decoder",
+   "node:querystring": "querystring",
+   "node:assert": "assert",
+   "node:timers": "timers",
+   "node:process": "process",
+   "node:readline": "readline",
+   "node:zlib": "zlib",
+   "internal:primordials": null,
+   "internal:shared": null,
+   "internal:validators": null
+  },
+  "names": {}
+ },
+ "vm": {
+  "note": "VM words read through the instance vm field: [[x26+0x10]+off]",
+  "fields": {
+   "40080": "iterationDone"
+  },
+  "fieldsNote": "0x9c90: the marker prelude/iterator-consumers.ts stepIterator returns when the iterator is done"
  }
 }
