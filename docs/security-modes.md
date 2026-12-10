@@ -58,6 +58,19 @@ mode file:
   ("Welcome to Berrry OS"), which recommends Normal. Until the user picks, the
   host answers Dev and runs no code tree.
 
+**Dev needs storage access** (`/sdcard` is shared storage); Normal needs none.
+The app asks only when Dev is picked: the runtime READ/WRITE prompt on API <= 29,
+the per-app All files access screen on API 30+ (`VibeNativeActivity`
+`hasStorageAccess`/`requestStorageAccess`, reached through the rescue action
+`storage`). A marker, `files/storage-pending`, records that the answer is owed.
+The answer (`onRequestPermissionsResult`, or `onResume` after Settings) reopens
+the chooser/Rescue: granted -> `env.rescue.auto = "dev"` and it goes on into
+Dev by itself (unpacking `payload.tar` if the tree is missing); refused -> the
+chooser stays, with a footer saying Dev needs storage access. The marker also
+covers the OS killing the process while Settings is open. When the mode is
+Dev and access is missing (e.g. a reinstall over an existing `/sdcard` tree),
+Rescue says "Dev mode needs storage access" and offers Grant first.
+
 JS reads the mode as `env.system.devMode`. The stdlib has `devMode(env)` and
 `verboseLogs(env)` (an absent `devMode` counts as Dev). C code uses
 `berrry_host_dev_mode()` and `berrry_verbose_logs()` from `engine/boot.h`.

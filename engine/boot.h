@@ -130,6 +130,12 @@ typedef struct BerrryRescueInfo {
                                   * Set: the host's git has no path-limited stash
                                   * (iOS lg2), so rollback moves <subdir> into this
                                   * dir first, then restores it. */
+    const char *storage;     /* NULL: not needed or not known. "ok" | "missing":
+                              * the Dev home needs the host's storage permission
+                              * (Android) and it is (not) granted. */
+    const char *notice;      /* one line for the footer (a refused request), or NULL */
+    const char *auto_action; /* run on open as if tapped: "dev" = choose Dev
+                              * (storage was just granted), or NULL */
 } BerrryRescueInfo;
 
 /* Malloc'd JSON for Options.rescue_info. */

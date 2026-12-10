@@ -61,6 +61,12 @@ int jni_bridge_has_hardware_keyboard(void);
 int jni_bridge_a11y_generation(void);
 void jni_bridge_a11y_publish(int fb_w, int fb_h, int n, const char* const* ids,
                              const char* const* labels, const int* rects);
+/* Storage access for Dev mode's /sdcard home (host_android_boot.c):
+ * 1 allowed, 0 not, -1 unknown (no VibeNativeActivity to ask). Any thread. */
+int jni_bridge_storage_access(void);
+/* Ask for it: the runtime prompt (API <= 29) or the All files access screen
+ * (30+). The answer comes back through hab_storage_result. 1 = asked. */
+int jni_bridge_request_storage(void);
 /* This APK's versionName ("" until jni_bridge_init) and versionCode. */
 const char* jni_bridge_app_version(long long* code);
 void jni_bridge_screen_geometry(JNIScreenGeometry* out);

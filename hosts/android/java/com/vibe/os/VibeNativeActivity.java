@@ -104,6 +104,75 @@ public class VibeNativeActivity extends NativeActivity {
     /* Accessibility: a service came on/off; ACTION_CLICK at (x, y), framebuffer px. */
     public static native void nativeOnAccessibility(boolean on);
     public static native void nativeOnAccessibilityClick(int x, int y);
+    /* The answer to requestStorageAccess (host_android_boot.c hab_storage_result). */
+    public static native void nativeOnStorageAccess(boolean granted);
+
+    /* ---- storage access for Dev mode (/sdcard/berry-os) --------------------
+     * Dev keeps its home on shared storage. API <= 29: the READ/WRITE runtime
+     * prompt; API 30+: the per-app All files access screen. Native asks
+     * (rescue/chooser "storage" action) and is told the answer. */
+    private static final int REQ_STORAGE = 7201;
+    private boolean storageViaSettings;   /* a Settings screen is out: answer on resume */
+    private boolean storagePromptBlocked; /* "don't ask again": the prompt no longer shows */
+
+    /** Native, any thread. */
+    public boolean hasStorageAccess() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try { if (android.os.Environment.isExternalStorageManager()) return true; } catch (Throwable t) { }
+        }
+        return checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Native, any thread. */
+    public void requestStorageAccess() {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (hasStorageAccess()) { reportStorage(); return; }
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        storageViaSettings = true;
+                        try {
+                            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                                     Uri.parse("package:" + getPackageName())));
+                        } catch (Throwable t) {
+                            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                        }
+                        return;
+                    }
+                    if (storagePromptBlocked) {
+                        storageViaSettings = true;
+                        startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                 Uri.parse("package:" + getPackageName())));
+                        return;
+                    }
+                    requestPermissions(new String[] {
+                        android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                        android.Manifest.permission.WRITE_EXTERNAL_STORAGE }, REQ_STORAGE);
+                } catch (Throwable t) {
+                    Log.w(TAG, "requestStorageAccess failed", t);
+                    storageViaSettings = false;
+                    reportStorage();
+                }
+            }
+        });
+    }
+
+    private void reportStorage() {
+        boolean ok = hasStorageAccess();
+        Log.i(TAG, "storage access: " + (ok ? "granted" : "refused"));
+        try { nativeOnStorageAccess(ok); } catch (Throwable t) { /* native not registered */ }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_STORAGE) return;
+        if (!hasStorageAccess()
+                && !shouldShowRequestPermissionRationale(android.Manifest.permission.WRITE_EXTERNAL_STORAGE))
+            storagePromptBlocked = true;   /* next ask goes to the app's Settings page */
+        reportStorage();
+    }
 
     private static boolean shouldNativeOwnKey(KeyEvent event) {
         if (event == null || event.getAction() != KeyEvent.ACTION_DOWN || event.getRepeatCount() != 0) {
@@ -382,6 +451,7 @@ public class VibeNativeActivity extends NativeActivity {
         configureFullscreenWindow();
         activityResumed = true;
         applyOrientationTracking();
+        if (storageViaSettings) { storageViaSettings = false; reportStorage(); }
     }
 
     /* JS (lib/_camera.js), any thread. */

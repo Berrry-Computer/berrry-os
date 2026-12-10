@@ -11,6 +11,8 @@
 // env.rescue (from the host): screen 'rescue'|'choose', reason, error, mode,
 // canSwitch, canReset, retry, starts, home, codeRoot, otherHome, repo,
 // codeSubdir, lastGood, lastGoodAt, shipped, shell, logsDir, rollbackBackup,
+// storage ('ok'|'missing'|null: the Dev home's storage permission), notice
+// (a footer line), auto ('dev': storage was just granted, go on with Dev),
 // act(name, arg). rollbackBackup set: the host's git has no path-limited
 // stash (iOS lg2), so rollback moves the code subdir into that directory
 // instead of stashing it, then restores it from the last good commit.
@@ -149,8 +151,13 @@ function openTerminal(env, cmd) {
 
 // ---- rows ---------------------------------------------------------------------
 
+function needsStorage(r) { return r.storage === 'missing' && r.mode !== 'normal'; }
+
 function rescueRows(env) {
   var r = R(env), rows = [];
+  if (needsStorage(r))
+    rows.push({ id: 'storage', title: 'Grant storage access',
+      body: 'Allow it, and Berrry OS starts by itself.' });
   rows.push({ id: 'restart', title: 'Start Berrry OS', body: 'Load the code tree again.' });
   var canRoll = !!(r.repo && r.lastGood && r.codeSubdir);
   rows.push({ id: 'rollback', confirm: true, enabled: canRoll,
@@ -178,6 +185,7 @@ function rescueRows(env) {
 }
 
 function reasonText(r) {
+  if (needsStorage(r)) return 'Dev mode needs storage access to load the code from ' + (r.home || '/sdcard') + '.';
   if (r.reason === 'crash-loop') return 'Berrry OS stopped ' + (r.starts || 3) + ' times in 2 minutes.';
   if (r.reason === 'load-failed') return 'The code tree failed to load.' +
                                          (r.retry ? ' Saving a fix retries it.' : '');
@@ -272,6 +280,7 @@ function drawChoose(ctx, env) {
               'Any app with storage access can change it too.',
               'Dev widgets, the testbed and verbose logs are on.'] }
   ];
+  if (r.storage === 'missing') cards[1].lines.push('Asks for storage access first.');
   var gap = Math.round(16 * s);
   var ts = Math.round(22 * s), bs = Math.round(16 * s), blh = Math.round(21 * s);
   var btnH = Math.round(64 * s), ip = Math.round(16 * s);
@@ -344,6 +353,10 @@ module.exports = {
     env.state.msg = '';
     env.state.busy = null;
     env.state.armed = null;
+    var r = R(env);
+    if (r.notice) env.state.msg = r.notice;
+    // Storage was just granted for Dev (chooser pick or rescue Grant): go on.
+    if (r.auto === 'dev') later(env, 'Setting up Dev mode', 'choose', 'dev');
   },
 
   onInput: function (events, env) {
@@ -372,6 +385,8 @@ module.exports = {
       if (!hit) continue;
       if (hit.indexOf('c:') === 0) {
         var m = hit.slice(2);
+        // Dev lives on /sdcard: ask first; the answer reopens this screen.
+        if (m === 'dev' && r.storage === 'missing') { act(env, 'storage'); dirty = true; continue; }
         later(env, m === 'normal' ? 'Setting up Normal mode' : 'Setting up Dev mode', 'choose', m);
         dirty = true;
         continue;
@@ -382,7 +397,8 @@ module.exports = {
       if (!row || row.enabled === false) continue;
       if (row.confirm && st.armed !== id) { st.armed = id; st.msg = ''; dirty = true; continue; }
       st.armed = null;
-      if (id === 'restart') later(env, 'Starting', 'restart');
+      if (id === 'storage') act(env, 'storage');
+      else if (id === 'restart') later(env, 'Starting', 'restart');
       else if (id === 'rollback') openTerminal(env, rollbackCommand(r));
       else if (id === 'reset') later(env, 'Copying the shipped code', 'reset');
       else if (id === 'mode') later(env, 'Copying the code tree', 'mode', row.arg);

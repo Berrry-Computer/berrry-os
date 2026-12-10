@@ -17,6 +17,8 @@
     "// env.rescue (from the host): screen 'rescue'|'choose', reason, error, mode,\n" \
     "// canSwitch, canReset, retry, starts, home, codeRoot, otherHome, repo,\n" \
     "// codeSubdir, lastGood, lastGoodAt, shipped, shell, logsDir, rollbackBackup,\n" \
+    "// storage ('ok'|'missing'|null: the Dev home's storage permission), notice\n" \
+    "// (a footer line), auto ('dev': storage was just granted, go on with Dev),\n" \
     "// act(name, arg). rollbackBackup set: the host's git has no path-limited\n" \
     "// stash (iOS lg2), so rollback moves the code subdir into that directory\n" \
     "// instead of stashing it, then restores it from the last good commit.\n" \
@@ -155,8 +157,13 @@
     "\n" \
     "// ---- rows ---------------------------------------------------------------------\n" \
     "\n" \
+    "function needsStorage(r) { return r.storage === 'missing' && r.mode !== 'normal'; }\n" \
+    "\n" \
     "function rescueRows(env) {\n" \
     "  var r = R(env), rows = [];\n" \
+    "  if (needsStorage(r))\n" \
+    "    rows.push({ id: 'storage', title: 'Grant storage access',\n" \
+    "      body: 'Allow it, and Berrry OS starts by itself.' });\n" \
     "  rows.push({ id: 'restart', title: 'Start Berrry OS', body: 'Load the code tree again.' });\n" \
     "  var canRoll = !!(r.repo && r.lastGood && r.codeSubdir);\n" \
     "  rows.push({ id: 'rollback', confirm: true, enabled: canRoll,\n" \
@@ -184,6 +191,7 @@
     "}\n" \
     "\n" \
     "function reasonText(r) {\n" \
+    "  if (needsStorage(r)) return 'Dev mode needs storage access to load the code from ' + (r.home || '/sdcard') + '.';\n" \
     "  if (r.reason === 'crash-loop') return 'Berrry OS stopped ' + (r.starts || 3) + ' times in 2 minutes.';\n" \
     "  if (r.reason === 'load-failed') return 'The code tree failed to load.' +\n" \
     "                                         (r.retry \? ' Saving a fix retries it.' : '');\n" \
@@ -278,6 +286,7 @@
     "              'Any app with storage access can change it too.',\n" \
     "              'Dev widgets, the testbed and verbose logs are on.'] }\n" \
     "  ];\n" \
+    "  if (r.storage === 'missing') cards[1].lines.push('Asks for storage access first.');\n" \
     "  var gap = Math.round(16 * s);\n" \
     "  var ts = Math.round(22 * s), bs = Math.round(16 * s), blh = Math.round(21 * s);\n" \
     "  var btnH = Math.round(64 * s), ip = Math.round(16 * s);\n" \
@@ -350,6 +359,10 @@
     "    env.state.msg = '';\n" \
     "    env.state.busy = null;\n" \
     "    env.state.armed = null;\n" \
+    "    var r = R(env);\n" \
+    "    if (r.notice) env.state.msg = r.notice;\n" \
+    "    // Storage was just granted for Dev (chooser pick or rescue Grant): go on.\n" \
+    "    if (r.auto === 'dev') later(env, 'Setting up Dev mode', 'choose', 'dev');\n" \
     "  },\n" \
     "\n" \
     "  onInput: function (events, env) {\n" \
@@ -378,6 +391,8 @@
     "      if (!hit) continue;\n" \
     "      if (hit.indexOf('c:') === 0) {\n" \
     "        var m = hit.slice(2);\n" \
+    "        // Dev lives on /sdcard: ask first; the answer reopens this screen.\n" \
+    "        if (m === 'dev' && r.storage === 'missing') { act(env, 'storage'); dirty = true; continue; }\n" \
     "        later(env, m === 'normal' \? 'Setting up Normal mode' : 'Setting up Dev mode', 'choose', m);\n" \
     "        dirty = true;\n" \
     "        continue;\n" \
@@ -388,7 +403,8 @@
     "      if (!row || row.enabled === false) continue;\n" \
     "      if (row.confirm && st.armed !== id) { st.armed = id; st.msg = ''; dirty = true; continue; }\n" \
     "      st.armed = null;\n" \
-    "      if (id === 'restart') later(env, 'Starting', 'restart');\n" \
+    "      if (id === 'storage') act(env, 'storage');\n" \
+    "      else if (id === 'restart') later(env, 'Starting', 'restart');\n" \
     "      else if (id === 'rollback') openTerminal(env, rollbackCommand(r));\n" \
     "      else if (id === 'reset') later(env, 'Copying the shipped code', 'reset');\n" \
     "      else if (id === 'mode') later(env, 'Copying the code tree', 'mode', row.arg);\n" \
@@ -718,6 +734,21 @@
     "    return false;\n" \
     "  }\n" \
     "\n" \
+    "  // The status bar sits over the screen top: its icons go dark over a light\n" \
+    "  // top and light over a dark one. A screen says which it is with\n" \
+    "  // `surface: 'light' | 'dark'` in module.exports (a terminal, a camera);\n" \
+    "  // otherwise THEME.bg decides. 1 = light, 0 = dark.\n" \
+    "  function statusBar(mod) {\n" \
+    "    var s = mod && mod.surface;\n" \
+    "    if (s === 'light') return 1;\n" \
+    "    if (s === 'dark') return 0;\n" \
+    "    var bg = (typeof THEME === 'object' && THEME && THEME.bg) || '#FFFFFF';\n" \
+    "    var m = /^#\?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(bg);\n" \
+    "    if (!m) return 1;\n" \
+    "    var y = parseInt(m[1], 16) * 299 + parseInt(m[2], 16) * 587 + parseInt(m[3], 16) * 114;\n" \
+    "    return y >= 128000 \? 1 : 0;\n" \
+    "  }\n" \
+    "\n" \
     "  // A screen change blurs. Liveness would catch it a frame later, but that is\n" \
     "  // long enough for a key to be addressed to a widget no longer on screen.\n" \
     "  function navigated() {\n" \
@@ -769,8 +800,11 @@
     "  //             holdMs. Drift that briefly crossed dragStart and settled back\n" \
     "  //             is still a tap -- fat fingers on e-ink do that constantly.\n" \
     "  //   dragend   anything else that moved: the end of a drag.\n" \
+    "  // id starts somewhere new in every context: marks keyed by it in env.cache\n" \
+    "  // (spendGesture) survive a hot reload, and a counter restarting at 1 would\n" \
+    "  // find the next finger already spent.\n" \
     "  var G = { down: false, x0: 0, y0: 0, t0: 0, hit: '', drag: false,\n" \
-    "            held: false, rx: 0, ry: 0, x: 0, y: 0, id: 0 };\n" \
+    "            held: false, rx: 0, ry: 0, x: 0, y: 0, id: (Date.now() % 1000000) * 1000 };\n" \
     "  var DIRS = ['left', 'right', 'up', 'down'];\n" \
     "\n" \
     "  function swipeDir(dx, dy) {\n" \
@@ -1036,13 +1070,14 @@
     "    touch: touch,\n" \
     "    gestureId: function () { return G.id; },\n" \
     "    // The finger that is down right now, or null: the zone it landed on, where\n" \
-    "    // it is (screen pixels) and its gesture id. Read-only; for controls that\n" \
+    "    // it is (screen pixels), its gesture id and whether it has become a drag\n" \
+    "    // (a swipe or drag shows no press). Read-only; for controls that\n" \
     "    // act while held (a game pad: stdlib fingerDown()). No event reports a\n" \
     "    // finger that has not moved yet, and press feedback is a render pulse\n" \
     "    // some hosts clear before the next frame, so this is the one reliable\n" \
     "    // \"still held\" signal.\n" \
     "    finger: function () {\n" \
-    "      return G.down \? { hit: G.hit, x: G.x, y: G.y, x0: G.x0, y0: G.y0, t0: G.t0, id: G.id } : null;\n" \
+    "      return G.down \? { hit: G.hit, x: G.x, y: G.y, x0: G.x0, y0: G.y0, t0: G.t0, id: G.id, drag: G.drag } : null;\n" \
     "    },\n" \
     "    swipeDirName: function (i) { return DIRS[i] || ''; },\n" \
     "    configure: configure,\n" \
@@ -1059,6 +1094,7 @@
     "    back: back,\n" \
     "    frameBegin: frameBegin,\n" \
     "    frameEnd: frameEnd,\n" \
+    "    statusBar: statusBar,\n" \
     "    navigated: navigated,\n" \
     "    overlay: overlay,\n" \
     "    hasFocus: hasFocus,\n" \
