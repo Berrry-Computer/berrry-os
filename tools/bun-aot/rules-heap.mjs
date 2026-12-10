@@ -75,20 +75,20 @@ export class HeapRules {
     }
     return this.hit(isLoad ? 'heap:get' : 'heap:set');
   }
-  /** {t, by: shape -> name} for every layout with a field at off: t the word's type as raise.mjs reads
-   *  field reps (0/1 a JS value 'v', 9/10 double bits 'fb', the integer reps 'i'); null when no layout
-   *  has a field there or the layouts disagree on the type */
+  /** {t, by: shape -> name} for every layout with a whole-word field at off (reps 0/1 a JS value 'v',
+   *  9/10 double bits 'fb', 8 an int64 'i'; layouts with a narrow field there are skipped); t is '?'
+   *  when they disagree. Null when no layout has one */
   fieldsAt(off) {
     this.byOff ||= new Map();
     if (this.byOff.has(off)) return this.byOff.get(off);
     const T = this.desc.programTables || {}, lays = programTable(this.R.img, T.layoutsIndex);
-    const tOf = (rep) => [0, 1].includes(rep) ? 'v' : [9, 10].includes(rep) ? 'fb' : [4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17].includes(rep) ? 'i' : null;
+    const tOf = (rep) => [0, 1].includes(rep) ? 'v' : [9, 10].includes(rep) ? 'fb' : rep === 8 ? 'i' : null;
     let by = {}, t, n = 0;
     for (let sh = 0; lays && sh < lays.n; sh++) {
       const fs = this.R.layoutFields(sh), f = fs && fs.get(off);
       if (!f) continue;
       const ft = tOf(f.rep);
-      if (!ft) { by = null; break; }
+      if (!ft) continue;   // a narrow field there (u8 / u32 reps): that layout is not read as a whole word
       t = t === undefined || t === ft ? ft : "?"; by[sh] = f.name; n++;   // layouts disagree: the word is untyped (the property holds the JS number either way)
     }
     const r = by && n ? { t, by } : null;
