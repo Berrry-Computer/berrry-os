@@ -48,7 +48,9 @@ function sysTree(env) {
   var sectionH = uiSize(36, env, { min: 36, max: 52 });
   var barH = uiSize(14, env, { min: 14, max: 22 });
   var columns = layoutX(PAD, contentW).split([
-    uiSize(190, env, { min: 180, max: 260 }),
+    // Labels are one or two short words: past a third of the row the
+    // column only crowds the values (truncated on a dense phone).
+    Math.min(uiSize(190, env, { min: 180, max: 260 }), Math.floor(contentW * 0.34)),
     -1
   ], GAP * 2);
 

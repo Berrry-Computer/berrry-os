@@ -2179,7 +2179,7 @@ function drawTownScreen(ctx, env, s, W, H) {
     ctx.setFont(FONT.body, 'bold'); ctx.fillText(s.recruitAt === 'town' ? s.objs[s.townAt].name : 'Wolf den', PAD, y + 4);
     y += FONT.body + GAP * 2;
   } else {
-    var th = Math.max(44, FONT.body + 22);
+    var th = Math.max(44, FONT.body + 22, Math.round(FONT.body * 2.3));
     drawSegmented(ctx, env, ['Recruit', 'Build', 'Hero', 'Quests'], PAD, y + 2, W - PAD * 2, th, TOWN_TABS.indexOf(tab), 'ttab_', { size: FONT.body });
     y += th + GAP * 2;
   }
@@ -2590,7 +2590,7 @@ function openSetup(s) {
 }
 function drawSetupScreen(ctx, env, s, W, H) {
   var y = drawHeader(ctx, env, 'New game'), S = s.setup;
-  var th = Math.max(44, FONT.body + 22);
+  var th = Math.max(44, FONT.body + 22, Math.round(FONT.body * 2.3));
   for (var i = 0; i < SETUP_ROWS.length; i++) {
     var R = SETUP_ROWS[i];
     ctx.setColor('#000000'); ctx.setFont(FONT.body, 'bold'); ctx.fillText(R.label, PAD, y);

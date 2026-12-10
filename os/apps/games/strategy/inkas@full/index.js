@@ -965,7 +965,10 @@ function activeKind(s) {
 function drawTargets(ctx, env, s, L) {
   var kind = activeKind(s);
   if (!kind) return;
+  // Dot targets: half a hex side, grown toward the physical touch minimum
+  // but under the road-midpoint spacing (0.87 R), so neighbours never overlap.
   var spots = legalSpots(s, YOU, kind), R = L.R, z = Math.round(R * 0.5), i;
+  z = Math.max(z, Math.min(Math.round(R * 0.8), uiMinTouchPx(env)));
   for (i = 0; i < spots.length; i++) {
     var x, y, id;
     if (kind === 'robber') {

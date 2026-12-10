@@ -130,7 +130,7 @@ function geometry(env, top) {
   var W = env.w, H = env.h;
   // HUD sized in dp + measured text, not raw px: at 420 dpi a 72 px chip
   // row and a FONT.small-px footer cut the arrows and overlap the stats line.
-  var chipH = uiTouchSize(env, 72, { max: uiPx(env, 88) });
+  var chipH = uiTouchSize(env, 72, { max: uiPx(env, 88), px: true });
   var M = _uiMeasurer(env);
   M.font(FONT.small);
   var footH = Math.ceil(M.measure('Mg').height);
