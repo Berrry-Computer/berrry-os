@@ -6,6 +6,8 @@ Feasibility study, December 2026. Inputs: `build/claude-ios/2.1.339/claude-linux
 
 **Lifting experiment (section 6, added later).** An automatic lift of the 18,234 functions that run at startup to plain JS works better than expected: 5.7% unexplained glue, async and try/catch functions lift with the generic rules, and 648 of 648 differential runs match arm64. The lifted code is far too slow, though: startup would take ~30 s on node on a Mac and tens of minutes under QuickJS on the Kindle. So the verdict above stands.
 
+**Raise experiment (section 7, added later).** A Bun-aware raiser turns AOT code back into idiomatic JS: real JS values in locals, stubs replaced by the operations they implement, and Bun's frame mechanics removed. Its output on our own programs is 50–150× faster than the per-instruction lift under QuickJS and 1.3–4.5× slower than the original JS. If all of Claude Code raised, startup on the Kindle would be ~15–50 s. Today only ~4% of Claude's functions raise without fallback (the threshold is ≤10% falling back), so the verdict still stands. Agent-time estimate for a full raiser: 75–160 agent-hours.
+
 ## 1. What Bun's AOT is
 
 **Version.** `.note.bun`/strings: `Bun v1.4.6 (7fbdb3354) Linux arm64`; `.bun_aot` `BUNAOTHO` holds the full hash `7fbdb33545828784d5e429e5db951a296ce0dfd5`. Neither oven-sh/bun nor oven-sh/WebKit has that commit (`gh api .../commits/<sha>` → 422). The newest public release is bun-v1.4.5 (2026-11-19). So Claude ships an unpublished Bun, and public `main` is the closest source. Its image format is v6, while the binary's header says v5.
@@ -135,7 +137,7 @@ The sample above suggests that share is most of the code.
 A one-day test of route B: lift the AOT functions that run at startup to plain JS automatically, with no per-function fixes, and check the result against arm64 behaviour.
 
 - **What the lift does.** Registers become JS locals with asm.js coercions. Stub calls become calls into a small runtime. Shape guards always take the slow path.
-- **Tools.** The generic tools are in `tools/aot-lift/`. Everything derived from Claude Code (traces, listings, lifted JS) stayed in the session scratchpad and was deleted afterwards. Only the aggregate numbers below were kept.
+- **Tools.** The generic tools are in `tools/bun-aot/` (was `tools/aot-lift/`). Everything derived from Claude Code (traces, listings, lifted JS) stayed in the session scratchpad and was deleted afterwards. Only the aggregate numbers below were kept.
 
 **Verdict.**
 
@@ -317,10 +319,195 @@ open risks:
 effort: runtime shim 3-6 person-months; layouts + glue 1-2; perf work open-ended
 ```
 
+## 7. Bun AOT recompiler (raise to idiomatic JS, measured)
+
+Section 6 translated arm64 instruction by instruction, so 90% of the executed work was Bun mechanics replayed in JS. This section tests the opposite route. A *raise* turns registers into JS locals that hold real JS values. A tag test becomes `typeof`, a stub call becomes the JS operation it implements, and frames, spills, safepoint polls and barriers disappear. Builtins (`console.log`, `Math.sqrt`, `Number.prototype.toFixed`) then run as the host engine's own native code.
+
+The work was done as a generic tool for Bun AOT images, not one built for Claude Code. Ground truth is our own programs, compiled with the public Bun canary and checked against their original JS output on node and QuickJS. Claude Code 2.1.339 served only as a static coverage check: aggregate counts, no differential tests, and none of its strings read.
+
+**Verdict: FAIL on coverage, promising on speed.**
+
+- **Coverage fails.** On a 1-in-500 stride sample of Claude's 286,500 functions, only ~4% raise with no fallback. The limit was ≤10% of functions falling back.
+- **Speed looks good where the raise works.** Raised code under QuickJS costs 21–47 ns per arm64 instruction, against 2,000–3,500 ns for section 6's lifted code: 50–150× faster. It is 1.3–4.5× slower than the original JS on the same engine.
+- **Projection.** If all of Claude raised as cleanly as the corpus does, startup on the Kindle would take ~15–50 s, against 11.4 s for 2.1.337 under claude-qjs today. That would beat route B (tens of minutes) by orders of magnitude, but it is conditional on a raiser that does not exist yet.
+
+### Public Bun AOT
+
+- `bun build --compile --aot` ships in the public canary 1.4.6-canary.1+fdefac451.
+- It builds natively only; there is no cross-compile.
+- It writes image format **v6**. Claude 2.1.339 uses v5.
+- `BUN_JSC_aotMapFilePath=F` makes it write a map: function names, stub entry names and the site tables.
+- The canary's `bun-linux-aarch64-profile` ELF and its linker map give `JSC::AOT::builtinTableBuiltins`, 7,443 builtins with their holder and name. `builtintable.mjs` turns that into a builtin-ID → `"Math.hypot"` table.
+- `ProgramTables.builtinCells` (table 59) maps the image's BuiltinCell numbers to `kind<<24 | builtinID`.
+- A one-line program builds to a 50–52 MB binary that holds 1–6 AOT functions.
+
+### The ladder (our corpus, `tools/bun-aot/corpus/`)
+
+There is one program per feature. Each counts only when the raised JS prints the same output as the original on both node and QuickJS.
+
+| program | arm64 insns | JS ops out | ratio | functions w/o fallback | node / qjs |
+| --- | ---: | ---: | ---: | --- | --- |
+| 01-hello | 24 | 7 | 0.29 | 1/1 | ok / ok |
+| 02-arith-loop | 91 | 59 | 0.65 | 1/1 | ok / ok |
+| 03-closure | 49 | 29 | 0.59 | 4/4 | ok / ok |
+| 04-object | 27 | 11 | 0.41 | 1/1 | ok / ok |
+| 07-string | 24 | 7 | 0.29 | 1/1 | ok / ok |
+| s1-intloop | 145 | 87 | 0.60 | 1/1 | ok / ok |
+| s2-closure | 152 | 94 | 0.62 | 3/3 | ok / ok |
+| s3-nested | 125 | 84 | 0.67 | 1/1 | ok / ok |
+| 05-class | 77 | 29 | 0.38 | 2/4 | fallback |
+| 06-array | 1,498 | 682 | 0.46 | 0/6 | fallback |
+| 08-trycatch | 271 | 112 | 0.41 | 0/2 | fallback |
+| 09-async | 83 | 51 | 0.61 | 1/4 | fallback |
+| 10-generator | 571 | 252 | 0.44 | 0/6 | fallback |
+| 11-mapset | 336 | 149 | 0.44 | 0/2 | fallback |
+| 12-json | 74 | 36 | 0.49 | 0/1 | fallback |
+| 13-regex | 91 | 34 | 0.37 | 0/1 | fallback |
+
+**Ratio.** The raiser emits 0.3–0.7 JS operations per arm64 instruction. In loop-heavy code those operations are plain number arithmetic (`Math.imul`, `| 0`, `Math.floor(x / D)`). In call code they are host builtin calls.
+
+**What each passing rung needed:**
+
+- **01 / 07: a call to a builtin.**
+  - A BuiltinCell thunk (`ldur x0,[x26,#-0x18]; ldur x0,[x0,#8*N]`) becomes `$B("console.log")`.
+  - `CreateConstant.String` becomes a constant-pool entry.
+  - `CallDirectFunction.WithHostFrame` becomes `f.call(this, ...args)`, with the arguments taken from the stack slots of the frame being built.
+  - The `cmp x0,#0xa` check of the status it returns is dropped.
+- **02: integer and double arithmetic.**
+  - Compile-time register facts (constant, sp offset, instance pointer, int/int32/double/value) are computed to a fixpoint over the CFG.
+  - Constants are folded, and w-register operations become `| 0`.
+  - Loads of literals relative to `adrp` become numbers.
+  - `BoxNumber.Double` becomes nothing, because a JS number is already boxed.
+- **03 / s2: closures and calls between functions.**
+  - Captured variables become static slots at negative offsets from x26, held as unboxed doubles in JS `let`s.
+  - Direct `bl` calls between AOT functions use custom register conventions; for example, a function may return its result in d0.
+  - A per-function use/def/export summary is computed to a fixpoint. Arguments and results pass through a shared object, and a stub call counts as reading x0–x10 and d0–d7.
+- **04: a constant object** that was folded at compile time.
+- **s1: integer loops.**
+  - Division by a magic number (`mul` by M, then `lsr` by s) becomes `Math.floor(e / D)`. The tool computes D and verifies it on boundary probes.
+  - Signed 32-bit tracking covers `sxtw`/`uxtw` operands.
+  - `csel`/`cset`/`csinc`/`csinv`/`cneg` become `?:`.
+- **s2: inline number boxing.**
+  - The sequence `fjcvtzs w0,d0` → `csinv` → `tbnz #63` → `add x0,x27,w0,uxtw` (int) / `fmov x0,d0; add x0,x0,#2^49` (double) collapses to the double itself.
+  - `fjcvtzs` sets the flag `$isInt32(d)`.
+- **s3: nested loops with Math.sqrt and `toFixed`.**
+  - The loop is unrolled by 8 in the binary and is raised as unrolled.
+  - Instance fields `[x26 + off]` with off below 0x1000 are separated from statics (`instance.staticsAbove` in the descriptor).
+  - `CallHostFunctionCheckingResult.String.nN` becomes a method call.
+  - BuiltinCells of kind Value (3) are supported as well as kind Object (0).
+
+**What the failing rungs still need:**
+
+| Rung | Needs |
+| --- | --- |
+| 05 | `AllocateCell.*` + `NewClass` and inline object initialisation, which means the Structure layouts |
+| 06 / 10 | butterfly/indexed loads, `GetByValCached`, `ArrayGetAtIndex`, iterator stubs |
+| 08 | `NewError`, the `Catch` handler entry → `try/catch` |
+| 09 | `AwaitBySavingFrame.*` / `ReturnAsyncResult` / `NewPromise` → `async`/`await` |
+| 10 | `StepGenerator` / resume points → generator functions |
+| 11 | `NewMap` / `MapSet.String` / `MapGet.String` → `Map` methods |
+| 12 | `GetById` site → property name (empty `NamesOfSites` in small images; the name must come from the inline-cache site record), `ArrayPush`, `CallBoxedBuiltin` callee |
+| 13 | `RegExpMatchLiteral`, `StringReplaceRegExp*`, `SharedRegExpLiteral` |
+
+Every rung also needs tag tests on values whose type the raiser has not inferred (`cmp:untyped`): `tst x,x28`, `ldurb [x,#5]` (JSType) and the boolean/null/undefined compares become `typeof` tests.
+
+### Synthetic example (made up, not from any binary)
+
+```text
+arm64                                  raised JS
+mov  w5, #7                            // constant fact, no code
+mul  w6, w0, w5                        x6 = Math.imul(x0 | 0, 7);
+eor  w6, w6, w0, asr #3                x6 = x6 ^ ((x0 | 0) >> 3);
+mul  x7, x6, x4      ; x4 = 0x10624dd3 // fact: mulc(x6, M)
+lsr  x7, x7, #38                       x7 = Math.floor((x6 >>> 0) / 1000);
+msub w6, w7, w3, w6  ; w3 = 1000       x6 = (x6 - Math.imul(x7 | 0, 1000)) | 0;
+sxtw x6, w6
+add  x1, x1, x6                        x1 = x1 + x6;
+fjcvtzs w0, d0                         x0 = d0 | 0;      // flag: $isInt32(d0)
+csinv x0, x0, xzr, eq                  x0 = $isInt32(d0) ? x0 : -1;
+tbnz x0, #63, Ldouble                  if (x0 < 0) → double path
+add  x0, x27, w0, uxtw                 x0 = x0 | 0;      // the JS value
+Ldouble: fmov x0, d0; add x0, x0, #1, lsl #49
+                                       x0 = d0;          // the JS value
+ldur x0, [x26, #-0x18]
+ldur x0, [x0, #0x10] ; BuiltinCell#2   x0 = $B("console.log");
+bl   CallDirectFunction.WithHostFrame  x0.call(undefined, sm8);
+cmp  x0, #0xa ; b.ne StopAtNative      // dropped
+ldr  xzr, [x26, #0x4000]               // safepoint poll: dropped
+```
+
+### Speed (M-series Mac, same programs)
+
+- **Method.** `raise.mjs --lib --count` adds `$C.n += k` per block, which counts the arm64 instructions the raised code stands for. Each run is the median of 5 batches with `console.log` stubbed. Per-instruction figures for section 6 are from that section.
+
+| | s1-intloop | s2-closure | s3-nested |
+| --- | ---: | ---: | ---: |
+| arm64 instructions per run | 205 k | 125 k | 164 k |
+| raised, node | 0.02 ms | 0.11 ms | 0.31 ms |
+| original JS, node | 0.06 ms | 0.21 ms | 0.02 ms |
+| raised, QuickJS | 5.6–9.6 ms | 2.6–5.1 ms | 4.1–5.7 ms |
+| original JS, QuickJS | 1.2–2.1 ms | 2.0–3.1 ms | 2.3–3.7 ms |
+| raised, QuickJS per arm64 insn | 27–47 ns | 21–41 ns | 25–35 ns |
+| section 6 lift, QuickJS per insn | 2,000–3,500 ns | | |
+| native binary (whole process) | 70 ms wall | 110 ms | 140 ms |
+
+- **Raised vs section 6.** On QuickJS the raised code is 50–150× faster per arm64 instruction than section 6's lifted code.
+- **Raised vs original JS.** It is 1.3–4.5× slower than the original JS on QuickJS. The cost is the `switch(pc)` dispatch and integer arithmetic kept at 64 bits (`Math.floor`) where the source used doubles.
+- **On node** V8 optimises the raised loops to about native speed. The QuickJS ranges are the spread across reruns while other agents were loading the machine.
+
+**Kindle projection.**
+
+- **Scale factor.** claude-qjs 2.1.337 takes 0.70 s of CPU to the prompt on the Mac (`docs/baremetal-claude.md`) and 11.4 s on the Kindle, a ratio of ~16.
+- **By instruction count.** Startup runs 64 M function instructions. At 21–47 ns each that is 1.3–3.0 s on Mac QuickJS, or ~21–48 s on the Kindle. The 85 M stub-blob instructions become native builtin calls whose work claude-qjs already pays.
+- **By the raised/original ratio.** The same 1.3–4.5× applied to 11.4 s gives ~15–51 s.
+- **Against the thresholds.** The low end passes the ≤30 s threshold and the high end misses it, but the 60 s fail line is not crossed. All of this holds only if the whole program raises without falling back.
+
+### Coverage on Claude Code 2.1.339 (aggregate only)
+
+- **Method.** `raise.mjs BIN --sample 500 --stats --per-fn` raised every 500th of the 286,500 functions (563 sampled) with statistics only. It read no strings (`--sample` never opens the string tables). The v5 descriptor has no ProgramTables layout, so BuiltinCells were counted as resolvable.
+- **Time.** The run took ~6 min of node CPU, almost all of it the interprocedural summary over all 286 k functions.
+
+- **Result.** 23 of 563 functions raise with no fallback, which is **4.1%**. Those 23 hold 0.1% of the instructions: they are tiny leaf functions. The ops ratio over everything raised, fallbacks included, is 0.51.
+- **Fallback families.** The table gives the share of sampled functions that hit each family at least once. Most functions hit several.
+
+| family | functions |
+| --- | ---: |
+| stub not recognised: v5 calls shared stub bodies by address with no name (the v6 map file names them; v5 needs blob clustering) | 89.0% |
+| object/heap field access through a pointer of unknown layout (Structure/butterfly layouts from ProgramTables) | 81.0% |
+| compare or branch on a value whose type was not inferred (tag tests → `typeof`) | 60.6% |
+| tail jump, indirect branch/call, or a calling convention not modelled | 47.8% |
+| 64-bit or NaN-box bit arithmetic on non-number values | 46.7% |
+| memory barrier (`dmb`, store barriers of the GC) | 20.4% |
+| named stub with no rule yet | 11.9% |
+| other (unknown encodings, `cnt`/`addv`) | 3.5% |
+
+- **Reading it.** The two largest families are both descriptor gaps rather than raise rules. For v5 they need the stub naming and the ProgramTables layout that the v6 map and source give us for the canary.
+- **Against the threshold.** Even with those gaps fixed, the rule families the failing ladder rungs need (types, heap, coroutines) cover most of what remains. The fail line is fallbacks > 25% of functions, and today 96% fall back.
+
+### Agent-time estimate for a full raise
+
+- **Anchors.**
+  - Section 6 (trace, decoder, generic lifter, differential tests) took ~66 min of one agent.
+  - This run took ~6 h of one agent. That covered finding and wiring the public canary, the builtin table, v6 strings and ProgramTables, and the raiser. It brought 8 of 16 programs to an exact match, at ~30–45 min of agent time per scalar rule family.
+- **What remains.** Claude's fallbacks fall into ~6 families: heap and object layouts, untyped tag tests, ~300 stub operations, 64-bit NaN-box arithmetic, tail jumps and indirect calls, and coroutines and handlers.
+  - Stub operations, at ~1 agent-hour per 5–10 operations including a corpus program each: 30–60 agent-hours.
+  - Structure and butterfly layouts from ProgramTables: v6 needs a descriptor, and v5 has no public source. That is 10–20 agent-hours.
+  - Type inference for tag tests: ~5–10 agent-hours.
+  - async, generators and try/catch: ~10 agent-hours.
+  - A tail of one-off idioms to get from ~80% to ≥90% of functions raised: 20–60 agent-hours.
+- **Total.** About **75–160 agent-hours**, or 4–8 days of wall time with 3–4 agents working on separate rule families against a shared corpus, plus 1–2 agent-days for each Bun release, because the descriptors and stub names change.
+- **Unvalidated risk.** At-scale correctness on Claude itself cannot be checked under this run's rules, which forbid differential tests of its functions.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
 - Disassembly: `objdump -d -j .bun --start-address=... --stop-address=...`. The slices were at `0xca80000 + i*0xf00000`, i = 0..9, 1 MiB each.
 - Container: `docker run --rm --network none --platform linux/arm64 -v <binary>:/c/claude:ro debian:bookworm-slim ...`. Copy the binary to `/tmp`, run it under `script -qfc`, and read `/proc/<pid>/{status,maps,smaps,stat}`.
 - Scripts and dumps were kept in the session scratchpad only.
-- Section 6: `tools/aot-lift/`, in JS run by node, with no npm dependencies (`arm64-decode.mjs` and `arm64-interp.mjs` also load in QuickJS); `aotcalltrace.c` is the QEMU plugin. In order: `node aotimage.mjs BIN header|starts OUT|stubs` → qemu-user with the plugin (build and run lines in the `aotcalltrace.c` header) → `node trace.mjs BIN PREFIX --json called.json` → `node bunops.mjs BIN called.json PREFIX` (idiom table and coverage curve) → `node liftall.mjs BIN called.json [--opt] [--mode big] [--cold PREFIX]` → `node liftcheck.mjs BIN OUT OFF[@ENTRY],... --bench N` (differential test and timing) → `node disasm.mjs BIN 0xOFF --trace PREFIX --preview`. Decoder check: `node decode-check.mjs CORPUS.tsv` (word, mnemonic, operands from a reference disassembler). Point the outputs at a scratch directory: they describe the binary.
+- Section 6: `tools/bun-aot/` (was `tools/aot-lift/`), in JS run by node, with no npm dependencies (`arm64-decode.mjs` and `arm64-interp.mjs` also load in QuickJS); `aotcalltrace.c` is the QEMU plugin. In order: `node aotimage.mjs BIN header|starts OUT|stubs` → qemu-user with the plugin (build and run lines in the `aotcalltrace.c` header) → `node trace.mjs BIN PREFIX --json called.json` → `node bunops.mjs BIN called.json PREFIX` (idiom table and coverage curve) → `node liftall.mjs BIN called.json [--opt] [--mode big] [--cold PREFIX]` → `node liftcheck.mjs BIN OUT OFF[@ENTRY],... --bench N` (differential test and timing) → `node disasm.mjs BIN 0xOFF --trace PREFIX --preview`. Decoder check: `node decode-check.mjs CORPUS.tsv` (word, mnemonic, operands from a reference disassembler). Point the outputs at a scratch directory: they describe the binary.
+- Section 7 (`tools/bun-aot/`):
+  1. Build a corpus program with the public canary: `BUN_JSC_aotMapFilePath=P.map bun build --compile --aot corpus/ladder/P.js --outfile P` (native only), then save its node output as `P.out`.
+  2. Build the builtin table once per Bun release: `node builtintable.mjs bun-linux-aarch64-profile LINKER.map builtins.json`.
+  3. Raise and check: `node raise.mjs P --builtins builtins.json --out P.raised.js --stats`, then compare the output of `node P.raised.js` and `qjs --std P.raised.js` with `P.out`.
+  4. Speed: `--lib --count` emits a factory with a per-block instruction counter for a bench harness.
+  5. Coverage on a large image: `--sample K --stats --per-fn` (statistics only, no output, no string reads).

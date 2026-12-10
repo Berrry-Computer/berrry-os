@@ -393,6 +393,7 @@ function fpSimd(w, pc) {
       const key = rmode * 8 + opcode;
       if (k && key === 6 && sf === (type === 1 ? 1 : 0)) return mk(pc, w, 'fmov', [R(rd, sf), V(k, rn)]);
       if (k && key === 7 && sf === (type === 1 ? 1 : 0)) return mk(pc, w, 'fmov', [V(k, rd), R(rn, sf)]);
+      if (type === 1 && key === 30 && sf === 0) return mk(pc, w, 'fjcvtzs', [R(rd, 0), V('d', rn)]);   // JS ToInt32 (sets Z when exact)
       const cv = { 2: 'scvtf', 3: 'ucvtf' }[key];
       if (k && cv) return mk(pc, w, cv, [V(k, rd), R(rn, sf)]);
       const ci = { 24: 'fcvtzs', 25: 'fcvtzu', 0: 'fcvtns', 1: 'fcvtnu', 8: 'fcvtps', 9: 'fcvtpu', 16: 'fcvtms', 17: 'fcvtmu', 4: 'fcvtas', 5: 'fcvtau' }[key];
@@ -481,7 +482,7 @@ function fpSimd(w, pc) {
 }
 
 // ------------------------------------------------------------- semantics
-const FLAG_W = new Set(['cmp', 'cmn', 'tst', 'adds', 'subs', 'ands', 'bics', 'negs', 'ccmp', 'ccmn', 'fcmp', 'fcmpe']);
+const FLAG_W = new Set(['fjcvtzs', 'cmp', 'cmn', 'tst', 'adds', 'subs', 'ands', 'bics', 'negs', 'ccmp', 'ccmn', 'fcmp', 'fcmpe']);
 const FLAG_R = new Set(['csel', 'csinc', 'csinv', 'csneg', 'cset', 'csetm', 'cinc', 'cinv', 'cneg', 'fcsel', 'ccmp', 'ccmn', 'adc', 'adcs', 'sbc', 'sbcs']);
 const NO_DEST = new Set(['cmp', 'cmn', 'tst', 'ccmp', 'ccmn', 'fcmp', 'fcmpe', 'cbz', 'cbnz', 'tbz', 'tbnz', 'br', 'blr', 'ret', 'b', 'bl', 'udf', 'brk', 'nop', 'dmb', 'dsb', 'isb']);
 

@@ -1,0 +1,838 @@
+// Bun-aware raise: Bun AOT arm64 functions -> JS over real JS values.
+//
+//   node raise.mjs BIN [--builtins builtins.json] [--out prog.js] [--stats] [--count] [--lib] [--sample K]
+//
+// --lib emits `function () { ...; return main; }` (a factory, for benchmarks);
+// --sample K raises every K-th function for --stats only (no output);
+// --count adds `$C.n += k` per block (k = arm64 instructions in it).
+//
+// Not a per-instruction lifter: registers become JS locals holding real JS
+// values (or plain numbers for unboxed int32 / double), compile-time facts
+// (constants, the stack pointer, the statics base x26, the instance) are
+// tracked symbolically and never reach the output, frames / spills /
+// safepoint polls vanish, NaN-box tag tests become typeof tests, and stub
+// calls become direct JS operations (call, property get, box a number, make
+// a string constant, read a builtin) run by the host engine. Anything a rule
+// does not cover becomes `$fb("reason")` (throws if reached) and is counted
+// per reason. Control flow is a block switch inside `for(;;)`.
+//
+// Inputs the raise needs besides the image: the build's map file (stub names,
+// BUN_JSC_aotMapFilePath at build time), the image's string constants
+// (imagetext.mjs) and builtin cells (ProgramTables), and Bun's builtin table
+// (builtintable.mjs, from the profile build of the same Bun version).
+import fs from 'fs';
+import { Image } from './aotimage.mjs';
+import { ImageText } from './imagetext.mjs';
+import { decode } from './arm64-decode.mjs';
+import { stubKind } from './bunops.mjs';
+
+const M64 = (1n << 64n) - 1n;
+const CBR = new Set(['b.eq', 'b.ne', 'b.hs', 'b.lo', 'b.mi', 'b.pl', 'b.vs', 'b.vc', 'b.hi', 'b.ls', 'b.ge', 'b.lt', 'b.gt', 'b.le', 'b.cs', 'b.cc', 'cbz', 'cbnz', 'tbz', 'tbnz']);
+const CALLEE_SAVED = new Set(['x19', 'x20', 'x21', 'x22', 'x23', 'x24', 'x25', 'x26', 'x27', 'x28', 'x29', 'x30', 'd8', 'd9', 'd10', 'd11', 'd12', 'd13', 'd14', 'd15']);
+
+/** ProgramTables.builtinCells(): encoded BuiltinCellKey per cell number (kind << 24 | BuiltinID) */
+export function builtinCells(img) {
+  const pt = img.desc.programTables;
+  if (!pt) return [];
+  const [a] = img.sections.ProgramTables, base = img.off + a;
+  if (img.u32(base) !== pt.magic) return [];
+  const r = base + pt.ranges + 8 * pt.builtinCellsIndex;
+  const off = img.u32(r), n = img.u32(r + 4);
+  return Array.from({ length: n }, (_, k) => img.u32(base + off + 4 * k));
+}
+
+/** JSValue constant (raw 64-bit NaN-box) -> JS source text, or null */
+function jsConst(v, desc) {
+  const t = { undefined: 0xa, null: 2, false: 6, true: 7, numberTag: desc.jsvalue.numberTag };
+  if (v === BigInt(t.undefined)) return 'undefined';
+  if (v === BigInt(t.null)) return 'null';
+  if (v === BigInt(t.false)) return 'false';
+  if (v === BigInt(t.true)) return 'true';
+  const NT = BigInt(t.numberTag);
+  if ((v & NT) === NT) { const i = Number(BigInt.asIntN(32, v & 0xffffffffn)); return String(i); }
+  if (v & NT) { const b = new DataView(new ArrayBuffer(8)); b.setBigUint64(0, (v - (1n << 49n)) & M64); return numText(b.getFloat64(0)); }
+  return null;
+}
+const numText = (x) => (Object.is(x, -0) ? '-0' : Number.isNaN(x) ? 'NaN' : x === Infinity ? 'Infinity' : x === -Infinity ? '-Infinity' : String(x));
+const f64bits = (v) => { const b = new DataView(new ArrayBuffer(8)); b.setBigUint64(0, v & M64); return b.getFloat64(0); };
+
+const rk = (o) => {
+  if (!o || o.t !== 'reg') return null;
+  if (o.k === 'sp' || o.k === 'wsp') return 'sp';
+  if (o.k === 'xzr' || o.k === 'wzr') return 'zr';
+  if ('bhsdqv'.includes(o.k)) return 'd' + o.i;
+  return 'x' + o.i;
+};
+/** shift of an immediate operand: the decoder gives a number (lsl amount) */
+const immShift = (op) => (typeof op.shift === 'number' ? op.shift : op.shift === 'lsl' ? op.amt : 0);
+const isW = (o) => o && o.t === 'reg' && (o.k === 'w' || o.k === 'wzr' || o.k === 'wsp');
+const isS = (o) => o && o.t === 'reg' && o.k === 's';
+
+// facts: {k:'c', v:BigInt} raw constant | {k:'sp', off} | {k:'st', off} statics (x26+off) | {k:'inst'} |
+//        {k:'stop'} status register after a host call (always "no stop") | {k:'jt', of} cell type byte of a value |
+//        {k:'jm', of, c} JSValue bits minus c | {k:'rt', t} runtime value in the local (t: 'i' int, 'f' double, 'v' JS value)
+const RT = (t) => ({ k: 'rt', t });
+const same = (a, b) => JSON.stringify(a, (k, v) => (typeof v === 'bigint' ? v.toString() : v)) === JSON.stringify(b, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
+
+class Raiser {
+  constructor(img, builtins, opts = {}) {
+    this.opts = opts;
+    this.img = img; this.desc = img.desc;
+    // --sample (statistics only) never reads string text: constants stay opaque K[i] slots
+    this.text = opts.sample ? null : new ImageText(img);
+    this.cells = builtinCells(img);
+    this.builtins = builtins;
+    this.map = img.map;
+    this.starts = Array.from(img.starts());
+    this.startSet = new Map(this.starts.map((s, i) => [s, i]));
+    this.stats = { insIn: 0, opsOut: 0, functions: 0, raised: 0, fallbacks: {}, perFn: [] };
+    this.consts = new Map();   // string constant number -> index in K
+    this.K = [];
+    this.summ = new Map();     // fn index -> {use:Set, def:Set}
+  }
+
+  stubName(t) {
+    const k = stubKind(this.img, t);
+    return k.kind === 'keyed' ? k.family : k.kind === 'slot' ? 'slot#' + k.slot : 'inline@' + t.toString(16);
+  }
+
+  cellName(n) {
+    const key = this.cells[n];
+    if (key === undefined) {
+      // statistics on an image whose descriptor has no ProgramTables layout: count the cell as
+      // resolvable (the table exists in the image, the descriptor does not describe it yet)
+      if (this.opts.sample && !this.desc.programTables) { this.stats.assumedCells = (this.stats.assumedCells || 0) + 1; return { kind: 0, name: '#cell' + n }; }
+      return null;
+    }
+    const kind = key >>> 24, id = key & 0xffffff;
+    return { kind, name: this.builtins ? this.builtins[id] : '#' + id };
+  }
+
+  strConst(n) {
+    if (!this.consts.has(n)) { this.consts.set(n, this.K.length); this.K.push(this.text ? this.text.stringConstant(n) : null); }
+    return `K[${this.consts.get(n)}]`;
+  }
+
+  // ---------------------------------------------------------------- CFG
+  cfg(f) {
+    const start = this.starts[f], end = this.img.functionEnd(f);
+    const ins = [], idx = new Map();
+    for (let a = start; a < end; a += 4) { idx.set(a, ins.length); ins.push(decode(this.img.word(a), a)); }
+    const n = ins.length, lead = new Set([0]);
+    const tgt = (i) => (i.sem.br && i.sem.br.target !== undefined ? i.sem.br.target : null);
+    ins.forEach((i, k) => {
+      const m = i.mnemonic;
+      if (CBR.has(m) || ['b', 'br', 'ret', 'udf', 'brk', 'bl', 'blr'].includes(m)) {
+        if (k + 1 < n) lead.add(k + 1);
+        const t = tgt(i);
+        if (t !== null && idx.has(t) && m !== 'bl') lead.add(idx.get(t));
+      }
+    });
+    const L = [...lead].sort((a, b) => a - b);
+    const blockOf = new Int32Array(n);
+    L.forEach((s, b) => { for (let k = s; k < (L[b + 1] ?? n); k++) blockOf[k] = b; });
+    const blocks = L.map((s, b) => ({ b, s, e: (L[b + 1] ?? n) - 1, succ: [], pred: [] }));
+    for (const B of blocks) {
+      const i = ins[B.e], m = i.mnemonic, t = tgt(i);
+      const inF = t !== null && idx.has(t);
+      if (CBR.has(m)) { if (inF) B.succ.push(blockOf[idx.get(t)]); if (B.b + 1 < blocks.length) B.succ.push(B.b + 1); B.cond = true; }
+      else if (m === 'b') { if (inF) B.succ.push(blockOf[idx.get(t)]); else B.tail = t; }
+      else if (['ret', 'udf', 'brk', 'br'].includes(m)) { /* none */ }
+      else if (m === 'bl' && B.e + 1 < n && ['udf', 'brk'].includes(ins[B.e + 1].mnemonic)) B.noreturn = true;
+      else if (B.b + 1 < blocks.length) B.succ.push(B.b + 1);
+    }
+    for (const B of blocks) for (const s of B.succ) blocks[s].pred.push(B.b);
+    return { start, end, ins, idx, blocks, blockOf };
+  }
+
+  // ------------------------------------------------ interprocedural summaries
+  /** registers a function reads before writing (use) and may write (def), callee calls included */
+  summaries() {
+    const n = this.starts.length;
+    const raw = [];
+    for (let f = 0; f < n; f++) {
+      const c = this.cfg(f);
+      const calls = [];
+      const use = new Set(), def = new Set(), reads = new Set();
+      for (const i of c.ins) {
+        for (const r of i.sem.reads) reads.add(r.startsWith('v') ? 'd' + r.slice(1) : r);
+        // a stub call may read any argument register (its rule decides which)
+        if (i.mnemonic === 'bl' && !this.startSet.has(i.sem.br.target)) for (let k = 0; k < 11; k++) { reads.add('x' + k); if (k < 8) reads.add('d' + k); }
+      }
+      // flow-insensitive approximation in block order with per-block must-def; good enough for the
+      // straight-line call sequences the compiler emits
+      const seen = new Set();
+      for (const B of c.blocks) {
+        const local = new Set(seen);
+        for (let k = B.s; k <= B.e; k++) {
+          const i = c.ins[k];
+          const br = i.sem.br;
+          if (br && br.kind === 'call' && this.startSet.has(br.target)) { calls.push({ at: k, callee: this.startSet.get(br.target), defsBefore: new Set(local) }); continue; }
+          for (const r of i.sem.reads) { const g = r.startsWith('v') ? 'd' + r.slice(1) : r; if (/^[xd]\d+$/.test(g) && !local.has(g) && !CALLEE_SAVED.has(g) && g !== 'x16' && g !== 'x17') use.add(g); }
+          for (const r of i.sem.writes) { const g = r.startsWith('v') ? 'd' + r.slice(1) : r; if (/^[xd]\d+$/.test(g)) { local.add(g); if (!CALLEE_SAVED.has(g)) def.add(g); } }
+        }
+        if (B.b === 0) for (const r of local) seen.add(r);
+      }
+      raw.push({ use, def, calls, reads, exp: new Set() });
+    }
+    for (let changed = true, it = 0; changed && it < 50; it++) {
+      changed = false;
+      for (let f = 0; f < n; f++) {
+        const S = raw[f];
+        for (const cl of S.calls) {
+          const C = raw[cl.callee];
+          for (const r of C.use) if (!cl.defsBefore.has(r) && !S.use.has(r)) { S.use.add(r); changed = true; }
+          for (const r of C.def) if (!S.def.has(r)) { S.def.add(r); changed = true; }
+        }
+      }
+    }
+    // exported results: what a caller reads (directly, or passes up as its own result)
+    for (let changed = true, it = 0; changed && it < 50; it++) {
+      changed = false;
+      for (let f = 0; f < n; f++) for (const cl of raw[f].calls) {
+        const C = raw[cl.callee];
+        for (const r of C.def) if (!C.exp.has(r) && (raw[f].reads.has(r) || raw[f].exp.has(r))) { C.exp.add(r); changed = true; }
+      }
+    }
+    raw.forEach((S, f) => this.summ.set(f, S));
+  }
+
+  // ---------------------------------------------------------------- raise one function
+  raiseFunction(f) {
+    const c = this.cfg(f);
+    const fb = {};
+    const out = c.blocks.map(() => []);
+    const S = this.summ.get(f);
+    const locals = new Set();
+    const usedLocal = (r) => { locals.add(r); return r; };
+    let opsOut = 0;
+    const emit = (b, s) => { out[b].push(s); };
+    const fall = (reason, b) => { fb[reason] = (fb[reason] || 0) + 1; emit(b, `$fb(${JSON.stringify(reason)});`); };
+
+    // forward facts to a fixpoint (facts are compile-time only; runtime values carry a coarse type)
+    const entryFacts = c.blocks.map(() => null);
+    const init = { sp: { k: 'sp', off: 0 }, x29: { k: 'sp', off: 0 }, x26: { k: 'st', off: 0 } };
+    for (const r of S.use) init[r] = RT(r.startsWith('d') ? 'f' : '?');
+    entryFacts[0] = init;
+    const meet = (A, B) => {
+      if (!A) return { ...B };
+      const R = {};
+      for (const k of new Set([...Object.keys(A), ...Object.keys(B)])) {
+        const a = A[k], b = B[k];
+        if (a && b && same(a, b)) R[k] = a;
+        else if ((a && a.k !== 'rt' && a.k !== 'c') || (b && b.k !== 'rt' && b.k !== 'c')) R[k] = { k: 'conflict' };
+        else R[k] = RT((a && a.k === 'rt' ? a.t : null) || (b && b.k === 'rt' ? b.t : null) || '?');
+      }
+      return R;
+    };
+    // emission is done during the final pass; earlier passes only propagate facts
+    const run = (B, facts, emitting) => {
+      const F = { ...facts };
+      const st = (s) => { if (emitting) { emit(B.b, s); opsOut++; } };
+      let curK = B.s;
+      const fail = (r) => { if (emitting) { fall(r, B.b); if (process.env.RAISE_DEBUG) console.error(`f${f} ${r} at 0x${c.ins[curK].addr.toString(16)}`); } };
+      let flags = null;
+      const val = (o, as) => this.val(o, F, as, usedLocal);
+      const setRt = (r, t, expr) => { if (r === 'zr') return; F[r] = RT(t); if (emitting) { usedLocal(r); st(`${r} = ${expr};`); } };
+      for (let k = B.s; k <= B.e; k++) {
+        const i = c.ins[k], m = i.mnemonic, o = i.ops;
+        curK = k;
+        const d = rk(o[0]);
+        try {
+          // ---- frames, polls, stack
+          if (m === 'stp' || m === 'ldp') {
+            const mem = o[2];
+            if (rk(mem.base) === 'sp' || rk(mem.base) === 'x29') {
+              const base = F[rk(mem.base)];
+              if (!base || base.k !== 'sp') { fail('frame:untracked-sp'); continue; }
+              const pre = i.writeback && !mem.post ? mem.disp : 0;
+              const a0 = base.off + (mem.post ? 0 : mem.disp);
+              const regs = [rk(o[0]), rk(o[1])];
+              regs.forEach((r, j) => {
+                const slot = `s${a0 + 8 * j < 0 ? 'm' + -(a0 + 8 * j) : a0 + 8 * j}`;
+                if (r === 'x29' || r === 'x30') return;           // frame link: deleted
+                if (m === 'stp') { F['@' + slot] = F[r] && F[r].k !== 'rt' ? F[r] : RT(F[r] ? F[r].t : '?'); if (!F[r] || F[r].k === 'rt') { usedLocal(slot); st(`${slot} = ${usedLocal(r)};`); } }
+                else { const sf = F['@' + slot]; if (sf && sf.k !== 'rt') F[r] = sf; else { F[r] = RT(sf ? sf.t : '?'); if (emitting) { usedLocal(r); st(`${r} = ${usedLocal(slot)};`); } } }
+              });
+              if (i.writeback) F[rk(mem.base)] = { k: 'sp', off: base.off + (mem.post ? mem.disp : pre) };
+              if (mem.post && i.writeback) F[rk(mem.base)] = { k: 'sp', off: base.off + mem.disp };
+              continue;
+            }
+            fail('mem:pair-heap'); continue;
+          }
+          if (m === 'mov' && rk(o[1]) === 'sp' || (m === 'add' || m === 'sub') && (rk(o[1]) === 'sp' || rk(o[1]) === 'x29') && o[2].t === 'imm') {
+            const base = F[rk(o[1])];
+            if (base && base.k === 'sp') { const imm = o[2] ? Number(o[2].v) * (m === 'sub' ? -1 : 1) : 0; F[d] = { k: 'sp', off: base.off + imm }; continue; }
+          }
+          if (m === 'mov' && d === 'sp') { F.sp = F[rk(o[1])]; continue; }
+          if ((m === 'ldr' || m === 'ldur') && d === 'zr') continue;                    // safepoint poll
+          if ((m === 'sub' || m === 'add') && rk(o[1]) === 'x26' && o[2].t === 'imm') {
+            const sh = immShift(o[2]);
+            F[d] = { k: 'st', off: (m === 'sub' ? -1 : 1) * Number(o[2].v) * 2 ** sh }; continue;
+          }
+          if (['ldr', 'ldur', 'str', 'stur', 'ldrb', 'ldurb', 'ldrh', 'ldurh', 'strb', 'sturb', 'strh', 'sturh'].includes(m)) {
+            const mem = o[1], br = rk(mem.base), base = F[br];
+            if (mem.index) { fail('mem:indexed'); F[d] = RT('?'); continue; }
+            if (base && base.k === 'pc' && m.startsWith('ld')) {
+              const a = this.img.codeFile + base.v + (mem.disp || 0);
+              if (d.startsWith('d')) { F[d] = RT('f'); if (emitting) { usedLocal(d); st(`${d} = ${numText(this.img.dv.getFloat64(a, true))};`); } }
+              else F[d] = { k: 'c', v: this.img.dv.getBigUint64(a, true) };
+              continue;
+            }
+            const isLoad = m.startsWith('ld');
+            if (base && (base.k === 'sp' || base.k === 'st')) {
+              const off = base.off + (mem.disp || 0);
+              const slot = base.k === 'sp' ? `s${off < 0 ? 'm' + -off : off}` : `S${off < 0 ? 'm' + (-off).toString(16) : off.toString(16)}`;
+              const inst = base.k === 'st' && off >= 0 && off < this.desc.instance.staticsAbove;
+              if (inst && !isLoad) { fail('statics:store-instance-area'); continue; }
+              if (base.k === 'st' && isLoad && off === this.desc.instance.offset) { F[d] = { k: 'inst' }; continue; }
+              if (inst && isLoad) { fail('statics:instance-field@' + off.toString(16)); F[d] = RT('?'); continue; }
+              if (isLoad) {
+                const sf = F['@' + slot];
+                if (sf && sf.k !== 'rt') {
+                  if (d.startsWith('d') && sf.k === 'c') { const x = f64bits(sf.v); F[d] = RT('f'); if (emitting) { usedLocal(d); st(`${d} = ${numText(x)};`); } }
+                  else F[d] = sf;
+                } else {
+                  if (base.k === 'st') this.statics.add(slot);
+                  F[d] = RT(d.startsWith('d') ? 'f' : sf ? sf.t : '?');
+                  if (emitting) { usedLocal(d); if (base.k === 'sp') usedLocal(slot); st(`${d} = ${slot};`); }
+                }
+              } else {
+                const src = rk(o[0]);
+                const sf = F[src];
+                if (base.k === 'st') {
+                  this.statics.add(slot);
+                  const e = src === 'zr' ? '0' : sf && sf.k === 'c' ? (src.startsWith('d') ? numText(f64bits(sf.v)) : this.constAs(sf.v, 'num?', slot)) : sf && sf.k === 'rt' ? usedLocal(src) : null;
+                  if (e === null) { fail('statics:store-symbolic'); continue; }
+                  if (sf && sf.k === 'c' && !src.startsWith('d')) { this.staticInit.set(slot, sf.v); F['@' + slot] = RT('f'); st(`${slot} = ${numText(f64bits(sf.v))};`); }
+                  else { F['@' + slot] = RT(sf ? sf.t : '?'); st(`${slot} = ${e};`); }
+                } else {
+                  F['@' + slot] = sf && sf.k !== 'rt' ? sf : RT(sf ? sf.t : '?');
+                  if (!sf || sf.k === 'rt') { usedLocal(slot); st(`${slot} = ${usedLocal(src)};`); }
+                }
+              }
+              continue;
+            }
+            if (isLoad && (m === 'ldurb' || m === 'ldrb') && mem.disp === this.desc.cell.typeByte && base && base.k === 'rt') { F[d] = { k: 'jt', of: br }; continue; }
+            fail(isLoad ? 'mem:heap-load' : 'mem:heap-store'); if (isLoad) F[d] = RT('?'); continue;
+          }
+          // ---- constants and moves
+          if (m === 'mov' || m === 'movz' || m === 'movn' || m === 'movk') {
+            if (o[0].k === 'v' || o[0].k === 'd') {
+              if (o[1].t === 'imm') { F[d] = { k: 'c', v: BigInt(o[1].v) & M64 }; continue; }
+            }
+            if (o[1].t === 'imm') {
+              let v = BigInt(o[1].v);
+              const sh = BigInt(immShift(o[1]));
+              if (m === 'movk') {
+                const prev = F[d];
+                if (!prev || prev.k !== 'c') { fail('alu:movk-runtime'); F[d] = RT('?'); continue; }
+                const mask = 0xffffn << sh;
+                v = (prev.v & ~mask) | ((v << sh) & mask);
+              } else if (m === 'movn') v = ~(v << sh);
+              else v = v << sh;
+              v &= isW(o[0]) ? 0xffffffffn : M64;
+              F[d] = { k: 'c', v }; continue;
+            }
+            const s = rk(o[1]);
+            if (s === 'zr') { F[d] = { k: 'c', v: 0n }; continue; }
+            const sf = F[s];
+            if (sf && sf.k !== 'rt') { F[d] = sf; continue; }
+            setRt(d, sf ? sf.t : '?', usedLocal(s));
+            continue;
+          }
+          if (m === 'movi') { F[d] = { k: 'c', v: BigInt(o[1].v) }; continue; }
+          if (m === 'fmov' && o[0].t === 'reg' && /^[xw]$/.test(o[0].k) && rk(o[1]).startsWith('d')) { setRt(d, 'fb', usedLocal(rk(o[1]))); continue; }
+          if (m === 'fmov') {
+            if (o[1].t === 'imm' || o[1].t === 'fp') { const x = Number(o[1].v); F[d] = RT('f'); if (emitting) { usedLocal(d); st(`${d} = ${numText(x)};`); } continue; }
+            const s = rk(o[1]); const sf = F[s];
+            if (d.startsWith('d') && s.startsWith('d')) { if (sf && sf.k === 'c') { F[d] = sf; continue; } setRt(d, 'f', usedLocal(s)); continue; }
+            if (d.startsWith('d') && sf && sf.k === 'c') { F[d] = sf; continue; }
+            fail('fp:bits-move'); F[d] = RT('?'); continue;
+          }
+          if (['csel', 'csinc', 'csinv', 'csneg', 'cset', 'csetm', 'cinc', 'cinv', 'cneg'].includes(m)) {
+            const w = isW(o[0]);
+            const cond = this.flagCond(i.cc, flags);
+            if (cond === null) { fail('select:untyped-condition'); F[d] = RT('?'); continue; }
+            const ie = (op) => this.intExpr(op, F, usedLocal, w);
+            let e;
+            if (m === 'cset' || m === 'csetm') e = `(${cond}) ? ${m === 'cset' ? 1 : -1} : 0`;
+            else {
+              const A = ie(o[1]), Bo = ['cinc', 'cinv', 'cneg'].includes(m) ? A : ie(o[2]);
+              if (!A || !Bo) { fail('select:operand'); F[d] = RT('?'); continue; }
+              const inv = (x) => (w ? `~${x}` : `(-${x} - 1)`);
+              if (m === 'csel') e = `(${cond}) ? ${A.e} : ${Bo.e}`;
+              else if (m === 'csinc') e = `(${cond}) ? ${A.e} : ${Bo.e} + 1`;
+              else if (m === 'csinv') e = `(${cond}) ? ${A.e} : ${inv(Bo.e)}`;
+              else if (m === 'csneg') e = `(${cond}) ? ${A.e} : -${Bo.e}`;
+              else if (m === 'cinc') e = `(${cond}) ? ${A.e} + 1 : ${A.e}`;
+              else if (m === 'cinv') e = `(${cond}) ? ${inv(A.e)} : ${A.e}`;
+              else e = `(${cond}) ? -${A.e} : ${A.e}`;
+              if (w) e = `(${e}) | 0`;
+            }
+            setRt(d, w ? 'w' : 'i', e); continue;
+          }
+          if (m === 'fjcvtzs') {
+            const r = rk(o[1]); const fe = F[r];
+            const de = fe && fe.k === 'c' ? numText(f64bits(fe.v)) : usedLocal(r);
+            setRt(d, 'w', `${de} | 0`);
+            flags = { kind: 'bool', eqTrue: `$isInt32(${de})` };
+            continue;
+          }
+          if (m === 'adrp') { F[d] = { k: 'pc', v: o[1].v }; continue; }
+          if (m === 'add' && F[rk(o[1])] && F[rk(o[1])].k === 'pc' && o[2].t === 'imm') { F[d] = { k: 'pc', v: F[rk(o[1])].v + Number(o[2].v) }; continue; }
+          if ((m === 'ldr' || m === 'ldur') && false) continue;
+          // ---- integer ALU
+          if (['add', 'sub', 'mul', 'and', 'orr', 'eor', 'lsl', 'lsr', 'asr', 'sxtw', 'neg', 'madd', 'msub', 'sdiv', 'udiv', 'mneg'].includes(m)) {
+            const w = isW(o[0]);
+            const a = o[1], b = o[2];
+            // tag boxing/unboxing that is the identity on JS values: orr/add with the number tag register
+            const tagReg = this.desc.registers.numberTag;
+            if ((m === 'orr' || m === 'add') && b && rk(a) === tagReg && rk(b) !== tagReg) {
+              const sf = F[rk(b)];
+              if (sf && sf.k === 'c') { F[d] = { k: 'c', v: (sf.v + BigInt(this.desc.jsvalue.numberTag)) & M64 }; continue; }
+              const ie = this.intExpr({ ...b, ext: undefined, shift: undefined }, F, usedLocal, true);
+              if (!ie || b.shift) { fail('box:int-payload'); F[d] = RT('?'); continue; }
+              setRt(d, 'v', ie.e); continue;
+            }
+            // double boxing: raw double bits + 2^49 is the JS number itself
+            if (m === 'add' && F[rk(a)] && F[rk(a)].k === 'rt' && F[rk(a)].t === 'fb') {
+              const k2 = b.t === 'imm' ? BigInt(b.v) << BigInt(immShift(b)) : F[rk(b)] && F[rk(b)].k === 'c' ? F[rk(b)].v : null;
+              if (k2 === 1n << BigInt(this.desc.jsvalue.doubleOffsetBit)) { setRt(d, 'v', usedLocal(rk(a))); continue; }
+            }
+            if ((m === 'orr' || m === 'add') && b && rk(b) === tagReg && !b.shift) { const sf = F[rk(a)]; if (sf && sf.k === 'c') { F[d] = { k: 'c', v: (sf.v | (BigInt(this.desc.jsvalue.numberTag))) & M64 }; continue; } setRt(d, 'v', usedLocal(rk(a))); continue; }
+            if (m === 'sub' && b && b.t === 'imm' && F[rk(a)] && F[rk(a)].k === 'rt' && F[rk(a)].t === 'v') { F[d] = { k: 'jm', of: rk(a), c: Number(b.v) }; continue; }
+            if (!w && m === 'lsr' && F[rk(a)] && F[rk(a)].k === 'mulc' && b.t === 'imm') {
+              const D = this.magicDivisor(F[rk(a)].M, Number(b.v));
+              if (D) { setRt(d, 'i', `Math.floor(${F[rk(a)].e} / ${D})`); continue; }
+              fail('alu:mul-high'); F[d] = RT('?'); continue;
+            }
+            const ea = this.intExpr(a, F, usedLocal, w || m === 'sxtw'), eb = b ? this.intExpr(b, F, usedLocal, w) : null;
+            const ec = o[3] ? this.intExpr(o[3], F, usedLocal, w) : null;
+            if (ea === null || (b && eb === null) || (o[3] && ec === null)) { fail('alu:operand-not-int'); F[d] = RT('?'); continue; }
+            // constant fold
+            if (ea.c !== undefined && (!b || eb.c !== undefined) && m !== 'madd' && m !== 'msub') {
+              const r = this.foldInt(m, ea.c, eb ? eb.c : 0n, w);
+              if (r !== null) { F[d] = { k: 'c', v: r }; continue; }
+            }
+            if (!w && m === 'mul' && (ea.c !== undefined) !== (eb.c !== undefined)) {
+              const k2 = ea.c !== undefined ? ea.c : eb.c, x = ea.c !== undefined ? eb : ea;
+              if (k2 >= 1n << 21n) { F[d] = { k: 'mulc', e: x.e, M: k2 }; continue; }   // product may pass 2^53: only a following lsr (division) is exact
+            }
+            let e;
+            const A = ea.e, Bv = eb ? eb.e : null;
+            if (w) {
+              switch (m) {
+                case 'add': e = `(${A} + ${Bv}) | 0`; break;
+                case 'sub': e = `(${A} - ${Bv}) | 0`; break;
+                case 'mul': e = `Math.imul(${A}, ${Bv})`; break;
+                case 'madd': e = `(Math.imul(${A}, ${Bv}) + ${ec.e}) | 0`; break;
+                case 'msub': e = `(${ec.e} - Math.imul(${A}, ${Bv})) | 0`; break;
+                case 'and': e = `${A} & ${Bv}`; break;
+                case 'orr': e = `${A} | ${Bv}`; break;
+                case 'eor': e = `${A} ^ ${Bv}`; break;
+                case 'lsl': e = `${A} << ${Bv}`; break;
+                case 'lsr': e = `(${A} >>> ${Bv}) | 0`; break;
+                case 'asr': e = `${A} >> ${Bv}`; break;
+                case 'neg': e = `-${A} | 0`; break;
+                case 'sdiv': e = `${Bv} === 0 ? 0 : (${A} / ${Bv}) | 0`; break;
+                default: e = null;
+              }
+            } else {
+              // 64-bit integer ops on numbers: exact while |v| < 2^53 (the int32 sums the compiler widens)
+              switch (m) {
+                case 'add': e = `${A} + ${Bv}`; break;
+                case 'sub': e = `${A} - ${Bv}`; break;
+                case 'mul': e = `${A} * ${Bv}`; break;
+                case 'madd': e = `${A} * ${Bv} + ${ec.e}`; break;
+                case 'msub': e = `${ec.e} - ${A} * ${Bv}`; break;
+                case 'neg': e = `-${A}`; break;
+                case 'sxtw': e = A; break;
+                case 'and': e = (ea.c !== undefined && ea.c < 0x80000000n) || (eb.c !== undefined && eb.c < 0x80000000n) ? `(${A} & ${Bv})` : null; break;
+                case 'lsl': e = eb.c !== undefined ? `(${A} * ${2 ** Number(eb.c)})` : null; break;
+                case 'lsr': case 'asr': e = eb.c !== undefined ? `Math.floor(${A} / ${2 ** Number(eb.c)})` : null; break;
+                default: e = null;
+              }
+            }
+            if (e === null) { fail('alu:' + m + (w ? '32' : '64')); F[d] = RT('?'); continue; }
+            if (m === 'sxtw' && e === d) { F[d] = RT('i'); continue; }
+            setRt(d, w ? 'w' : 'i', e); continue;
+          }
+          // ---- floating point
+          if (['fadd', 'fsub', 'fmul', 'fdiv', 'fabs', 'fneg', 'fsqrt', 'scvtf', 'ucvtf', 'fmax', 'fmin', 'fcvtzs', 'frintm', 'frintp', 'frintz'].includes(m)) {
+            const fe = (op) => { const r = rk(op), sf = F[r]; if (sf && sf.k === 'c' && r.startsWith('d')) return numText(f64bits(sf.v)); if (sf && sf.k === 'c') return String(Number(BigInt.asIntN(isW(op) ? 32 : 64, sf.v))); return usedLocal(r); };
+            if (isS(o[0])) { fail('fp:single'); F[d] = RT('?'); continue; }
+            const A = fe(o[1]), Bv = o[2] ? fe(o[2]) : null;
+            const e = { fadd: `${A} + ${Bv}`, fsub: `${A} - ${Bv}`, fmul: `${A} * ${Bv}`, fdiv: `${A} / ${Bv}`, fabs: `Math.abs(${A})`, fneg: `-${A}`,
+              fsqrt: `Math.sqrt(${A})`, scvtf: A, ucvtf: isW(o[1]) ? `${A} >>> 0` : A, fmax: `Math.max(${A}, ${Bv})`, fmin: `Math.min(${A}, ${Bv})`,
+              fcvtzs: `$toInt${isW(o[0]) ? 32 : 64}(${A})`, frintm: `Math.floor(${A})`, frintp: `Math.ceil(${A})`, frintz: `Math.trunc(${A})` }[m];
+            setRt(d, m === 'fcvtzs' ? 'i' : 'f', e); continue;
+          }
+          if (m === 'ldr' || m === 'ldur') { /* handled above */ }
+          // ---- compares
+          if (m === 'cmp' || m === 'cmn' || m === 'tst' || m === 'fcmp' || m === 'fcmpe') {
+            flags = this.compare(m, o, F, usedLocal);
+            if (!flags) fail('cmp:untyped');
+            continue;
+          }
+          // ---- branches
+          if (CBR.has(m) || m === 'b' || m === 'ret') {
+            continue;   // handled at block end
+          }
+          if (m === 'bl') {
+            const t = i.sem.br.target;
+            if (this.startSet.has(t)) { this.callFunction(this.startSet.get(t), F, st, usedLocal, fail); continue; }
+            this.callStub(this.stubName(t), F, st, usedLocal, fail, emitting);
+            continue;
+          }
+          if (m === 'udf' || m === 'brk' || m === 'nop') continue;
+          fail('insn:' + m); if (d) F[d] = RT('?');
+        } catch (e) {
+          fail('raise-error:' + m); if (emitting && process.env.RAISE_DEBUG) console.error(e);
+        }
+      }
+      // terminator
+      const last = c.ins[B.e], m = last.mnemonic;
+      const term = { flags, F };
+      if (CBR.has(m)) term.cond = this.condExpr(last, flags, F, usedLocal);
+      if (m === 'ret') term.ret = true;
+      return { F, term };
+    };
+
+    // fixpoint over facts
+    this.statics = this.statics || new Set();
+    this.staticInit = this.staticInit || new Map();
+    for (let it = 0; it < 20; it++) {
+      let changed = false;
+      for (const B of c.blocks) {
+        if (!entryFacts[B.b]) continue;
+        const { F } = run(B, entryFacts[B.b], false);
+        for (const s of B.succ) {
+          const m2 = meet(entryFacts[s], F);
+          if (!entryFacts[s] || !same(m2, entryFacts[s])) { entryFacts[s] = m2; changed = true; }
+        }
+      }
+      if (!changed) break;
+    }
+    // emission
+    for (const B of c.blocks) {
+      if (!entryFacts[B.b]) continue;    // unreachable
+      const { F, term } = run(B, entryFacts[B.b], true);
+      // materialize constants a successor sees as runtime values
+      const mat = (s) => {
+        const E = entryFacts[s], lines = [];
+        for (const [r, fe] of Object.entries(E)) {
+          if (fe.k === 'conflict') continue;   // a later use of it falls back
+          if (fe.k !== 'rt') continue;
+          const here = F[r];
+          if (here && here.k === 'c') {
+            const name = r.startsWith('@') ? r.slice(1) : r;
+            usedLocal(name);
+            lines.push(`${name} = ${r.startsWith('d') ? numText(f64bits(here.v)) : this.constAs(here.v, fe.t, name)};`);
+          }
+        }
+        return lines;
+      };
+      const goto = (s) => [...mat(s), s === B.b + 1 ? '' : `pc = ${s}; continue;`].filter(Boolean).join(' ');
+      if (term.ret) {
+        const exp = [...S.exp].filter((r) => locals.has(r) || F[r]);
+        const sets = exp.map((r) => { const fe = F[r]; if (fe && fe.k === 'c') return `G.${r} = ${r.startsWith('d') ? numText(f64bits(fe.v)) : this.constAs(fe.v, '?', r)};`; if (fe && fe.k === 'rt') return `G.${usedLocal(r)} = ${r};`; return ''; }).filter(Boolean);
+        emit(B.b, `${sets.join(' ')} return;`); opsOut++;
+      } else if (B.noreturn) {
+        /* the stub call already emitted a throw */
+      } else if (term.cond !== undefined) {
+        const [taken, fallThrough] = B.succ.length === 2 ? B.succ : [null, B.succ[0]];
+        if (term.cond === true) emit(B.b, goto(taken));
+        else if (term.cond === false) emit(B.b, goto(fallThrough));
+        else if (term.cond === null) fall('branch:untyped-condition', B.b);
+        else { emit(B.b, `if (${term.cond}) { ${goto(taken)} }`); opsOut++; const g = goto(fallThrough); if (g) emit(B.b, g); }
+      } else if (B.succ.length === 1) { const g = goto(B.succ[0]); if (g) emit(B.b, g); }
+      else if (B.tail !== undefined) { fall('tail-jump', B.b); }
+      else if (!B.succ.length && !['ret', 'udf', 'brk'].includes(c.ins[B.e].mnemonic)) fall('end:' + c.ins[B.e].mnemonic, B.b);
+    }
+    // assemble
+    const decl = [...locals].filter((r) => !S.use.has(r));
+    const head = [...S.use].map((r) => `let ${r} = G.${r};`).join(' ');
+    let body = '';
+    c.blocks.forEach((B) => { if (entryFacts[B.b]) body += `      case ${B.b}: ${this.opts.count ? `$C.n += ${B.e - B.s + 1}; ` : ''}${out[B.b].join(' ')}\n`; });
+    const src = `  function f${f}() { ${head} let ${['pc = 0', ...decl].join(', ')};\n    for (;;) switch (pc) {\n${body}      default: throw new Error("bad pc");\n    }\n  }\n`;
+    const nIn = c.ins.filter((i) => i.mnemonic !== 'udf').length;
+    this.stats.insIn += nIn; this.stats.opsOut += opsOut; this.stats.functions++;
+    if (!Object.keys(fb).length) this.stats.raised++;
+    for (const [k, v] of Object.entries(fb)) { const key = k.replace(/@.*$/, ''); this.stats.fallbacks[key] = (this.stats.fallbacks[key] || 0) + 1; }
+    this.stats.perFn.push({ f, insIn: nIn, opsOut, fallbacks: fb });
+    return src;
+  }
+
+  constAs(v, t, where) {
+    if (t === 'v') { const j = jsConst(v, this.desc); if (j !== null) return j; }
+    const n = BigInt.asIntN(64, v);
+    if (n >= -(2n ** 53n) && n <= 2n ** 53n) return String(n);
+    return `$fb("const:wide@${where}")`;
+  }
+
+  intExpr(op, F, usedLocal, w) {
+    if (op.t === 'imm') { let v = BigInt(op.v) << BigInt(immShift(op)); return { c: v & (w ? 0xffffffffn : M64), e: w ? String(Number(BigInt.asIntN(32, v))) : String(Number(BigInt.asIntN(64, v))) }; }
+    const r = rk(op);
+    if (r === 'zr') return { c: 0n, e: '0' };
+    const sf = F[r];
+    let base;
+    if (sf && sf.k === 'c') base = { c: sf.v & (w ? 0xffffffffn : M64), e: w ? String(Number(BigInt.asIntN(32, sf.v))) : String(Number(BigInt.asIntN(64, sf.v))) };
+    else if (sf && sf.k === 'rt' && sf.t !== 'v' && sf.t !== 'f' && sf.t !== 'fb') {
+      const ext = op.ext;
+      if (w) base = { e: sf.t === 'w' ? usedLocal(r) : `(${usedLocal(r)} | 0)` };
+      else if (ext === 'sxtw') base = { e: sf.t === 'w' ? usedLocal(r) : `(${usedLocal(r)} | 0)` };
+      else if (ext === 'uxtw' || sf.t === 'w') base = { e: `(${usedLocal(r)} >>> 0)` };
+      else base = { e: usedLocal(r) };
+    } else return null;
+    if (op.shift) {
+      const a = op.amt;
+      if (base.c !== undefined) {
+        const x = op.shift === 'lsl' ? base.c << BigInt(a) : op.shift === 'asr' ? BigInt.asIntN(w ? 32 : 64, base.c) >> BigInt(a) : base.c >> BigInt(a);
+        return { c: x & (w ? 0xffffffffn : M64), e: String(Number(BigInt.asIntN(w ? 32 : 64, x))) };
+      }
+      if (!w) { if (op.shift === 'lsl') return { e: `(${base.e} * ${2 ** a})` }; if (op.shift === 'asr') return { e: `Math.floor(${base.e} / ${2 ** a})` }; return null; }
+      return { e: `(${base.e} ${op.shift === 'lsl' ? '<<' : op.shift === 'asr' ? '>>' : '>>>'} ${a})` };
+    }
+    if (op.ext && !['sxtw', 'uxtw'].includes(op.ext)) return null;
+    return base;
+  }
+
+  /** D with floor(a * M / 2^s) === floor(a / D) for every uint32 a, else null */
+  magicDivisor(M, s) {
+    const D = Math.round(2 ** s / Number(M));
+    if (!(D >= 1) || D > 2 ** 32) return null;
+    const Db = BigInt(D), S = BigInt(s);
+    const probe = [0n, 1n, Db - 1n, Db, Db + 1n, 2n * Db - 1n, 0x7fffffffn, 0x80000000n, 0xffffffffn, 0xfffffffen];
+    for (let k = 0n; k < 64n; k++) probe.push((k * 0x9e3779b9n) & 0xffffffffn, (Db * k * 1000003n - 1n) & 0xffffffffn);
+    for (const a of probe) if (a >= 0n && (a * M) >> S !== a / Db) return null;
+    return D;
+  }
+
+  foldInt(m, a, b, w) {
+    const mask = w ? 0xffffffffn : M64;
+    const s = (x) => BigInt.asIntN(w ? 32 : 64, x);
+    switch (m) {
+      case 'add': return (a + b) & mask; case 'sub': return (a - b) & mask; case 'mul': return (a * b) & mask;
+      case 'and': return a & b; case 'orr': return a | b; case 'eor': return a ^ b;
+      case 'lsl': return (a << b) & mask; case 'lsr': return a >> b; case 'asr': return s(a) >> b & mask;
+      case 'neg': return (-a) & mask; case 'sxtw': return BigInt.asIntN(32, a) & M64;
+      default: return null;
+    }
+  }
+
+  compare(m, o, F, usedLocal) {
+    const ra = rk(o[0]), fa = F[ra];
+    const tags = { undefined: 0xa, false: 6, numberTag: this.desc.jsvalue.numberTag }, regs = this.desc.registers;
+    if (m === 'fcmp' || m === 'fcmpe') {
+      const fe = (op) => { if (op.t === 'imm' || op.t === 'fp') return String(Number(op.v)); const r = rk(op), sf = F[r]; if (sf && sf.k === 'c') return numText(f64bits(sf.v)); return usedLocal(r); };
+      return { kind: 'f', a: fe(o[0]), b: fe(o[1]) };
+    }
+    // JS value tests
+    if (fa && fa.k === 'rt' && fa.t === 'v' || fa && fa.k === 'rt' && fa.t === '?' && (m === 'tst')) {
+      const v = usedLocal(ra);
+      if (m === 'tst' && rk(o[1]) === regs.notCellMask) return { kind: 'bool', ne: `!$isCell(${v})` };
+      if (m === 'tst' && o[1].t === 'imm' && BigInt.asUintN(64, BigInt(o[1].v)) === BigInt(tags.numberTag)) return { kind: 'bool', ne: `typeof ${v} === "number"` };
+      if (m === 'cmp' && o[1].t === 'imm') { const j = jsConst(BigInt(o[1].v), this.desc); if (j !== null) return { kind: 'eq', a: v, b: j }; }
+      if (m === 'cmp' && rk(o[1]) === regs.numberTag) return { kind: 'bool', hs: `$isInt32(${v})` };
+      return null;
+    }
+    if (fa && fa.k === 'stop') {   // status word of a host call: never "stop" in raised code
+      if (m === 'cmp' && o[1].t === 'imm' && BigInt(o[1].v) === BigInt(tags.undefined)) return { kind: 'const', eq: true };
+      return null;
+    }
+    if (fa && fa.k === 'jt') {
+      const v = usedLocal(fa.of);
+      if (m === 'cmp' && o[1].t === 'imm') return { kind: 'jt', v, c: Number(o[1].v) };
+      return null;
+    }
+    if (fa && fa.k === 'jm') {
+      const v = usedLocal(fa.of);
+      if (m === 'cmp' && o[1].t === 'imm') return { kind: 'jm', v, base: fa.c, c: Number(o[1].v) };
+      return null;
+    }
+    const w = isW(o[0]);
+    const A = this.intExpr(o[0], F, usedLocal, w), B = o[1].t === 'imm' ? this.intExpr(o[1], F, usedLocal, w) : this.intExpr(o[1], F, usedLocal, w);
+    if (!A || !B) return null;
+    if (m === 'cmn') return { kind: 'i', a: A, b: { e: `-(${B.e})`, c: B.c !== undefined ? (-B.c) & (w ? 0xffffffffn : M64) : undefined }, w };
+    if (m === 'tst') return { kind: 'tst', e: `(${A.e} & ${B.e})`, c: A.c !== undefined && B.c !== undefined ? A.c & B.c : undefined, w };
+    return { kind: 'i', a: A, b: B, w };
+  }
+
+  condExpr(i, flags, F, usedLocal) {
+    const m = i.mnemonic;
+    if (m === 'cbz' || m === 'cbnz') {
+      const r = rk(i.ops[0]), sf = F[r];
+      if (sf && sf.k === 'c') return (sf.v === 0n) === (m === 'cbz');
+      if (sf && sf.k === 'rt' && sf.t !== 'v') return `${usedLocal(r)} ${m === 'cbz' ? '===' : '!=='} 0`;
+      return null;
+    }
+    if (m === 'tbz' || m === 'tbnz') {
+      const r = rk(i.ops[0]), sf = F[r], bit = Number(i.ops[1].v);
+      if (sf && sf.k === 'c') return (((sf.v >> BigInt(bit)) & 1n) === 0n) === (m === 'tbz');
+      if (sf && sf.k === 'rt' && sf.t !== 'v' && bit === 63 && sf.t !== 'w') return `${usedLocal(r)} ${m === 'tbz' ? '>=' : '<'} 0`;
+      if (sf && sf.k === 'rt' && sf.t !== 'v' && bit < 32) return `(${usedLocal(r)} & ${2 ** bit === 2 ** 31 ? '0x80000000' : 2 ** bit}) ${m === 'tbz' ? '===' : '!=='} 0`;
+      return null;
+    }
+    return this.flagCond(i.cc, flags);
+  }
+
+  flagCond(cc, flags) {
+    if (!flags) return null;
+    if (flags.eqTrue !== undefined) return cc === 'eq' ? flags.eqTrue : cc === 'ne' ? `!(${flags.eqTrue})` : null;
+    if (flags.kind === 'const') return cc === 'eq' ? flags.eq : cc === 'ne' ? !flags.eq : null;
+    if (flags.kind === 'bool') {
+      if (flags.ne !== undefined) return cc === 'ne' ? flags.ne : cc === 'eq' ? `!(${flags.ne})` : null;
+      if (flags.hs !== undefined) return cc === 'hs' ? flags.hs : cc === 'lo' ? `!(${flags.hs})` : null;
+    }
+    if (flags.kind === 'eq') return cc === 'eq' ? `${flags.a} === ${flags.b}` : cc === 'ne' ? `${flags.a} !== ${flags.b}` : null;
+    if (flags.kind === 'jt') {
+      const ty = this.desc.cell.types;
+      // JSType ranges -> typeof tests
+      const t = flags.v;
+      const isStr = `typeof ${t} === "string"`, isObj = `$isObject(${t})`;
+      if (flags.c === ty.string && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? isStr : `!(${isStr})`;
+      if (flags.c === ty.firstObject && (cc === 'lo' || cc === 'hs')) return cc === 'hs' ? isObj : `!(${isObj})`;
+      return null;
+    }
+    if (flags.kind === 'jm') {
+      // (bits - base) <= c with base=false: boolean test
+      if (BigInt(flags.base) === 6n && flags.c === 1 && (cc === 'ls' || cc === 'hi')) return cc === 'ls' ? `typeof ${flags.v} === "boolean"` : `typeof ${flags.v} !== "boolean"`;
+      return null;
+    }
+    if (flags.kind === 'f') {
+      const a = flags.a, b = flags.b;
+      return { eq: `${a} === ${b}`, ne: `!(${a} === ${b})`, mi: `${a} < ${b}`, lo: `${a} < ${b}`, cc: `${a} < ${b}`, lt: `!(${a} >= ${b})`, ge: `${a} >= ${b}`, gt: `${a} > ${b}`,
+        le: `!(${a} > ${b})`, hi: `!(${a} <= ${b})`, hs: `!(${a} < ${b})`, cs: `!(${a} < ${b})`, ls: `${a} <= ${b}`, pl: `!(${a} < ${b})`, vs: `(${a} !== ${a} || ${b} !== ${b})`, vc: `(${a} === ${a} && ${b} === ${b})` }[cc] ?? null;
+    }
+    if (flags.kind === 'tst') {
+      if (flags.c !== undefined) return cc === 'eq' ? flags.c === 0n : cc === 'ne' ? flags.c !== 0n : null;
+      return cc === 'eq' ? `${flags.e} === 0` : cc === 'ne' ? `${flags.e} !== 0` : null;
+    }
+    if (flags.kind === 'i') {
+      const { a, b, w } = flags;
+      const bits = w ? 32 : 64;
+      if (a.c !== undefined && b.c !== undefined) {
+        const sa = BigInt.asIntN(bits, a.c), sb = BigInt.asIntN(bits, b.c), ua = BigInt.asUintN(bits, a.c), ub = BigInt.asUintN(bits, b.c);
+        return { eq: sa === sb, ne: sa !== sb, lt: sa < sb, ge: sa >= sb, gt: sa > sb, le: sa <= sb, lo: ua < ub, cc: ua < ub, hs: ua >= ub, cs: ua >= ub, hi: ua > ub, ls: ua <= ub }[cc] ?? null;
+      }
+      const A = a.e, B = b.e;
+      const ua = w ? `(${A} >>> 0)` : A, ub = w ? `(${B} >>> 0)` : B;   // 64-bit numbers: non-negative assumed for unsigned
+      return { eq: `${A} === ${B}`, ne: `${A} !== ${B}`, lt: `${A} < ${B}`, ge: `${A} >= ${B}`, gt: `${A} > ${B}`, le: `${A} <= ${B}`,
+        lo: `${ua} < ${ub}`, cc: `${ua} < ${ub}`, hs: `${ua} >= ${ub}`, cs: `${ua} >= ${ub}`, hi: `${ua} > ${ub}`, ls: `${ua} <= ${ub}`,
+        mi: `${A} - ${B} < 0`, pl: `${A} - ${B} >= 0` }[cc] ?? null;
+    }
+    return null;
+  }
+
+  callFunction(g, F, st, usedLocal, fail) {
+    const C = this.summ.get(g);
+    const sets = [];
+    for (const r of C.use) {
+      const fe = F[r];
+      if (fe && fe.k === 'c') sets.push(`G.${r} = ${r.startsWith('d') ? numText(f64bits(fe.v)) : this.constAs(fe.v, '?', r)};`);
+      else if (fe && fe.k === 'rt') sets.push(`G.${r} = ${usedLocal(r)};`);
+      else if (!fe) { /* never defined here: callee's read of it is dead */ }
+      else { fail('call:symbolic-arg'); }
+    }
+    st(`${sets.join(' ')} f${g}();`);
+    for (const r of C.def) { F[r] = RT(r.startsWith('d') ? 'f' : '?'); if (C.exp.has(r)) st(`${usedLocal(r)} = G.${r};`); }
+  }
+
+  callStub(name, F, st, usedLocal, fail, emitting) {
+    const fam = name.replace(/->.*$/, '');
+    const val = (r) => { const fe = F[r]; if (fe && fe.k === 'c') return this.constAs(fe.v, 'v', r); if (fe && fe.k === 'rt') return usedLocal(r); return null; };
+    const set = (r, t, e) => { F[r] = RT(t); if (emitting) { usedLocal(r); st(`${r} = ${e};`); } };
+    let m;
+    if ((m = /^CreateConstant\.String\((x\d+)\)$/.exec(name))) {
+      const fe = F[m[1]];
+      if (!fe || fe.k !== 'c') return fail('stub:CreateConstant.String-runtime-index');
+      return set(m[1], 'v', this.strConst(Number(fe.v)));
+    }
+    if ((m = /^BuiltinCell#(\d+)$/.exec(name))) {
+      const cell = this.cellName(+m[1]);
+      if (!cell) return fail('stub:BuiltinCell-unknown');
+      if (cell.kind !== 0 && cell.kind !== 3) return fail('stub:BuiltinCell-kind' + cell.kind);
+      return set('x0', 'v', `$B(${JSON.stringify(cell.name)})`);
+    }
+    if (name === 'BoxNumber.Double') { const fe = F.d0; return set('x10', 'v', fe && fe.k === 'c' ? numText(f64bits(fe.v)) : usedLocal('d0')); }
+    if (name === 'CallDirectFunction.WithHostFrame') {
+      const callee = val('x4'), thisv = val('x3'), argc = F.x2, args = F.x1;
+      if (!callee || !thisv || !argc || argc.k !== 'c' || !args || args.k !== 'sp') return fail('stub:CallDirect-args');
+      const list = [];
+      for (let k = 0; k < Number(argc.v); k++) {
+        const slot = `s${args.off + 8 * k < 0 ? 'm' + -(args.off + 8 * k) : args.off + 8 * k}`;
+        const sf = F['@' + slot];
+        if (sf && sf.k === 'c') list.push(this.constAs(sf.v, 'v', slot)); else list.push(usedLocal(slot));
+      }
+      if (emitting) st(`${callee}.call(${thisv}${list.map((a) => ', ' + a).join('')});`);
+      F.x0 = { k: 'stop' };
+      return;
+    }
+    if ((m = /^CallHostFunction\w*(?:\.\w+)?\.n(\d+)$/.exec(name)) || (m = /^CallBoxedBuiltin\.\w+\.n(\d+)$/.exec(name))) {
+      const n = +m[1], callee = /^CallBoxedBuiltin/.test(name) ? null : val('x10'), thisv = val('x8');
+      const argRegs = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, n);
+      const args = argRegs.map(val);
+      if ((callee === null && !/^CallBoxedBuiltin/.test(name)) || thisv === null || args.includes(null)) return fail('stub:CallHost-args');
+      if (/^CallBoxedBuiltin/.test(name)) return fail('stub:CallBoxedBuiltin-callee');
+      return set('x0', 'v', `${callee}.call(${thisv}${args.map((a) => ', ' + a).join('')})`);
+    }
+    if (name === 'TailCallOperation.Instance->EnterBodyThatRunsOnce') return;
+    if (/^TailCallOperation\.Instance->StopAtNativeResult/.test(name) || /^ThrowAtSite|^ThrowAtFault|^ThrowStackOverflow/.test(name)) {
+      if (emitting) st(`throw $stop(${JSON.stringify(fam)});`);
+      return;
+    }
+    if (/^NewSlimClosure/.test(name)) { const fe = F.x9; if (!fe || fe.k !== 'c') return fail('stub:NewSlimClosure-runtime'); return set('x0', 'v', `$closure(${Number(fe.v)})`); }
+    fail('stub:' + name.replace(/#\d+$/, '#N'));
+    for (const r of ['x0', 'x1', 'd0']) F[r] = RT('?');
+  }
+
+  program(entry = 0) {
+    this.summaries();
+    const fns = [];
+    if (this.opts.sample) {   // statistics only: every k-th function, nothing emitted
+      for (let f = 0; f < this.starts.length; f += this.opts.sample) { try { this.raiseFunction(f); } catch (e) { this.stats.functions++; const k = 'crash:' + String(e.message).slice(0, 40); this.stats.fallbacks[k] = (this.stats.fallbacks[k] || 0) + 1; } }
+      return '';
+    }
+    for (let f = 0; f < this.starts.length; f++) fns.push(this.raiseFunction(f));
+    const statics = [...this.statics].map((s) => `${s} = 0`);
+    return `"use strict";
+// raised by tools/bun-aot/raise.mjs
+${this.opts.lib ? '' : '('}function () {
+  const K = ${JSON.stringify(this.K)};
+  const G = {};
+  const $glob = globalThis;
+  const $B = (path) => { let v = $glob; for (const p of path.split(".")) v = v[p]; return v; };
+  const $fb = (why) => { throw new Error("raise fallback: " + why); };
+  const $stop = (why) => new Error("stop: " + why);
+  const $isCell = (v) => (typeof v === "object" ? v !== null : typeof v === "string" || typeof v === "function" || typeof v === "symbol" || typeof v === "bigint");
+  const $isObject = (v) => (typeof v === "object" ? v !== null : typeof v === "function");
+  const $isInt32 = (v) => typeof v === "number" && (v | 0) === v && !Object.is(v, -0);
+  const $toInt32 = (x) => (x !== x ? 0 : x >= 2147483647 ? 2147483647 : x <= -2147483648 ? -2147483648 : Math.trunc(x));
+  const $closure = (n) => function () { $fb("generic call of closure " + n); };
+  ${statics.length ? 'let ' + statics.join(', ') + ';' : ''}
+${fns.join('')}
+  ${this.opts.lib ? `return f${entry};\n}` : `f${entry}();\n})();`}
+`;
+  }
+}
+
+export function raise(binPath, builtinsPath, opts = {}) {
+  const img = Image.open(binPath);
+  const builtins = builtinsPath ? JSON.parse(fs.readFileSync(builtinsPath, 'utf8')) : null;
+  const R = new Raiser(img, builtins, opts);
+  const code = R.program(0);
+  return { code, stats: R.stats };
+}
+
+if (process.argv[1] && process.argv[1].endsWith('raise.mjs')) {
+  const args = process.argv.slice(2);
+  const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
+  const { code, stats } = raise(args[0], opt('--builtins', null), { count: args.includes('--count'), lib: args.includes('--lib'), sample: +opt('--sample', 0) });
+  if (opt('--out', null)) fs.writeFileSync(opt('--out'), code); else process.stdout.write(code);
+  if (args.includes('--stats')) {
+    const s = { ...stats }; delete s.perFn;
+    console.error(JSON.stringify({ ...s, ratio: +(stats.opsOut / stats.insIn).toFixed(3) }));
+    if (args.includes('--per-fn')) for (const p of stats.perFn) console.error(JSON.stringify(p));
+  }
+}
