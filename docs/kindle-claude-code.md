@@ -333,12 +333,76 @@ again, and Berrry is started at the end whatever happened. Results:
 - No processes: spawn is ENOSYS. Anything that execs a program fails: a
   real `git`, `rg` for the Grep tool, hooks, stdio MCP servers, `!` shell
   escapes outside just-bash's builtins.
-- No TLS: the POSIX backend speaks plain http only (`net_connect` refuses
-  `https`; TLS is the bare-metal stack's). So claude-qjs on the Kindle talks
-  to the mock, not to api.anthropic.com; a real session needs TLS in the
-  POSIX platform (or an http-to-https forwarder on the Mac). Plain `claude`
-  (node) stays the way to log in and work.
+- https works (since 2026-12-09, "TLS" below): claude-qjs reaches
+  api.anthropic.com itself, directly or through `usbnet-proxy.sh`. Plain
+  `claude` (node) is still the way to log in (`/login` is untested on qjs).
 - One process, one cwd: `node` inside the Bash tool shares Claude's heap.
+
+### TLS
+
+`net_connect(tls=1)` on the POSIX backend (`engine/claude_host/platform_posix.c`,
+built with `-DCLAUDE_POSIX_TLS`) starts a thread, `net_tls_posix.c`, that owns
+the real socket:
+
+1. connects directly, or to the proxy in `HTTPS_PROXY`/`https_proxy`/`ALL_PROXY`
+   (`http://[user:pass@]host:port` only; `NO_PROXY` suffixes and `*` honored)
+   and opens a `CONNECT host:443` tunnel;
+2. runs the handshake with Zig std's `std.crypto.tls.Client` (TLS 1.2 and 1.3,
+   `posix_tls.zig`; the same client bare metal's `tls.zig` uses);
+3. pumps plaintext between the session and one end of a socketpair. The
+   event loop polls the other end like any socket. The thread's first byte on
+   the pair is `K` (connected) or `E` + the error text, which becomes the
+   fetch error (`TLS: certificate expired (clock N)`, `proxy CONNECT ... refused:
+   HTTP/1.1 403 Forbidden`, ...).
+
+Trust: `SSL_CERT_FILE` when set (only that file), else `cacert.pem` next to the
+binary (the Kindle build copies `hosts/baremetal/vendor/cacert/cacert.pem`, the
+Mozilla roots curl publishes, and `push` installs it in `/opt/claude-qjs`),
+else the system store (`Certificate.Bundle.rescan`: `/etc/ssl/...` on Linux,
+the system keychain on macOS). The chain must end at one of them, the leaf
+must name the host and every certificate must be valid at the device clock:
+a Kindle with a wrong clock fails with `certificate not yet valid (clock N)`.
+Nothing turns verification off. `CLAUDE_TLS_DEBUG=1` prints the roots source
+and the version/cipher of each connection on stderr.
+
+The Kindle build links it into the `posix_std.zig` object (one copy of
+std.crypto); the Mac build (`build-mac.sh`) compiles `posix_tls.zig` with the
+same Zig 0.17 when it finds it (`NO_TLS=1` = plain http only).
+
+Checked (2026-12-09):
+
+| | result |
+|---|---|
+| Mac, `fetch` POST https://api.anthropic.com/v1/messages (fake key) | 401 `authentication_error`, TLS 1.3 AES_128_GCM, 150-220 ms |
+| Mac, `claude -p` with a fake key (direct, and through codex-proxy on loopback) | `Invalid API key · Fix external API key` |
+| Mac, local `openssl s_server` + `SSL_CERT_FILE`=test CA | good cert 200; expired -> `certificate expired`; other name -> `certificate is not for localhost`; system roots -> `not trusted` |
+| Mac, proxy: CONNECT to a port the proxy forbids / dead proxy / `socks5://` | `refused: HTTP/1.1 403` / `connection refused` / `unsupported proxy scheme` |
+| Mac, `-p BENCHPING` against the plain-http mock | `BENCH_PONG` (http path unchanged) |
+| armv7 in qemu (TCG), direct and via the Mac's proxy | 401 from api.anthropic.com, TLS 1.3 CHACHA20_POLY1305, 1.2-1.5 s handshake+request emulated; 118 roots from `cacert.pem` in 21-41 ms |
+
+Cost: the armv7 binary grows from 1,202,100 to 1,742,516 bytes (+528 KiB,
+ReleaseSmall; the roots file is 195 KiB more on disk). Each connection
+holds about 60 KiB of buffers plus its thread (512 KiB stack reserved,
+tls.Client.init keeps two 16 KiB records on it).
+
+Memory in qemu (armv7, `claude-measure`, the same small fetch script making
+three requests): peak RSS 4.9 MiB over http to the mock, 5.7 MiB over https
+to api.anthropic.com, so about +0.9 MiB for the roots (118 parsed, ~170 KiB)
+and one live session. Not yet measured on the PW5: the Kindle was off USBNet
+(no `en12`) for the whole session that built this. To check it there, with
+`usbnet-proxy.sh` running on the Mac:
+
+```sh
+sh hosts/kindle/claude-qjs-kindle.sh push
+# fake key, scratch HOME, never /root/.claude; expect "Invalid API key"
+sh hosts/kindle/ssh-kindle-usbnet.sh "chroot /var/tmp/berrry-alpine-root /usr/bin/env -i \
+  HOME=/tmp/tlsh PATH=/usr/local/bin:/usr/bin:/bin CLAUDE_TLS_DEBUG=1 \
+  HTTPS_PROXY=http://192.168.15.201:8891 ANTHROPIC_API_KEY=sk-ant-api03-fake \
+  /usr/local/bin/claude-qjs -p hi"
+```
+
+The Kindle's clock must be right (`date -u`), or every handshake fails with
+`certificate not yet valid`.
 
 Risks:
 

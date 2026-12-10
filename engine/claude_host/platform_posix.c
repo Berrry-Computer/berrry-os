@@ -2,8 +2,10 @@
  * stdin and nonblocking sockets, CommonCrypto + zlib, the real terminal.
  * The Mac harness of the bare-metal Claude host (main_posix.c); bare metal
  * fills the same table in hosts/baremetal/src/claude_platform.zig.
- * Plain HTTP only: TLS belongs to the bare-metal stack (tls.zig), and the
- * Mac runs test against a local mock.
+ * https:// with -DCLAUDE_POSIX_TLS: net_tls_posix.c (a thread per stream,
+ * HTTPS_PROXY CONNECT tunnel) + posix_tls.zig (Zig std tls.Client, verified
+ * roots: SSL_CERT_FILE, cacert.pem next to the binary, the system store).
+ * Without it, plain http only.
  */
 #include "claude_host.h"
 #include <errno.h>
@@ -34,6 +36,9 @@ int claude_std_hmac(const char *alg, const void *k, size_t kl, const void *p, si
 int claude_std_aes_ecb(int enc, const uint8_t *key, size_t kl, const uint8_t *in, uint8_t *out, size_t len);
 int claude_std_pbkdf2(const char *alg, const void *pass, size_t pl, const void *salt, size_t sl, unsigned it, uint8_t *out, size_t ol);
 int claude_std_zlib(int kind, const uint8_t *in, size_t len, uint8_t **outp, size_t *outn);
+#endif
+#ifdef CLAUDE_POSIX_TLS
+int claude_tls_stream(const char *host, int port);   /* net_tls_posix.c */
 #endif
 #ifdef __APPLE__
 #include <CommonCrypto/CommonCryptor.h>
@@ -123,13 +128,22 @@ static int slot_of(int sid) {
     return -1;
 }
 static int net_connect(ClaudeHost *h, int sid, const char *host, int port, int tls) {
-    if (tls) {
-        claude_host_on_net(h, sid, CLAUDE_NET_ERROR, NULL, 0, "TLS is not available in the POSIX backend (use http:// or bare metal)");
-        return 0;
-    }
     int slot = -1;
     for (int i = 0; i < MAX_SOCK; i++) if (socks[i].fd <= 0) { slot = i; break; }
     if (slot < 0) return -1;
+    if (tls) {
+#ifdef CLAUDE_POSIX_TLS
+        /* net_tls_posix.c: a thread runs proxy + TLS; we get one end of a
+         * socketpair, and its first byte says connected ('K') or error ('E') */
+        int fd = claude_tls_stream(host, port);
+        if (fd < 0) return -1;
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+        socks[slot].sid = sid; socks[slot].fd = fd; socks[slot].connecting = 2;
+#else
+        claude_host_on_net(h, sid, CLAUDE_NET_ERROR, NULL, 0, "TLS is not available in this build (CLAUDE_POSIX_TLS)");
+#endif
+        return 0;
+    }
     struct addrinfo hints = {0}, *res = NULL;
     hints.ai_socktype = SOCK_STREAM;
     char ps[8];
@@ -186,7 +200,7 @@ static void wait_events(ClaudeHost *h, double timeout_ms) {
     if (winch_pipe[0] >= 0) { fds[n] = (struct pollfd){winch_pipe[0], POLLIN, 0}; map[n++] = -2; }
     if (stdin_on && !stdin_eof) { fds[n] = (struct pollfd){0, POLLIN, 0}; map[n++] = -1; }
     for (int i = 0; i < MAX_SOCK; i++)
-        if (socks[i].fd > 0) { fds[n] = (struct pollfd){socks[i].fd, socks[i].connecting ? POLLOUT : POLLIN, 0}; map[n++] = i; }
+        if (socks[i].fd > 0) { fds[n] = (struct pollfd){socks[i].fd, socks[i].connecting == 1 ? POLLOUT : POLLIN, 0}; map[n++] = i; }
     int to = timeout_ms < 0 ? -1 : (int)(timeout_ms + 0.999);
     int r = poll(fds, n, to);
     if (r <= 0) return;
@@ -204,6 +218,26 @@ static void wait_events(ClaudeHost *h, double timeout_ms) {
             else claude_host_on_stdin(h, buf, m);
         } else {
             int i = map[k], sid = socks[i].sid;
+            if (socks[i].connecting == 2) {   /* TLS thread status */
+                char st[320];
+                ssize_t m = read(socks[i].fd, st, 1);
+                if (m < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+                if (m == 1 && st[0] == 'K') {
+                    socks[i].connecting = 0;
+                    claude_host_on_net(h, sid, CLAUDE_NET_CONNECTED, NULL, 0, NULL);
+                    continue;
+                }
+                size_t l = 0;   /* 'E' + message, then EOF */
+                if (m == 1 && st[0] == 'E') {
+                    int fl = fcntl(socks[i].fd, F_GETFL);
+                    fcntl(socks[i].fd, F_SETFL, fl & ~O_NONBLOCK);
+                    for (ssize_t k; l < sizeof st - 1 && (k = read(socks[i].fd, st + l, sizeof st - 1 - l)) > 0;) l += k;
+                }
+                st[l] = 0;
+                close(socks[i].fd); socks[i].fd = 0; socks[i].sid = 0;
+                claude_host_on_net(h, sid, CLAUDE_NET_ERROR, NULL, 0, l ? st : "TLS connection failed");
+                continue;
+            }
             if (socks[i].connecting) {
                 int err = 0;
                 socklen_t el = sizeof err;

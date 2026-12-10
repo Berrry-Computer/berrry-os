@@ -9,6 +9,10 @@
 #
 # Crypto and zlib come from Zig std (engine/claude_host/posix_std.zig,
 # -DCLAUDE_POSIX_STD): a static musl build has no CommonCrypto and no libz.
+# So does https:// (-DCLAUDE_POSIX_TLS: posix_tls.zig, std.crypto.tls.Client,
+# + net_tls_posix.c, the HTTPS_PROXY CONNECT tunnel); the Mozilla roots
+# (hosts/baremetal/vendor/cacert/cacert.pem) are copied next to the binary,
+# where it looks for them when SSL_CERT_FILE is not set.
 # That object needs Zig 0.17 (the bare-metal toolchain,
 # hosts/kindle/artifacts/zig-aarch64-macos-0.17.0, or ZIG=...); the whole
 # binary is linked with it. The .qbc files are compiled on the Mac by the Mac
@@ -34,10 +38,12 @@ TARGET="-target arm-linux-musleabihf -mcpu=cortex_a53 -mfloat-abi=hard"
 "$ZIG" cc $TARGET -static -O2 -fwrapv -D_GNU_SOURCE -DCLAUDE_POSIX_STD \
   -DCONFIG_VERSION='"2026-06-04"' -I"$QJS" -I"$H" -w -Wl,--gc-sections -s \
   -o "$OUT/claude-qjs" \
+  -DCLAUDE_POSIX_TLS "$H/net_tls_posix.c" \
   "$H/claude_host.c" "$H/claude_http.c" "$H/platform_posix.c" "$H/main_posix.c" \
   "$QJS/quickjs.c" "$QJS/libregexp.c" "$QJS/libunicode.c" "$QJS/cutils.c" "$QJS/dtoa.c" \
   "$OUT/posix_std.o" -lm -lpthread
 rm -f "$OUT/posix_std.o"
+cp "$ROOT/hosts/baremetal/vendor/cacert/cacert.pem" "$OUT/cacert.pem"
 # the bench's runner: fork + wait4, peak RSS and CPU of the child
 "$ZIG" cc $TARGET -static -Os -s -o "$OUT/claude-measure" "$ROOT/hosts/kindle/claude-measure.c"
 file "$OUT/claude-qjs" 2>/dev/null || true
