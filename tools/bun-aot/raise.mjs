@@ -1761,6 +1761,19 @@ export class Raiser {
       if (callee === null || thisv === null || args.includes(null)) return fail('stub:CallValue-args');
       return set('x0', 'v', `${callee}.call(${[thisv, ...args].join(', ')})`);
     }
+    // `new Set(iterable)` / `new Map(iterable)`: x1 = the iterable
+    if ((m = /->New(Set|Map)FromIterable$/.exec(name))) {
+      const it = val('x1');
+      if (it === null) return fail('stub:NewFromIterable-args');
+      return set('x0', 'v', `new ${m[1]}(${it})`);
+    }
+    // `throw v`: x1 = the value
+    if (/->Throw$/.test(name)) {
+      const v = val('x1');
+      if (v === null) return fail('stub:Throw-args');
+      if (emitting) st(`throw ${v};`);
+      return;
+    }
     if ((m = /->Throw(NotIterable|RuntimeError|TypeError)$/.exec(name))) {
       if (emitting) st(m[1] === 'NotIterable' ? 'throw new TypeError("not iterable");' : `throw new ${m[1] === 'TypeError' ? 'TypeError' : 'Error'}("runtime error");`);
       return;
@@ -1781,9 +1794,16 @@ export class Raiser {
       if (emitting) st(`[${slots.join(', ')}] = ${it};`);
       return;
     }
+    // ---- a store by identifier: x0 = object, x1 = value, x9 = the identifier number (no access site)
+    if ((m = /^PutById(?:AtSite)?(?:\.(Strict|Sloppy|Define))?(?:\.n\d+)?$/.exec(name))) {
+      const nm = this.ident(F.x9 && F.x9.k === 'c' ? Number(F.x9.v) : null), o = val('x0'), v = val('x1');
+      if (nm === null || o === null || v === null) return fail('stub:PutById-args');
+      if (emitting) st(m[1] === 'Define' ? `Object.defineProperty(${o}, ${JSON.stringify(nm)}, { value: ${v}, writable: true, enumerable: true, configurable: true });` : `${this.prop(o, nm)} = ${v};`);
+      return;
+    }
     if ((m = /^ReadAtSite\w*\.Of(?:AnyValue|Cell)UnderName\w*$/.exec(name))) {
       const nm = this.siteName(F.x9 && F.x9.k === 'c' ? F.x9.v : null), o = val('x2');
-      if (nm === null || o === null) return fail('stub:ReadAtSite-args');
+      if (nm === null || o === null) { if (process.env.RAISE_DEBUG) console.error("  readsite", JSON.stringify([F.x9, F.x2], (k, v) => typeof v === "bigint" ? v.toString(16) : v), this.siteName(F.x9 && F.x9.k === "c" ? F.x9.v : null)); return fail("stub:ReadAtSite-args"); }
       return set('x0', 'v', this.prop(o, nm));
     }
     if (/^UnaryOperation\.ToString(\.|$)/.test(name)) { const v = val('x0'); if (v === null) return fail('stub:ToString-args'); return set('x0', 'v', `String(${v})`); }

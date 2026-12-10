@@ -985,6 +985,61 @@ The rules live in `tools/bun-aot/rules-heap.mjs`. `raise.mjs` calls them through
 - **Corpus.** The 21 programs plus h1–h8 all pass on node and qjs; h3-math is still blocked on stubs that have no rule yet.
 - **Time.** ~2.5 agent-hours.
 
+### 7.z4 Round 6: combined rules, v5 descriptor, tail calls (measured)
+
+Same sample as 7.y: `--sample 500 --stats --per-fn`, 573 functions, the stubmatch map. Only aggregate counts were kept; the scratchpad was deleted.
+
+| step | raised without fallback |
+| --- | ---: |
+| main: stub rules + heap rules combined (never measured before) | 190 = 33.2% |
+| + v5 descriptor (cell header word, type-info byte, JSTypes, instance `vm` / `closureTable` / `barrierThreshold`, `vm.iterationDone`), write-barrier compare, untyped `cmp #0xa` order | 209 = 36.5% |
+| + corpus fixes: both-cells `orr; tst`, bigint/symbol JSTypes, loader-filled static words, ReadLengthAtSite, ArrayPush, butterfly length pair | 209 = 36.5% |
+| + tail jumps into named stubs, v5 call argc, word compares against constant registers / untyped words, `BoxNumber.DoubleToX10` by code | 234 = 40.8% |
+| + BuiltinCell number from the entry code, CallOperation thunks named by runtime-table slot (map rebuilt) | 235 = 41.0% |
+| + PutById / PutByIdAtSite, `->Throw`, `->NewSetFromIterable` | **244 = 42.6%** |
+
+What changed:
+
+- **Combined baseline.** The two round-5 rule sets overlap less than their separate gains suggested: 15% → 33.2% together (20.6% and 21.6% alone).
+- **v5 descriptor.** The fields the v5 descriptor lacked are now in `bun-1.4.6-v5.json`. Two whole fallback kinds went away: instance-field statics (17% of functions) and `ldursb` (10%).
+  - The 64-bit cell header word is compared with the instance's write-barrier threshold (`[x26+0x80]`); `b.lo` takes the slow path. It is now raised as "never below".
+- **Tail calls into stubs.** `b CallValueCell` after the epilogue is now a call followed by a return. 63 functions (11%) had this as a blocker, and 30 had it as their only blocker.
+  - The v5 call stubs put a stack-limit check between `mov w9, #argc` and the dispatch, so the argument count is read past it.
+- **Names from code.** Many v5 CallOperation thunks share one body, so stubmatch named only the family. The thunk's `mov w9, #slot` now picks the operation, assuming the runtime table has the canary's slot order (confidence `low`; checked by hand on a few slots). With the new names, unnamed blob entries fell from 157 to 108 functions, but most of those now fail on stubs that have no rule yet.
+- **Not reachable from the corpus.** Three rules match only v5 code generation, so no corpus program exercises them; the canary emits other code for the same source:
+  - the word compare against a double constant in a register;
+  - the tail jump into `CallValueCell`;
+  - `BoxNumber.DoubleToX10`.
+
+  `RAISE_FAMILY_NAMES=1` covers the BuiltinCell number.
+- **Corpus.** 42/44 pass on node and qjs, up from 37/41. h3-math and r2-equal-ops now pass. New programs: h9-barrier, r6-wordeq, r6-tailcall, r6-putbyid, r6-throw, r6-setfrom.
+  - p8-filestats and p9-taskrunner still fail at run time on heap / untyped-compare fallbacks.
+  - p6 has no qjs run, as before.
+  - The p7 raise crash (a circular shape fact) is fixed.
+- **Whole-program run.** Not attempted: it was gated on about 50% raisability, and the sample is at 42.6%.
+
+Fallbacks left (share of functions; sole blockers in brackets):
+
+- heap loads 20.2% (19)
+- unnamed blob entries 18.8% (23)
+- untyped branch conditions 16.1% (2)
+- `cmp:untyped` 7.7%
+- non-int ALU operands 7.3%
+- heap stores 6.6% (3)
+- ReadAtSite with no name 6.5% (12)
+- GetGlobalBinding 4.4%
+
+What blocks next:
+
+- **Site names past identifier 65535.** `NamesOfSites` is u16. 2.3% of Claude's 1.08M sites hold the escape 0xFFFF, because Claude has 105,795 identifiers. Most of the ReadAtSite / PutByIdAtSite argument failures are these sites. Where the wide names live is not known yet.
+- **Unnamed v5 blob entries.** The tail is long: the top three addresses cover about 50 functions.
+  - One is the PutById fast path entered mid-body.
+  - Another is a by-structure property lookup.
+- **GetGlobalBinding.** The binding index is known (`[[x26+0x2540] + 24n]`), but its name is not; it needs the v5 ProgramTables layout.
+- **BuiltinCell values.** The v5 descriptor has no ProgramTables layout. Cells are therefore counted as resolvable in sample mode but have no builtin name, and a whole-program raise would stop at the first one.
+
+Time: about 3 agent-hours.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
