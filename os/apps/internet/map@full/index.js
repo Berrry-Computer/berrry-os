@@ -81,10 +81,27 @@ function gestureCardCenter(env, g, orig) {
   return { x: vx + g.dx, y: vy + g.dy, k: 1 };
 }
 
-// The whole zoom step (relative to s.zoom) a pinch at scale k lands on.
-function pinchLevel(s, k) {
-  var n = Math.round(Math.log(k) / Math.LN2);
+// s.zoom is fractional at rest: a live pinch lands where the fingers left
+// it. Tiles are cut per whole zoom (tileGrid draws floor(zoom) scaled up).
+// The zoom step (relative to s.zoom) a pinch at scale k shows, clamped.
+function pinchStep(s, k) {
+  var n = Math.log(k) / Math.LN2;
   return Math.max(MIN_ZOOM - s.zoom, Math.min(MAX_ZOOM - s.zoom, n));
+}
+// The same, landing on a whole zoom: INK hosts and the raster path step
+// whole levels (one full refresh per level, like the -/+ keys).
+function pinchLevel(s, k) {
+  var n = Math.round(s.zoom + Math.log(k) / Math.LN2) - s.zoom;
+  return Math.max(MIN_ZOOM - s.zoom, Math.min(MAX_ZOOM - s.zoom, n));
+}
+// Mid-pinch the texture is redrawn at the pinch's zoom once the fingers
+// pause and it is this far (in zoom levels) from the one on screen.
+var PINCH_REBASE_DZ = 0.15;
+// The whole zoom the -/+ keys go to from z: the next level up or down
+// (14.37 -> 15 or 14, 14 -> 15 or 13).
+function zoomStep(z, dir) {
+  var w = dir > 0 ? Math.floor(z + 1e-6) + 1 : Math.ceil(z - 1e-6) - 1;
+  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, w));
 }
 
 // The view at s.zoom + n that the pinch shows with the fingers where they
@@ -115,8 +132,9 @@ function syncLatLon(s) {
   s.lon = x2lon(s.cx, s.zoom);
 }
 
-// A pinch: the texture follows the fingers; at the end the view lands on the
-// nearest whole zoom (tiles are cut per zoom), keeping the map under the
+// A pinch: the texture follows the fingers. Live (VSYNC) the view lands
+// where the fingers left it, at a fractional zoom, with one redraw; INK and
+// the raster path land on the nearest whole zoom, keeping the map under the
 // fingers where it is.
 function mapPinch(env, p, layered) {
   var s = env.state;
@@ -144,14 +162,22 @@ function mapPinch(env, p, layered) {
   if (!p.ended) {
     if (!layered) return false;
     moveBody(env, gestureCardCenter(env, _gest), 0);
-    // Crossed a whole zoom: a frame redraws the texture at it (mapTree).
-    return pinchLevel(s, _gest.k) !== (_gest.tex ? _gest.tex.n : 0);
+    // Far enough from the texture's zoom: a frame redraws it there once the
+    // fingers pause (mapTree, which keeps a timer for it from then on).
+    var far = Math.abs(pinchStep(s, _gest.k) - (_gest.tex ? _gest.tex.n : 0)) > PINCH_REBASE_DZ;
+    if (!far) { _gest.far = false; return false; }
+    if (_gest.far) return false;
+    _gest.far = true;
+    return true;
   }
   var g = _gest;
   _gest = null;
   if (p.cancelled) return true;
-  var n = pinchLevel(s, p.scale);
+  var n = layered ? pinchStep(s, p.scale) : pinchLevel(s, p.scale);
   if (!_mapRect) { s.zoom += n; return true; }
+  // Unclamped, a live pinch is already where it lands: the next frame
+  // repaints at the new zoom and puts the body back in the same instant.
+  var exact = layered && Math.abs(n - Math.log(p.scale) / Math.LN2) < 1e-9;
   g.k = Math.pow(2, n);
   var c0 = gestureCardCenter(env, g, true);
   var R = _mapRect;
@@ -160,7 +186,7 @@ function mapPinch(env, p, layered) {
   s.cy = g.k * s.cy + pd[1];
   s.zoom += n;
   syncLatLon(s);
-  if (!layered) return true;
+  if (!layered || exact) return true;
   // The texture on screen may be a later one (g.tex): settle that one.
   moveBody(env, gestureCardCenter(env, g), 150);
   _holdUntil = Date.now() + 160;
@@ -475,7 +501,9 @@ function tileGrid(env, s, W, mapH) {
   var st = maptiles.status(env);
   // Zoom 12 reads data zoom 12 itself: it is the first that carries the
   // minor streets (11 has arterials only), at 4x the tiles.
-  var dz = Math.max(st.minzoom, Math.min(st.maxzoom, s.zoom - (s.zoom >= 12 && s.zoom < 13 ? 0 : 1)));
+  // A fractional zoom draws the tiles of the whole zoom below it, scaled up.
+  var zl = Math.floor(s.zoom + 1e-9);
+  var dz = Math.max(st.minzoom, Math.min(st.maxzoom, zl === 12 ? 12 : zl - 1));
   var size = TILE_SIZE * _mapScale * Math.pow(2, s.zoom - dz);
   var x0 = s.cx - W / 2, y0 = s.cy - mapH / 2;
   // Turned, the screen's corners reach a disc around the centre: cover it.
@@ -747,7 +775,7 @@ function handleMapInput(env, ev) {
     if (s.zoom < MAX_ZOOM) {
       var cLon = x2lon(s.cx, s.zoom);
       var cLat = y2lat(s.cy, s.zoom);
-      s.zoom++;
+      s.zoom = zoomStep(s.zoom, 1);
       s.cx = lon2x(cLon, s.zoom);
       s.cy = lat2y(cLat, s.zoom);
       moved = true;
@@ -757,7 +785,7 @@ function handleMapInput(env, ev) {
     if (s.zoom > MIN_ZOOM) {
       var cLon = x2lon(s.cx, s.zoom);
       var cLat = y2lat(s.cy, s.zoom);
-      s.zoom--;
+      s.zoom = zoomStep(s.zoom, -1);
       s.cx = lon2x(cLon, s.zoom);
       s.cy = lat2y(cLat, s.zoom);
       moved = true;
@@ -1300,26 +1328,28 @@ function mapTree(env) {
   var m = live ? mapMargin(env) : 0, texW = W + 2 * m, texH = L.viewH + 2 * m;
   var texLabelBottom = L.labelBottom - (L.viewTop - m), texLabelTop = L.mapTop - (L.viewTop - m);
   if (_holdUntil && Date.now() >= _holdUntil) _holdUntil = 0;
-  // A live pinch: when its scale reaches another whole zoom, the texture is
-  // redrawn at that zoom (tv, the view it shows) and the body rebased onto
-  // it, so the map under the fingers gains real detail instead of stretching.
-  // The next zoom in the direction of the pinch (nb) is fetched and decoded
-  // with what is left of the frame's budget.
+  // A live pinch: when the fingers pause with its zoom PINCH_REBASE_DZ or
+  // more from the texture's, the texture is redrawn at the pinch's zoom (tv,
+  // the view it shows) and the body rebased onto it, so the map under the
+  // fingers gains real detail instead of stretching. The next tile level in
+  // the direction of the pinch (nb) is fetched and decoded with what is left
+  // of the frame's budget.
   var tv = s, nb = null, rebased = false, pg = live && _gest && _gest.pinch ? _gest : null;
   var still = pg && Date.now() - pg.moveAt >= PINCH_STILL_MS;
   if (pg) {
-    var pn = pinchLevel(s, pg.k), cur = pg.tex ? pg.tex.n : 0;
-    if (pn !== cur && still) {
+    var pn = pinchStep(s, pg.k), cur = pg.tex ? pg.tex.n : 0;
+    var far = Math.abs(pn - cur) > PINCH_REBASE_DZ;
+    if (far && still) {
       pg.tex = { n: pn, K: Math.pow(2, pn), fx: pg.fx, fy: pg.fy, view: pinchView(env, s, pg, pn) };
-      cur = pn; rebased = true;
+      cur = pn; rebased = true; far = false; pg.far = false;
     }
     if (pg.tex) tv = pg.tex.view;
     // Decoded ahead: the zoom a rebase is waiting on (the fingers still
-    // moving), else the next one in the pinch's direction.
+    // moving), else one level on in the pinch's direction (the next tiles).
     var lk = Math.log(pg.k) / Math.LN2;
-    var nn = pn !== cur ? pn : pinchLevel(s, Math.pow(2, lk > cur ? cur + 1 : cur - 1));
-    if (nn !== cur) nb = pinchView(env, s, pg, nn);
-    if (pn !== cur) env.timeout(PINCH_STILL_MS);
+    var nn = far ? pn : pinchStep(s, Math.pow(2, lk > cur ? cur + 1 : cur - 1));
+    if (Math.abs(nn - cur) > 1e-6) nb = pinchView(env, s, pg, nn);
+    if (far) env.timeout(PINCH_STILL_MS);
   }
   // A finger down or a pinch settling keeps the texture it started on (a
   // pinch: the one at its current zoom). Else decode this frame's share

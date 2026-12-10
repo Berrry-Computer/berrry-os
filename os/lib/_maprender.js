@@ -8,7 +8,8 @@
 // light gray parks and blocks. Black text on white plates, never gray text.
 // ox/oy place each tile's top-left on screen; size is its edge in px. zoom is
 // the map's zoom on the 256px world (app.map's s.zoom), which picks widths
-// and what is shown. boxes collects label rects (callers can seed it so
+// and what is shown. It may be fractional: widths and fades follow it
+// continuously (zlerp), zoom tables use the whole zoom below it (zget). boxes collects label rects (callers can seed it so
 // their own labels win); labels stay between top and bottom. w/h are the
 // canvas being drawn (default the screen): a texture wider than the screen
 // must pass its own, or everything past env.w is culled.
@@ -73,7 +74,9 @@ function mixHex(a, b, t) {
   return '#' + (0x1000000 + out).toString(16).slice(1).toUpperCase();
 }
 
+// table[z] for the whole zoom at or below z (zoom is fractional at rest).
 function zget(table, z) {
+  z = Math.floor(z);
   if (table[z] != null) return table[z];
   return z < 11 ? table[11] : table[20];
 }
@@ -312,7 +315,7 @@ function drawRoads(ctx, env, tiles, z, zd) {
 }
 
 function drawLabels(ctx, env, tiles, z, zd, o) {
-  var scale = zget(ZOOM_SCALE, z), close = z >= 17, closeD = zd >= 17;
+  var scale = zlerp(ZOOM_SCALE, z), close = z >= 17, closeD = zd >= 17;
   forFeatures(tiles, 'place', function (t, l, f, e) {
     var name = prop(l, 'name', f);
     if (!name) return;
@@ -532,7 +535,7 @@ function collect(env, tiles, o) {
   }
   // Street names: every on-texture segment long enough to hold one,
   // arterials first.
-  var scale = zget(ZOOM_SCALE, z), minRank = zget(MIN_NAME_RANK, zd), minLen = 60 * scale * _s;
+  var scale = zlerp(ZOOM_SCALE, z), minRank = zget(MIN_NAME_RANK, zd), minLen = 60 * scale * _s;
   forFeatures(tiles, 'transportation_name', function (t, l, f, e) {
     var rank = ROAD_RANK[prop(l, 'class', f)], name = prop(l, 'name', f);
     if (!name || rank == null) return;
