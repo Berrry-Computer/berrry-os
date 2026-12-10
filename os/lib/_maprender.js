@@ -32,7 +32,18 @@ var ROAD_W = { motorway: 12, trunk: 10, primary: 10, secondary: 8, tertiary: 7, 
 var ROAD_RANK = { path: 0, track: 1, service: 2, rail: 3, transit: 3, minor: 4, tertiary: 5,
                   secondary: 6, primary: 7, trunk: 8, motorway: 9 };
 var ZOOM_SCALE = { 11: 0.3, 12: 0.32, 13: 0.38, 14: 0.45, 15: 0.6, 16: 0.78, 17: 1, 18: 1.25, 19: 1.6, 20: 2 };
-var MIN_ROAD_RANK = { 11: 7, 12: 6, 13: 6, 14: 5, 15: 4, 16: 2, 17: 0, 18: 0, 19: 0, 20: 0 };
+// The zoom each road class shows from, on every screen (a dense one shows no
+// more roads than its ground scale carries: the grid only gets thinner).
+// Monotonic by rank, so zooming in never takes a road away. The tiles carry
+// minor streets from data zoom 12 and service roads from 13 (OpenMapTiles).
+var ROAD_MINZ = { motorway: 0, trunk: 0, primary: 8, secondary: 9, tertiary: 11, minor: 12,
+                  service: 14, rail: 15, transit: 15, track: 15, path: 15 };
+// Side streets, service roads and paths thin out by ROAD_BASE per zoom below
+// 17 (no steps), down to a hairline; arterials keep ZOOM_SCALE.
+var ROAD_BASE = 1.45;
+// Minor streets fade from this (a light rule under the arterials) at zoom 13
+// to ink at 15.
+var MINOR_LIGHT = { lcd: '#D8D2C4', ink: '#A0A0A0' };
 // Names: tertiary and up through detail zoom 15, side streets from 16.
 var MIN_NAME_RANK = { 11: 8, 12: 7, 13: 7, 14: 6, 15: 5, 16: 4, 17: 0, 18: 0, 19: 0, 20: 0 };
 // POIs by zoom: worst rank shown and how many labels to try.
@@ -44,6 +55,22 @@ var POI_MAX = { 17: 40, 18: 100, 19: 200, 20: 200 };
 var _color = null;
 function setColor(ctx, c) {
   if (c !== _color) { _color = c; ctx.setColor(c); }
+}
+
+// table[z] for a fractional z: geometric between the whole zooms around it.
+function zlerp(table, z) {
+  var a = Math.floor(z), f = z - a, va = zget(table, a);
+  if (!f) return va;
+  return va * Math.pow(zget(table, a + 1) / va, f);
+}
+
+function mixHex(a, b, t) {
+  var x = parseInt(a.slice(1), 16), y = parseInt(b.slice(1), 16), out = 0;
+  for (var sh = 16; sh >= 0; sh -= 8) {
+    var ca = (x >> sh) & 255, cb = (y >> sh) & 255;
+    out = out * 256 + Math.round(ca + (cb - ca) * t);
+  }
+  return '#' + (0x1000000 + out).toString(16).slice(1).toUpperCase();
 }
 
 function zget(table, z) {
@@ -166,19 +193,24 @@ var _lineBuf = new Float32Array(4096);
 // minSize: skip a ring whose screen box is smaller than that both ways.
 function strokeRings(ctx, env, t, l, f, extent, w, cut, minSize) {
   ctx.setLineWidth(w);
-  var k = t.size / extent, r = _rot, W = env.w, H = env.h, disc = w >= 4, hw = w / 2;
+  var k = t.size / extent, r = _rot, W = env.w, H = env.h, disc = w >= 4, hw = w / 2, tol = Math.max(1.5, w * 0.35);
   for (var i = l.rings[f]; i < l.rings[f + 1]; i++) {
     var src = ringOf(l, i), n = src.length;
     if (n < 4) continue;
     if (_lineBuf.length < n) _lineBuf = new Float32Array(n * 2);
-    var buf = _lineBuf, minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    var buf = _lineBuf, minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, m = 0;
+    // Uncut lines drop vertices within tol px of the last one kept (1.5 px,
+    // a third of a wide road's width): at low zoom a street is dozens of
+    // points per pixel run, each a drawLine and a disc.
     for (var q = 0; q < n; q += 2) {
       var x = t.ox + src[q] * k, y = t.oy + src[q + 1] * k;
       if (r) { var dx = x - r.px, dy = y - r.py; x = r.px + dx * r.c - dy * r.s; y = r.py + dx * r.s + dy * r.c; }
-      buf[q] = x; buf[q + 1] = y;
+      if (!cut && m && q + 2 < n && Math.abs(x - buf[m - 2]) + Math.abs(y - buf[m - 1]) < tol) continue;
+      buf[m++] = x; buf[m++] = y;
       if (x < minX) minX = x; if (x > maxX) maxX = x;
       if (y < minY) minY = y; if (y > maxY) maxY = y;
     }
+    if (!cut) n = m;
     if (maxX < -w || minX > W + w || maxY < -w || minY > H + w) continue;
     if (minSize && maxX - minX < minSize && maxY - minY < minSize) continue;
     for (var p = 0; p + 3 < n; p += 2) {
@@ -219,20 +251,26 @@ function placeLabel(ctx, env, o, text, cx, cy, size, bold, nudge) {
 // Road hierarchy: arterials (secondary and up) wide with a heavy casing (and
 // a warm fill on color), tertiary cased, residential streets a single line
 // until detail zoom 17 (cased from there), service roads thinner and gray,
-// paths and tracks dotted.
+// paths and tracks dotted. Class cut-offs (ROAD_MINZ) and the thin classes'
+// widths follow the view zoom z continuously.
 function drawRoads(ctx, env, tiles, z, zd) {
-  var scale = zget(ZOOM_SCALE, z), minRank = zget(MIN_ROAD_RANK, zd);
+  var scale = zlerp(ZOOM_SCALE, z);
+  var thin = Math.pow(ROAD_BASE, Math.min(0, z - 17)) * (z > 17 ? scale : 1);
+  var minorInk = mixHex(_pal === COLOR ? MINOR_LIGHT.lcd : MINOR_LIGHT.ink, INK, Math.max(0, Math.min(1, (z - 13) / 2)));
   var roads = [], minCased = zd >= 17 ? 4 : 5;
   forFeatures(tiles, 'transportation', function (t, l, f, e) {
     var c = prop(l, 'class', f), rank = ROAD_RANK[c];
-    if (l.type[f] !== 2 || rank == null || rank < minRank || prop(l, 'brunnel', f) === 'tunnel') return;
+    if (l.type[f] !== 2 || rank == null || z < ROAD_MINZ[c] || prop(l, 'brunnel', f) === 'tunnel') return;
     // Sidewalks are mapped as separate ways in dense cities; on a 600px
     // screen they turn every street into a double line.
     // Steps and platforms are short stubs that read as stray marks.
     var sc = prop(l, 'subclass', f);
     if (c === 'path' && (sc === 'footway' || sc === 'pedestrian' || sc === 'steps' || sc === 'platform')) return;
-    var w = Math.max(px(2), Math.round(ROAD_W[c] * scale * _s * (rank >= 6 ? 1.15 : 1)));
-    roads.push({ t: t, l: l, f: f, e: e, rank: rank, w: w, cased: rank >= minCased });
+    var w = rank >= 5 ? Math.max(px(2), Math.round(ROAD_W[c] * scale * _s * (rank >= 6 ? 1.15 : 1)))
+                      : Math.max(px(1), Math.round(ROAD_W[c] * thin * _s));
+    // Below 13 a tertiary is part of the grid (data zoom 12 has hundreds).
+    var grid = rank === 4 || (rank === 5 && z < 13);
+    roads.push({ t: t, l: l, f: f, e: e, rank: rank, w: w, grid: grid, cased: rank >= minCased && !grid });
   });
   roads.sort(function (a, b) { return a.rank - b.rank; });
   // Single lines first: the cased roads crossing them cover them.
@@ -247,10 +285,16 @@ function drawRoads(ctx, env, tiles, z, zd) {
       if (ctx.setLineDash) ctx.setLineDash([]);
     } else if (g.rank === 2) {
       setColor(ctx, EDGE);
-      strokeRings(ctx, env, g.t, g.l, g.f, g.e, Math.max(2, Math.round(g.w * 0.3)));
-    } else {
+      strokeRings(ctx, env, g.t, g.l, g.f, g.e, Math.max(px(1), Math.round(g.w * 0.4)));
+    } else if (g.grid && g.rank === 5) {
+      setColor(ctx, minorInk);
+      strokeRings(ctx, env, g.t, g.l, g.f, g.e, Math.max(px(1), Math.round(ROAD_W.minor * thin * _s * 0.5)));
+    } else if (g.rank === 3) {
       setColor(ctx, INK);
-      strokeRings(ctx, env, g.t, g.l, g.f, g.e, g.rank === 3 ? px(2) : Math.max(2, Math.round(g.w * 0.4)));
+      strokeRings(ctx, env, g.t, g.l, g.f, g.e, px(2));
+    } else {
+      setColor(ctx, minorInk);
+      strokeRings(ctx, env, g.t, g.l, g.f, g.e, Math.max(px(1), Math.round(g.w * 0.4)));
     }
   }
   // Casings under fills, so crossings join instead of overlapping outlines.

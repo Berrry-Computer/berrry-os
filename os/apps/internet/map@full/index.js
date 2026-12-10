@@ -450,7 +450,8 @@ function worldDelta(dx, dy) {
 }
 
 // Vector tiles covering the view, drawn by lib/_maprender.js. Tile servers
-// cut 512px tiles, so the data zoom is one below the 256px view zoom (and
+// cut 512px tiles, so the data zoom is one below the 256px view zoom (but
+// see tileGrid for 12, and
 // overzoomed past the source's maxzoom). Returns how many tiles are not on
 // screen yet (fetching, or still decoding). ctx null only counts the tiles
 // ready to draw (and advances their decodes) into _frameTiles.ready.
@@ -472,7 +473,9 @@ function tileDetail(zoom) { var zd = detailZoom(zoom); return zd >= 17 ? 2 : zd 
 // Data zoom, tile edge (px) and tile range covering a w x h view of s.
 function tileGrid(env, s, W, mapH) {
   var st = maptiles.status(env);
-  var dz = Math.max(st.minzoom, Math.min(st.maxzoom, s.zoom - 1));
+  // Zoom 12 reads data zoom 12 itself: it is the first that carries the
+  // minor streets (11 has arterials only), at 4x the tiles.
+  var dz = Math.max(st.minzoom, Math.min(st.maxzoom, s.zoom - (s.zoom >= 12 && s.zoom < 13 ? 0 : 1)));
   var size = TILE_SIZE * _mapScale * Math.pow(2, s.zoom - dz);
   var x0 = s.cx - W / 2, y0 = s.cy - mapH / 2;
   // Turned, the screen's corners reach a disc around the centre: cover it.
