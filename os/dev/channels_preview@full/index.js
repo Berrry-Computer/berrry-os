@@ -1,7 +1,7 @@
 // Mockups for the proposed Channels app (Music + Radio merged): the guide,
 // the now-playing faceplate, a tape and Add. Static pictures for the design
 // deck (vibe/data/ui/channels/pages.json); nothing here plays.
-// params.view: 'guide' | 'now' | 'tape' | 'add'
+// params.view: 'guide' | 'now' | 'tape' | 'add' | 'filters'
 
 var GUIDE = [
   { sec: 'LIVE ON AIR' },
@@ -212,6 +212,38 @@ function add(ctx, env) {
   }
 }
 
+var SOUNDS = [
+  { name: 'Clean', glyph: '—', how: 'As recorded' },
+  { name: 'Cassette', glyph: '(oo)', how: 'Warm, soft top, hiss, a little wow', on: true },
+  { name: 'Vinyl', glyph: '(@)', how: 'Crackle, pops, low rumble' },
+  { name: "MP3 '99", glyph: '128k', how: 'Swirly highs cut, 64 kbps for real' },
+  { name: 'AM radio', glyph: '~AM~', how: 'Thin mid band, static under it' }
+];
+
+function filters(ctx, env) {
+  var y = header(ctx, env, 'Sound', 'CH 31');
+  var W = env.w, rowH = uiTouchSize(env, 64);
+  for (var i = 0; i < SOUNDS.length && y + rowH < env.h; i++) {
+    var f = SOUNDS[i];
+    if (f.on) { ctx.fillRect(PAD, y, W - PAD * 2, rowH); ctx.setColor(THEME.bg); }
+    ctx.setFont(FONT.body, 'mono');
+    var gw = ctx.measureText('~AM~').width + GAP * 3;
+    ctx.fillText(f.glyph, PAD + GAP, midTextY(ctx, y, rowH));
+    ctx.setFont(FONT.body, 'bold');
+    ctx.fillText(f.name, PAD + gw, y + GAP);
+    ctx.setFont(FONT.small);
+    ctx.fillText(f.how, PAD + gw, y + GAP * 2 + FONT.body);
+    if (f.on) { ctx.setFont(FONT.body, 'bold'); rightText(ctx, '✓', midTextY(ctx, y, rowH), W - GAP); }
+    ctx.setColor(THEME.ink);
+    if (!f.on) ctx.fillRect(PAD, y + rowH - RULE, W - PAD * 2, RULE);
+    y += rowH;
+  }
+  y += GAP * 2;
+  ctx.setFont(FONT.small);
+  var notes = ['Tapes default to Cassette, Vault shows to Vinyl.', 'Set per channel; the Now screen shows it as a chip.'];
+  for (var n = 0; n < notes.length && y < env.h - FONT.small; n++) { ctx.fillText(notes[n], PAD, y); y += FONT.small + GAP; }
+}
+
 module.exports = {
   name: 'app.channels_preview',
   render: function(ctx, env) {
@@ -220,6 +252,7 @@ module.exports = {
     if (v === 'now') now(ctx, env);
     else if (v === 'tape') tape(ctx, env);
     else if (v === 'add') add(ctx, env);
+    else if (v === 'filters') filters(ctx, env);
     else guide(ctx, env);
   }
 };

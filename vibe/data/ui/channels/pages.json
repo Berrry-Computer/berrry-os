@@ -12,7 +12,13 @@
       ],
       "footer": "Swipe for the screens"
     },
-    { "title": "1 Guide", "spec": "app.channels_preview@full()", "params": { "view": "guide" } },
+    {
+      "title": "1 Guide",
+      "spec": "app.channels_preview@full()",
+      "params": {
+        "view": "guide"
+      }
+    },
     {
       "type": "slide",
       "title": "Guide",
@@ -24,7 +30,13 @@
         "QWERTY: type 1 1 to jump to channel 11."
       ]
     },
-    { "title": "2 Now playing", "spec": "app.channels_preview@full()", "params": { "view": "now" } },
+    {
+      "title": "2 Now playing",
+      "spec": "app.channels_preview@full()",
+      "params": {
+        "view": "now"
+      }
+    },
     {
       "type": "slide",
       "title": "Now playing",
@@ -36,7 +48,13 @@
         "Up next replaces the Queue tab."
       ]
     },
-    { "title": "3 Tapes", "spec": "app.channels_preview@full()", "params": { "view": "tape" } },
+    {
+      "title": "3 Tapes",
+      "spec": "app.channels_preview@full()",
+      "params": {
+        "view": "tape"
+      }
+    },
     {
       "type": "slide",
       "title": "Tapes",
@@ -48,7 +66,13 @@
         "Replaces the mostly empty Library tab."
       ]
     },
-    { "title": "4 Add", "spec": "app.channels_preview@full()", "params": { "view": "add" } },
+    {
+      "title": "4 Add",
+      "spec": "app.channels_preview@full()",
+      "params": {
+        "view": "add"
+      }
+    },
     {
       "type": "slide",
       "title": "Add",
@@ -61,6 +85,27 @@
       ]
     },
     {
+      "title": "5 Sound",
+      "spec": "app.channels_preview@full()",
+      "params": {
+        "view": "filters"
+      }
+    },
+    {
+      "type": "slide",
+      "title": "Sound",
+      "heading": "Nostalgia filters: how",
+      "body": "No decoding of our own: MediaPlayer keeps playing, three layers go on top.",
+      "bullets": [
+        "EQ: android.media.audiofx Equalizer on the player's session (5 bands). Tape = soft top, MP3 = highs cut, AM = mid band only.",
+        "Noise bed: a looping AudioTrack synthesized in JS, like today's tuning static. Hiss, crackle, pops, rumble.",
+        "Wobble: PlaybackParams pitch nudged ~4x a second = tape wow and warped vinyl.",
+        "MP3 '99 can stream the Archive's real 64 kbps copy.",
+        "iOS: AVAudioEngine does real DSP natively."
+      ],
+      "footer": "Risk: a phone without Equalizer gets noise + wobble only."
+    },
+    {
       "type": "slide",
       "title": "Plan",
       "heading": "What changes",
@@ -69,7 +114,7 @@
         "Stays: lib/_player.js, static, archive.js, downloads.",
         "From Radio: station search and the faceplate look.",
         "Name: Radio (Music tile opens the same app)?",
-        "Build: guide + player, then tapes, then Add."
+        "Build: guide + player, then tapes, then Add, then Sound."
       ],
       "footer": "Reply with changes, or say build"
     }
