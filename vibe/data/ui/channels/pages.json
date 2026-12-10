@@ -1,0 +1,77 @@
+{
+  "pages": [
+    {
+      "type": "slide",
+      "title": "Channels",
+      "heading": "One app, everything is a channel",
+      "body": "Music and Radio merge. Internet stations, tonight's Archive shows, the classical catalogue and your own files all become numbered channels: one guide, one player.",
+      "bullets": [
+        "Today: 2 apps, 4 tabs, 2 transports, Queue + Help screens.",
+        "After: 3 screens. Guide, Now playing, Add.",
+        "Channel metaphor: what most radio/streaming apps use."
+      ],
+      "footer": "Swipe for the screens"
+    },
+    { "title": "1 Guide", "spec": "app.channels_preview@full()", "params": { "view": "guide" } },
+    {
+      "type": "slide",
+      "title": "Guide",
+      "heading": "The guide is home",
+      "bullets": [
+        "Sections: Live on air, Tonight in history, Archive, Tapes.",
+        "Tap a row to tune. The playing channel is inverted.",
+        "Mini bar at the bottom: tap it for Now playing.",
+        "QWERTY: type 1 1 to jump to channel 11."
+      ]
+    },
+    { "title": "2 Now playing", "spec": "app.channels_preview@full()", "params": { "view": "now" } },
+    {
+      "type": "slide",
+      "title": "Now playing",
+      "heading": "One player for every channel",
+      "bullets": [
+        "CH+ / CH- (arrow up/down) change channel, static in between.",
+        "Skip = next song; greyed out on live streams.",
+        "Concerts show the venue and N YEARS AGO TONIGHT.",
+        "Up next replaces the Queue tab."
+      ]
+    },
+    { "title": "3 Tapes", "spec": "app.channels_preview@full()", "params": { "view": "tape" } },
+    {
+      "type": "slide",
+      "title": "Tapes",
+      "heading": "Local files become tapes",
+      "bullets": [
+        "Each folder in Music/ is a cassette with its own channel.",
+        "Loose files go on one Mixtape.",
+        "Keep a show you heard: it becomes a tape too.",
+        "Replaces the mostly empty Library tab."
+      ]
+    },
+    { "title": "4 Add", "spec": "app.channels_preview@full()", "params": { "view": "add" } },
+    {
+      "type": "slide",
+      "title": "Add",
+      "heading": "One search, three kinds",
+      "bullets": [
+        "LIVE: radio-browser stations (today's Radio search).",
+        "SHOW: Internet Archive live concerts.",
+        "ALBUM: public-domain albums.",
+        "+ adds it as a channel. Replaces Search and Radio presets."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Plan",
+      "heading": "What changes",
+      "bullets": [
+        "Goes: Dial tab, Albums carousel, Library, Search, Queue, Help.",
+        "Stays: lib/_player.js, static, archive.js, downloads.",
+        "From Radio: station search and the faceplate look.",
+        "Name: Radio (Music tile opens the same app)?",
+        "Build: guide + player, then tapes, then Add."
+      ],
+      "footer": "Reply with changes, or say build"
+    }
+  ]
+}
