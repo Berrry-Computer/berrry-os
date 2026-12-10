@@ -16,7 +16,7 @@ Everything below this section describes the **Android / Minimal Phone** runtime,
 
 | | Minimal Phone (primary) | Kindle (port) |
 | --- | --- | --- |
-| OS | Android 9+, minSdk/targetSdk 28 | Lab126 Linux, jailbroken (SpringBreak) |
+| OS | Android 8.1+, minSdk 27, targetSdk 28 | Lab126 Linux, jailbroken (SpringBreak) |
 | Runtime | C NativeActivity + QuickJS | static ARM binary + QuickJS |
 | Display | `ANativeWindow`, 600×800 | `/dev/fb0` + `eips`, 1236×1648 |
 | Input | physical QWERTY + touch | evdev touch + Berrry-owned JS keyboard |

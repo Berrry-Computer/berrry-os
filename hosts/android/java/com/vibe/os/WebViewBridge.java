@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -609,7 +610,7 @@ public class WebViewBridge {
         p.setFocusable(false);
         p.setClippingEnabled(false);
         p.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        p.setTouchModal(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) p.setTouchModal(false); // API 29
         return p;
     }
 
@@ -659,7 +660,7 @@ public class WebViewBridge {
         p.setFocusable(false);
         p.setClippingEnabled(false);
         p.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        p.setTouchModal(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) p.setTouchModal(false); // API 29
     }
 
     private static int keyCodeFromKeysym(int keysym) {

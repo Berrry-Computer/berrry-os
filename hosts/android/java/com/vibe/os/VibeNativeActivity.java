@@ -292,7 +292,7 @@ public class VibeNativeActivity extends NativeActivity {
             keyboardAccessoryPopup.setFocusable(false);
             keyboardAccessoryPopup.setClippingEnabled(false);
             keyboardAccessoryPopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            keyboardAccessoryPopup.setTouchModal(false);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) keyboardAccessoryPopup.setTouchModal(false); // API 29
         } else {
             Log.i(TAG, "hardware keyboard present: soft IME editor not attached");
         }
@@ -418,7 +418,9 @@ public class VibeNativeActivity extends NativeActivity {
 
         int safeLeft = 0, safeTop = 0, safeRight = 0, safeBottom = 0;
         int cutoutLeft = 0, cutoutTop = 0, cutoutRight = 0, cutoutBottom = 0;
-        DisplayCutout cutout = insets.getDisplayCutout();
+        // DisplayCutout is API 28; on 8.1 (minSdk 27) there is no cutout to report.
+        DisplayCutout cutout = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+            ? insets.getDisplayCutout() : null;
         if (cutout != null) {
             safeLeft = cutout.getSafeInsetLeft();
             safeTop = cutout.getSafeInsetTop();

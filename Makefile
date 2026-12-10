@@ -145,7 +145,7 @@ dex:
 	$(JAVAC) -source 11 -target 11 -classpath $(PLATFORM) \
 		-d $(OUT)/java \
 		hosts/android/java/com/vibe/os/*.java
-	$(D8) --min-api 28 --output $(OUT) $(OUT)/java/com/vibe/os/*.class
+	$(D8) --min-api 27 --output $(OUT) $(OUT)/java/com/vibe/os/*.class
 
 # Step 3: Package APK
 apk: ndk dex
@@ -158,7 +158,7 @@ apk: ndk dex
 		--manifest hosts/android/src/main/AndroidManifest.xml \
 		$(OUT)/res.zip \
 		-I $(PLATFORM) \
-		--min-sdk-version 28 \
+		--min-sdk-version 27 \
 		--target-sdk-version 28 \
 		--version-code $(VERSION_CODE) \
 		--version-name $(VERSION_NAME) \
@@ -293,7 +293,7 @@ loader-apk: ndk dex loader-manifest
 		--manifest $(OUT)/AndroidManifest-loader.xml \
 		$(OUT)/res.zip \
 		-I $(PLATFORM) \
-		--min-sdk-version 28 \
+		--min-sdk-version 27 \
 		--target-sdk-version 28 \
 		--version-code $(VERSION_CODE) \
 		--version-name $(VERSION_NAME) \
