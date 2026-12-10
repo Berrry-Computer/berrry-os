@@ -116,7 +116,7 @@
         "Mac, web, PC: no music playback yet. When they get it, they reuse engine/lofi.c.",
         "Kindle: no audio. The filter chip is hidden (capability: audioFx)."
       ],
-      "footer": "engine/lofi.c = biquads, hiss, crackle, wow. Same sound wherever we own the PCM."
+      "footer": "lofi.c: biquads, hiss, crackle, wow."
     },
     {
       "type": "slide",
