@@ -1,0 +1,10 @@
+neg -3 2.5 -7 NaN -1 0 -10000000000 0
+inc 4 -1.5 8 NaN 2 1 10000000001 1
+dec 2 -3.5 6 NaN 0 -1 9999999999 -1
+bnot -4 1 -8 -1 -2 -1 -1410065409 -1
+plus 3 -2.5 7 NaN 1 0 10000000000 0
+empty 3 -2.5 7 x true null 10000000000 0
+tmpl 3 -2.5 7 x true null 10000000000 0
+truth y y y y y n y n a-c! -b-! ---?
+brs <ac> <b> <>
+both both one none none

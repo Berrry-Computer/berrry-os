@@ -30,6 +30,7 @@ import { ImageText } from './imagetext.mjs';
 import { decode } from './arm64-decode.mjs';
 import { stubKind } from './bunops.mjs';
 import { structureFunction, splitWebs, aliasBuiltins } from './structure.mjs';
+import { refineStub, stubRule, siteTable, stubEntryReads } from './rules-stubs.mjs';
 
 const M64 = (1n << 64n) - 1n;
 const CBR = new Set(['b.eq', 'b.ne', 'b.hs', 'b.lo', 'b.mi', 'b.pl', 'b.vs', 'b.vc', 'b.hi', 'b.ls', 'b.ge', 'b.lt', 'b.gt', 'b.le', 'b.cs', 'b.cc', 'cbz', 'cbnz', 'tbz', 'tbnz']);
@@ -197,6 +198,7 @@ export class Raiser {
   }
 
   stubName(t) {
+    if (t < 0 || t + 4 > this.img.codeSize) return 'inline@' + t.toString(16);   // a branch out of the code (data / another image)
     // a lead-in of register moves that falls into a named shared entry (ArrayLiteral.n3 entered 4 bytes
     // early with `mov x3, x0`): the moves are an argument thunk (thunkFacts), the name is the entry's
     if (this.map && !this.map.target(t)) {
@@ -384,7 +386,7 @@ export class Raiser {
             for (let a = 0; a < 8; a++) if (!local.has('x' + a)) use.add('x' + a);
             local.add('x0'); def.add('x0'); continue;
           }
-          const stubArgs = br && br.kind === 'call' ? stubReads(this.stubName(br.target)) : [];
+          const stubArgs = br && br.kind === 'call' && !this.startSet.has(br.target) ? [...stubReads(this.stubName(br.target)), ...stubEntryReads(this, br.target)] : [];
           for (const r of [...i.sem.reads, ...stubArgs]) { const g = r.startsWith('v') ? 'd' + r.slice(1) : r; if (/^[xd]\d+$/.test(g) && !local.has(g) && !CALLEE_SAVED.has(g) && g !== 'x16' && g !== 'x17') use.add(g); }
           for (const r of i.sem.writes) { const g = r.startsWith('v') ? 'd' + r.slice(1) : r; if (/^[xd]\d+$/.test(g)) { local.add(g); if (!CALLEE_SAVED.has(g)) def.add(g); } }
         }
@@ -761,7 +763,7 @@ export class Raiser {
           if (m === 'sub' && o[2].t === 'imm' && !o[2].shift && F[rk(o[1])] && F[rk(o[1])].k === 'jt' && F[rk(o[1])].sub === undefined) { F[d] = { ...F[rk(o[1])], sub: Number(o[2].v) }; continue; }
           if (m === 'and' && !isW(o[0]) && o[2].t === 'reg' && !o[2].shift && [rk(o[1]), rk(o[2])].every((r) => F[r] && F[r].k === 'rt' && F[r].t === 'v')) { F[d] = { k: 'both', a: rk(o[1]), b: rk(o[2]) }; continue; }
           if (m === 'and' && !isW(o[0]) && o[2].t === 'imm' && BigInt.asUintN(64, BigInt(o[2].v)) === 0xfffffffffffffff7n && F[rk(o[1])] && F[rk(o[1])].k === 'rt' && (F[rk(o[1])].t === 'v' || F[rk(o[1])].t === '?')) { F[d] = { k: 'nullish', of: rk(o[1]) }; continue; }
-          if (['add', 'sub', 'mul', 'and', 'orr', 'eor', 'lsl', 'lsr', 'asr', 'sxtw', 'neg', 'madd', 'msub', 'sdiv', 'udiv', 'mneg'].includes(m)) {
+          if (['add', 'sub', 'mul', 'and', 'orr', 'eor', 'lsl', 'lsr', 'asr', 'sxtw', 'neg', 'madd', 'msub', 'sdiv', 'udiv', 'mneg', 'mvn'].includes(m)) {
             const w = isW(o[0]);
             const a = o[1], b = o[2];
             // tag boxing/unboxing that is the identity on JS values: orr/add with the number tag register
@@ -822,6 +824,7 @@ export class Raiser {
                 case 'lsr': e = `(${A} >>> ${Bv}) | 0`; break;
                 case 'asr': e = `${A} >> ${Bv}`; break;
                 case 'neg': e = `-${A} | 0`; break;
+                case 'mvn': e = `~${A}`; break;
                 case 'sdiv': e = `${Bv} === 0 ? 0 : (${A} / ${Bv}) | 0`; break;
                 default: e = null;
               }
@@ -1093,7 +1096,7 @@ export class Raiser {
       case 'add': return (a + b) & mask; case 'sub': return (a - b) & mask; case 'mul': return (a * b) & mask;
       case 'and': return a & b; case 'orr': return a | b; case 'eor': return a ^ b;
       case 'lsl': return (a << b) & mask; case 'lsr': return a >> b; case 'asr': return s(a) >> b & mask;
-      case 'neg': return (-a) & mask; case 'sxtw': return BigInt.asIntN(32, a) & M64;
+      case 'neg': return (-a) & mask; case 'mvn': return ~a & mask; case 'sxtw': return BigInt.asIntN(32, a) & M64;
       default: return null;
     }
   }
@@ -1553,7 +1556,7 @@ export class Raiser {
 
   /** the property name of an access site: x9 = sites.base + sites.stride * i, NamesOfSites[i] = identifier */
   siteName(x9) {
-    const S = this.desc.sites;
+    const S = siteTable(this);
     if (!S || x9 === null || x9 === undefined) return null;
     const i = (Number(x9) - S.base) / S.stride;
     if (!Number.isInteger(i) || i < 0) return null;
@@ -1584,6 +1587,7 @@ export class Raiser {
   }
 
   callStub(name, F0, st, usedLocal, fail, emitting, target) {
+    name = refineStub(this, name, target);   // rules-stubs.mjs: family / body names -> the variant, from the code
     const fam = name.replace(/->.*$/, '');
     const F = this.thunkFacts(target, F0);   // read the arguments through the thunk; results go to F0
     const val = (r) => { const fe = F[r]; if (fe && fe.k === 'c') return this.constAs(fe.v, 'v', r); if (fe && fe.k === 'rt') return usedLocal(fe.alias || r); return null; };
@@ -1961,6 +1965,7 @@ export class Raiser {
       return set('x0', 'v', `$closure(${this.closureId(Number(fe.v))}, [${caps.join(', ')}])`);
     }
     if (/^NewSlimClosure/.test(name)) { const fe = F.x9; if (!fe || fe.k !== 'c') return fail('stub:NewSlimClosure-runtime'); return set('x0', 'v', `$closure(${this.closureId(Number(fe.v))})`); }
+    if (stubRule(this, name, { F, F0, val, set, fail, st, emitting, usedLocal, target })) return;
     fail('stub:' + name.replace(/#\d+$/, '#N'));
     for (const r of ['x0', 'x1', 'd0']) F0[r] = RT('?');
   }
