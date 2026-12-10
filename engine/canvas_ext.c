@@ -755,18 +755,81 @@ static double *read_points(JSContext *ctx, Runner *r, JSValueConst v, int *out_n
     return pts;
 }
 
-/* strokePolyline(points, closed): one stroke with the current width, caps,
- * joins and dashes, without building a path. */
+static void stroke_run(Runner *r, const double *p, int n, int closed) {
+    const CtxStyle *st = &r->style;
+    if (st->line_cap == CTX_CAP_ROUND && st->line_join == CTX_JOIN_ROUND && st->dash_n == 0)
+        stroke_round_poly(r, p, n, closed, r->color);
+    else
+        stroke_polyline_abs(r, p, n, closed, r->color);
+}
+
+/* strokePolyline(points, closed[, scale, dx, dy, tol, cut]): one stroke with
+ * the current width, caps, joins and dashes, without building a path. The extra
+ * arguments serve vector map tiles (raw Int16 tile rings):
+ *   scale, dx, dy  each point is x * scale + dx, y * scale + dy before the
+ *                  ctx transform (as the typed fillPolygon);
+ *   tol            drops a point within tol px (|dx| + |dy|, after the
+ *                  transforms) of the last one kept; the ends always stay;
+ *   cut            > 0: a segment whose raw ends both lie on or past the
+ *                  same edge of the 0..cut square is not drawn (polygon
+ *                  rings clipped at a tile buffer run along it), and the
+ *                  line breaks there.
+ * Round caps and joins with no dash take the capsule rasterizer
+ * (stroke_round_poly), which is what makes this cheap for thousands of
+ * roads. */
 static JSValue js_stroke_polyline(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 1) return JS_UNDEFINED;
     Runner *r = runner(ctx);
     int n = 0;
+    double scale = 1.0, ox = 0.0, oy = 0.0, tol = 0.0, cut = 0.0;
+    int mapped = argc > 2;
+    if (argc > 2) JS_ToFloat64(ctx, &scale, argv[2]);
+    if (argc > 3) JS_ToFloat64(ctx, &ox, argv[3]);
+    if (argc > 4) JS_ToFloat64(ctx, &oy, argv[4]);
+    if (argc > 5) JS_ToFloat64(ctx, &tol, argv[5]);
+    if (argc > 6) JS_ToFloat64(ctx, &cut, argv[6]);
+    /* read_points applies the ctx transform; the map's affine goes first. */
+    CtxTransform saved = r->tf;
+    if (mapped) {
+        r->tf.tx = r->tf.tx + r->tf.sx * ox;
+        r->tf.ty = r->tf.ty + r->tf.sy * oy;
+        r->tf.sx *= scale;
+        r->tf.sy *= scale;
+    }
     double *pts = read_points(ctx, r, argv[0], &n);
+    r->tf = saved;
     if (!pts) return JS_UNDEFINED;
     int closed = argc > 1 && JS_ToBool(ctx, argv[1]);
     long long started = render_profile_start(r);
-    stroke_polyline_abs(r, pts, n, closed, r->color);
+    if (cut > 0.0 && n > 1) {
+        /* Raw coordinates back from the mapped ones, for the edge test. */
+        double sx = r->tf.sx * scale, sy = r->tf.sy * scale;
+        double tx = r->draw_offset_x + r->tf.tx + r->tf.sx * ox, ty = r->draw_offset_y + r->tf.ty + r->tf.sy * oy;
+        int start = 0;
+        for (int i = 0; i + 1 < n; i++) {
+            double ax = (pts[i * 2] - tx) / sx, ay = (pts[i * 2 + 1] - ty) / sy;
+            double bx = (pts[i * 2 + 2] - tx) / sx, by = (pts[i * 2 + 3] - ty) / sy;
+            int off = (ax <= 0.5 && bx <= 0.5) || (ax >= cut - 0.5 && bx >= cut - 0.5) ||
+                      (ay <= 0.5 && by <= 0.5) || (ay >= cut - 0.5 && by >= cut - 0.5);
+            if (off) {
+                if (i > start) stroke_run(r, pts + start * 2, i - start + 1, 0);
+                start = i + 1;
+            }
+        }
+        if (n - 1 > start) stroke_run(r, pts + start * 2, n - start, 0);
+    } else {
+        if (tol > 0.0 && n > 2) {
+            int m = 1;
+            for (int i = 1; i < n; i++) {
+                double x = pts[i * 2], y = pts[i * 2 + 1];
+                if (i + 1 < n && fabs(x - pts[(m - 1) * 2]) + fabs(y - pts[(m - 1) * 2 + 1]) < tol) continue;
+                pts[m * 2] = x; pts[m * 2 + 1] = y; m++;
+            }
+            n = m;
+        }
+        stroke_run(r, pts, n, closed);
+    }
     render_profile_finish(r, RENDER_OP_PATH, started);
     free(pts);
     return JS_UNDEFINED;
@@ -1181,7 +1244,7 @@ void make_ctx_ext(JSContext *ctx, JSValue obj) {
         { "closePath", js_close_path, 0 },
         { "fill", js_path_fill, 0 },
         { "stroke", js_path_stroke, 0 },
-        { "strokePolyline", js_stroke_polyline, 2 },
+        { "strokePolyline", js_stroke_polyline, 7 },
         { "setLineCap", js_set_line_cap, 1 },
         { "setLineJoin", js_set_line_join, 1 },
         { "setMiterLimit", js_set_miter_limit, 1 },

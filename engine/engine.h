@@ -988,6 +988,10 @@ void blend_pixel(Runner *r, int x, int y, uint32_t color, int alpha);
 void fill_contours(Runner *r, const double *pts, const int *starts, int nc, int npts,
                    int evenodd, uint32_t color);
 void stroke_polyline_abs(Runner *r, const double *pts, int n, int closed, uint32_t color);
+/* A round-joined, round-capped solid stroke (absolute pixels, r->line_width)
+ * as the union of its segments' capsules: each pixel's coverage is the
+ * largest any segment gives it, blended once (raster.c). */
+void stroke_round_poly(Runner *r, const double *pts, int n, int closed, uint32_t color);
 void make_ctx_ext(JSContext *ctx, JSValue obj);   /* canvas_ext.c */
 JSValue js_ctx_blit_luma(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_image_info(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);

@@ -1538,9 +1538,174 @@ void fill_polygon_f(Runner *r, const double *pts, int n, uint32_t color) {
         return;
     }
     if (r->antialias) {
-        fill_polygon_aa(r, pts, n, color);
+        /* Past a few edges the active-edge filler wins: this one tests
+         * every edge on every sub-scanline (a bay's shoreline is thousands
+         * of edges over thousands of rows). Same samples, same coverage. */
+        if (n > 8) {
+            int start = 0;
+            fill_contours(r, pts, &start, 1, n, 1, color);
+        } else {
+            fill_polygon_aa(r, pts, n, color);
+        }
+    } else if (n > 8) {
+        int start = 0;
+        fill_contours(r, pts, &start, 1, n, 1, color);
     } else {
         fill_polygon_round(r, pts, n, color);
+    }
+}
+
+/* ---- round strokes: a union of capsules -------------------------------------
+ * A polyline with round joins and caps is exactly the set of points within
+ * half the width of one of its segments. Each segment writes its coverage
+ * into a byte mask (keeping the largest per pixel), rows remember the span
+ * they touched, and one pass blends the mask and clears it. Work follows the
+ * pixels the stroke covers, not its bounding box (a road across the map), and
+ * no pixel blends twice where segments meet. Anti-aliased: coverage is
+ * hw + 0.5 - distance, clamped; aliased: pixel centres within hw. */
+static uint8_t *g_rmask;
+static int *g_rmin, *g_rmax;
+static size_t g_rmask_size;
+static int g_rrows;
+
+static int rmask_reserve(int w, int h) {
+    size_t need = (size_t)w * (size_t)h;
+    if (need > g_rmask_size) {
+        uint8_t *m = (uint8_t *)calloc(need, 1);
+        if (!m) return 0;
+        free(g_rmask);
+        g_rmask = m;
+        g_rmask_size = need;
+    }
+    if (h > g_rrows) {
+        int *a = (int *)malloc((size_t)h * sizeof(int)), *b = (int *)malloc((size_t)h * sizeof(int));
+        if (!a || !b) { free(a); free(b); return 0; }
+        for (int i = 0; i < h; i++) { a[i] = INT_MAX; b[i] = INT_MIN; }
+        free(g_rmin); free(g_rmax);
+        g_rmin = a; g_rmax = b; g_rrows = h;
+    }
+    return 1;
+}
+
+/* x interval where the line y = yc meets the capsule of segment a-b with
+ * radius R. Returns 0 when it misses. */
+static int capsule_row(double ax, double ay, double bx, double by, double nx, double ny,
+                       double R, double yc, double *xl, double *xr) {
+    double lo = 1e300, hi = -1e300, dy;
+    dy = yc - ay;
+    if (dy * dy <= R * R) { double h = sqrt(R * R - dy * dy); if (ax - h < lo) lo = ax - h; if (ax + h > hi) hi = ax + h; }
+    dy = yc - by;
+    if (dy * dy <= R * R) { double h = sqrt(R * R - dy * dy); if (bx - h < lo) lo = bx - h; if (bx + h > hi) hi = bx + h; }
+    /* The slab: corners a+Rn, b+Rn, b-Rn, a-Rn. */
+    double q[8] = { ax + nx * R, ay + ny * R, bx + nx * R, by + ny * R,
+                    bx - nx * R, by - ny * R, ax - nx * R, ay - ny * R };
+    for (int i = 0; i < 4; i++) {
+        int j = (i + 1) & 3;
+        double y0 = q[i * 2 + 1], y1 = q[j * 2 + 1];
+        if ((y0 <= yc && y1 >= yc) || (y1 <= yc && y0 >= yc)) {
+            double x;
+            if (y1 == y0) {
+                x = q[i * 2];
+                if (x < lo) lo = x;
+                if (x > hi) hi = x;
+                x = q[j * 2];
+            } else {
+                x = q[i * 2] + (yc - y0) * (q[j * 2] - q[i * 2]) / (y1 - y0);
+            }
+            if (x < lo) lo = x;
+            if (x > hi) hi = x;
+        }
+    }
+    if (hi < lo) return 0;
+    *xl = lo; *xr = hi;
+    return 1;
+}
+
+void stroke_round_poly(Runner *r, const double *in, int n, int closed, uint32_t color) {
+    if (n < 1) return;
+    AlphaScale as = alpha_scale(r);
+    if (as.mode == 0) return;
+    int t = r->line_width > 0 ? r->line_width : 1;
+    double hw = t * 0.5, bias = (t & 1) ? 0.5 : 0.0;
+    int aa = r->antialias;
+    double R = aa ? hw + 0.5 : hw;       /* reach of any coverage */
+    double Ri = aa ? hw - 0.5 : hw;      /* full coverage inside this */
+    int cx0 = 0, cy0 = 0, cx1 = r->width, cy1 = r->height;
+    if (r->clip_enabled) {
+        if (r->clip_x > cx0) cx0 = r->clip_x;
+        if (r->clip_y > cy0) cy0 = r->clip_y;
+        if (r->clip_x + r->clip_w < cx1) cx1 = r->clip_x + r->clip_w;
+        if (r->clip_y + r->clip_h < cy1) cy1 = r->clip_y + r->clip_h;
+    }
+    if (cx1 <= cx0 || cy1 <= cy0) return;
+    if (!rmask_reserve(r->width, r->height)) return;
+    int W = r->width, ty0 = INT_MAX, ty1 = INT_MIN;
+    int segs = closed && n > 2 ? n : n - 1;
+    if (segs < 1) segs = 1;   /* one point: a disc */
+    for (int s = 0; s < segs; s++) {
+        int i = s, j = n == 1 ? 0 : (s + 1) % n;
+        double ax = in[i * 2] + bias, ay = in[i * 2 + 1] + bias, bx = in[j * 2] + bias, by = in[j * 2 + 1] + bias;
+        if (!isfinite(ax) || !isfinite(ay) || !isfinite(bx) || !isfinite(by)) continue;
+        double dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy, len = sqrt(len2);
+        double nx = len > 1e-12 ? -dy / len : 0.0, ny = len > 1e-12 ? dx / len : 0.0;
+        double ymin = (ay < by ? ay : by) - R, ymax = (ay > by ? ay : by) + R;
+        /* Rows whose centre (py + 0.5) is within reach. */
+        int py0 = iceil(ymin - 0.5), py1 = ifloor(ymax - 0.5);
+        if (py0 < cy0) py0 = cy0;
+        if (py1 > cy1 - 1) py1 = cy1 - 1;
+        for (int py = py0; py <= py1; py++) {
+            double yc = py + 0.5, xl, xr;
+            if (!capsule_row(ax, ay, bx, by, nx, ny, R, yc, &xl, &xr)) continue;
+            int px0 = iceil(xl - 0.5), px1 = ifloor(xr - 0.5);
+            if (px0 < cx0) px0 = cx0;
+            if (px1 > cx1 - 1) px1 = cx1 - 1;
+            if (px1 < px0) continue;
+            int il = px1 + 1, ir = px1;   /* full-coverage pixels: none yet */
+            if (Ri > 0) {
+                double fl, fr;
+                if (capsule_row(ax, ay, bx, by, nx, ny, Ri, yc, &fl, &fr)) {
+                    il = iceil(fl - 0.5); ir = ifloor(fr - 0.5);
+                    if (il < px0) il = px0;
+                    if (ir > px1) ir = px1;
+                }
+            }
+            uint8_t *row = g_rmask + (size_t)py * (size_t)W;
+            if (!aa) {
+                for (int x = px0; x <= px1; x++) row[x] = 255;
+            } else {
+                for (int x = px0; x <= px1; x++) {
+                    if (x >= il && x <= ir) { row[x] = 255; continue; }
+                    if (row[x] == 255) continue;
+                    double ux = x + 0.5 - ax, uy = yc - ay, tt = len2 > 1e-12 ? (ux * dx + uy * dy) / len2 : 0.0;
+                    if (tt < 0) tt = 0; else if (tt > 1) tt = 1;
+                    double ex = ux - tt * dx, ey = uy - tt * dy;
+                    double cov = hw + 0.5 - sqrt(ex * ex + ey * ey);
+                    if (cov <= 0) continue;
+                    int a = cov >= 1.0 ? 255 : (int)(cov * 255.0 + 0.5);
+                    if (a > row[x]) row[x] = (uint8_t)a;
+                }
+            }
+            if (px0 < g_rmin[py]) g_rmin[py] = px0;
+            if (px1 > g_rmax[py]) g_rmax[py] = px1;
+            if (py < ty0) ty0 = py;
+            if (py > ty1) ty1 = py;
+        }
+    }
+    for (int y = ty0; y <= ty1; y++) {
+        int x0 = g_rmin[y], x1 = g_rmax[y];
+        if (x0 > x1) continue;
+        uint8_t *m = g_rmask + (size_t)y * (size_t)W;
+        uint32_t *px = r->base + (size_t)y * (size_t)W;
+        for (int x = x0; x <= x1; x++) {
+            int c = m[x];
+            if (!c) continue;
+            m[x] = 0;
+            int a = alpha_apply(as, c);
+            if (a <= 0) continue;
+            px[x] = a >= 255 ? color : blend_px(px[x], color, a);
+        }
+        g_rmin[y] = INT_MAX; g_rmax[y] = INT_MIN;
+        r->drew_anything = 1;
     }
 }
 

@@ -52,6 +52,10 @@ var MIN_NAME_RANK = { 11: 8, 12: 7, 13: 7, 14: 6, 15: 5, 16: 4, 17: 0, 18: 0, 19
 var POI_RANK = { 17: 60, 18: 1e9, 19: 1e9, 20: 1e9 };
 var POI_MAX = { 17: 40, 18: 100, 19: 200, 20: 200 };
 
+// Profile (draw's o.prof): pmark(k) adds the ms since the last mark to _P[k].
+var _P = null, _pt = 0;
+function pmark(k) { if (!_P) return; var n = Date.now(); _P[k] = (_P[k] || 0) + n - _pt; _pt = n; }
+
 // ctx.setColor only when the color changes: area fills alternate between few.
 var _color = null;
 function setColor(ctx, c) {
@@ -187,16 +191,26 @@ function offTile(a, b, extent) {
 
 // cut: polygons are clipped at the tile buffer, so their outlines run along
 // it; skip segments that lie outside or on the tile edge.
-// Points are projected into a reused buffer (no array per ring), offscreen
-// and (minSize) tiny rings are skipped before any draw call. A segment is a
-// drawLine; from 4 px a disc at each vertex rounds the joins.
-// (strokePolyline was tried: its join geometry plus a polygon fill cost
-// more than the lines and discs.)
+// Fallback (an older engine, a turned view, building outlines with
+// minSize): points are projected into a reused buffer (no array per ring),
+// offscreen and (minSize) tiny rings are skipped before any draw call. A
+// segment is a drawLine; from 4 px a disc at each vertex rounds the joins.
 var _lineBuf = new Float32Array(4096);
 // minSize: skip a ring whose screen box is smaller than that both ways.
+// An engine whose strokePolyline takes a tile ring as-is (scale, offset,
+// tolerance, tile cut: 7 arguments) strokes each ring in one call, round
+// joined (draw sets the caps and joins); _fast is set per draw.
+var _fast = false;
 function strokeRings(ctx, env, t, l, f, extent, w, cut, minSize) {
   ctx.setLineWidth(w);
   var k = t.size / extent, r = _rot, W = env.w, H = env.h, disc = w >= 4, hw = w / 2, tol = Math.max(1.5, w * 0.35);
+  if (_fast && !r && !minSize) {
+    for (var fi = l.rings[f]; fi < l.rings[f + 1]; fi++) {
+      if (l.at[fi + 1] - l.at[fi] < 4) continue;
+      ctx.strokePolyline(ringOf(l, fi), false, k, t.ox, t.oy, cut ? 0 : tol, cut ? extent : 0);
+    }
+    return;
+  }
   for (var i = l.rings[f]; i < l.rings[f + 1]; i++) {
     var src = ringOf(l, i), n = src.length;
     if (n < 4) continue;
@@ -222,6 +236,12 @@ function strokeRings(ctx, env, t, l, f, extent, w, cut, minSize) {
     }
     if (disc) for (var v = 0; v < n; v += 2) ctx.fillCircle(buf[v], buf[v + 1], hw);
   }
+}
+
+// drawLine keeps butt ends (its old look) only while the cap is butt.
+function roundJoins(ctx, on) {
+  ctx.setLineCap(on ? 'round' : 'butt');
+  ctx.setLineJoin(on ? 'round' : 'miter');
 }
 
 function overlaps(boxes, b) {
@@ -276,6 +296,7 @@ function drawRoads(ctx, env, tiles, z, zd) {
     roads.push({ t: t, l: l, f: f, e: e, rank: rank, w: w, grid: grid, cased: rank >= minCased && !grid });
   });
   roads.sort(function (a, b) { return a.rank - b.rank; });
+  pmark('roadSel');
   // Single lines first: the cased roads crossing them cover them.
   for (var k = 0; k < roads.length; k++) {
     var g = roads[k];
@@ -284,7 +305,10 @@ function drawRoads(ctx, env, tiles, z, zd) {
       // Paths and tracks: dotted.
       setColor(ctx, INK);
       if (ctx.setLineDash) ctx.setLineDash([px(2), px(4)]);
+      var fast = _fast;
+      if (fast) { _fast = false; roundJoins(ctx, false); }
       strokeRings(ctx, env, g.t, g.l, g.f, g.e, px(2));
+      if (fast) { _fast = true; roundJoins(ctx, true); }
       if (ctx.setLineDash) ctx.setLineDash([]);
     } else if (g.rank === 2) {
       setColor(ctx, EDGE);
@@ -299,18 +323,20 @@ function drawRoads(ctx, env, tiles, z, zd) {
       setColor(ctx, minorInk);
       strokeRings(ctx, env, g.t, g.l, g.f, g.e, Math.max(px(1), Math.round(g.w * 0.4)));
     }
+    if (_P) pmark('line' + g.rank);
   }
   // Casings under fills, so crossings join instead of overlapping outlines.
   setColor(ctx, INK);
   for (var i = 0; i < roads.length; i++) {
     var r = roads[i];
-    if (r.cased) strokeRings(ctx, env, r.t, r.l, r.f, r.e, r.w + px(r.rank >= 6 ? 6 : 4));
+    if (r.cased) { strokeRings(ctx, env, r.t, r.l, r.f, r.e, r.w + px(r.rank >= 6 ? 6 : 4)); if (_P) pmark('case' + r.rank); }
   }
   for (var j = 0; j < roads.length; j++) {
     var q = roads[j];
     if (!q.cased) continue;
     setColor(ctx, q.rank >= 7 ? _pal.major : q.rank === 6 ? _pal.arterial : BG);
     strokeRings(ctx, env, q.t, q.l, q.f, q.e, q.w);
+    if (_P) pmark('fill' + q.rank);
   }
 }
 
@@ -602,8 +628,8 @@ function draw(ctx, env, tiles, o) {
   // Area fills stay aliased: AA leaves light seams where blocks touch.
   var aa = function (on) { if (ctx.setAntialias) ctx.setAntialias(on); };
   // o.prof {phase: ms}: where a paint goes (the map's PROFILE switch).
-  var P = o.prof, pt = P ? Date.now() : 0;
-  var mark = P ? function (k) { var n = Date.now(); P[k] = (P[k] || 0) + n - pt; pt = n; } : function () {};
+  _P = o.prof || null; _pt = Date.now();
+  var mark = pmark;
   aa(false);
   // 'historic' parks are heritage districts (whole neighborhoods), not green space.
   forFeatures(tiles, 'park', function (t, l, f, e) {
@@ -633,6 +659,9 @@ function draw(ctx, env, tiles, o) {
   }
   // Edges that cross the pixel grid get AA (16 gray levels on the panel).
   aa(true);
+  // Water outlines and roads: one round-joined stroke per ring.
+  _fast = !!(ctx.strokePolyline && ctx.strokePolyline.length >= 7 && ctx.setLineCap && ctx.setLineJoin);
+  if (_fast) roundJoins(ctx, true);
   forFeatures(tiles, 'water', function (t, l, f, e) {
     fillArea(ctx, env, t, l, f, e, _pal.water);
     setColor(ctx, _pal.shore);
@@ -640,8 +669,10 @@ function draw(ctx, env, tiles, o) {
   });
   mark('water');
   drawRoads(ctx, env, tiles, z, zd);
+  if (_fast) { roundJoins(ctx, false); _fast = false; }
   mark('roads');
   if (o.labels !== false) { drawLabels(ctx, env, tiles, z, zd, o); mark('labels'); }
+  _P = null;
 }
 
 module.exports = { draw: draw, collect: collect, labelSizes: labelSizes };
