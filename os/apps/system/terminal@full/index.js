@@ -8,6 +8,25 @@ var inlineW = require('./_inline_widgets.js');
 var jobs = require('./_jobs.js');
 var bell = require('./_termbell.js');
 
+var TERM_LIGHT = { bg: '#FFFFFF', ink: '#000000' };
+var TERM_DARK = { bg: '#101214', ink: '#F5F5F5' };
+var TERM_THEME = TERM_LIGHT;
+var terminalDark = false;
+
+function terminalCanDark(env) {
+    return !(env.screen && env.screen.eink) &&
+        !(env.layers && env.layers.cadence && env.layers.cadence() === 'ink');
+}
+
+function terminalSetTheme(env) {
+    terminalDark = terminalCanDark(env) && !!env.state.darkMode;
+    TERM_THEME = terminalDark ? TERM_DARK : TERM_LIGHT;
+}
+
+function terminalCanvas(ctx) {
+    if (ctx.setPaper) ctx.setPaper(!terminalDark);
+}
+
 var KEYCODE = {
     A: 29, C: 31, D: 32, E: 33, G: 35,
     L: 40, N: 42, O: 43, P: 44, R: 46, T: 48,
@@ -141,7 +160,7 @@ function drawInlineWidgets(ctx, env, x, y, w, h, tab, screen) {
     ctx.setFont(TERM_FONT, 'mono');
     var m = ctx.measureText('M');
     var cellH = m.height + TERM_CELL_LEAD;
-    var geom = { x: x, y: y, w: w, h: h, cellH: cellH, tab: tab };
+    var geom = { x: x, y: y, w: w, h: h, cellH: cellH, tab: tab, theme: TERM_THEME };
 
     inlineW.renderInlineWidgets(ctx, env, screen.lines, geom);
     inlineW.renderModalChips(ctx, env, screen.lines, geom);
@@ -206,7 +225,7 @@ function drawLinkConfirm(ctx, env, s, y) {
     var lines = linkConfirmLines(ctx, env, s);
     if (!lines) return y;
     var lineH = FONT.small + 4;
-    ctx.setColor(THEME.ink);
+    ctx.setColor(TERM_THEME.ink);
     ctx.setFont(FONT.small, 'bold');
     ctx.fillText(truncateText(ctx, 'Open this link from the terminal?', env.w - PAD * 2), PAD, y + GAP);
     y += GAP + FONT.small + GAP;
@@ -216,11 +235,11 @@ function drawLinkConfirm(ctx, env, s, y) {
     var width = Math.floor((env.w - PAD * 2 - GAP) / 2);
     var height = linkConfirmButtonH(env);
     ctx.setFont(FONT.body);
-    drawButton(ctx, env, 'Open', PAD, y, width, height, 'open_link', { filled: true });
+    drawButton(ctx, env, 'Open', PAD, y, width, height, 'open_link', { filled: true, theme: TERM_THEME });
     ctx.setFont(FONT.body);
-    drawButton(ctx, env, 'Dismiss', PAD + width + GAP, y, width, height, 'link_dismiss');
+    drawButton(ctx, env, 'Dismiss', PAD + width + GAP, y, width, height, 'link_dismiss', { theme: TERM_THEME });
     y += height + GAP;
-    ctx.setColor(THEME.ink);
+    ctx.setColor(TERM_THEME.ink);
     ctx.fillRect(0, y, env.w, RULE);
     return y + RULE;
 }
@@ -532,8 +551,8 @@ function drawAgentLaunchFailure(ctx, env, s, y) {
     y += FONT.small + GAP * 2;
     var width = (env.w - PAD * 2 - GAP) / 2;
     var height = Math.max(48, uiMinTouchPx(env));
-    drawButton(ctx, env, 'Retry agent', PAD, y, width, height, 'agent_retry');
-    drawButton(ctx, env, 'Discard', PAD + width + GAP, y, width, height, 'agent_discard');
+    drawButton(ctx, env, 'Retry agent', PAD, y, width, height, 'agent_retry', { theme: TERM_THEME });
+    drawButton(ctx, env, 'Discard', PAD + width + GAP, y, width, height, 'agent_discard', { theme: TERM_THEME });
     return y + height + GAP;
 }
 
@@ -565,13 +584,13 @@ function bellBannerHeight(ctx, env, b) {
 function drawBellBanner(ctx, env, b, y) {
     if (!b) return y;
     var h = bellBannerHeight(ctx, env, b);
-    ctx.setColor(THEME.ink);
+    ctx.setColor(TERM_THEME.ink);
     ctx.fillRect(0, y, env.w, h);
-    ctx.setColor(THEME.bg);
+    ctx.setColor(TERM_THEME.bg);
     ctx.setFont(FONT.small, 'bold');
     var th = ctx.measureText('Mg').height;
     ctx.fillText(truncateText(ctx, bellBannerText(b), env.w - PAD * 2), PAD, y + Math.floor((h - th) / 2));
-    ctx.setColor(THEME.ink);
+    ctx.setColor(TERM_THEME.ink);
     env.hitZone(0, y, env.w, h, 'bell_go');
     return y + h;
 }
@@ -724,7 +743,7 @@ function drawTermLines(ctx, env, x, y, w, h, tabId, screen, frame) {
     if (!screen) return;
 
     ctx.setFont(TERM_FONT, 'mono');
-    ctx.setColor(THEME.ink);
+    ctx.setColor(TERM_THEME.ink);
     var m = ctx.measureText('M');
     var cellW = m.width;
     var cellH = m.height + TERM_CELL_LEAD;
@@ -768,9 +787,9 @@ function drawTermRow(ctx, text, rowAttrs, x, ly, cols, cellW, cellH, selected, c
         var isInverse = selected || (rowAttrs && (rowAttrs[c] & ATTR_INVERSE));
         var isCursor = c === cursorCol;
         if (ch === ' ' && !isInverse && !isCursor) continue;
-        if (isInverse || isCursor) ctx.setColor(THEME.bg);
+        if (isInverse || isCursor) ctx.setColor(TERM_THEME.bg);
         ctx.fillText(ch, x + c * cellW, ly);
-        if (isInverse || isCursor) ctx.setColor(THEME.ink);
+        if (isInverse || isCursor) ctx.setColor(TERM_THEME.ink);
     }
 }
 
@@ -1261,6 +1280,7 @@ function headerActions(env, s) {
     // put it).
     if (!isKindleTerminal(env) && (s.setupMode === 'skip' || fileExists(env, BOOTSTRAP_SD))) acts.push({ label: 'Reinstall', id: 'reinstall_bs' });
     if (bell.soundSupported(env)) acts.push({ label: bell.soundOn(env) ? 'Mute alerts' : 'Alert sound', id: 'bell_sound' });
+    if (terminalCanDark(env)) acts.push({ label: s.darkMode ? 'Light mode' : 'Dark mode', id: 'theme_toggle' });
     acts.push({ label: 'Info', id: 'info_btn' });
     return acts;
 }
@@ -1305,7 +1325,7 @@ function headerActionsFit(ctx, env, title, acts) {
 // the content-top y, exactly like drawHeader.
 function drawTerminalHeader(ctx, env, title, acts) {
     var slot = {};
-    var headerY = drawHeader(ctx, env, title, { titleReserveOnly: true, titleSlot: slot });
+    var headerY = drawHeader(ctx, env, title, { titleReserveOnly: true, titleSlot: slot, theme: TERM_THEME });
     if (!slot.h) return headerY;  // embedded: drawHeader drew no chrome
     var W = env.w;
     var ruleY = headerY - GAP - RULE;          // the band the header owns
@@ -1320,8 +1340,8 @@ function drawTerminalHeader(ctx, env, title, acts) {
         var aw = act.icon ? ah : buttonWidth(ctx, act.label);
         var ax = ar - aw;
         var ap = pressing(env, ax, ay, aw, ah);
-        ctx.setColor(THEME.ink);
-        if (ap) { ctx.fillRect(ax, ay, aw, ah); ctx.setColor(THEME.bg); }
+        ctx.setColor(TERM_THEME.ink);
+        if (ap) { ctx.fillRect(ax, ay, aw, ah); ctx.setColor(TERM_THEME.bg); }
         if (act.icon) {
             drawIcon(ctx, act.icon, ax, ay, aw, ah);
         } else {
@@ -1329,7 +1349,7 @@ function drawTerminalHeader(ctx, env, title, acts) {
             ctx.fillText(act.label, ax + Math.floor((aw - am.width) / 2),
                 ay + Math.floor((ah - am.height) / 2));
         }
-        ctx.setColor(THEME.ink);
+        ctx.setColor(TERM_THEME.ink);
         if (act.id) env.hitZone(ax, ay, aw, ah, act.id);
         ar = ax - GAP;
     }
@@ -1341,7 +1361,7 @@ function drawTerminalHeader(ctx, env, title, acts) {
     var bandW = Math.max(0, ar - bandL);
     var titleText = truncateText(ctx, title, bandW);
     var tm = ctx.measureText(titleText);
-    ctx.setColor(THEME.ink);
+    ctx.setColor(TERM_THEME.ink);
     ctx.fillText(titleText, bandL + Math.floor((bandW - tm.width) / 2), slot.y);
     return headerY;
 }
@@ -1367,15 +1387,15 @@ function drawHeaderMenu(ctx, env, acts, headerY) {
     var pad = GAP;
     var menuH = acts.length * rowH + pad * 2;
     var mx = W - PAD - menuW, my = headerY;
-    ctx.setColor(THEME.bg); ctx.fillRect(mx, my, menuW, menuH);
-    ctx.setColor(THEME.ink); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(mx, my, menuW, menuH); ctx.setLineWidth(1);
+    ctx.setColor(TERM_THEME.bg); ctx.fillRect(mx, my, menuW, menuH);
+    ctx.setColor(TERM_THEME.ink); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(mx, my, menuW, menuH); ctx.setLineWidth(1);
     ctx.setFont(FONT.body);
     for (var i = 0; i < acts.length; i++) {
         var ry = my + pad + i * rowH;
         var pressed = pressing(env, mx, ry, menuW, rowH);
-        if (pressed) { ctx.fillRect(mx, ry, menuW, rowH); ctx.setColor(THEME.bg); }
+        if (pressed) { ctx.fillRect(mx, ry, menuW, rowH); ctx.setColor(TERM_THEME.bg); }
         ctx.fillText(acts[i].label, mx + PAD, ry + Math.floor((rowH - FONT.body) / 2));
-        if (pressed) ctx.setColor(THEME.ink);
+        if (pressed) ctx.setColor(TERM_THEME.ink);
         if (i < acts.length - 1) ctx.fillRect(mx, ry + rowH, menuW, RULE);
         env.hitZone(mx, ry, menuW, rowH, acts[i].id);
     }
@@ -1394,9 +1414,9 @@ var BOOTSTRAP_FOLDER = 'berry-os/vibe/';
 // the shell they had.
 function drawSetupScreen(ctx, env) {
     var s = env.state;
-    ctx.clear(THEME.bg);
-    ctx.setColor(THEME.ink);
-    var y = drawHeader(ctx, env, 'Terminal setup');
+    ctx.clear(TERM_THEME.bg);
+    ctx.setColor(TERM_THEME.ink);
+    var y = drawHeader(ctx, env, 'Terminal setup', { theme: TERM_THEME });
     var W = env.w;
     var bw = W - PAD * 2;
     var ready = fileExists(env, BOOTSTRAP_SD);
@@ -1423,7 +1443,7 @@ function drawSetupScreen(ctx, env) {
 
     ctx.setFont(FONT.body);
     if (ready) {
-        drawButton(ctx, env, 'Install full environment', PAD, y, bw, bh, 'btn_sd');
+        drawButton(ctx, env, 'Install full environment', PAD, y, bw, bh, 'btn_sd', { theme: TERM_THEME });
     } else {
         // Disabled: dashed frame, no zone. The label stays black (e-ink: no
         // gray text); the hint below says why it cannot be tapped.
@@ -1445,7 +1465,7 @@ function drawSetupScreen(ctx, env) {
     gap(FONT.body, 0.8);
 
     ctx.setFont(FONT.body);
-    drawButton(ctx, env, 'Basic shell only', PAD, y, bw, bh, 'btn_sh');
+    drawButton(ctx, env, 'Basic shell only', PAD, y, bw, bh, 'btn_sh', { theme: TERM_THEME });
     y += bh;
     gap(FONT.small, 0.5);
     para('No git and no agents. You can install later from the menu at the top right: Reinstall.', FONT.small);
@@ -1464,9 +1484,9 @@ function startBootstrapInstall(env, s, frame) {
 }
 
 function drawExtractingScreen(ctx, env) {
-    ctx.clear(THEME.bg);
-    ctx.setColor(THEME.ink);
-    var y = drawHeader(ctx, env, 'Installing...');
+    ctx.clear(TERM_THEME.bg);
+    ctx.setColor(TERM_THEME.ink);
+    var y = drawHeader(ctx, env, 'Installing...', { theme: TERM_THEME });
     var frame = makeTermFrame();
 
     if (!env.state.extractStarted) {
@@ -1578,9 +1598,9 @@ function sectionHeight(sec) {
 }
 
 function drawInfoScreen(ctx, env) {
-    ctx.clear(THEME.bg);
-    ctx.setColor(THEME.ink);
-    var top = drawHeader(ctx, env, 'Shortcuts');
+    ctx.clear(TERM_THEME.bg);
+    ctx.setColor(TERM_THEME.ink);
+    var top = drawHeader(ctx, env, 'Shortcuts', { theme: TERM_THEME });
     var pagerIndicatorH = uiCompactPagerHeight(env);
     var pagerH = pagerIndicatorH + GAP;
     var viewY = top + GAP;
@@ -1615,7 +1635,7 @@ function drawInfoScreen(ctx, env) {
     }
 
     // Page indicator + chevrons (no-ops when there's a single page).
-    drawPageIndicator(ctx, env, pg, pages.length, PAD, env.h - GAP - pagerIndicatorH, env.w - PAD * 2, pagerIndicatorH);
+    drawPageIndicator(ctx, env, pg, pages.length, PAD, env.h - GAP - pagerIndicatorH, env.w - PAD * 2, pagerIndicatorH, { theme: TERM_THEME });
 }
 
 function inputHasValue(input) {
@@ -1950,6 +1970,15 @@ function handleTerminalInput(env, frame, ev) {
         bell.setSound(env, !bell.soundOn(env));
         return true;
     }
+    if (hit === 'theme_toggle') {
+        s.menuOpen = false;
+        s.darkMode = !s.darkMode;
+        var settings = readSharedSettings(env);
+        settings.terminalDark = s.darkMode;
+        writeSharedSettings(env, settings);
+        terminalSetTheme(env);
+        return true;
+    }
     if (hit === 'hdr_menu') { s.menuOpen = !s.menuOpen; return true; }
     if (hit === 'menu_scrim') { s.menuOpen = false; return true; }
     if (s.menuOpen && key === 'Escape') { s.menuOpen = false; return claimed(); }
@@ -2196,7 +2225,7 @@ function termUrls(env, s, tab, screen) {
 //     *    inline widgets: retained children hung under body (their own
 //          cards), a border card above each (z 50)
 //
-// Blank rows get no card: render() clears the base white, and that is what
+// Blank rows get no card: render() clears the base to the terminal palette, and that is what
 // shows through the body wherever nothing is declared.
 var TERM_VIEW = 'root/term/view';
 var TERM_BODY = 'root/term/body';
@@ -2209,11 +2238,12 @@ function termRowNode(key, y, W, line, attrs, cursorCol, selected, R) {
     if (cursorCol < 0 && !inverse && !(selected && text.length) && !/\S/.test(text)) return null;
     return ui.canvas({
         key: key, parent: TERM_BODY, x: 0, y: y, w: W, h: R.cellH,
-        deps: [text, attrs ? Array.prototype.join.call(attrs, ',') : '', cursorCol, selected, R.cols, R.cellW, R.cellH],
+        deps: [text, attrs ? Array.prototype.join.call(attrs, ',') : '', cursorCol, selected, R.cols, R.cellW, R.cellH, TERM_THEME.bg],
         transition: _UI_CUT,
         draw: function (c) {
+            terminalCanvas(c);
             c.setFont(TERM_FONT, 'mono');
-            c.setColor(THEME.ink);
+            c.setColor(TERM_THEME.ink);
             drawTermRow(c, text, attrs, GAP, 0, R.cols, R.cellW, R.cellH, selected, cursorCol);
         }
     }).enter({ opacity: 1, scale: 1 });
@@ -2249,9 +2279,10 @@ function termTree(env, t) {
     var shown = overflow ? [{ icon: 'menu', id: 'hdr_menu' }] : acts;
     nodes.push(ui.canvas({
         key: 'chrome', x: 0, y: 0, w: W, h: headerY, z: 100, zones: true,
-        deps: [title, JSON.stringify(shown), failures, s.linkUrl || '', W, rung ? bellBannerText(rung) : ''],
+        deps: [title, JSON.stringify(shown), failures, s.linkUrl || '', W, rung ? bellBannerText(rung) : '', TERM_THEME.bg],
         transition: _UI_CUT,
         draw: function (c) {
+            terminalCanvas(c);
             drawTerminalHeader(c, env, title, shown);
             drawAgentLaunchFailure(c, env, s, chromeY);
             drawLinkConfirm(c, env, s, linkY);
@@ -2325,26 +2356,26 @@ function termTree(env, t) {
     for (var b = 0; b < bodyNodes.length; b++) if (bodyNodes[b]) nodes.push(bodyNodes[b]);
 
     if (msg) nodes.push(ui.canvas({
-        key: 'msg', x: 0, y: headerY + 40, w: W, h: FONT.body * 2, z: 10, deps: [msg, W],
+        key: 'msg', x: 0, y: headerY + 40, w: W, h: FONT.body * 2, z: 10, deps: [msg, W, TERM_THEME.bg],
         transition: _UI_CUT,
-        draw: function (c) { c.setFont(FONT.body); c.setColor(THEME.ink); centerText(c, msg, 0, W); }
+        draw: function (c) { terminalCanvas(c); c.setFont(FONT.body); c.setColor(TERM_THEME.ink); centerText(c, msg, 0, W); }
     }).enter({ opacity: 1, scale: 1 }));
 
     if (showPager) {
         var py = usableH - GAP - pagerIndicatorH;
         nodes.push(ui.canvas({
             key: 'pager', x: PAD, y: py, w: W - PAD * 2, h: pagerIndicatorH, z: 100,
-            origin: 'widget', zones: true, deps: [pos, s.tabCount, W],
+            origin: 'widget', zones: true, deps: [pos, s.tabCount, W, TERM_THEME.bg],
             transition: _UI_CUT,
-            draw: function (c) { drawPageIndicator(c, env, pos, s.tabCount, PAD, py, W - PAD * 2, pagerIndicatorH); }
+            draw: function (c) { terminalCanvas(c); c.setColor(TERM_THEME.ink); drawPageIndicator(c, env, pos, s.tabCount, PAD, py, W - PAD * 2, pagerIndicatorH, { theme: TERM_THEME }); }
         }).enter({ opacity: 1, scale: 1 }));
     }
 
     if (overflow && s.menuOpen) nodes.push(ui.canvas({
         key: 'menu', x: 0, y: 0, w: W, h: env.h, z: 200, zones: true,
-        deps: [JSON.stringify(acts), headerY, W, env.h],
+        deps: [JSON.stringify(acts), headerY, W, env.h, TERM_THEME.bg],
         transition: _UI_CUT,
-        draw: function (c) { drawHeaderMenu(c, env, acts, headerY); }
+        draw: function (c) { terminalCanvas(c); drawHeaderMenu(c, env, acts, headerY); }
     }).enter({ opacity: 1, scale: 1 }));
 
     return ui.zstack({ key: 'term' }, nodes);
@@ -2355,7 +2386,7 @@ function termTree(env, t) {
 // its PTY, as renderInlineWidgets does on the painted path.
 function termInline(env, screen, tab, W, headerY, termH, cellH, covered, nodes, bodyNodes) {
     var places = inlineW.scanWidgets(screen.lines);
-    var geom = { x: GAP, y: headerY, w: W - GAP * 2, h: termH, cellH: cellH, tab: tab };
+    var geom = { x: GAP, y: headerY, w: W - GAP * 2, h: termH, cellH: cellH, tab: tab, theme: TERM_THEME };
     var line = uiLine(env, 2);
     for (var pi = 0; pi < places.length; pi++) {
         var p = places[pi];
@@ -2367,8 +2398,8 @@ function termInline(env, screen, tab, W, headerY, termH, cellH, covered, nodes, 
             (function (p, h) {
                 bodyNodes.push(ui.canvas({
                     key: 'chip' + p.row, parent: TERM_BODY, x: GAP, y: by, w: geom.w, h: h, zones: true,
-                    deps: [p.spec, p.row, geom.w, h, JSON.stringify(p.params || {})], transition: _UI_CUT,
-                    draw: function (c) { inlineW.drawModalChip(c, env, p, 0, 0, geom.w, h); }
+                    deps: [p.spec, p.row, geom.w, h, JSON.stringify(p.params || {}), TERM_THEME.bg], transition: _UI_CUT,
+                    draw: function (c) { terminalCanvas(c); inlineW.drawModalChip(c, env, p, 0, 0, geom.w, h, TERM_THEME); }
                 }).enter({ opacity: 1, scale: 1 }));
             })(p, r.h);
             continue;
@@ -2384,9 +2415,10 @@ function termInline(env, screen, tab, W, headerY, termH, cellH, covered, nodes, 
         (function (h) {
             bodyNodes.push(ui.canvas({
                 key: 'wb' + p.row, parent: TERM_BODY, x: GAP, y: by, w: geom.w, h: h, z: 50,
-                deps: [geom.w, h, line], transition: _UI_CUT,
+                deps: [geom.w, h, line, TERM_THEME.bg], transition: _UI_CUT,
                 draw: function (c) {
-                    c.setColor(THEME.ink); c.setLineWidth(line);
+                    terminalCanvas(c);
+                    c.setColor(TERM_THEME.ink); c.setLineWidth(line);
                     c.strokeRect(0, 0, geom.w, h); c.setLineWidth(1);
                 }
             }).enter({ opacity: 1, scale: 1 }));
@@ -2395,6 +2427,7 @@ function termInline(env, screen, tab, W, headerY, termH, cellH, covered, nodes, 
 }
 
 module.exports = {
+    surface: function () { return terminalDark ? 'dark' : 'light'; },
     init(env) {
         initState(env, {
             lastEsc: 0,
@@ -2408,6 +2441,8 @@ module.exports = {
             keyboardOpen: false,
             infoPage: 0,
         });
+        if (env.state.darkMode == null) env.state.darkMode = !!readSharedSettings(env).terminalDark;
+        terminalSetTheme(env);
         // sessionTabs (provider:sessionId -> tabIdx) lives in env.cacheShared
         // so it dies with the process — exactly when its underlying PTYs do.
         // Old persisted copy (from before env.cache existed) is purged here.
@@ -2464,23 +2499,26 @@ module.exports = {
     // inline widgets and chips are cards (termTree). Setup, extraction and
     // the info pages stay painted by render().
     layout(env) {
+        terminalSetTheme(env);
         if (!uiTreeMode(env) || termMode(env) !== 'term') return null;
         return termTree(env, termTick(env));
     },
 
     render(ctx, env) {
+        terminalSetTheme(env);
+        terminalCanvas(ctx);
         var s = env.state;
         var mode = termMode(env);
         if (mode === 'setup') { drawSetupScreen(ctx, env); return; }
         if (mode === 'extracting') { drawExtractingScreen(ctx, env); return; }
         if (mode === 'info') { drawInfoScreen(ctx, env); return; }
-        if (uiTreeMode(env)) { ctx.clear(THEME.bg); return; }
+        if (uiTreeMode(env)) { ctx.clear(TERM_THEME.bg); return; }
 
         var t = termTick(env), frame = t.frame, tab = t.tab;
 
         // --- Render ---
-        ctx.clear(THEME.bg);
-        ctx.setColor(THEME.ink);
+        ctx.clear(TERM_THEME.bg);
+        ctx.setColor(TERM_THEME.ink);
 
         // Normal header bar: Back + title + right actions (New Tab / Reinstall
         // / Info). When they don't fit the band, collapse to a single hamburger
@@ -2520,11 +2558,11 @@ module.exports = {
                           rows: Math.max(1, Math.min(screen ? screen.rows : 1, Math.floor(termH / s._termCellH))) };
             if (rescueBlankShell(env, s, tab, screen, frame)) {
                 ctx.setFont(FONT.body);
-                ctx.setColor(THEME.ink);
+                ctx.setColor(TERM_THEME.ink);
                 centerText(ctx, 'Starting shell...', headerY + 40, env.w);
             } else if (termLooksNewborn(screen)) {
                 ctx.setFont(FONT.body);
-                ctx.setColor(THEME.ink);
+                ctx.setColor(TERM_THEME.ink);
                 centerText(ctx, 'Starting shell...', headerY + 40, env.w);
             }
             if (!terminalSelection(env, tab)) drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, screen);
@@ -2537,7 +2575,7 @@ module.exports = {
         // Tab pager: short screens keep the rows for terminal output; swipe and
         // RS+1..4 still switch tabs.
         if (showPager) {
-            drawPageIndicator(ctx, env, pos, s.tabCount, PAD, usableH - GAP - pagerIndicatorH, env.w - PAD * 2, pagerIndicatorH);
+            drawPageIndicator(ctx, env, pos, s.tabCount, PAD, usableH - GAP - pagerIndicatorH, env.w - PAD * 2, pagerIndicatorH, { theme: TERM_THEME });
         }
 
         // Overflow menu overlay — drawn last so it sits above terminal + pager.

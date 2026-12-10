@@ -290,10 +290,11 @@ var __runtime = (function () {
 
   // The status bar sits over the screen top: its icons go dark over a light
   // top and light over a dark one. A screen says which it is with
-  // `surface: 'light' | 'dark'` in module.exports (a terminal, a camera);
+  // `surface: 'light' | 'dark'` (or a function returning one) in module.exports;
   // otherwise THEME.bg decides. 1 = light, 0 = dark.
   function statusBar(mod) {
     var s = mod && mod.surface;
+    if (typeof s === 'function') s = s();
     if (s === 'light') return 1;
     if (s === 'dark') return 0;
     var bg = (typeof THEME === 'object' && THEME && THEME.bg) || '#FFFFFF';

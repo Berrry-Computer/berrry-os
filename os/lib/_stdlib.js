@@ -2346,6 +2346,7 @@ function __berrryBackFallback(ctx, env, hasBack, mod) {
 
 function drawHeader(ctx, env, title, opts) {
   if (isEmbedded(env)) return PAD;
+  var theme = opts && opts.theme || THEME;
   // The top-of-stack full screen owns the recents card identity.
   setAppTask(env, title);
   var g = _uiHeaderGeom(env, title, opts, _uiMeasurer(env, ctx));
@@ -2357,22 +2358,22 @@ function drawHeader(ctx, env, title, opts) {
   // that puts its own zone over this corner still wins (last match wins).
   env.hitZone(bz.x, bz.y, bz.w, bz.h, 'back_btn');
   // Back button
-  ctx.setColor(THEME.ink);
+  ctx.setColor(theme.ink);
   ctx.setFont(FONT.back);
   var backIsPressed = pressing(env, bz.x, bz.y, bz.w, bz.h);
   if (backIsPressed) {
     ctx.fillRect(bz.x, bz.y, bz.w, bz.h);
-    ctx.setColor(THEME.bg);
+    ctx.setColor(theme.bg);
   }
   drawIcon(ctx, 'back', PAD, g.backIconY, g.iconSz, g.iconSz);
   ctx.fillText('Back', g.backTextX, g.backTextY);
-  if (backIsPressed) ctx.setColor(THEME.ink);
+  if (backIsPressed) ctx.setColor(theme.ink);
 
   // Optional right-side action buttons. act.icon renders a square vector-icon
   // button (e.g. 'menu'); otherwise act.label renders a text button.
   for (var ai = 0; ai < g.actions.length; ai++) {
     var a = g.actions[ai], act = a.act;
-    ctx.setColor(THEME.ink);
+    ctx.setColor(theme.ink);
     ctx.setFont(FONT.back);
     var ap = pressing(env, a.x, a.y, a.w, a.h);
     var afill = act.filled ? !ap : ap;
@@ -2381,10 +2382,10 @@ function drawHeader(ctx, env, title, opts) {
     // reserveOnly keeps the exact layout + hit zone while a retained layer
     // supplies animated pixels (used by PRESENT Lab's changing page action).
     if (!act.reserveOnly) {
-      if (afill) { ctx.fillRect(a.x, a.y, a.w, a.h); ctx.setColor(THEME.bg); }
+      if (afill) { ctx.fillRect(a.x, a.y, a.w, a.h); ctx.setColor(theme.bg); }
       if (act.icon) drawIcon(ctx, act.icon, a.x, a.y, a.w, a.h);
       else ctx.fillText(act.label, a.textX, a.textY);
-      if (afill) ctx.setColor(THEME.ink);
+      if (afill) ctx.setColor(theme.ink);
     }
     if (act.id) env.hitZone(a.x, a.y, a.w, a.h, act.id);
   }
@@ -2403,7 +2404,7 @@ function drawHeader(ctx, env, title, opts) {
   // look). When actions (and/or a wide title) would collide, center within the
   // free band between Back and the leftmost action, truncating to fit — so the
   // title stays balanced and never overlaps the buttons.
-  ctx.setColor(THEME.ink);
+  ctx.setColor(theme.ink);
   ctx.setFont(FONT.title, 'bold');
   // A retained-chrome user may reserve these exact pixels and draw the title
   // as a layer. Exposing the resolved slot avoids duplicating Back/action
@@ -2420,7 +2421,7 @@ function drawHeader(ctx, env, title, opts) {
   // Optional subtitle: a small centered line under the title, kept inside the
   // header band (above the rule) so it costs no extra row below it.
   if (g.subtitle) {
-    ctx.setColor(THEME.ink);
+    ctx.setColor(theme.ink);
     ctx.setFont(FONT.small);
     ctx.fillText(g.subtitle.text, g.subtitle.x, g.subtitle.y);
   }
@@ -2571,6 +2572,7 @@ function batteryLevel(env) {
 // opts.size sets the label font (bold when filled, or with opts.bold);
 // without it the label uses whatever font the caller set.
 function drawButton(ctx, env, label, x, y, w, h, id, opts) {
+  var theme = opts && opts.theme || THEME;
   var minH = opts && opts.compact ? Math.max(30, FONT.small + GAP) : 48;
   h = Math.max(minH, opts && opts.compact ? FONT.small + GAP : FONT.body + PAD, h);
   var isPressed = opts && opts.pressed != null ? !!opts.pressed : (pressing(env, x, y, w, h) || pressedId(env, id));
@@ -2581,7 +2583,7 @@ function drawButton(ctx, env, label, x, y, w, h, id, opts) {
 
   if (show) {
     ctx.fillRect(x, y, w, h);
-    ctx.setColor(THEME.bg);
+    ctx.setColor(theme.bg);
   } else if (!(opts && opts.ghost)) {
     ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(x, y, w, h);
@@ -2600,7 +2602,7 @@ function drawButton(ctx, env, label, x, y, w, h, id, opts) {
   var fitted = truncateText(ctx, label, avail);
   var m = ctx.measureText(fitted);
   ctx.fillText(fitted, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
-  if (show) ctx.setColor(THEME.ink);
+  if (show) ctx.setColor(theme.ink);
   registerHitZone(env, x, y, w, h, id);
   return (id && env.input.hit === id) || tapped(env, x, y, w, h);
 }
@@ -4196,6 +4198,7 @@ function _pagerIndicatorGeom(env, page, total, x, y, w, h, opts) {
 
 function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
   if (total <= 1) return;
+  var theme = opts && opts.theme || THEME;
 
   var g = _pagerIndicatorGeom(env, page, total, x, y, w, h, opts);
   x = g.x; y = g.y; w = g.w;
@@ -4227,19 +4230,19 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
     env.layers.card(key, {
       cx: cx, cy: cy, w: arrowW, h: arrowH,
       icon: side === 'left' ? 'chevron_left' : 'chevron_right',
-      labelColor: THEME.ink, opacity: visible && !pressed ? 1 : 0,
+      labelColor: theme.ink, opacity: visible && !pressed ? 1 : 0,
       scale: pressed ? 0.84 : 1, z: 30011
     });
     env.layers.card(activeBgKey, {
       cx: activeCx, cy: midY, w: activeW, h: activeH,
-      radius: activeRadius, fill: THEME.ink, border: THEME.ink,
+      radius: activeRadius, fill: theme.ink, border: theme.ink,
       opacity: visible && pressed ? 1 : 0,
       scale: pressed ? 1 : 0.98, z: 30010
     });
     env.layers.card(activeIconKey, {
       cx: cx, cy: cy, w: arrowW, h: arrowH,
       icon: side === 'left' ? 'chevron_left' : 'chevron_right',
-      labelColor: THEME.bg, opacity: visible && pressed ? 1 : 0,
+      labelColor: theme.bg, opacity: visible && pressed ? 1 : 0,
       scale: pressed ? 1 : 0.84, z: 30012
     });
     var cacheKey = '_pagerArrowState:' + keyBase;
@@ -4296,20 +4299,20 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
       if (prevPressed) {
         ctx.fillRoundRect(hitX, activeY, hitHalfW, activeH,
                           uiSize(10, env, { min: 10, max: 18, gain: 0.7 }));
-        ctx.setColor(THEME.bg);
+        ctx.setColor(theme.bg);
       }
       drawIcon(ctx, 'chevron_left', x, arrowY, arrowW, arrowH);
-      if (prevPressed) ctx.setColor(THEME.ink);
+      if (prevPressed) ctx.setColor(theme.ink);
     }
     if (hasNext) {
       if (nextPressed) {
         ctx.fillRoundRect(hitX + hitHalfW, activeY,
                           hitW - hitHalfW, activeH,
                           uiSize(10, env, { min: 10, max: 18, gain: 0.7 }));
-        ctx.setColor(THEME.bg);
+        ctx.setColor(theme.bg);
       }
       drawIcon(ctx, 'chevron_right', x + w - arrowW, arrowY, arrowW, arrowH);
-      if (nextPressed) ctx.setColor(THEME.ink);
+      if (nextPressed) ctx.setColor(theme.ink);
     }
   }
 
@@ -4337,7 +4340,7 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
       env.layers.card(markerKey, {
         cx: activeCx, cy: midY,
         w: dotR * 2, h: dotR * 2, radius: dotR,
-        fill: THEME.ink, border: THEME.ink, z: 30000
+        fill: theme.ink, border: theme.ink, z: 30000
       });
       var cacheKey = '_pagerTarget:' + markerKey;
       var oldCx = env.cache ? env.cache(cacheKey) : null;
@@ -4358,7 +4361,7 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
   }
 
   // Restore color
-  if (prevPressed || nextPressed) ctx.setColor(THEME.ink);
+  if (prevPressed || nextPressed) ctx.setColor(theme.ink);
 
   // Hit zones: left half = prev, right half = next (tappable, not just swipe).
   // env.hitZone applies the widget's draw offset itself. This used to be a

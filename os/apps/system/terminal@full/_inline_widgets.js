@@ -213,13 +213,13 @@ function renderInlineWidgets(ctx, env, lines, geom) {
         if (wh < geom.cellH) continue;
 
         ctx.clip(geom.x, wy, geom.w, wh);
-        ctx.clear(THEME.bg);                  // hide the url/box text underneath
+        ctx.clear((geom.theme || THEME).bg);  // hide the url/box text underneath
         ctx.unclip();
         env.render(renderSpec, { x: geom.x, y: wy, w: geom.w, h: wh, embedded: true, params: params });
         writeEmbedReply(env, takeEmbedResult(env, embedId), geom.tab);
 
         // Card border on top, so it survives the child clearing its background.
-        ctx.setColor(THEME.ink);
+        ctx.setColor((geom.theme || THEME).ink);
         ctx.setLineWidth(uiLine(env, 2));   // round 4: plain 2px edge
         ctx.strokeRect(geom.x, wy, geom.w, wh);
         ctx.setLineWidth(1);
@@ -245,8 +245,8 @@ function renderModalChips(ctx, env, lines, geom) {
         if (!p.modal) continue;
         var r = placeRect(p, geom);
         if (!r) continue;
-        ctx.clip(geom.x, r.y, geom.w, r.h); ctx.clear(THEME.bg); ctx.unclip();
-        drawModalChip(ctx, env, p, geom.x, r.y, geom.w, r.h);
+        ctx.clip(geom.x, r.y, geom.w, r.h); ctx.clear((geom.theme || THEME).bg); ctx.unclip();
+        drawModalChip(ctx, env, p, geom.x, r.y, geom.w, r.h, geom.theme);
     }
 }
 
@@ -270,22 +270,23 @@ function placeRect(p, geom) {
 // question, then the choices. The whole footprint is the 'berrry_modal_<row>'
 // zone. The terminal's retained tree paints it into a card of its own
 // (x = y = 0).
-function drawModalChip(ctx, env, p, x, y, w, h) {
+function drawModalChip(ctx, env, p, x, y, w, h, theme) {
+    theme = theme || THEME;
     var id = 'berrry_modal_' + p.row;
     var down = (env.input.pressed === id);
     var chipH = Math.min(h, Math.max(48, FONT.body + PAD * 2));
-    ctx.setColor(THEME.bg); ctx.fillRect(x, y, w, h);
-    ctx.setColor(THEME.ink);
+    ctx.setColor(theme.bg); ctx.fillRect(x, y, w, h);
+    ctx.setColor(theme.ink);
     ctx.setLineWidth(uiLine(env, 2));
     if (down) ctx.fillRect(x, y, w, chipH);
     else ctx.strokeRect(x, y, w, chipH);
     ctx.setLineWidth(1);
 
-    ctx.setColor(down ? '#FFFFFF' : '#000000');
+    ctx.setColor(down ? theme.bg : theme.ink);
     ctx.setFont(FONT.body, 'bold');
     var label = '>> open ' + shortSpec(p.spec);
     ctx.fillText(label, x + 14, y + Math.floor((chipH - FONT.body) / 2), w - 28);
-    ctx.setColor(THEME.ink);
+    ctx.setColor(theme.ink);
 
     var lines = chipSummary(p.params, env);
     ctx.setFont(FONT.body);
