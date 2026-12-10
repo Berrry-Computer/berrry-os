@@ -3,204 +3,77 @@
     {
       "type": "slide",
       "title": "Channels",
-      "heading": "One app, four bands",
+      "heading": "Radio RX-86 grows four bands",
       "bullets": [
-        "NET: internet radio. ARCHIVE: concerts, netlabels, public domain.",
-        "AUDIUS: independent artists. TAPE: your own files.",
-        "Today: 2 apps, 4 tabs, 2 transports, Queue + Help screens.",
-        "After: 3 screens + 2 sheets. Guide, Now playing, Add; Sound and channel menu."
+        "NET: internet radio, today's Radio presets.",
+        "ARCHIVE: shows played on this date, netlabels, public domain.",
+        "AUDIUS: indie artists, genres, playlists.",
+        "TAPE: your Music folders as cassettes, plus kept shows and likes."
       ],
-      "body": "Music and Radio merge into one app where everything is a numbered channel.",
-      "footer": "Swipe: flow, then every screen"
+      "body": "Music and Radio become one app on the RX-86 faceplate. One screen is both the guide and the player.",
+      "footer": "Swipe: 4 screens, then how it works"
     },
     {
-      "title": "Flow",
-      "type": "mermaid",
-      "mermaid": "flowchart TD\n  G[Guide] -->|tap| N[Now playing]\n  G -->|+ Add| A[Add]\n  G -->|hold| M[Channel menu]\n  M --> S[Sound]\n  N --> S",
-      "text": "Guide is home. Back from any screen returns to it; the mini bar also opens Now playing."
-    },
-    {
-      "title": "1 Guide \u00b7 NET",
+      "title": "1 ARCHIVE band",
       "spec": "app.channels_preview@full()",
       "params": {
-        "view": "guide_net"
+        "view": "archive"
       }
     },
     {
-      "title": "2 Guide \u00b7 ARCHIVE",
+      "title": "2 TAPE \u00b7 Up next",
       "spec": "app.channels_preview@full()",
       "params": {
-        "view": "guide_archive"
+        "view": "tape"
       }
     },
     {
-      "title": "3 Guide \u00b7 AUDIUS",
-      "spec": "app.channels_preview@full()",
-      "params": {
-        "view": "guide_audius"
-      }
-    },
-    {
-      "title": "4 Guide \u00b7 TAPE",
-      "spec": "app.channels_preview@full()",
-      "params": {
-        "view": "guide_tape"
-      }
-    },
-    {
-      "type": "slide",
-      "title": "Guide",
-      "heading": "The guide is home",
-      "bullets": [
-        "Band keys on top; N / R / A / T on the keyboard.",
-        "Channel numbers per band: NET 01-19, ARCHIVE 21-39, AUDIUS 41-59, TAPE 61+.",
-        "Tap a row to tune; the playing channel is inverted.",
-        "Typing a number (4 2) tunes from anywhere.",
-        "Mini bar: what plays; tap for Now playing, its button pauses."
-      ]
-    },
-    {
-      "title": "5 Now \u00b7 NET (live)",
-      "spec": "app.channels_preview@full()",
-      "params": {
-        "view": "now_net"
-      }
-    },
-    {
-      "title": "6 Now \u00b7 ARCHIVE",
-      "spec": "app.channels_preview@full()",
-      "params": {
-        "view": "now_archive"
-      }
-    },
-    {
-      "title": "7 Now \u00b7 AUDIUS",
-      "spec": "app.channels_preview@full()",
-      "params": {
-        "view": "now_audius"
-      }
-    },
-    {
-      "title": "8 Now \u00b7 TAPE",
-      "spec": "app.channels_preview@full()",
-      "params": {
-        "view": "now_tape"
-      }
-    },
-    {
-      "type": "slide",
-      "title": "Now playing",
-      "heading": "One face, four kinds",
-      "bullets": [
-        "Same layout everywhere: channel, title, line of context, progress, 4 keys.",
-        "NET is live: STOP instead of pause, no skip, no progress, the station's song title.",
-        "ARCHIVE concerts show the venue and N YEARS AGO TONIGHT.",
-        "AUDIUS: trending rank and plays; Like records it onto a tape.",
-        "TAPE: reels show how far the side has played.",
-        "Arrow up / down = CH + / -, space = pause."
-      ]
-    },
-    {
-      "title": "9 Tuning",
-      "spec": "app.channels_preview@full()",
-      "params": {
-        "view": "tuning"
-      }
-    },
-    {
-      "title": "10 Add",
+      "title": "3 TUNE IN: add a channel",
       "spec": "app.channels_preview@full()",
       "params": {
         "view": "add"
       }
     },
     {
-      "type": "slide",
-      "title": "Add",
-      "heading": "One search, every source",
-      "bullets": [
-        "Results tagged NET (radio-browser), ARCHIVE (Live Music Archive, netlabels), AUDIUS (genres, playlists).",
-        "Filter chips narrow it; + adds a channel to its band.",
-        "Tapes are never added: they come from the Music folder."
-      ]
-    },
-    {
-      "title": "11 Channel menu",
+      "title": "4 Hold a preset",
       "spec": "app.channels_preview@full()",
       "params": {
-        "view": "menu"
-      }
-    },
-    {
-      "title": "12 Sound",
-      "spec": "app.channels_preview@full()",
-      "params": {
-        "view": "sound"
-      }
-    },
-    {
-      "title": "13 Empty TAPE",
-      "spec": "app.channels_preview@full()",
-      "params": {
-        "view": "empty_tape"
-      }
-    },
-    {
-      "title": "14 Offline",
-      "spec": "app.channels_preview@full()",
-      "params": {
-        "view": "offline"
+        "view": "sheet"
       }
     },
     {
       "type": "slide",
-      "title": "States",
-      "heading": "Empty, offline, unavailable",
+      "title": "How it works",
+      "heading": "One screen, five controls",
       "bullets": [
-        "Empty TAPE: what a tape is and a Rescan button.",
-        "Offline: one banner; online bands list as offline, Tapes still play.",
-        "No audio (Kindle): the app shows drawUnavailable.",
-        "Live stream drops: reconnects 6 times with static, then says so."
+        "Band keys latch like a real receiver; N / R / A / T on the keyboard.",
+        "DOWN / UP change channel (arrows, or type a number); SKIP = next song, greyed on live NET.",
+        "Display: what is on; tap it to swap presets for Up next.",
+        "Search + TUNE IN finds channels for the current band; + adds a preset.",
+        "Hold a preset: sound filter, move, remove.",
+        "States: static while tuning, offline banner (TAPE still plays), empty TAPE explains folders."
       ]
     },
     {
       "type": "slide",
       "title": "Sound",
-      "heading": "Nostalgia filters: how",
-      "body": "No decoding of our own: MediaPlayer keeps playing, three layers go on top.",
+      "heading": "Nostalgia filters",
       "bullets": [
-        "EQ: android.media.audiofx Equalizer on the player's session (5 bands). Tape = soft top, MP3 = highs cut, AM = mid band only.",
-        "Noise bed: a looping AudioTrack synthesized in JS, like today's tuning static. Hiss, crackle, pops, rumble.",
-        "Wobble: PlaybackParams pitch nudged ~4x a second = tape wow and warped vinyl.",
-        "MP3 '99 can stream the Archive's real 64 kbps copy.",
-        "iOS: AVAudioEngine does real DSP natively."
-      ],
-      "footer": "Risk: a phone without Equalizer gets noise + wobble only."
-    },
-    {
-      "type": "slide",
-      "title": "Platforms",
-      "heading": "Sound filters on each host",
-      "body": "One preset per filter in JS ({eq, noise, wobble}); each host renders it as well as it can.",
-      "bullets": [
-        "Android: audiofx Equalizer + JS-synth AudioTrack noise + PlaybackParams wobble. An approximation.",
-        "iOS: real DSP. MTAudioProcessingTap on the AVPlayer item runs a shared C filter (engine/lofi.c); noise as today's native static.",
-        "Mac, web, PC: no music playback yet. When they get it, they reuse engine/lofi.c.",
-        "Kindle: no audio. The filter chip is hidden (capability: audioFx)."
-      ],
-      "footer": "lofi.c: biquads, hiss, crackle, wow."
+        "Clean, Tape, Vinyl, MP3 '99, AM per channel; ARCHIVE defaults to Vinyl, TAPE to Cassette.",
+        "Android: audiofx Equalizer + JS-synth noise track + pitch wobble.",
+        "iOS: real DSP via a shared C filter (engine/lofi.c). Mac/web/PC: later. Kindle: no audio."
+      ]
     },
     {
       "type": "slide",
       "title": "Plan",
       "heading": "Build order",
       "bullets": [
-        "1. Guide + Now playing + mini bar, with NET and TAPE.",
-        "2. ARCHIVE channels (reuse stations.js, archive.js).",
-        "3. AUDIUS channels.",
-        "4. Add, channel menu.",
-        "5. Sound filters (Android first).",
-        "Retire: Music tabs, Dial, Radio app (Music tile opens Channels)."
+        "1. RX-86 bands with NET + TAPE (reuse Radio + the library scan).",
+        "2. ARCHIVE (stations.js, archive.js). 3. AUDIUS.",
+        "4. TUNE IN search per band, hold sheet.",
+        "5. Sound filters, Android first.",
+        "Retire: Music tabs and Dial; the Music tile opens the same app."
       ],
       "footer": "Reply with changes, or say build"
     }
