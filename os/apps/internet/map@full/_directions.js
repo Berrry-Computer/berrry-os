@@ -190,6 +190,10 @@ function frame(env) {
   var watching = A.watchGps(env, needGps);
   awake(env, d.phase === 'nav');
   if (!d.from) {
+    // No origin yet (no fix, or no location permission): show where the
+    // trip goes, not whatever the map was on (a pin dropped zoomed out left
+    // the whole Bay Area on screen behind "Finding you").
+    if (!d.toShown) d.toShown = showTo(env, d);
     if (!g.valid) { A.requestLocation(env); env.timeout(1000); return; }
     d.from = me(g);
   }
@@ -265,7 +269,8 @@ function frame(env) {
     var L0 = A.layout();
     s.zoom = Math.max(s.zoom, 17);
     s.cx = A.lon2x(d.to.lon, s.zoom);
-    s.cy = A.lat2y(d.to.lat, s.zoom) + (L0 ? (L0.controlY + L0.btnSz - (L0.btnSz + 150)) / 2 - (L0.viewTop + L0.viewH / 2) : 0) * -1;
+    s.cy = A.lat2y(d.to.lat, s.zoom);
+    if (L0) s.cy += L0.viewTop + L0.viewH / 2 - (L0.mapTop + GAP + geo(env, L0).K + arrivedTop(env, L0)) / 2;
     A.sync(s);
     bump();
     return;
@@ -298,7 +303,8 @@ function followYou(env, sn, force) {
   if (!L) return;
   // Heading-up: you sit low, the road ahead fills the screen above you.
   var c = centreFor(env, sn.lat, sn.lon, rotation(env) ? 0.72 : 0.5);
-  if (force || Math.abs(s.cx - c[0]) > 40 || Math.abs(s.cy - c[1]) > 40) {
+  var drift = uiPx(env, 40);
+  if (force || Math.abs(s.cx - c[0]) > drift || Math.abs(s.cy - c[1]) > drift) {
     s.cx = c[0]; s.cy = c[1];
     A.sync(s);
   }
@@ -311,7 +317,7 @@ function centreFor(env, lat, lon, at) {
   var tx = A.lon2x(lon, s.zoom), ty = A.lat2y(lat, s.zoom);
   if (!L) return [tx, ty];
   var top = bannerBottom(env, L);
-  var d = top + (L.controlY - top) * at - (L.viewTop + L.viewH / 2);
+  var d = top + (geo(env, L).barY - top) * at - (L.viewTop + L.viewH / 2);
   return [tx + d * Math.sin(r), ty - d * Math.cos(r)];
 }
 
@@ -354,19 +360,134 @@ function frameStep(env) {
   A.sync(s);
 }
 
-// How far the free band's middle (between the banner and the bottom row)
-// sits below the map's middle; centring a point there keeps it in view.
+// ---- sizes ---------------------------------------------------------------
+// Every row, key and gap comes from the UI scale (uiPx: dp at this screen's
+// density), and every text row from its font's line height, so nothing is
+// sized in raw px: on the A142 (scale 2.625) the old 36 px rows held 47 px
+// text. Touch hosts (L.touch: no keyboard, LCD) get the touch sizes (56 dp
+// main keys, 48 dp secondary ones, never under the touch minimum) and the
+// Round 4 look of the map's own floating keys and the camera's: square keys
+// on an opaque plate with a plain 2px edge, black = on / primary. Key hosts
+// (MP01, Kindle) keep their L.btnSz row and RULE-edged plates.
 
+var ACCENT = '#1A73E8';      // LCD only: the route line and you (map drawing)
+
+function lineH(size) { return Math.ceil(size * 1.2); }
+function colorUI(env) { return !!(env.screen && env.screen.eink === false); }
+
+// The shared geometry, per frame (no ctx: fit() and the camera need it too).
+function geo(env, L) {
+  var t = !!L.touch, tmin = Math.max(72, uiMinTouchPx(env));
+  var g = { t: t, I: L.inset };
+  g.K = t ? Math.max(tmin, uiPx(env, 56)) : L.btnSz;      // main keys and buttons
+  g.S = t ? Math.max(tmin, uiPx(env, 48)) : L.btnSz;      // secondary keys
+  g.p = t ? uiPx(env, 10) : Math.round(GAP / 2);          // a text row's own padding
+  g.tmin = tmin;
+  g.top = L.mapTop + GAP;
+  // From / to: two text rows, never under the key beside them.
+  g.rowH = Math.max(t ? 0 : Math.round(L.btnSz / 2), lineH(FONT.body) + 2 * g.p);
+  g.fieldH = Math.max(g.K, 2 * g.rowH);
+  g.chipY = g.top + g.fieldH + GAP;
+  // Touch: one-line joined keys ("Walk 33 min"); keys: two lines.
+  g.chipH = t ? g.S : Math.max(chipH(env), lineH(FONT.small) + lineH(FONT.body) + 2 + 2 * g.p);
+  g.panelBottom = g.chipY + g.chipH;
+  // The bottom bar: a two-line plate (time, then a detail line) and keys.
+  g.bottom = L.controlY + L.btnSz;
+  g.barH = Math.max(g.K, lineH(FONT.title) + lineH(FONT.small) + 4 + 2 * g.p);
+  g.barY = g.bottom - g.barH;
+  return g;
+}
+
+// The edge of a plate or key: 2px (scaled) on touch, RULE on key hosts.
+function edge(env, g) { return g.t ? uiLine(env, 2) : RULE; }
+
+// A plate: opaque white with an ink edge, square.
+function card(ctx, env, g, x, y, w, h) {
+  var lw = edge(env, g);
+  ctx.setColor(THEME.ink); ctx.fillRect(x, y, w, h);
+  ctx.setColor(THEME.bg); ctx.fillRect(x + lw, y + lw, w - 2 * lw, h - 2 * lw);
+  ctx.setColor(THEME.ink);
+}
+
+function plate(ctx, x, y, w, h) {
+  ctx.setColor(THEME.bg); ctx.fillRect(x, y, w, h);
+  ctx.setColor(THEME.ink); ctx.setLineWidth(RULE); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
+}
+
+// Text with its middle at cy (real metrics), cut to maxW with an ellipsis.
+function textMid(ctx, text, x, cy, maxW) {
+  var m = ctx.measureText(text);
+  ctx.fillText(text, x, Math.round(cy - m.height / 2), maxW);
+  return m;
+}
+
+// An icon key: on touch the map's square floating key (opaque plate, 2px
+// edge, 24 dp glyph, inverted while held; a dead key's glyph is gray), the
+// map's key-host floating key otherwise.
+function key(ctx, env, g, icon, x, y, d, id) {
+  if (!g.t) { A.floatIcon(ctx, env, icon, x, y, d, d, id); return; }
+  var lw = uiLine(env, 2), on = !!id && held(env, x, y, d, d, id);
+  ctx.setColor(THEME.ink); ctx.fillRect(x, y, d, d);
+  if (!on) { ctx.setColor(THEME.bg); ctx.fillRect(x + lw, y + lw, d - 2 * lw, d - 2 * lw); }
+  ctx.setColor(on ? THEME.bg : id ? THEME.ink : '#9A9A9A');
+  var gs = uiPx(env, 24);
+  drawIcon(ctx, icon, Math.round(x + (d - gs) / 2), Math.round(y + (d - gs) / 2), gs, gs);
+  ctx.setColor(THEME.ink);
+  if (id) registerHitZone(env, x, y, d, d, id);
+}
+
+// A labelled button: the stdlib's Round 4 key (2px edge, black = primary,
+// bold label) on an opaque plate so it reads over the map.
+function button(ctx, env, g, label, x, y, w, h, id, filled) {
+  if (!g.t) { A.floatBtn(ctx, env, label, x, y, w, h, id, { filled: filled }); return; }
+  ctx.setColor(THEME.bg); ctx.fillRect(x, y, w, h);
+  ctx.setColor(THEME.ink);
+  drawButton(ctx, env, label, x, y, w, h, id, { size: FONT.body, filled: !!filled, bold: true });
+  ctx.setColor(THEME.ink);
+}
+
+// A button wide enough for its label at body size (and at least minW).
+function buttonW(ctx, label, minW) {
+  ctx.setFont(FONT.body, 'bold');
+  return Math.max(minW, Math.ceil(ctx.measureText(label).width) + PAD * 2);
+}
+
+// The destination pin, its tip at (x, tip).
+function pinAt(ctx, env, x, tip) {
+  var r = uiPx(env, 7), cy = tip - uiPx(env, 12), w = uiPx(env, 5);
+  ctx.setColor(THEME.ink);
+  ctx.fillCircle(x, cy, r);
+  ctx.fillPolygon([x - w, cy + uiPx(env, 3), x + w, cy + uiPx(env, 3), x, tip]);
+  ctx.setColor(THEME.bg); ctx.fillCircle(x, cy, uiPx(env, 3));
+  ctx.setColor(THEME.ink);
+}
+
+// The origin: a ring with a dot.
+function originAt(ctx, env, x, y) {
+  ctx.setColor(THEME.ink); ctx.fillCircle(x, y, uiPx(env, 8));
+  ctx.setColor(THEME.bg); ctx.fillCircle(x, y, uiPx(env, 4));
+  ctx.setColor(THEME.ink);
+}
+
+// ---- framing ---------------------------------------------------------------
 
 // Fit the whole route into the band the Overview plates leave free.
 function fit(env) {
   if (!_route) return false;
-  var b = _route.bbox, L = A.layout();
+  var L = A.layout();
   if (!L) return false;   // first frame: no layout yet, try again next frame
-  var K = L.btnSz;
-  var top = L.mapTop + GAP + K + GAP + chipH(env) + PAD * 2;
-  var bot = L.controlY - K - GAP - PAD;
-  A.fitBox(env, b, top, bot, 40);
+  var g = geo(env, L);
+  A.fitBox(env, _route.bbox, g.panelBottom + PAD, g.barY - GAP - g.S - PAD, uiPx(env, 40));
+  return true;
+}
+
+// No origin yet: the destination and ~400 m around it, in the same band.
+function showTo(env, d) {
+  var L = A.layout();
+  if (!L || !d.to) return false;
+  var g = geo(env, L), e = 0.002, k = 1 / Math.max(0.2, Math.cos(d.to.lat * Math.PI / 180));
+  A.fitBox(env, { minLat: d.to.lat - e, maxLat: d.to.lat + e, minLon: d.to.lon - e * k, maxLon: d.to.lon + e * k },
+           g.panelBottom + PAD, g.barY - GAP - g.S - PAD, uiPx(env, 40));
   return true;
 }
 
@@ -375,7 +496,8 @@ function fit(env) {
 function fitAboveSheet(env, d) {
   var L = A.layout();
   if (!_route || !L || d.phase !== 'overview') return;
-  A.fitBox(env, _route.bbox, L.mapTop + GAP + L.btnSz + GAP, sheetRows(env, L).sheetY - GAP, 30);
+  var g = geo(env, L);
+  A.fitBox(env, _route.bbox, g.top + g.K + GAP, sheetRows(env, L).sheetY - GAP, uiPx(env, 30));
 }
 
 function chipH(env) { return Math.max(56, Math.round(mapBtn(env) * 0.75)); }
@@ -383,7 +505,8 @@ function mapBtn(env) { var L = A.layout(); return L ? L.btnSz : 72; }
 
 // ---- drawing -----------------------------------------------------------
 
-// The route in the map area: white casing, ink ahead, gray behind you.
+// The route in the map area: white casing, ink (LCD: blue) ahead, gray
+// behind you. Widths in dp, never thinner than the 600x800 panel's.
 function drawLine(ctx, env, s, w, h, top) {
   var d = dir(env);
   if (!d || !_route) return;
@@ -399,12 +522,12 @@ function drawLine(ctx, env, s, w, h, top) {
   ctx.setLineJoin('round'); ctx.setLineCap('round');
   var cut = _snap ? _snap.seg + 1 : 0;
   // Thick enough to read over a dense downtown basemap.
-  ctx.setColor(THEME.bg); ctx.setLineWidth(16); ctx.strokePolyline(pts, false);
+  ctx.setColor(THEME.bg); ctx.setLineWidth(Math.max(16, uiPx(env, 9))); ctx.strokePolyline(pts, false);
   if (cut > 0) {
-    ctx.setColor('#9A9A9A'); ctx.setLineWidth(8);
+    ctx.setColor('#9A9A9A'); ctx.setLineWidth(Math.max(8, uiPx(env, 4)));
     ctx.strokePolyline(pts.subarray(0, Math.min(n, cut + 1) * 2), false);
   }
-  ctx.setColor(THEME.ink); ctx.setLineWidth(10);
+  ctx.setColor(colorUI(env) ? ACCENT : THEME.ink); ctx.setLineWidth(Math.max(10, uiPx(env, 6)));
   var ahead = pts.subarray(Math.max(0, cut - 1) * 2);
   if (_snap && cut > 0) {
     ahead = new Float32Array(ahead);
@@ -412,37 +535,40 @@ function drawLine(ctx, env, s, w, h, top) {
     ahead[0] = sp[0]; ahead[1] = sp[1];
   }
   if (ahead.length >= 4) ctx.strokePolyline(ahead, false);
+  ctx.setColor(THEME.ink);
   // Stepped: ring the turn being shown.
   if (d.phase === 'nav' && !isLive(d)) {
     var st = _route.steps[d.step];
     if (st) {
-      ctx.setLineWidth(4);
+      ctx.setLineWidth(uiLine(env, 4));
       var sq = P(st.lat, st.lon);
-      ctx.drawCircle(sq[0], sq[1], 20);
+      ctx.drawCircle(sq[0], sq[1], uiPx(env, 20));
     }
   }
   // Origin dot (Overview) or you (Live).
   if (_snap) {
     // The arrow points where the route goes next, as drawn (turned or not).
     var y0p = P(_snap.lat, _snap.lon), ah = R.pointAt(_route, _snap.along + 15), y1p = P(ah.lat, ah.lon);
-    drawYou(ctx, y0p[0], y0p[1], Math.atan2(y1p[1] - y0p[1], y1p[0] - y0p[0]));
+    drawYou(ctx, env, y0p[0], y0p[1], Math.atan2(y1p[1] - y0p[1], y1p[0] - y0p[0]));
   } else if (d.phase === 'overview') {
     var x0 = pts[0], y0 = pts[1];
-    ctx.setColor(THEME.ink); ctx.fillCircle(x0, y0, 11);
-    ctx.setColor(THEME.bg); ctx.fillCircle(x0, y0, 7);
-    ctx.setColor(THEME.ink); ctx.fillCircle(x0, y0, 4);
+    ctx.setColor(THEME.ink); ctx.fillCircle(x0, y0, uiPx(env, 11));
+    ctx.setColor(THEME.bg); ctx.fillCircle(x0, y0, uiPx(env, 7));
+    ctx.setColor(colorUI(env) ? ACCENT : THEME.ink); ctx.fillCircle(x0, y0, uiPx(env, 4));
   }
   ctx.restore();
 }
 
 
-function drawYou(ctx, x, y, th) {
-  var s = 16;
+function drawYou(ctx, env, x, y, th) {
+  var s = uiPx(env, 16);
   function pt(r, a) { return [x + Math.cos(th + a) * r, y + Math.sin(th + a) * r]; }
-  ctx.setColor(THEME.bg); ctx.fillCircle(x, y, s + 5);
-  ctx.setColor(THEME.ink); ctx.setLineWidth(2); ctx.drawCircle(x, y, s + 5); ctx.setLineWidth(1);
+  ctx.setColor(THEME.bg); ctx.fillCircle(x, y, s + uiPx(env, 5));
+  ctx.setColor(THEME.ink); ctx.setLineWidth(uiLine(env, 2)); ctx.drawCircle(x, y, s + uiPx(env, 5)); ctx.setLineWidth(1);
+  if (colorUI(env)) ctx.setColor(ACCENT);
   var t = pt(s, 0), l = pt(s, 2.5), m = pt(s * 0.35, Math.PI), r = pt(s, -2.5);
   ctx.fillPolygon([t[0], t[1], l[0], l[1], m[0], m[1], r[0], r[1]]);
+  ctx.setColor(THEME.ink);
 }
 
 // Maneuver arrow in an s x s box at (x, y), in `color`.
@@ -497,22 +623,29 @@ function held(env, x, y, w, h, id) {
 }
 var PRESS_FILL = '#C8C8C8';   // pressed rows and plates: decoration, text stays ink
 
-function plate(ctx, x, y, w, h) {
-  ctx.setColor(THEME.bg); ctx.fillRect(x, y, w, h);
-  ctx.setColor(THEME.ink); ctx.setLineWidth(RULE); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
-}
-
+// A bold line over a small one, the pair centred in (y, h), cut to w.
 function twoLines(ctx, x, y, w, h, big, small) {
   ctx.setColor(THEME.ink);
   ctx.setFont(FONT.title, 'bold');
   var bm = ctx.measureText('Ag');
   ctx.setFont(FONT.small);
-  var sm = ctx.measureText('Ag');
-  var ty = y + Math.round((h - bm.height - sm.height - 4) / 2);
+  var sm = ctx.measureText('Ag'), gap = small ? 4 : 0;
+  var ty = y + Math.round((h - bm.height - (small ? sm.height + gap : 0)) / 2);
   ctx.setFont(FONT.title, 'bold');
-  ctx.fillText(big, x + GAP * 2, ty, w - GAP * 3);
+  ctx.fillText(big, x + GAP * 2, ty, w - GAP * 4);
   ctx.setFont(FONT.small);
-  if (small) ctx.fillText(small, x + GAP * 2, ty + bm.height + 4, w - GAP * 3);
+  if (small) ctx.fillText(small, x + GAP * 2, ty + bm.height + gap, w - GAP * 4);
+}
+
+// The bottom plate: two lines, pressable (id), rounded on touch.
+function barPlate(ctx, env, g, x, y, w, h, id, big, small) {
+  card(ctx, env, g, x, y, w, h);
+  if (id && held(env, x, y, w, h, id)) {
+    var lw = edge(env, g);
+    ctx.setColor(PRESS_FILL); ctx.fillRect(x + lw, y + lw, w - 2 * lw, h - 2 * lw);
+  }
+  twoLines(ctx, x, y, w, h, big, small);
+  if (id) registerHitZone(env, x, y, w, h, id);
 }
 
 function clock(ms) {
@@ -539,82 +672,138 @@ function toTurn(d) {
 function overlays(ctx, env, s, L) {
   var d = dir(env);
   if (!d) return false;
-  if (d.sheet) { drawSheet(ctx, env, d, L); return true; }
-  if (d.phase === 'arrived') drawArrived(ctx, env, d, L);
-  else if (d.phase === 'nav' && _route) drawNav(ctx, env, d, L);
-  else drawOverview(ctx, env, d, L);
+  var g = geo(env, L);
+  if (d.sheet) { drawSheet(ctx, env, d, L, g); return true; }
+  if (d.phase === 'arrived') drawArrived(ctx, env, d, L, g);
+  else if (d.phase === 'nav' && _route) drawNav(ctx, env, d, L, g);
+  else drawOverview(ctx, env, d, L, g);
   return true;
 }
 
-function drawOverview(ctx, env, d, L) {
-  var W = env.w, K = L.btnSz, I = L.inset, y = L.mapTop + GAP;
+// Why there is no origin: the provider's error once it gave one.
+function locError() {
+  var e = A.gpsErr ? A.gpsErr() : '';
+  if (!e) return '';
+  return /permission|denied/i.test(e) ? 'Location permission off' : 'Location unavailable';
+}
+
+function drawOverview(ctx, env, d, L, g) {
+  var W = env.w, K = g.K, I = g.I, y = g.top;
   // The stdlib Back id: the runtime's Back path (backPressed -> back()),
   // so it acts at once like Back anywhere else.
-  A.floatIcon(ctx, env, 'back', I, y, K, K, 'back_btn');
+  key(ctx, env, g, 'back', I, y, K, 'back_btn');
   // From / To, with a swap key on its right.
-  var fx = I + K + GAP, fw = W - I - fx, sw = Math.round(K * 0.8), rowH = K / 2;
-  plate(ctx, fx, y, fw, K);
-  ctx.fillRect(fx + 40, y + rowH - 1, fw - 40 - sw, RULE);
-  ctx.fillRect(fx + fw - sw, y, RULE, K);
-  ctx.fillCircle(fx + 20, y + rowH / 2, 8);
-  ctx.setColor(THEME.bg); ctx.fillCircle(fx + 20, y + rowH / 2, 4); ctx.setColor(THEME.ink);
-  A.pinGlyph(ctx, fx + 20, y + rowH * 1.5 + 10);
+  var fx = I + K + GAP, fw = W - I - fx, fh = g.fieldH, rowH = g.rowH;
+  var ry = y + Math.round((fh - 2 * rowH) / 2);       // the two rows, centred
+  var sw = g.t ? g.S : Math.round(K * 0.8), sx = fx + fw - sw - (g.t ? uiPx(env, 4) : 0);
+  var iw = uiPx(env, 40), tx = fx + (g.t ? Math.round(iw * 1.1) : iw), tw = sx - GAP - tx;
+  card(ctx, env, g, fx, y, fw, fh);
+  // Between the rows: ink on e-ink, a light rule on LCD (decoration only).
+  ctx.setColor(g.t && colorUI(env) ? '#C8C8C8' : THEME.ink);
+  var rl = g.t ? uiLine(env, 1) : RULE;
+  ctx.fillRect(tx, ry + rowH - Math.floor(rl / 2), sx - tx, rl);
   ctx.setColor(THEME.ink);
+  if (!g.t) ctx.fillRect(sx, y, RULE, fh);
+  var icx = fx + Math.round(iw / 2) + (g.t ? uiPx(env, 4) : 0);
+  originAt(ctx, env, icx, ry + rowH / 2);
+  pinAt(ctx, env, icx, ry + rowH * 1.5 + uiPx(env, 10));
+  var le = !d.from ? locError() : '';
   ctx.setFont(FONT.body);
-  var tw = fw - 48 - sw - GAP;
-  ctx.fillText(fromLabel(d), fx + 40, y + (rowH - 20) / 2, tw);
+  textMid(ctx, le || fromLabel(d), tx, ry + rowH / 2, tw);
   ctx.setFont(FONT.body, 'bold');
-  ctx.fillText(d.to.name, fx + 40, y + rowH + (rowH - 20) / 2, tw);
-  var scx = fx + fw - sw / 2, scy = y + K / 2, a = 13, hd = 7;
-  var swapHeld = d.from && held(env, fx + fw - sw, y, sw, K, 'dir_swap');
-  if (swapHeld) { ctx.fillRect(fx + fw - sw, y, sw, K); ctx.setColor(THEME.bg); }
-  ctx.setLineWidth(3);
-  ctx.drawLine(scx - 7, scy + a, scx - 7, scy - a + 4);
-  ctx.fillPolygon([scx - 7 - hd, scy - a + 6, scx - 7 + hd, scy - a + 6, scx - 7, scy - a - 4]);
-  ctx.drawLine(scx + 7, scy - a, scx + 7, scy + a - 4);
-  ctx.fillPolygon([scx + 7 - hd, scy + a - 6, scx + 7 + hd, scy + a - 6, scx + 7, scy + a + 4]);
+  textMid(ctx, d.to.name, tx, ry + rowH * 1.5, tw);
+  // Swap: two arrows, 26 dp tall.
+  var scx = sx + sw / 2, scy = y + fh / 2, a = uiPx(env, 13), hd = uiPx(env, 7), o = uiPx(env, 7);
+  var swapHeld = d.from && held(env, sx, y, sw, fh, 'dir_swap');
+  if (swapHeld) {
+    ctx.fillRect(sx, y, sw, fh);
+    ctx.setColor(THEME.bg);
+  } else if (!d.from) ctx.setColor('#9A9A9A');
+  ctx.setLineWidth(uiLine(env, 3));
+  ctx.drawLine(scx - o, scy + a, scx - o, scy - a + uiPx(env, 4));
+  ctx.fillPolygon([scx - o - hd, scy - a + uiPx(env, 6), scx - o + hd, scy - a + uiPx(env, 6), scx - o, scy - a - uiPx(env, 4)]);
+  ctx.drawLine(scx + o, scy - a, scx + o, scy + a - uiPx(env, 4));
+  ctx.fillPolygon([scx + o - hd, scy + a - uiPx(env, 6), scx + o + hd, scy + a - uiPx(env, 6), scx + o, scy + a + uiPx(env, 4)]);
   ctx.setLineWidth(1);
   ctx.setColor(THEME.ink);
-  if (d.from) registerHitZone(env, fx + fw - sw, y, sw, K, 'dir_swap');
-  y += K + GAP;
+  if (d.from) registerHitZone(env, sx, y, sw, fh, 'dir_swap');
 
   // Mode chips, each with its time.
-  var ch = chipH(env), n = R.MODES.length, cw = Math.floor((W - 2 * I - GAP * (n - 1)) / n);
-  for (var i = 0; i < n; i++) {
-    var m = R.MODES[i], cx = I + i * (cw + GAP), active = m === d.mode;
-    var on = active !== held(env, cx, y, cw, ch, 'dir_mode_' + m);   // drawn inverted (selected xor pressed)
-    var t = active ? (_route || _lastTimes[m]) : (d.from && _times[R.key(d.from, d.to, m)]) || _lastTimes[m];
-    ctx.setColor(on ? '#000000' : '#FFFFFF'); ctx.fillRect(cx, y, cw, ch);
-    ctx.setColor(THEME.ink); ctx.setLineWidth(RULE); ctx.strokeRect(cx, y, cw, ch); ctx.setLineWidth(1);
-    ctx.setColor(on ? '#FFFFFF' : '#000000');
-    ctx.setFont(FONT.small);
-    var lm = ctx.measureText(MODE_LABEL[m]);
-    var tt = !t ? '...' : t.none ? t.none : R.fmtTime(t.time);
-    ctx.setFont(FONT.body, 'bold');
-    var tm = ctx.measureText(tt);
-    var ty = y + (ch - lm.height - tm.height - 2) / 2;
-    ctx.setFont(FONT.small); ctx.fillText(MODE_LABEL[m], cx + (cw - lm.width) / 2, ty);
-    ctx.setFont(FONT.body, 'bold'); ctx.fillText(tt, cx + (cw - tm.width) / 2, ty + lm.height + 2);
-    ctx.setColor(THEME.ink);
-    registerHitZone(env, cx, y, cw, ch, 'dir_mode_' + m);
-  }
+  drawChips(ctx, env, d, g, W);
 
   // Bottom: summary + Start, Steps above Start.
-  var by = L.controlY, stw = Math.max(Math.round(K * 2), 150), pw = W - 2 * I - stw - GAP;
-  plate(ctx, I, by, pw, K);
+  var by = g.barY, bh = g.barH;
+  var stLabel = _startWhenReady ? 'Starting...' : 'Start';
+  var stw = Math.min(Math.round((W - 2 * I) * 0.45), buttonW(ctx, 'Starting...', Math.max(Math.round(K * 2), 150)));
+  var pw = W - 2 * I - stw - GAP;
   var big, small;
   if (_route) {
     big = R.fmtTime(_route.time) + '  ·  ' + R.fmtDist(_route.dist);
     small = safetyLine() || 'arrive ' + clock(Date.now() + _route.time * 1000) + via();
   } else if (_err) { big = 'No route'; small = _err; }
-  else { big = d.from ? 'Finding route...' : 'Finding you...'; small = ''; }
-  twoLines(ctx, I, by, pw, K, big, small);
+  else if (d.from) { big = 'Finding route...'; small = ''; }
+  else { big = 'Finding you...'; small = le ? 'Turn on location' : ''; }
+  barPlate(ctx, env, g, I, by, pw, bh, null, big, small);
   // Start and Steps register their zones from the first frame, route or not
   // (their handlers wait for the route): a zone layer a canvas adds on a
   // later redraw was not tappable on the phone, so Start never answered when
   // the route arrived after the first draw (a link / modal box opening).
-  A.floatBtn(ctx, env, _startWhenReady ? 'Starting...' : 'Start', W - I - stw, by, stw, K, 'dir_start', { filled: !!_route });
-  A.floatIcon(ctx, env, 'menu', W - I - K, by - GAP - K, K, K, 'dir_steps');
+  button(ctx, env, g, stLabel, W - I - stw, by + Math.round((bh - K) / 2), stw, K, 'dir_start', !!_route);
+  key(ctx, env, g, 'menu', W - I - g.S, by - GAP - g.S, g.S, 'dir_steps');
+}
+
+// Walk / Bike / Car with their times. Touch: one-line pills; keys: two-line
+// boxes, label over time.
+function chipTime(d, m) {
+  var t = m === d.mode ? (_route || _lastTimes[m]) : (d.from && _times[R.key(d.from, d.to, m)]) || _lastTimes[m];
+  return !t ? '...' : t.none ? t.none : R.fmtTime(t.time);
+}
+
+function drawChips(ctx, env, d, g, W) {
+  var I = g.I, y = g.chipY, ch = g.chipH, n = R.MODES.length;
+  if (g.t) {
+    // Touch: joined keys, the header-tab look (drawSegmented), the mode on;
+    // one font for all three, shrunk until the longest fits.
+    var labels = [], ids = [], sel = 0, tw = Math.floor((W - 2 * I) / n) - 2 * GAP, fs = FONT.body;
+    for (var k = 0; k < n; k++) {
+      labels.push(MODE_LABEL[R.MODES[k]] + ' ' + chipTime(d, R.MODES[k]));
+      ids.push('dir_mode_' + R.MODES[k]);
+      if (R.MODES[k] === d.mode) sel = k;
+    }
+    for (; fs > FONT.tiny; fs -= 2) {
+      ctx.setFont(fs, 'bold');
+      var fits = true;
+      for (k = 0; k < n; k++) if (ctx.measureText(labels[k]).width > tw) fits = false;
+      if (fits) break;
+    }
+    ctx.setColor(THEME.bg); ctx.fillRect(I, y, W - 2 * I, ch);
+    ctx.setColor(THEME.ink);
+    drawSegmented(ctx, env, labels, I, y, W - 2 * I, ch, sel, ids, { size: fs });
+    ctx.setColor(THEME.ink);
+    return;
+  }
+  var cw = Math.floor((W - 2 * I - GAP * (n - 1)) / n), lw = RULE;
+  for (var i = 0; i < n; i++) {
+    var m = R.MODES[i], cx = I + i * (cw + GAP), active = m === d.mode;
+    var on = active !== held(env, cx, y, cw, ch, 'dir_mode_' + m);   // drawn inverted (selected xor pressed)
+    var tt = chipTime(d, m);
+    var fill = on ? THEME.ink : THEME.bg;
+    var ink = on ? '#FFFFFF' : '#000000';
+    {
+      ctx.setColor(fill); ctx.fillRect(cx, y, cw, ch);
+      ctx.setColor(THEME.ink); ctx.setLineWidth(lw); ctx.strokeRect(cx, y, cw, ch); ctx.setLineWidth(1);
+      ctx.setColor(ink);
+      ctx.setFont(FONT.small);
+      var lm2 = ctx.measureText(MODE_LABEL[m]);
+      ctx.setFont(FONT.body, 'bold');
+      var tm = ctx.measureText(tt);
+      var ty = y + Math.round((ch - lm2.height - tm.height - 2) / 2);
+      ctx.setFont(FONT.small); ctx.fillText(MODE_LABEL[m], cx + Math.round((cw - lm2.width) / 2), ty);
+      ctx.setFont(FONT.body, 'bold'); ctx.fillText(tt, cx + Math.max(GAP, Math.round((cw - tm.width) / 2)), ty + lm2.height + 2, cw - 2 * GAP);
+    }
+    ctx.setColor(THEME.ink);
+    registerHitZone(env, cx, y, cw, ch, 'dir_mode_' + m);
+  }
 }
 
 // What the risk layer did to this route, or '' when it changed nothing.
@@ -640,89 +829,130 @@ function via() {
   return best ? ' · via ' + best.street : '';
 }
 
+// The turn banner's sizes: distance 34 dp bold, the verb small, the street
+// title; the "Then" strip under it. All three lines fit the banner.
+function bannerGeo(env, L) {
+  var g = geo(env, L), big = uiPx(env, 34);
+  var bh = Math.max(uiPx(env, 104), lineH(big) + lineH(FONT.small) + lineH(FONT.title) + GAP);
+  var th = Math.max(uiPx(env, 44), lineH(FONT.body) + 2 * g.p);
+  return { g: g, big: big, bh: bh, th: th, gap: g.t ? Math.round(GAP / 2) : 0, arrow: Math.min(uiPx(env, 84), bh - 2 * GAP) };
+}
+
 function banner(ctx, env, d, L) {
-  var W = env.w, I = L.inset, x = I, y = L.mapTop + GAP, w = W - 2 * I;
+  var b = bannerGeo(env, L), g = b.g;
+  var W = env.w, I = g.I, x = I, y = g.top, w = W - 2 * I, bh = b.bh;
+  function slab(h) { ctx.setColor(THEME.ink); ctx.fillRect(x, y, w, h); }
   if (_rerouting || (_err && d.phase === 'nav')) {
     // Off route: say so while the new route loads (the old line stays).
-    ctx.setColor(THEME.ink); ctx.fillRect(x, y, w, 104);
-    ctx.setColor(THEME.bg);
-    ctx.setFont(30, 'bold'); ctx.fillText(_rerouting ? 'Rerouting...' : 'Can\'t reroute', x + PAD, y + 20, w - PAD * 2);
+    slab(bh);
+    ctx.setColor('#FFFFFF');
+    var f1 = uiPx(env, 30), h1 = lineH(f1), h2 = lineH(FONT.body), ty = y + Math.round((bh - h1 - h2 - GAP) / 2);
+    ctx.setFont(f1, 'bold'); ctx.fillText(_rerouting ? 'Rerouting...' : 'Can\'t reroute', x + PAD, ty, w - PAD * 2);
     ctx.setFont(FONT.body);
-    ctx.fillText(_rerouting ? 'You left the route' : _err, x + PAD, y + 62, w - PAD * 2);
+    ctx.fillText(_rerouting ? 'You left the route' : _err, x + PAD, ty + h1 + GAP, w - PAD * 2);
     ctx.setColor(THEME.ink);
-    return y + 104;
+    return y + bh;
   }
   var steps = _route.steps, st = steps[d.step], live = isLive(d);
   var tt = toTurn(d);   // null in the frame a new route lands (no snap yet)
   var arrived = live && tt != null && d.step === steps.length - 1 && tt <= ARRIVE_M;
-  var bh = 104, nx = steps[d.step + 1], th = nx && !arrived ? 44 : 0;
-  ctx.setColor(THEME.ink); ctx.fillRect(x, y, w, bh);
-  arrow(ctx, arrived ? 'arrive' : st.turn, x + GAP, y + 10, 84, '#FFFFFF');
-  var tx = x + GAP + 84 + PAD, tw = x + w - tx - GAP;
+  var nx = steps[d.step + 1], th = nx && !arrived ? b.th : 0;
+  slab(bh);
+  var as = b.arrow;
+  arrow(ctx, arrived ? 'arrive' : st.turn, x + GAP, y + Math.round((bh - as) / 2), as, '#FFFFFF');
+  var tx = x + GAP + as + PAD, tw = x + w - tx - GAP;
   var dist = arrived ? 'Arrived' : live ? R.fmtDist(toTurn(d)) : R.fmtDist(steps[d.step - 1] ? steps[d.step - 1].dist : 0);
-  ctx.setColor(THEME.bg);
-  ctx.setFont(34, 'bold'); ctx.fillText(dist, tx, y + 8, tw);
-  ctx.setFont(FONT.small); ctx.fillText(arrived ? 'at' : st.verb, tx, y + 50, tw);
-  ctx.setFont(FONT.title, 'bold'); ctx.fillText(arrived ? d.to.name : (st.street || ' '), tx, y + 70, tw);
+  var h1b = lineH(b.big), h2b = lineH(FONT.small), h3b = lineH(FONT.title);
+  var ty0 = y + Math.round((bh - h1b - h2b - h3b) / 2);
+  ctx.setColor('#FFFFFF');
+  ctx.setFont(b.big, 'bold'); ctx.fillText(dist, tx, ty0, tw);
+  ctx.setFont(FONT.small); ctx.fillText(arrived ? 'at' : st.verb, tx, ty0 + h1b, tw);
+  ctx.setFont(FONT.title, 'bold'); ctx.fillText(arrived ? d.to.name : (st.street || ' '), tx, ty0 + h1b + h2b, tw);
   if (th) {
-    ctx.setColor(THEME.bg); ctx.fillRect(x, y + bh, w, th);
-    ctx.setColor(THEME.ink); ctx.setLineWidth(RULE); ctx.strokeRect(x, y, w, bh + th); ctx.setLineWidth(1);
-    ctx.setFont(FONT.body); ctx.fillText('Then', x + GAP * 2, y + bh + 11);
-    arrow(ctx, nx.turn, x + GAP * 2 + 50, y + bh + 6, 32, '#000000');
+    // "Then <arrow> <street> · <dist>": attached under the banner on key
+    // hosts, its own rounded strip on touch.
+    var sy = y + bh + b.gap, nt = nx.turn === 'arrive' ? d.to.name : (nx.street || nx.verb);
+    var na = Math.min(uiPx(env, 32), th - GAP), cy = sy + th / 2;
+    if (g.t) card(ctx, env, g, x, sy, w, th);
+    else {
+      ctx.setColor(THEME.bg); ctx.fillRect(x, sy, w, th);
+      ctx.setColor(THEME.ink); ctx.setLineWidth(RULE); ctx.strokeRect(x, y, w, bh + th); ctx.setLineWidth(1);
+    }
+    ctx.setColor(THEME.ink);
+    ctx.setFont(FONT.body);
+    var thm = textMid(ctx, 'Then', x + GAP * 2, cy, w);
+    var ax = x + GAP * 2 + thm.width + GAP;
+    arrow(ctx, nx.turn, ax, Math.round(cy - na / 2), na, '#000000');
     ctx.setFont(FONT.body, 'bold');
-    var nt = nx.turn === 'arrive' ? d.to.name : (nx.street || nx.verb);
-    ctx.fillText(nt + (nx.dist ? '  ·  ' + R.fmtDist(nx.dist) : ''), x + GAP * 2 + 94, y + bh + 11, w - 110);
+    var ntx = ax + na + GAP;
+    textMid(ctx, nt + (nx.dist ? '  ·  ' + R.fmtDist(nx.dist) : ''), ntx, cy, x + w - GAP * 2 - ntx);
   }
   ctx.setColor(THEME.ink);
-  return y + bh + th;
+  return y + bh + (th ? b.gap + th : 0);
 }
 
 // Compass key: a needle pointing to north as the map is drawn. Tap: north
 // up / heading-up (env.state.dirNorthUp, kept across trips).
-function compass(ctx, env, x, y, s, rot) {
-  plate(ctx, x, y, s, s);
+function compass(ctx, env, g, x, y, s, rot) {
   var inv = held(env, x, y, s, s, 'dir_compass'), ink = inv ? '#FFFFFF' : '#000000', paper = inv ? '#000000' : '#FFFFFF';
+  card(ctx, env, g, x, y, s, s);
   if (inv) ctx.fillRect(x, y, s, s);
-  var cx = x + s / 2, cy = y + s / 2 + 4, r = s * 0.3, a = -rot - Math.PI / 2;
+  var cx = x + s / 2, cy = y + s / 2 + uiPx(env, 4), r = Math.min(s * (g.t ? 0.24 : 0.3), uiPx(env, 22)), a = -rot - Math.PI / 2;
   var tip = [cx + Math.cos(a) * r, cy + Math.sin(a) * r], tail = [cx - Math.cos(a) * r, cy - Math.sin(a) * r];
-  var w = [Math.cos(a + Math.PI / 2) * 7, Math.sin(a + Math.PI / 2) * 7];
+  var hw = uiPx(env, 7), w = [Math.cos(a + Math.PI / 2) * hw, Math.sin(a + Math.PI / 2) * hw];
   ctx.setColor(ink);
   ctx.fillPolygon([tip[0], tip[1], cx + w[0], cy + w[1], cx - w[0], cy - w[1]]);
-  ctx.setLineWidth(2);
+  ctx.setLineWidth(uiLine(env, 2));
   ctx.strokePolyline([tail[0], tail[1], cx + w[0], cy + w[1], cx - w[0], cy - w[1], tail[0], tail[1]], true);
   ctx.setLineWidth(1);
   ctx.setFont(FONT.small, 'bold');
-  var nx = cx + Math.cos(a) * (r + 6), ny = cy + Math.sin(a) * (r + 6), tm = ctx.measureText('N');
-  ctx.setColor(paper); ctx.fillCircle(nx, ny, 9);
+  var nx = cx + Math.cos(a) * (r + uiPx(env, 6)), ny = cy + Math.sin(a) * (r + uiPx(env, 6)), tm = ctx.measureText('N');
+  ctx.setColor(paper); ctx.fillCircle(nx, ny, Math.max(uiPx(env, 9), Math.ceil(tm.height / 2)));
   ctx.setColor(ink); ctx.fillText('N', nx - tm.width / 2, ny - tm.height / 2);
   ctx.setColor(THEME.ink);
   registerHitZone(env, x, y, s, s, 'dir_compass');
 }
 
+// The arrived card: arrow + three lines, then the Done row at the bottom.
+function arrivedTop(env, L) {
+  var g = geo(env, L), as = uiPx(env, 56);
+  var text = lineH(uiPx(env, 26)) + lineH(FONT.body) + lineH(FONT.small) + GAP;
+  return g.bottom - g.K - PAD * 2 - Math.max(as, text) - PAD;
+}
+
 // Arrived: a card over the lower map. Done ends the trip; when it came from
 // another screen (d.back) it goes back there too. Map keeps the map.
-function drawArrived(ctx, env, d, L) {
-  var W = env.w, H = env.h, K = L.btnSz, I = L.inset, cardH = K + 150;
-  var y = L.controlY + K - cardH;
-  ctx.setColor(THEME.bg); ctx.fillRect(0, y, W, H - y);
-  ctx.setColor(THEME.ink); ctx.fillRect(0, y, W, RULE);
-  arrow(ctx, 'arrive', PAD, y + PAD, 56, '#000000');
-  var tx = PAD + 72, tw = W - tx - PAD;
-  ctx.setFont(26, 'bold'); ctx.fillText('You have arrived', tx, y + PAD, tw);
-  ctx.setFont(FONT.body); ctx.fillText(d.to.name, tx, y + PAD + 36, tw);
+function drawArrived(ctx, env, d, L, g) {
+  var W = env.w, H = env.h, K = g.K, I = g.I, y = arrivedTop(env, L);
+  key(ctx, env, g, 'back', I, g.top, K, 'back_btn');
+  sheetBg(ctx, env, g, y, W, H);
+  var as = uiPx(env, 56), ty = y + PAD;
+  arrow(ctx, 'arrive', PAD, ty, as, '#000000');
+  var tx = PAD + as + uiPx(env, 16), tw = W - tx - PAD, f1 = uiPx(env, 26);
+  ctx.setColor(THEME.ink);
+  ctx.setFont(f1, 'bold'); ctx.fillText('You have arrived', tx, ty, tw);
+  ty += lineH(f1) + Math.round(GAP / 2);
+  ctx.setFont(FONT.body); ctx.fillText(d.to.name, tx, ty, tw);
+  ty += lineH(FONT.body) + Math.round(GAP / 2);
   var last = _route && _route.steps[_route.steps.length - 1];
   if (_route) {
     ctx.setFont(FONT.small);
-    ctx.fillText(R.fmtDist(_route.dist) + ' · ' + R.fmtTime(_route.time) + (last && last.street ? ' · ' + last.street : ''), tx, y + PAD + 62, tw);
+    ctx.fillText(R.fmtDist(_route.dist) + ' · ' + R.fmtTime(_route.time) + (last && last.street ? ' · ' + last.street : ''), tx, ty, tw);
   }
-  var by = L.controlY;
+  var by = g.bottom - K;
   if (d.back) {
     var bw = Math.floor((W - 2 * I - GAP) / 2);
-    A.floatBtn(ctx, env, 'Map', I, by, bw, K, 'dir_arrived_map');
-    A.floatBtn(ctx, env, 'Done', I + bw + GAP, by, W - 2 * I - bw - GAP, K, 'dir_done', { filled: true });
+    button(ctx, env, g, 'Map', I, by, bw, K, 'dir_arrived_map', false);
+    button(ctx, env, g, 'Done', I + bw + GAP, by, W - 2 * I - bw - GAP, K, 'dir_done', true);
   } else {
-    A.floatBtn(ctx, env, 'Done', I, by, W - 2 * I, K, 'dir_done', { filled: true });
+    button(ctx, env, g, 'Done', I, by, W - 2 * I, K, 'dir_done', true);
   }
+}
+
+// The white sheet from y down, a rule on top.
+function sheetBg(ctx, env, g, y, W, H) {
+  ctx.setColor(THEME.bg); ctx.fillRect(0, y, W, H - y);
+  ctx.setColor(THEME.ink); ctx.fillRect(0, y, W, RULE);
 }
 
 // The leg to the shown turn crosses a hot cell: say so under the banner,
@@ -746,102 +976,124 @@ function legCaution(env, d) {
   return _caution.hit;
 }
 
-function cautionNote(ctx, env, d, x, y, w) {
+function cautionNote(ctx, env, g, d, x, y, w) {
   var t = legCaution(env, d);
   if (!t) return;
   ctx.setFont(FONT.body, 'bold');
-  var h = FONT.body + GAP * 2, tw = Math.min(w, ctx.measureText(t).width + PAD * 2);
-  plate(ctx, x, y, tw, h);
+  var h = lineH(FONT.body) + GAP * 2, tw = Math.min(w, ctx.measureText(t).width + PAD * 2);
+  card(ctx, env, g, x, y, tw, h);
   ctx.setColor(THEME.ink);
-  ctx.fillText(t, x + PAD, y + GAP, tw - PAD * 2);
+  ctx.setFont(FONT.body, 'bold');
+  textMid(ctx, t, x + PAD, y + h / 2, tw - PAD * 2);
 }
 
-function bannerBottom(env, L) { return L.mapTop + GAP + 104 + 44; }
+function bannerBottom(env, L) {
+  var b = bannerGeo(env, L);
+  return b.g.top + b.bh + b.gap + b.th;
+}
 
-function drawNav(ctx, env, d, L) {
-  var W = env.w, K = L.btnSz, I = L.inset, by = L.controlY;
+function drawNav(ctx, env, d, L, g) {
+  var W = env.w, S = g.S, I = g.I, by = g.barY, bh = g.barH;
   var bb = banner(ctx, env, d, L);
-  compass(ctx, env, W - I - K, bb + GAP, K, rotation(env));
-  cautionNote(ctx, env, d, I, bb + GAP, W - 2 * I - K - GAP);
-  var live = isLive(d), n = _route.steps.length;
+  // Back (to Overview) under the banner, left: without a back_btn of its own
+  // the screen got the stdlib's fallback key drawn over the banner.
+  key(ctx, env, g, 'back', I, bb + GAP, S, 'back_btn');
+  compass(ctx, env, g, W - I - S, bb + GAP, S, rotation(env));
+  cautionNote(ctx, env, g, d, I + S + GAP, bb + GAP, W - 2 * I - 2 * (S + GAP));
+  var live = isLive(d), n = _route.steps.length, ky = by + Math.round((bh - S) / 2);
+  // Locate over the keys, right: a pill on touch.
+  var locW = g.t ? buttonW(ctx, 'Locate', S * 2) : L.locateW;
   if (live) {
     // No End key next to Steps (one stray tap ended the trip): End trip
     // lives in the Steps sheet, Back goes to Overview.
     var left = remaining();
-    var pw = W - 2 * I - (K + GAP);
-    plate(ctx, I, by, pw, K);
-    if (held(env, I, by, pw, K, 'dir_plate')) { ctx.setColor(PRESS_FILL); ctx.fillRect(I + RULE, by + RULE, pw - 2 * RULE, K - 2 * RULE); }
-    twoLines(ctx, I, by, pw, K, R.fmtTime(left.time) + ' · ' + R.fmtDist(left.dist),
+    var pw = W - 2 * I - (S + GAP);
+    barPlate(ctx, env, g, I, by, pw, bh, 'dir_plate', R.fmtTime(left.time) + ' · ' + R.fmtDist(left.dist),
              'arrive ' + clock(Date.now() + left.time * 1000));
-    registerHitZone(env, I, by, pw, K, 'dir_plate');
-    A.floatIcon(ctx, env, 'menu', W - I - K, by, K, K, 'dir_steps');
-    if (!d.follow) A.floatBtn(ctx, env, 'Locate', W - I - L.locateW, by - GAP - K, L.locateW, K, 'dir_recenter');
+    key(ctx, env, g, 'menu', W - I - S, ky, S, 'dir_steps');
+    if (!d.follow) button(ctx, env, g, 'Locate', W - I - locW, by - GAP - S, locW, S, 'dir_recenter', false);
     return;
   }
-  var px = I + K + GAP, pw2 = W - 2 * I - 3 * (K + GAP);
-  A.floatIcon(ctx, env, 'chevron_left', I, by, K, K, d.step > 1 ? 'dir_prev' : null);
-  plate(ctx, px, by, pw2, K);
-  if (held(env, px, by, pw2, K, 'dir_plate')) { ctx.setColor(PRESS_FILL); ctx.fillRect(px + RULE, by + RULE, pw2 - 2 * RULE, K - 2 * RULE); }
+  var px = I + S + GAP, pw2 = W - 2 * I - 3 * (S + GAP);
+  key(ctx, env, g, 'chevron_left', I, ky, S, d.step > 1 ? 'dir_prev' : null);
   var why = d.manual && gpsGood() ? 'Locate to follow GPS'
           : (A.gps().valid ? 'GPS ±' + R.fmtDist(A.gps().acc || 0) + ', waiting' : 'Waiting for GPS') + ' · ▶ next turn';
-  twoLines(ctx, px, by, pw2, K, 'Step ' + d.step + ' of ' + (n - 1), why);
-  registerHitZone(env, px, by, pw2, K, 'dir_plate');
-  A.floatIcon(ctx, env, 'chevron_right', px + pw2 + GAP, by, K, K, d.step < n - 1 ? 'dir_next' : null);
-  A.floatIcon(ctx, env, 'menu', W - I - K, by, K, K, 'dir_steps');
-  if (d.manual && gpsGood()) A.floatBtn(ctx, env, 'Locate', W - I - L.locateW, by - GAP - K, L.locateW, K, 'dir_recenter');
+  barPlate(ctx, env, g, px, by, pw2, bh, 'dir_plate', 'Step ' + d.step + ' of ' + (n - 1), why);
+  key(ctx, env, g, 'chevron_right', px + pw2 + GAP, ky, S, d.step < n - 1 ? 'dir_next' : null);
+  key(ctx, env, g, 'menu', W - I - S, ky, S, 'dir_steps');
+  if (d.manual && gpsGood()) button(ctx, env, g, 'Locate', W - I - locW, by - GAP - S, locW, S, 'dir_recenter', false);
 }
 
 // The steps as a paged sheet over the lower map. Tapping a row shows that
-// turn in Navigate (stepped).
+// turn in Navigate (stepped). Rows fit a verb over a street at their fonts,
+// and are a touch target on touch hosts.
 function sheetRows(env, L) {
-  var sheetY = Math.round(env.h * 0.38), K = L.btnSz;
-  var listY = sheetY + 76 + RULE, footY = L.controlY;
-  return { sheetY: sheetY, listY: listY, rowH: 60, per: Math.max(1, Math.floor((footY - GAP - listY) / 60)) };
+  var g = geo(env, L), sheetY = Math.round(env.h * 0.38);
+  var mh = g.t ? g.S : Math.max(56, FONT.body + PAD);   // the Map button (drawButton's own minimum)
+  var headH = uiPx(env, 12) + mh + GAP;
+  var listY = sheetY + headH + RULE, footY = g.bottom - g.K;
+  var rowH = Math.max(60, g.t ? g.tmin : 0, lineH(FONT.small) + lineH(FONT.body) + 2 * g.p + GAP);
+  return { sheetY: sheetY, mapH: mh, listY: listY, footY: footY, rowH: rowH,
+           per: Math.max(1, Math.floor((footY - GAP - listY) / rowH)) };
 }
 
-function drawSheet(ctx, env, d, L) {
-  var W = env.w, H = env.h, K = L.btnSz, I = L.inset;
-  var g = sheetRows(env, L), steps = _route ? _route.steps : [];
-  A.floatIcon(ctx, env, 'back', I, L.mapTop + GAP, K, K, 'back_btn');
-  ctx.setColor(THEME.bg); ctx.fillRect(0, g.sheetY, W, H - g.sheetY);
-  ctx.setColor(THEME.ink); ctx.fillRect(0, g.sheetY, W, RULE);
-  ctx.fillRect(W / 2 - 30, g.sheetY + 8, 60, 5);
+function drawSheet(ctx, env, d, L, g) {
+  var W = env.w, H = env.h, K = g.K, S = g.S, I = g.I;
+  var sr = sheetRows(env, L), steps = _route ? _route.steps : [];
+  key(ctx, env, g, 'back', I, g.top, K, 'back_btn');
+  sheetBg(ctx, env, g, sr.sheetY, W, H);
+  // The drag bar.
+  var hw = uiPx(env, 30), hh = Math.max(4, uiPx(env, 4));
+  ctx.setColor(THEME.ink);
+  ctx.fillRect(Math.round(W / 2 - hw), sr.sheetY + uiPx(env, 6), 2 * hw, hh);
+  ctx.setColor(THEME.ink);
   var x = PAD, w = W - PAD * 2;
   // A labelled way back to the map: the drag bar alone did not read as one,
   // and the floating Back looked like it would leave the map.
-  var mw = 104, mh = 56, my = g.sheetY + 12;
-  A.floatBtn(ctx, env, 'Map', W - I - mw, my, mw, mh, 'dir_sheet_close');
+  var mh = sr.mapH, mw = buttonW(ctx, 'Map', uiPx(env, 104)), my = sr.sheetY + uiPx(env, 12);
+  button(ctx, env, g, 'Map', W - I - mw, my, mw, mh, 'dir_sheet_close', false);
+  ctx.setColor(THEME.ink);
   ctx.setFont(FONT.title, 'bold');
-  ctx.fillText(_route ? MODE_LABEL[d.mode] + ' ' + R.fmtTime(_route.time) + ' · ' + R.fmtDist(_route.dist) : 'No route',
-               x, my + (mh - FONT.title) / 2, W - I - mw - GAP - x);
-  ctx.fillRect(x, g.listY - RULE, w, RULE);
-  var pages = Math.max(1, Math.ceil(steps.length / g.per));
-  var page = Math.min(d.page, pages - 1);
-  for (var r = 0; r < g.per; r++) {
-    var i = page * g.per + r, st = steps[i];
+  textMid(ctx, _route ? MODE_LABEL[d.mode] + ' ' + R.fmtTime(_route.time) + ' · ' + R.fmtDist(_route.dist) : 'No route',
+          x, my + mh / 2, W - I - mw - GAP - x);
+  ctx.fillRect(x, sr.listY - RULE, w, RULE);
+  var pages = Math.max(1, Math.ceil(steps.length / sr.per));
+  var page = Math.min(d.page, pages - 1), rowH = sr.rowH;
+  var as = Math.min(uiPx(env, 42), rowH - 2 * g.p), cx = x + as + uiPx(env, 16);
+  var rl = g.t ? uiLine(env, 1) : RULE;
+  for (var r = 0; r < sr.per; r++) {
+    var i = page * sr.per + r, st = steps[i];
     if (!st) break;
-    var ry = g.listY + r * g.rowH;
-    if (i > 0 && held(env, 0, ry, W, g.rowH, 'dir_row_' + i)) { ctx.setColor(PRESS_FILL); ctx.fillRect(0, ry, W, g.rowH - RULE); ctx.setColor(THEME.ink); }
-    arrow(ctx, st.turn, x, ry + 9, 42, '#000000');
-    ctx.setFont(FONT.small);
-    ctx.fillText(st.turn === 'arrive' ? 'Arrive at' : st.verb, x + 58, ry + 7, w - 140);
-    ctx.setFont(FONT.body, 'bold');
-    ctx.fillText(st.turn === 'arrive' ? d.to.name : (st.street || ' '), x + 58, ry + 27, w - 140);
+    var ry = sr.listY + r * rowH, mid = ry + (rowH - rl) / 2;
+    if (i > 0 && held(env, 0, ry, W, rowH, 'dir_row_' + i)) { ctx.setColor(PRESS_FILL); ctx.fillRect(0, ry, W, rowH - rl); ctx.setColor(THEME.ink); }
+    arrow(ctx, st.turn, x, Math.round(mid - as / 2), as, '#000000');
     ctx.setFont(FONT.body);
-    if (st.dist) { var dm = ctx.measureText(R.fmtDist(st.dist)).width; ctx.fillText(R.fmtDist(st.dist), x + w - dm, ry + 19); }
-    if (d.phase === 'nav' && i === d.step) ctx.fillRect(x - GAP, ry + 6, 4, g.rowH - 12);
-    ctx.fillRect(x + 58, ry + g.rowH - RULE, w - 58, RULE);
-    if (i > 0) registerHitZone(env, 0, ry, W, g.rowH, 'dir_row_' + i);
+    var ds = st.dist ? R.fmtDist(st.dist) : '', dw = ds ? ctx.measureText(ds).width : 0;
+    if (ds) textMid(ctx, ds, x + w - dw, mid, dw + 1);
+    var tw = x + w - cx - (dw ? dw + GAP * 2 : 0);
+    var h1 = lineH(FONT.small), h2 = lineH(FONT.body), ty = Math.round(mid - (h1 + h2) / 2);
+    ctx.setFont(FONT.small);
+    ctx.fillText(st.turn === 'arrive' ? 'Arrive at' : st.verb, cx, ty, tw);
+    ctx.setFont(FONT.body, 'bold');
+    ctx.fillText(st.turn === 'arrive' ? d.to.name : (st.street || ' '), cx, ty + h1, tw);
+    if (d.phase === 'nav' && i === d.step) ctx.fillRect(x - GAP, ry + GAP, uiLine(env, 4), rowH - 2 * GAP);
+    ctx.setColor(g.t && colorUI(env) ? '#C8C8C8' : THEME.ink);
+    ctx.fillRect(cx, ry + rowH - rl, x + w - cx, rl);
+    ctx.setColor(THEME.ink);
+    if (i > 0) registerHitZone(env, 0, ry, W, rowH, 'dir_row_' + i);
   }
-  var fy = L.controlY;
-  A.floatIcon(ctx, env, 'chevron_left', I, fy, K, K, page > 0 ? 'dir_sheet_prev' : null);
+  // Footer: < page > and Start / End trip.
+  var fy = sr.footY, ky = fy + Math.round((K - S) / 2);
+  key(ctx, env, g, 'chevron_left', I, ky, S, page > 0 ? 'dir_sheet_prev' : null);
   ctx.setFont(FONT.body, 'bold');
-  var pg = (page + 1) + '/' + pages, pm = ctx.measureText(pg).width, gapW = 96;
-  ctx.fillText(pg, I + K + (gapW - pm) / 2, fy + (K - 22) / 2);
-  A.floatIcon(ctx, env, 'chevron_right', I + K + gapW, fy, K, K, page < pages - 1 ? 'dir_sheet_next' : null);
-  var bx = I + 2 * K + gapW + GAP;
-  if (d.phase === 'overview') A.floatBtn(ctx, env, 'Start', bx, fy, W - I - bx, K, _route ? 'dir_start' : null, { filled: !!_route });
-  else A.floatBtn(ctx, env, 'End trip', bx, fy, W - I - bx, K, 'dir_end');
+  var pg = (page + 1) + '/' + pages, pm = ctx.measureText(pg).width;
+  var gapW = Math.max(uiPx(env, 96), Math.ceil(pm) + GAP * 2);
+  ctx.setColor(THEME.ink);
+  textMid(ctx, pg, Math.round(I + S + (gapW - pm) / 2), fy + K / 2, gapW);
+  key(ctx, env, g, 'chevron_right', I + S + gapW, ky, S, page < pages - 1 ? 'dir_sheet_next' : null);
+  var bx = I + 2 * S + gapW + GAP;
+  if (d.phase === 'overview') button(ctx, env, g, 'Start', bx, fy, W - I - bx, K, _route ? 'dir_start' : null, !!_route);
+  else button(ctx, env, g, 'End trip', bx, fy, W - I - bx, K, 'dir_end', false);
 }
 
 // ---- input ---------------------------------------------------------------
@@ -963,7 +1215,7 @@ function uiDeps(env) {
   var d = dir(env);
   if (!d) return 0;
   return [_rev, _routeKey, _err, _rerouting, rotation(env), d.phase, d.mode, d.sheet, d.page, d.step, d.manual, d.follow,
-          isLive(d), _snap ? R.fmtDist(toTurn(d)) : '', d.from ? fromLabel(d) : '', d.phase === 'nav' && !isLive(d) && A.gps().valid ? Math.round((A.gps().acc || 0) / 10) : -1, _snap ? Math.round(remaining().time / 60) : 0, !!d.from,
+          locError(), isLive(d), _snap ? R.fmtDist(toTurn(d)) : '', d.from ? fromLabel(d) : '', d.phase === 'nav' && !isLive(d) && A.gps().valid ? Math.round((A.gps().acc || 0) / 10) : -1, _snap ? Math.round(remaining().time / 60) : 0, !!d.from,
           Math.floor(Date.now() / 60000)];
 }
 
