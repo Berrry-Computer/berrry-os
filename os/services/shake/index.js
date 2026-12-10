@@ -10,7 +10,7 @@ var SKIP = /^app\.(claude|agent|modal_host|shakeedit)@/;
 
 // Newest *.routes.json under state/ is the live stack (the root spec comes
 // from vibe/boot, so don't hardcode the launcher).
-function navTop(env) {
+function navSession(env) {
   var dir = VIBE_ROOT + '/state';
   var ents = env.fs.readDirStat(dir) || [];
   var best = null;
@@ -21,13 +21,14 @@ function navTop(env) {
   if (!best) return null;
   try {
     var r = JSON.parse(env.fs.readAbs(dir + '/' + best.name));
-    return r && r.active && r.active.spec ? r.active : null;
+    return r && r.active && r.active.spec ? { active: r.active, stack: r.stack || [] } : null;
   } catch (e) { return null; }
 }
 
 function onShake(env) {
-  var route = navTop(env);
-  if (!route) { env.log('shake: no nav top'); return; }
+  var navigation = navSession(env);
+  if (!navigation) { env.log('shake: no nav top'); return; }
+  var route = navigation.active;
   var spec = route.spec;
   if (SKIP.test(spec)) { env.log('shake: ignored on ' + spec); return; }
   var dir = Shake.sourceDir(env, spec);
@@ -36,7 +37,10 @@ function onShake(env) {
   var rel = dir.replace(VIBE_ROOT + '/', 'vibe/');
   env.log('shake: confirm ' + spec + ' -> ' + rel);
   // Ask first: a stray shake must not start a session (app.shakeedit).
-  env.navigate('app.shakeedit@full()', { spec: spec, dir: rel, sourceParams: route.params || {} });
+  env.navigate('app.shakeedit@full()', {
+    spec: spec, dir: rel, sourceParams: route.params || {},
+    sourceNavigation: navigation
+  });
 }
 
 var _s = null;

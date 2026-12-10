@@ -8,15 +8,12 @@
   "lat": 37.8697,
   "lon": -122.2679,
   "geo_verified": true,
-  "url": "https://cornerstoneberkeley.com/events",
-  "access": "js-api",
-  "recipe": "Fetch the Webflow events page. Use cornerstone-webflow to merge each .w-dyn-item card's rendered date/title/doors/start/ticket URL with its embedded schema.org price.",
+  "url": "https://www.prekindle.com/events/cornerstone",
+  "access": "direct",
+  "recipe": "Official Prekindle calendar linked from venue website. Parse JSON-LD plus pk-eachevent start/doors cards.",
   "genre": "rock / touring acts",
-  "notes": "Beer hall + kitchen; walk-up tickets.",
+  "notes": "Webflow calendar returned stale July listings in December 2026; use current official ticketing calendar.",
   "backend": {
-    "kind": "cornerstone-webflow",
-    "id": "cornerstoneberkeley",
-    "detected": false,
-    "notes": "Own Webflow /events page server-renders every show as a .w-dyn-item card AND a schema.org Event ld+json (title/date/price). Parse that, not Tixr — Tixr's api is DataDome-walled (403 captcha) for static fetch. detect-backend flags tixr from the ticket links; pin cornerstone-webflow (detected:false) so a re-detect won't clobber it."
+    "kind": "prekindle"
   }
 }

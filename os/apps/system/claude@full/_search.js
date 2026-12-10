@@ -120,7 +120,9 @@ function pending() {
 
 // A tapped 'sr:*' result. -> true when it navigated/launched.
 function open(env, hit) {
-  if (hit.indexOf('sr:droid:') === 0) { android.launchApp(env, hit.slice(9)); return true; }
+  if (hit.indexOf('sr:droid:') === 0) {
+    return require('_launcher_android').launch(env, 'android:' + hit.slice(9));
+  }
   if (hit.indexOf('sr:contact:') === 0) {
     var c = _people && _people[parseInt(hit.slice(11), 10)];
     if (!c) return false;

@@ -8,7 +8,7 @@
   "url": "https://concerts.jazzschool.org/",
   "access": "direct",
   "backend": {
-    "kind": "html-list",
+    "kind": "jazzschool",
     "id": "concerts.jazzschool.org",
     "parser": {
       "item": ".tiles__item",
@@ -24,5 +24,6 @@
   "notes": "Year-round jazz in two rooms: Hardymon Hall (2087 Addison) and 100-seat Rendon Hall (2040 Addison). Concerts at concerts.jazzschool.org (cjc.edu/concerts 301s there). WordPress, NOT squarespace (verified 2026-07-31: wp-content, no ?format=json). Feed = server-rendered cjc.edu/concerts HTML (event cards: 'Mon DD, YYYY' + title + concerts.jazzschool.org/<slug> link); tribe REST /wp-json/tribe/events/v1/events is disabled. Weekly jams, faculty/student shows (some free), touring artists.",
   "lat": 37.8712014,
   "lon": -122.2688109,
-  "geo_verified": true
+  "geo_verified": true,
+  "recipe": "Parse event cards plus the Student Performance Series full schedule, including dated headings and individual set times."
 }

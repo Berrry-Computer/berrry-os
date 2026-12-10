@@ -18,6 +18,10 @@ module.exports = {
       if (handleBack(env)) return true;
 
       var hit = (env.input || {}).hit;
+      if (hit === 'open_contacts') {
+        env.navigate('app.contacts@full()');
+        return true;
+      }
       if (hit === 'call_btn') {
         // Dialing is a host handoff (lib/_intents.js); without one the button is inert.
         if (s.phone) intents.dial(env, s.phone);
@@ -43,6 +47,15 @@ module.exports = {
 
     var y = drawHeader(ctx, env, 'Contact');
 
+    if (!s.name && !s.phone && !s.email) {
+      drawEmptyState(ctx, env, y, {
+        title: 'No contact selected',
+        body: 'Open Contacts and choose a person to see their details.',
+        action: { label: 'Open contacts', id: 'open_contacts' }
+      });
+      return;
+    }
+
     y += GAP * 2;
 
     var avSize = 80;
@@ -53,22 +66,22 @@ module.exports = {
     y += avSize + GAP * 2;
 
     ctx.setFont(FONT.heading, 'bold');
-    centerText(ctx, s.name, y, W);
+    centerText(ctx, truncateText(ctx, s.name || 'Unnamed contact', W - PAD * 2), y, W);
     y += FONT.heading + GAP;
 
     y += GAP * 2;
 
-    if (s.phone) {
+    {
       y = sectionLabel(ctx, env, 'Phone', y);
       ctx.setFont(FONT.title);
-      ctx.fillText(s.phone, PAD, y);
+      ctx.fillText(truncateText(ctx, s.phone || 'No phone number saved', W - PAD * 2), PAD, y);
       y += FONT.title + GAP * 3;
     }
 
-    if (s.email) {
+    {
       y = sectionLabel(ctx, env, 'Email', y);
       ctx.setFont(FONT.title);
-      ctx.fillText(s.email, PAD, y);
+      ctx.fillText(truncateText(ctx, s.email || 'No email address provided', W - PAD * 2), PAD, y);
       y += FONT.title + GAP * 3;
     }
 
