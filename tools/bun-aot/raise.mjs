@@ -5,6 +5,10 @@
 // --lib emits `function () { ...; return main; }` (a factory, for benchmarks);
 // --sample K raises every K-th function for --stats only (no output);
 // --count adds `$C.n += k` per block (k = arm64 instructions in it).
+// Control flow is structured (structure.mjs: loops, if/else, labeled blocks; irreducible parts stay a
+// switch); --no-structure keeps the `for(;;) switch(pc)` form. Structured bodies declare locals with
+// `var` (--let: `let`) and hoist `Math.f` into locals in functions with loops (--no-alias: off);
+// --ssa gives each value web of a register its own variable.
 //
 // Not a per-instruction lifter: registers become JS locals holding real JS
 // values (or plain numbers for unboxed int32 / double), compile-time facts
@@ -14,7 +18,7 @@
 // calls become direct JS operations (call, property get, box a number, make
 // a string constant, read a builtin) run by the host engine. Anything a rule
 // does not cover becomes `$fb("reason")` (throws if reached) and is counted
-// per reason. Control flow is a block switch inside `for(;;)`.
+// per reason.
 //
 // Inputs the raise needs besides the image: the build's map file (stub names,
 // BUN_JSC_aotMapFilePath at build time), the image's string constants
@@ -25,6 +29,7 @@ import { Image } from './aotimage.mjs';
 import { ImageText } from './imagetext.mjs';
 import { decode } from './arm64-decode.mjs';
 import { stubKind } from './bunops.mjs';
+import { structureFunction, splitWebs, aliasBuiltins } from './structure.mjs';
 
 const M64 = (1n << 64n) - 1n;
 const CBR = new Set(['b.eq', 'b.ne', 'b.hs', 'b.lo', 'b.mi', 'b.pl', 'b.vs', 'b.vc', 'b.hi', 'b.ls', 'b.ge', 'b.lt', 'b.gt', 'b.le', 'b.cs', 'b.cc', 'cbz', 'cbnz', 'tbz', 'tbnz']);
@@ -514,7 +519,8 @@ class Raiser {
       }
       if (!changed) break;
     }
-    // emission
+    // emission (T: each block's terminator as an edge list, for --structure; nb: body length before it)
+    const T = {}, nb = {};
     for (const B of c.blocks) {
       if (!entryFacts[B.b]) continue;    // unreachable
       const { F, term } = run(B, entryFacts[B.b], true);
@@ -534,6 +540,15 @@ class Raiser {
         return lines;
       };
       const goto = (s) => [...mat(s), s === B.b + 1 ? '' : `pc = ${s}; continue;`].filter(Boolean).join(' ');
+      const edge = (s) => ({ to: s, mat: mat(s) });
+      nb[B.b] = out[B.b].length;
+      if (term.ret || B.noreturn) T[B.b] = { k: 'stop' };
+      else if (term.cond === true || term.cond === false) { const [tk, ft] = B.succ.length === 2 ? B.succ : [null, B.succ[0]]; const s = term.cond ? tk : ft; if (s !== null && s !== undefined) T[B.b] = { k: 'goto', ...edge(s) }; }
+      else if (term.cond === null) T[B.b] = { k: 'stop' };
+      else if (term.cond !== undefined) { if (B.succ.length === 2) T[B.b] = { k: 'if', cond: term.cond, t: edge(B.succ[0]), f: edge(B.succ[1]) }; }
+      else if (B.succ.length === 1) T[B.b] = { k: 'goto', ...edge(B.succ[0]) };
+      else if (B.tail !== undefined) T[B.b] = { k: 'stop' };
+      else if (!B.succ.length) T[B.b] = { k: 'stop' };
       if (term.ret) {
         const exp = [...S.exp].filter((r) => locals.has(r) || F[r]);
         const sets = exp.map((r) => { const fe = F[r]; if (fe && fe.k === 'c') return `G.${r} = ${r.startsWith('d') ? numText(f64bits(fe.v)) : this.constAs(fe.v, '?', r)};`; if (fe && fe.k === 'rt') return `G.${usedLocal(r)} = ${r};`; return ''; }).filter(Boolean);
@@ -555,7 +570,22 @@ class Raiser {
     const head = [...S.use].map((r) => `let ${r} = G.${r};`).join(' ');
     let body = '';
     c.blocks.forEach((B) => { if (entryFacts[B.b]) body += `      case ${B.b}: ${this.opts.count ? `$C.n += ${B.e - B.s + 1}; ` : ''}${out[B.b].join(' ')}\n`; });
-    const src = `  function f${f}() { ${head} let ${['pc = 0', ...decl].join(', ')};\n    for (;;) switch (pc) {\n${body}      default: throw new Error("bad pc");\n    }\n  }\n`;
+    let src = null;
+    if (this.opts.structure) {   // structured control flow; null = keep the switch
+      const blocks = new Map();
+      c.blocks.forEach((B) => { if (entryFacts[B.b]) blocks.set(B.b, { code: [...(this.opts.count ? [`$C.n += ${B.e - B.s + 1};`] : []), ...(T[B.b] && T[B.b].k === 'stop' ? out[B.b] : out[B.b].slice(0, nb[B.b]))], term: T[B.b] }); });
+      const webs = this.opts.ssa ? splitWebs(blocks, 0, [...S.use, ...decl]) : null;   // mutates blocks
+      const sf = structureFunction(blocks, 0);
+      if (sf) {
+        this.stats.structured = (this.stats.structured || 0) + 1;
+        const al = this.opts.alias !== false && sf.loops ? aliasBuiltins(sf.code) : { lines: sf.code, decls: [] };
+        const kw = this.opts.letLocals ? 'let' : 'var';   // QuickJS checks the TDZ on every `let` access
+        const text = al.lines.join('\n');
+        const lets = [...sf.vars, ...al.decls, ...(webs ? decl.filter((r) => new RegExp(`\\b${r}\\b`).test(text)) : decl), ...(webs ? webs.added : [])];
+        src = `  function f${f}() { ${head.replace(/\blet /g, kw + ' ')}${lets.length ? ` ${kw} ${lets.join(', ')};` : ''}\n${al.lines.map((l) => '    ' + l).join('\n')}\n  }\n`;
+      }
+    }
+    if (!src) src = `  function f${f}() { ${head} let ${['pc = 0', ...decl].join(', ')};\n    for (;;) switch (pc) {\n${body}      default: throw new Error("bad pc");\n    }\n  }\n`;
     const nIn = c.ins.filter((i) => i.mnemonic !== 'udf').length;
     this.stats.insIn += nIn; this.stats.opsOut += opsOut; this.stats.functions++;
     if (!Object.keys(fb).length) this.stats.raised++;
@@ -828,7 +858,7 @@ export function raise(binPath, builtinsPath, opts = {}) {
 if (process.argv[1] && process.argv[1].endsWith('raise.mjs')) {
   const args = process.argv.slice(2);
   const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
-  const { code, stats } = raise(args[0], opt('--builtins', null), { count: args.includes('--count'), lib: args.includes('--lib'), sample: +opt('--sample', 0) });
+  const { code, stats } = raise(args[0], opt('--builtins', null), { count: args.includes('--count'), lib: args.includes('--lib'), sample: +opt('--sample', 0), structure: !args.includes('--no-structure'), letLocals: args.includes('--let'), alias: !args.includes('--no-alias'), ssa: args.includes('--ssa') });
   if (opt('--out', null)) fs.writeFileSync(opt('--out'), code); else process.stdout.write(code);
   if (args.includes('--stats')) {
     const s = { ...stats }; delete s.perFn;
