@@ -1882,6 +1882,7 @@ function openVenueModal(env, pin) {
 directions.bind({
   gps: function () { return _gps; },
   requestLocation: requestLocation,
+  gpsErr: function () { return _gpsErr; },
   watchGps: watchGps,
   layout: function () { return _L; },
   lon2x: function (lon, z) { return lon2x(lon, z); },
