@@ -10,7 +10,8 @@ binary also could not reach the network here, for three reasons:
 | No `/etc/resolv.conf`, and musl sockets carry no per-UID fwmark, so DNS and direct connects fail | Tunnel through the bionic-node CONNECT proxy codex already uses (`agents/codex/codex-proxy.js`, 127.0.0.1:8891) |
 | Fx builds its own `std.http.Client`s and never calls `initDefaultProxies`, so it ignores `HTTPS_PROXY`. Std's own CONNECT path doesn't help either: through an `http://` proxy it never starts TLS inside the tunnel, so an https request goes out as plain HTTP (the gateway answers `308`) | `hosts/kindle/fx-android-zig-std-proxy.patch` changes `connectTcpOptions`: when `HTTPS_PROXY`/`ALL_PROXY` is set (and the target isn't loopback), it opens the TCP stream as a raw `CONNECT` tunnel, and the normal TLS setup runs on top of it. The patch goes into a copy of the Zig std (`artifacts/zig-lib-android`), not into the Fx source |
 | `~/.fx` needs file locks and 0600 credentials, which `/sdcard` (the shell's `$HOME`, FUSE) doesn't support | The wrapper sets `HOME=/data/data/com.vibe.os/files/home` for Fx only |
-| Fx v0.0.14's `shell` tool runs commands through the user's login shell, which it reads from the passwd database. Static musl finds no `/etc/passwd` on Android, so every agent command failed with `MissingLoginShell` | `fx-armv7.patch` falls back to `$SHELL` when no passwd entry names a shell, and the wrapper exports `SHELL=$PREFIX/bin/bash` |
+| Fx's `shell` tool runs commands through the user's login shell, which it reads from the passwd database. Static musl finds no `/etc/passwd` on Android, so every agent command failed with `MissingLoginShell` | `fx-armv7.patch` falls back to `$SHELL` when no passwd entry names a shell, and the wrapper exports `SHELL=$PREFIX/bin/bash` |
+| Fx runs git (workspace checkpoints, `fx pr`/`fx issue`, `fx doctor git`) only from a fixed list of system paths, never from `PATH`; Android has no `/usr/bin/git`, so v0.0.20's doctor reported `git was not found` | `fx-armv7.patch` adds `/data/data/com.vibe.os/files/usr/bin/git` (app-private, writable only by the app) to that list |
 
 Auto-upgrade is off (`FX_AUTO_UPGRADE=0`), because the upstream binary it would
 install cannot reach the network. To upgrade, rebuild and reinstall.
@@ -25,10 +26,30 @@ hosts/kindle/build-fx-armv7.sh build-android
 # -> hosts/kindle/artifacts/fx-android-arm64/fx  (aarch64-linux-musl, static)
 ```
 
-This uses the same pinned source (v0.0.14, `1a070af3`) and Zig 0.17.0 as the
-Kindle build. The Kindle ARMv7 patch is applied too; its changes are no-ops on
-64-bit. Zig 0.17 dropped `zig build --zig-lib-dir`, so the script points
-`ZIG_LIB_DIR` at the patched std copy instead.
+This uses the same pinned source (v0.0.20, `1da8221c`) and Zig 0.17.1 (Fx's
+`minimum_zig_version`) as the Kindle build. `fx-armv7.patch` is applied too;
+besides the two Android hunks above its changes are 32-bit fixes that compile
+to the same code on 64-bit. The std atomics patch
+(`fx-armv7-zig-std-atomic64.patch`) is only applied for the ARMv7 build. Zig
+0.17 dropped `zig build --zig-lib-dir`, so the script points `ZIG_LIB_DIR` at
+the patched std copy instead. A cold build takes about 25 minutes on an M-series
+Mac.
+
+### v0.0.14 -> v0.0.20 patch port (2026-12-10)
+
+`fx-armv7.patch` was written for v0.0.14 and no longer applied. Per hunk:
+
+| v0.0.14 hunk | v0.0.20 |
+| --- | --- |
+| `atomic_value.zig` lock-backed `Value` for 64-bit on 32-bit | dropped: v0.0.20 has ~40 more `std.atomic.Value(u64/i64)` sites (flight recorder, session manager, MCP host...), so the fallback moved into the std copy (`fx-armv7-zig-std-atomic64.patch`) |
+| `acp/server`, `debug_trace`, `http_pool`, `live_metrics`, `upgrade_runtime`, `upgrade_helpers` test: switch to `atomic_value.Value` | dropped: covered by the std patch |
+| `mcp_auth.zig` socket timeout `@intCast` | dropped: file gone; its successor (`auth/browser_callback.zig`) compiles on 32-bit |
+| `session_adapter.zig` `history_len` `@intCast` | kept |
+| `upgrade_helpers.zig` ARMv7 platform | kept |
+| `shell_resolver.zig` `$SHELL` fallback | kept (still reads only passwd upstream) |
+| new | `agents.zig` 64-bit token totals through `std.atomic.Value`; `@alignCast` on 5 `@fieldParentPtr` sites; `?usize`->`?u64` MCP tool count (all 32-bit only); Berrry `git` path (Android) |
+
+The std proxy patch applies to Zig 0.17.1 unchanged.
 
 ## Install (per phone)
 
@@ -36,7 +57,7 @@ Kindle build. The Kindle ARMv7 patch is applied too; its changes are no-ops on
 adb -s $S push hosts/kindle/artifacts/fx-android-arm64/fx /sdcard/berry-os/agents/fx/fx-aarch64
 # then, in the phone's terminal:
 bash scripts/install-fx.sh      # -> $PREFIX/opt/fx/bin/fx + $PREFIX/bin/fx wrapper
-fx --version                    # 0.0.14
+fx --version                    # 0.0.20
 fx login                        # Vercel device-code flow
 ```
 
