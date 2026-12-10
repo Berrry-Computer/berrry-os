@@ -1142,8 +1142,12 @@ static void run_work_task(WorkTask* task, JNIEnv* env) {
 
 static void* worker_thread(void* arg) {
     (void)arg;
+    /* Its own name: a thread inherits its creator's, and this one is made on
+     * the JS thread, so it otherwise reads as a second "berrry.js". */
+    pthread_setname_np(pthread_self(), "berrry.jni");
     JNIEnv* env = NULL;
-    (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
+    JavaVMAttachArgs attach = { JNI_VERSION_1_6, "berrry.jni", NULL };
+    (*g_vm)->AttachCurrentThread(g_vm, &env, &attach);
 
     for (;;) {
         pthread_mutex_lock(&g_work_mutex);

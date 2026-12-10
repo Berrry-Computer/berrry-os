@@ -43,3 +43,4 @@ struct android_app {
 };
 
 int ALooper_pollOnce(int timeoutMillis, int *outFd, int *outEvents, void **outData);
+void ANativeActivity_finish(ANativeActivity *activity);

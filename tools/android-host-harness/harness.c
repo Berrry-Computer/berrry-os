@@ -106,6 +106,8 @@ int32_t AConfiguration_getDensity(AConfiguration *c) {
     return getenv("HARNESS_DPI") ? atoi(getenv("HARNESS_DPI")) : 160;
 }
 int ALooper_pollOnce(int t, int *fd, int *ev, void **data) { (void)t; (void)fd; (void)ev; (void)data; return -3; }
+static int g_finishes;
+void ANativeActivity_finish(ANativeActivity *a) { (void)a; g_finishes++; }
 
 /* ---- the window ---- */
 struct ANativeWindow { int w, h; uint32_t *px; int presents; };
@@ -881,6 +883,23 @@ int main(void) {
     CHECK(g_win.presents > 0 && window_colors() > 1, "boot: home presented (%d presents, %d+ colors)",
           g_win.presents, window_colors());
     save_window("01-boot.png");
+    /* A second activity in this process (Home on Android 10+ before
+     * HomeActivity): startup must leave the live engine's globals alone and
+     * finish it, and its shutdown must not tear the live engine down. */
+    {
+        static struct android_app dup;
+        static ANativeActivity dup_activity;
+        dup.config = g_app.config;
+        dup.activity = &dup_activity;
+        api->startup(&dup, 0);
+        CHECK(!dup.userData && g_finishes == 1, "duplicate activity: startup refused and finished (%d)", g_finishes);
+        api->shutdown(&dup, 0);
+        CHECK(g_app.userData == block && ((Hdr *)block)->running == 1, "duplicate activity: shutdown left the engine");
+        g_win.presents = 0;
+        api->handle_cmd(&g_app, APP_CMD_WINDOW_REDRAW_NEEDED);
+        run_for(300);
+        CHECK(g_win.presents > 0 && window_colors() > 1, "duplicate activity: engine still presents (%d)", g_win.presents);
+    }
     /* A data dir with no mode file but a /sdcard tree is an install from
      * before modes: it stays Dev, silently (docs/security-modes.md). */
     CHECK(berrry_mode_read(VIBE_PRIVATE_DIR) == BERRRY_MODE_DEV && log_has("existing /sdcard install -> dev"),
