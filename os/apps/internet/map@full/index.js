@@ -1267,17 +1267,23 @@ function drawRoundKey(ctx, env, x, y, d, id, glyph) {
   ctx.setColor(THEME.ink);
   env.hitZone(x, y, d, d, id);
 }
-function glyphIcon(name) {
-  return function (ctx, cx, cy, r) { var g = Math.round(r); drawIcon(ctx, name, cx - g / 2, cy - g / 2, g, g); };
+// + or -: bars 20 dp long, uiLine(2) thick.
+function glyphPlusMinus(env, plus) {
+  return function (ctx, cx, cy) {
+    var a = Math.round(uiPx(env, 20) / 2), t = uiLine(env, 2);
+    ctx.fillRect(cx - a, cy - Math.floor(t / 2), 2 * a, t);
+    if (plus) ctx.fillRect(cx - Math.floor(t / 2), cy - a, t, 2 * a);
+  };
 }
+// The locate target, 24 dp across.
 function glyphLocate(env) {
-  return function (ctx, cx, cy, r) {
-    var lw = uiLine(env, 2), rr = Math.round(r * 0.36);
+  return function (ctx, cx, cy) {
+    var lw = uiLine(env, 2), rr = Math.round(uiPx(env, 24) * 0.3);
     ctx.setLineWidth(lw);
     ctx.drawCircle(cx, cy, rr);
     ctx.setLineWidth(1);
     ctx.fillCircle(cx, cy, Math.max(2, Math.round(rr * 0.4)));
-    var a = Math.round(r * 0.18);
+    var a = Math.round(uiPx(env, 24) / 2) - rr;
     ctx.fillRect(cx - lw / 2, cy - rr - a, lw, a); ctx.fillRect(cx - lw / 2, cy + rr, lw, a);
     ctx.fillRect(cx - rr - a, cy - lw / 2, a, lw); ctx.fillRect(cx + rr, cy - lw / 2, a, lw);
   };
@@ -1298,12 +1304,13 @@ function drawSearchField(ctx, env, L) {
   ctx.fillRoundRect(x, y, w, h, r);
   ctx.setColor(THEME.bg);
   ctx.fillRoundRect(x + lw, y + lw, w - 2 * lw, h - 2 * lw, r - lw);
-  var g = Math.round(h * 0.42), backOn = mapPressed(env, x, y, h, h, 'back_btn');
+  var g = uiPx(env, 24), backOn = mapPressed(env, x, y, h, h, 'back_btn');
   if (backOn) { ctx.setColor(THEME.ink); ctx.fillCircle(x + r, y + r, r - lw); ctx.setColor(THEME.bg); }
   else ctx.setColor(THEME.ink);
   drawIcon(ctx, 'back', x + r - g / 2, y + r - g / 2, g, g);
   ctx.setColor(THEME.ink);
-  var gs = Math.round(h * 0.6);
+  // The search icon has a wide inner margin: a larger box gives the same 24 dp glyph.
+  var gs = Math.round(g * 1.45);
   drawIcon(ctx, 'search', x + w - r - gs / 2, y + r - gs / 2, gs, gs);
   ctx.setFont(FONT.body);
   var tx = x + h, tw = w - 2 * h;
@@ -1417,11 +1424,15 @@ function mapLayout(ctx, env, hdrY) {
     // Search field on top; locate, zoom (and Fit) keys stacked bottom right;
     // scale bar and credit bottom left. Labels may use the whole safe band:
     // the corners are kept clear by controlBoxes.
-    var d = L.btnSz, dz = Math.round(d * 0.78), bot = H - uiFooterBottomPad(env);
+    // Material sizes in dp, never under the touch minimum (72 px at scale 1):
+    // 56 dp search field and locate key, 48 dp zoom keys.
+    var tmin = Math.max(72, uiMinTouchPx(env));
+    var d = Math.max(tmin, uiPx(env, 56)), dz = Math.max(tmin, uiPx(env, 48)), bot = H - uiFooterBottomPad(env);
     L.search = { x: L.inset, y: L.mapTop + GAP, w: W - 2 * L.inset, h: d };
     L.locate = { x: W - L.inset - d, y: bot - d, d: d };
     L.zoomD = dz;
     L.zoomIn = { x: W - L.inset - Math.round((d + dz) / 2), y: L.locate.y - GAP * 2 - dz * 2 };
+    // (GAP between the zoom keys, two GAPs above locate.)
     L.zoomOut = { x: L.zoomIn.x, y: L.zoomIn.y + dz + GAP };
     L.stackTop = L.zoomIn.y;
     if (_pins && _pins.length) { L.fit = { x: L.zoomIn.x, y: L.zoomIn.y - GAP * 2 - dz }; L.stackTop = L.fit.y; }
@@ -1530,8 +1541,8 @@ function drawMapOverlays(ctx, env, s, L, missingTiles, tileStatus) {
     drawScaleBar(ctx, env, s, L.inset, L.scaleY, false);
     var dz = L.zoomD;
     if (L.fit) drawRoundKey(ctx, env, L.fit.x, L.fit.y, dz, 'fit_btn', glyphText('Fit'));
-    drawRoundKey(ctx, env, L.zoomIn.x, L.zoomIn.y, dz, 'zoom_in', glyphIcon('plus'));
-    drawRoundKey(ctx, env, L.zoomOut.x, L.zoomOut.y, dz, 'zoom_out', glyphIcon('minus'));
+    drawRoundKey(ctx, env, L.zoomIn.x, L.zoomIn.y, dz, 'zoom_in', glyphPlusMinus(env, true));
+    drawRoundKey(ctx, env, L.zoomOut.x, L.zoomOut.y, dz, 'zoom_out', glyphPlusMinus(env, false));
     drawRoundKey(ctx, env, L.locate.x, L.locate.y, L.locate.d, 'locate_btn', glyphLocate(env));
     return;
   }
