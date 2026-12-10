@@ -69,9 +69,29 @@ export class ImageText {
     return this.view(this.img.u32(this.constants.at + 4 * n));
   }
 
-  /** identifier / string number (StringID) -> text, via the Strings words */
+  /** property-name identifier number (GetById's name operand, CallMethod...#N) -> text, or null for
+   *  symbols / listed identifiers: ImageText::identifier() + ImageStringWord::ofIdentifier() */
+  identifier(n) {
+    if (!n || n >= this.numbers.endOfIdentifiers) return null;
+    const kind = (this.img.data[this.img.off + this.img.sections.Identifiers[0] + n] >>> 0) & 7;   // PropertyKeyKind, 0 = Text
+    if (kind !== 0) return null;
+    return this.view((F_HAS_TEXT | (1 << 25) | F_HAS_ID | n) >>> 0);
+  }
+
+  /** string number (StringID) -> text: identifiers first, then the Strings words (ImageText::wordOf); coded -> null */
   string(id) {
-    if (id < this.numbers.numberOfStringWords) return this.view(this.img.u32(this.strings.at + 4 * id));
+    const E = this.numbers.endOfIdentifiers;
+    if (id < E) return id ? this.view((F_HAS_TEXT | (1 << 25) | F_HAS_ID | id) >>> 0) : null;
+    if (id - E < this.numbers.numberOfStringWords) return this.view(this.img.u32(this.strings.at + 4 * (id - E)));
     return null;
+  }
+
+  /** RegExp literal number -> {source, flags} (ImageRegExp records: pattern StringID at +0, Yarr flags u16 at +28) */
+  regExp(n) {
+    const s = this.img.sections.RegExps, at = this.img.off + s[0] + 32 * n;
+    if (32 * n + 32 > s[1]) return null;
+    const source = this.string(this.img.u32(at)), raw = this.img.u16(at + 28);
+    const flags = [...'dgimsuvy'].filter((_, k) => raw & (1 << k)).join('');
+    return source === null ? null : { source, flags };
   }
 }

@@ -1,0 +1,13 @@
+{
+  "name": "berrry",
+  "tags": [
+    "a",
+    "b"
+  ],
+  "n": 3,
+  "deep": {
+    "ok": true,
+    "none": null,
+    "e": []
+  }
+}
