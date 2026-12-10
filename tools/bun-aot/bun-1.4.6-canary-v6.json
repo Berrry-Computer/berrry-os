@@ -540,13 +540,14 @@
   "fields": {
    "16": "vm",
    "40": "stackLimit",
-   "88": "singleCharacterStrings"
+   "88": "singleCharacterStrings",
+   "80": "closureTable"
   },
   "constants": {
    "60": 0
   },
   "constantsNote": "InstanceHeader byte 0x3c = mutatorShouldBeFenced: 0, raised code runs on one thread with no concurrent marker",
-  "fieldsNote": "InstanceHeader words (runtime/AOTInstance.h), byte offset from x26: 0x28 stack limit (stackMirror; prologues compare sp with it), 0x58 singleCharacterStrings (one JSString* per char code)"
+  "fieldsNote": "InstanceHeader words (runtime/AOTInstance.h), byte offset from x26: 0x28 stack limit (stackMirror; prologues compare sp with it), 0x58 singleCharacterStrings (one JSString* per char code); 0x50 closureTable (u32 per function-table entry, 1-based: the constant-cell index of its function object minus 1, 0 = not made yet)"
  },
  "cell": {
   "typeByte": 5,
@@ -571,9 +572,11 @@
   "types": {
    "string": 2,
    "array": 48,
-   "firstObject": 34
+   "firstObject": 34,
+   "proxy": 76
   },
-  "note": "JSCell byte 5 = JSType"
+  "note": "JSCell byte 5 = JSType",
+  "typeInfoFlagsByte": 15
  },
  "jsBuiltins": {
   "note": "functions whose map source starts with sourcePrefix are Bun's own JS builtins compiled into the image: they are not raised, and a call to one becomes a call of the host engine's builtin (x0 = this, x1.. = arguments). Path rule: engine/<X>Prototype.ts -> <X>.prototype.<name>, engine/<X>Constructor.ts -> <X>.<name>; 'files' maps a whole file to a holder, 'names' maps file:name to a path (null = no host equivalent); %Name% = a host intrinsic with no global path",

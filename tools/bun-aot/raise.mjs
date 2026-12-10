@@ -184,6 +184,8 @@ export class Raiser {
   }
 
   isGenericEntry(f) { const r = this.rec(f); return !!r && r.kind === 'GenericCallEntry'; }
+  /** the code a closure-table entry with no generic entry is entered at (its body, called like a generic entry) */
+  isClosureEntry(f) { const r = this.rec(f); return !!r && !!this.map && r.kind !== 'GenericCallEntry' && this.closureTable(r.unit).includes(r.id) && this.closureEntry.get(r.id) === f; }
 
   /** function index of a Bun JS builtin that code offset t enters (at its start or an inner entry), else -1 */
   hostFnAt(t) {
@@ -398,7 +400,7 @@ export class Raiser {
     }
     // exported results: what a caller reads (directly, or passes up as its own result); a generic
     // entry is called by the host (closures), which reads its result in x0
-    for (let f = 0; f < n; f++) if (this.isGenericEntry(f)) raw[f].exp.add('x0');
+    for (let f = 0; f < n; f++) if (this.isGenericEntry(f) || this.isClosureEntry(f)) raw[f].exp.add('x0');
     for (let changed = true, it = 0; changed && it < 50; it++) {
       changed = false;
       for (let f = 0; f < n; f++) for (const cl of raw[f].calls) {
@@ -431,8 +433,9 @@ export class Raiser {
     const entryFacts = c.blocks.map(() => null);
     const init = { sp: { k: 'sp', off: 0 }, x29: { k: 'sp', off: 0 }, x26: { k: 'st', off: 0 } };
     // generic entry (called by the host): x10 callee, x8 this, x9 argument count, x0.. arguments
-    const gen = this.isGenericEntry(f);
+    const gen = this.isGenericEntry(f) || this.isClosureEntry(f);
     for (const r of S.use) init[r] = RT(r.startsWith('d') ? 'f' : gen ? (r === 'x9' ? 'w' : 'v') : '?');
+    { const me = this.rec(f); if (init.x10 && me && this.map && this.closureTable(me.unit).includes(me.id)) init.x10 = { ...init.x10, t: 'v', callee: true }; }
     // the pinned notCellMask register is numberTag | 2, i.e. also the boxed int 2 (the compiler reuses it as that constant)
     const ncm = this.desc.registers.notCellMask;
     // a method's own body (direct calls: x0 = this) knows the layout of its receiver
@@ -511,6 +514,9 @@ export class Raiser {
             if (base && base.k === 'st' && m.startsWith('ldurh') || base && base.k === 'st' && m === 'ldrh') { F[d] = { k: 'icw' }; continue; }
             // a cell's structure id (u32 at 0) is only compared with an inline cache's: see compare()
             if (base && base.k === 'rt' && base.t === 'v' && (m === 'ldur' || m === 'ldr') && isW(o[0]) && !mem.index && (mem.disp || 0) === 0) { F[d] = { k: 'sid', of: br }; continue; }
+            if (mem.index && base && base.k === 'ifld' && base.name === 'closureTable' && m.startsWith('ld') && isW(o[0]) && F[rk(mem.index)] && F[rk(mem.index)].k === 'c') { F[d] = { k: 'ctw', n: Number(F[rk(mem.index)].v) }; continue; }
+            // a closure's captured values (words 2.. of the callee cell; x10 at entry)
+            if (base && base.k === 'rt' && base.callee && m.startsWith('ld') && (m === 'ldur' || m === 'ldr') && !isW(o[0]) && !mem.index && (mem.disp || 0) >= 16 && (mem.disp || 0) % 8 === 0) { setRt(d, 'v', `${usedLocal(br)}.$c[${(mem.disp - 16) / 8}]`); continue; }
             if (mem.index) {
               // element i of an object's butterfly (the local holds the object itself, type 'bf'): obj[i]
               if (base && base.k === 'rt' && base.t === 'bf' && mem.ext === 'lsl' && mem.amt === 3 && !mem.disp) {
@@ -701,6 +707,8 @@ export class Raiser {
             if (mo && so && so.k === 'rt' && so.t === 'cs') { setRt(d, 'mv', `${mo.mapOf}.get(${mo.keyOf})`); continue; }
           }
           if ((m === 'asr' || m === 'lsr' || m === 'lsl' || m === 'sxtw') && F[rk(o[1])] && F[rk(o[1])].k === 'icw') { F[d] = { k: 'icw' }; continue; }
+          if (m === 'add' && o[2].t === 'imm' && Number(o[2].v) === 1 && F[rk(o[1])] && F[rk(o[1])].k === 'ctw') { F[d] = F[rk(o[1])]; continue; }
+          if (m === 'add' && rk(o[1]) === 'x25' && o[2].t === 'reg' && F[rk(o[2])] && F[rk(o[2])].k === 'ctw') { setRt(d, 'v', `$closure(${this.closureId(F[rk(o[2])].n)})`); continue; }
           if (m === 'add' && rk(o[1]) === 'x25' && o[2].t === 'reg' && F[rk(o[2])] && F[rk(o[2])].k === 'csite') {
             const cs = F[rk(o[2])];
             if (cs.kind === 'String') { setRt(d, 'v', this.strConst(cs.n)); continue; }
@@ -710,6 +718,7 @@ export class Raiser {
           if (m === 'add' && F[rk(o[1])] && F[rk(o[1])].k === 'pc' && o[2].t === 'imm') { F[d] = { k: 'pc', v: F[rk(o[1])].v + Number(o[2].v) }; continue; }
           if ((m === 'ldr' || m === 'ldur') && false) continue;
           // ---- integer ALU
+          if (m === 'sub' && o[2].t === 'imm' && !o[2].shift && F[rk(o[1])] && F[rk(o[1])].k === 'jt' && F[rk(o[1])].sub === undefined) { F[d] = { ...F[rk(o[1])], sub: Number(o[2].v) }; continue; }
           if (m === 'and' && !isW(o[0]) && o[2].t === 'reg' && !o[2].shift && [rk(o[1]), rk(o[2])].every((r) => F[r] && F[r].k === 'rt' && F[r].t === 'v')) { F[d] = { k: 'both', a: rk(o[1]), b: rk(o[2]) }; continue; }
           if (m === 'and' && !isW(o[0]) && o[2].t === 'imm' && BigInt.asUintN(64, BigInt(o[2].v)) === 0xfffffffffffffff7n && F[rk(o[1])] && F[rk(o[1])].k === 'rt' && F[rk(o[1])].t === 'v') { F[d] = { k: 'nullish', of: rk(o[1]) }; continue; }
           if (['add', 'sub', 'mul', 'and', 'orr', 'eor', 'lsl', 'lsr', 'asr', 'sxtw', 'neg', 'madd', 'msub', 'sdiv', 'udiv', 'mneg'].includes(m)) {
@@ -846,6 +855,7 @@ export class Raiser {
             continue;
           }
           if (m === 'udf' || m === 'brk' || m === 'nop') continue;
+          if (m === 'ldursb' && o[1].t === 'mem' && (o[1].disp || 0) === this.desc.cell.typeInfoFlagsByte && F[rk(o[1].base)] && F[rk(o[1].base)].k === 'rt') { F[d] = { k: 'c', v: 0n }; continue; }
           if (m === 'dmb' || m === 'dsb' || m === 'isb') continue;                 // fences: one thread in raised code
           fail('insn:' + m); if (d) F[d] = RT('?');
         } catch (e) {
@@ -1050,6 +1060,8 @@ export class Raiser {
       const fb0 = o[1] && o[1].t === 'reg' ? F[rk(o[1])] : null;
     // the int32 payloads of two JS values (the code proved both int32 first)
     if (m === 'cmp' && isW(o[0]) && o[1].t === 'reg' && fa && fa.k === 'rt' && fa.t === 'v' && fb0 && fb0.k === 'rt' && fb0.t === 'v') return { kind: 'i', a: { e: `(${usedLocal(ra)} | 0)` }, b: { e: `(${usedLocal(rk(o[1]))} | 0)` }, w: true };
+    // the bit patterns of two doubles: equal bits = the same double (fcvtzs/scvtf round-trip: integral)
+    if (m === 'cmp' && !isW(o[0]) && o[1].t === 'reg' && fa && fa.k === 'rt' && fa.t === 'fb' && fb0 && fb0.k === 'rt' && fb0.t === 'fb') return { kind: 'bool', eqTrue: `Object.is(${usedLocal(ra)}, ${usedLocal(rk(o[1]))})` };
     }   // "found and inline": store through MapSet
     if (m === 'cmn' && fa && fa.k === 'rt' && fa.mapOf && o[1].t === 'imm' && Number(o[1].v) === 1) return { kind: 'i', a: { c: 0n, e: '0' }, b: { c: 0n, e: '0' }, w: false };   // a found offset or -1: never below -1
     if (m === 'fcmp' || m === 'fcmpe') {
@@ -1083,7 +1095,7 @@ export class Raiser {
     if (m === 'cmp' && fa && fb0 && ((fa.k === 'sp' && fb0.k === 'rt') || (fb0.k === 'sp' && fa.k === 'rt'))) return { kind: 'const', eq: false };
     if (fa && fa.k === 'jt') {
       const v = usedLocal(fa.of);
-      if (m === 'cmp' && o[1].t === 'imm') return { kind: 'jt', v, c: Number(o[1].v) };
+      if (m === 'cmp' && o[1].t === 'imm') return { kind: 'jt', v, c: Number(o[1].v), sub: fa.sub };
       return null;
     }
     if (fa && fa.k === 'jm') {
@@ -1110,7 +1122,7 @@ export class Raiser {
       const r = rk(i.ops[0]), sf = F[r];
       if (sf && sf.k === 'c') return (sf.v === 0n) === (m === 'cbz');
       if (sf && sf.k === 'rt' && sf.t === 'v' && isW(i.ops[0])) return `(${usedLocal(r)} | 0) ${m === 'cbz' ? '===' : '!=='} 0`;   // the int32 payload of a value the code proved int32
-      if (sf && sf.k === 'csite') return m === 'cbnz';   // a site constant's cache word: already made
+      if (sf && (sf.k === 'csite' || sf.k === 'ctw')) return m === 'cbnz';   // a site constant's cache word: already made
       if (sf && sf.k === 'rt' && (sf.t === 'v' || sf.t === 'bf')) return m === 'cbnz';
       if (sf && sf.k === 'rt' && sf.t === 'cs') return m === 'cbz' ? `${usedLocal(r)}.size === 0` : `${usedLocal(r)}.size !== 0`;   // never the empty word (hole / TDZ) in raised code
       if (sf && sf.k === 'rt' && sf.t !== 'v') return `${usedLocal(r)} ${m === 'cbz' ? '===' : '!=='} 0`;
@@ -1146,6 +1158,13 @@ export class Raiser {
       // JSType ranges -> typeof tests
       const t = flags.v;
       const isStr = `typeof ${t} === "string"`, isObj = `$isObject(${t})`;
+      if (flags.sub !== undefined) {
+        // JSType - array < 2: an array or a derived array
+        if (flags.sub === ty.array && flags.c === 2 && (cc === 'lo' || cc === 'hs')) return cc === 'lo' ? `Array.isArray(${t})` : `!Array.isArray(${t})`;
+        return null;
+      }
+      // a proxy object (Array.isArray looks through it): raised code never makes one
+      if (ty.proxy !== undefined && flags.c === ty.proxy && (cc === 'eq' || cc === 'ne')) return cc === 'ne';
       if (flags.c === ty.string && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? isStr : `!(${isStr})`;
       if (ty.array !== undefined && flags.c === ty.array && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? `Array.isArray(${t})` : `!Array.isArray(${t})`;
       if (flags.c === ty.firstObject && (cc === 'lo' || cc === 'hs')) return cc === 'hs' ? isObj : `!(${isObj})`;
@@ -1215,6 +1234,12 @@ export class Raiser {
     if (args.includes(null)) { fail('host:symbolic-arg'); F.x0 = RT('?'); return; }
     usedLocal('x0'); st(`x0 = $B(${JSON.stringify(path)}).call(${args.join(', ')});`);
     F.x0 = RT('v');
+  }
+
+  /** register a per-site stub thunk copies into `to` before jumping to the shared body (mov to, xN) */
+  thunkMov(t, to) {
+    const i = decode(this.img.word(t), t);
+    return i.mnemonic === 'mov' && rk(i.ops[0]) === to && i.ops[1].t === 'reg' ? rk(i.ops[1]) : null;
   }
 
   /** immediate a per-site stub thunk loads into w9 before jumping to the shared body (site / name number) */
@@ -1384,8 +1409,30 @@ export class Raiser {
   closureId(n) {
     const me = this.rec(this.curFn), unit = me ? me.unit : null;
     if (unit === null || !this.map) return n;
-    const ge = this.map.functions.filter((r) => r && r.kind === 'GenericCallEntry' && r.unit === unit && !this.hostFns.has(r.index)).sort((a, b) => a.id - b.id);
-    return ge[n - 1] ? ge[n - 1].id : n;
+    const t = this.closureTable(unit);
+    return t[n - 1] !== undefined ? t[n - 1] : n;
+  }
+
+  /** the unit's function table (NewSlimClosure x9 / the closure table at instance field closureTable, both
+   *  1-based): the ids that need a function object, in id order: every id with a GenericCallEntry, and every
+   *  id (not the unit's top level, 0) whose code is never the target of a direct call (a closure whose body
+   *  doubles as its generic entry). Checked on 03/06/p1/p2/p3/s2. */
+  closureTable(unit) {
+    this.closureTables = this.closureTables || new Map();
+    if (this.closureTables.has(unit)) return this.closureTables.get(unit);
+    const fns = this.map.functions.filter((r) => r && r.unit === unit && !this.hostFns.has(r.index));
+    const direct = new Set();
+    for (const r of fns) for (let a = r.off; a < r.off + r.size; a += 4) {
+      const i = decode(this.img.word(a), a);
+      if (i.mnemonic === 'bl' && i.sem && i.sem.br && this.startSet.has(i.sem.br.target)) direct.add(this.startSet.get(i.sem.br.target));
+    }
+    const ids = new Map();
+    for (const r of fns) { if (!ids.has(r.id)) ids.set(r.id, []); ids.get(r.id).push(r); }
+    const t = [...ids].filter(([id, rs]) => rs.some((r) => r.kind === 'GenericCallEntry') || (id !== 0 && rs.every((r) => !direct.has(r.index)))).map(([id]) => id).sort((a, b) => a - b);
+    this.closureTables.set(unit, t);
+    // a closure with no generic entry is entered at its body
+    for (const id of t) if (!this.closureEntry.has(id)) { const b = ids.get(id).find((r) => r.role === 0); if (b) this.closureEntry.set(id, b.index); }
+    return t;
   }
 
   /** the property name of an access site: x9 = sites.base + sites.stride * i, NamesOfSites[i] = identifier */
@@ -1451,7 +1498,7 @@ export class Raiser {
     if ((m = /^CreateConstant\.String\((x\d+)\)$/.exec(name))) {
       const fe = F[m[1]];
       if (!fe || fe.k !== 'c') return fail('stub:CreateConstant.String-runtime-index');
-      return set(m[1], 'v', this.strConst(Number(fe.v)));
+      set(m[1], 'v', this.strConst(Number(fe.v))); F[m[1]].isStr = true; return;
     }
     if ((m = /^BuiltinCell#(\d+)$/.exec(name))) {
       const cell = this.cellName(+m[1]);
@@ -1510,7 +1557,14 @@ export class Raiser {
       const mp = val('x8'), k = val('x10'); if (mp === null || k === null) return fail('stub:FindKeyInMap-args');
       set('x0', 'i', `${mp}.has(${k}) ? 0 : -1`); F0.x0.mapOf = mp; F0.x0.keyOf = k; return;
     }
-    if (/->ReserveTableCapacity$/.test(name)) return;   // a capacity hint
+    if (/->ReserveTableCapacity$/.test(name)) return;
+    if (/->StringRepeat$/.test(name)) {
+      const sv = val('x1'), n = val('x2');
+      if (sv === null || n === null) return fail('stub:StringRepeat-args');
+      return set('x0', 'v', `$str(${sv}).repeat(${n})`);
+    }
+    if ((m = /^IsCallableCell\((x\d+)\)$/.exec(name))) { const v = val(m[1]); if (v === null) return fail('stub:IsCallableCell-args'); this.stubFlags = { kind: 'bool', eqTrue: `typeof ${v} === "function"` }; return; }
+    if ((m = /^LengthIs\.n(\d+)$/.exec(name))) { const v = val('x0'); if (v === null) return fail('stub:LengthIs-args'); this.stubFlags = { kind: 'bool', eqTrue: `${v}.length === ${m[1]}` }; return; }   // a capacity hint
     if (/->StringSplitString$/.test(name)) {
       const sv = val('x1'), sep = val('x2'), lim = F.x3 && F.x3.k === 'c' ? Number(BigInt.asIntN(32, F.x3.v)) : null;
       if (sv === null || sep === null) return fail('stub:StringSplitString-args');
@@ -1571,6 +1625,18 @@ export class Raiser {
       return set('x0', 'v', `${base}[${JSON.stringify(nm)}]`);
     }
     // ---- a method called by name: the per-site thunk loads the identifier into w9; receiver x8, arguments x0..
+    // a method call by a site's name: this = x8, arguments x0..
+    if ((m = /^CallMethodAtSite\w*\.\w*UnderName\w*\.n(\d+)$/.exec(name))) {
+      const nm = this.siteName(F.x9 && F.x9.k === 'c' ? F.x9.v : null), thisv = val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[1]).map(val);
+      if (nm === null || thisv === null || args.includes(null)) return fail('stub:CallMethodAtSite-args');
+      return set('x0', 'v', `${thisv}[${JSON.stringify(nm)}](${args.join(', ')})`);
+    }
+    // Object.keys: the fast path (ListOwnKeys, x1 = object) and the thunk that moves the object into x1 first
+    if (name === 'ListOwnKeys' || /->OwnPropertyKeys$/.test(name)) {
+      const src = this.thunkMov(target, 'x1') || 'x1', o = val(src);
+      if (o === null) return fail('stub:OwnKeys-args');
+      return set('x0', 'v', `Object.keys(${o})`);
+    }
     if ((m = /^CallMethodById\.n(\d+)$/.exec(name))) {
       const nm = this.ident(this.thunkImm(target)), thisv = val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[1]).map(val);
       if (nm === null || thisv === null || args.includes(null)) return fail('stub:CallMethodById-args');
@@ -1651,8 +1717,27 @@ export class Raiser {
       const c = this.strConst(n);
       return set('x0', 'v', m[1] === 'FirstOfTwo' ? `${c} + $str(${v})` : `$str(${v}) + ${c}`);
     }
+    // x11 + x12 + const(x3)
+    if (/^ConcatenateWithConstants\.ThirdOfThree(\.|$)/.test(name)) {
+      const n = F.x3 && F.x3.k === 'c' ? Number(F.x3.v) : null, a = val('x11'), b = val('x12');
+      if (n === null || a === null || b === null) return fail('stub:ConcatenateWithConstants-args');
+      return set('x0', 'v', `$str(${a}) + $str(${b}) + ${this.strConst(n)}`);
+    }
+    // o[k] with x0 = o, x1 = k
+    if (/^GetByVal(Cached)?(Cells)?$/.test(name)) {
+      const o = val('x0'), k = val('x1');
+      if (o === null || k === null) return fail('stub:GetByVal-args');
+      return set('x0', 'v', `${o}[${k}]`);
+    }
+    // const(x11) + String(x12) + x3
+    if (/^ConvertAndConcatenate\.AddendBetweenConstantAndString(\.|$)/.test(name)) {
+      const n = F.x11 && F.x11.k === 'c' ? Number(F.x11.v) : null, v = val('x12'), t = val('x3');
+      if (n === null || v === null || t === null) return fail('stub:ConvertAndConcatenate-args');
+      return set('x0', 'v', `${this.strConst(n)} + String(${v}) + $str(${t})`);
+    }
+    // the parts are x11, x12, then x3 (n3)
     if ((m = /^Concatenate\.n(\d)(?:\.\w+)?$/.exec(name))) {
-      const parts = ['x11', 'x12', 'x13', 'x14'].slice(0, +m[1]).map(val);
+      const parts = (+m[1] === 3 ? ['x11', 'x12', 'x3'] : ['x11', 'x12', 'x13', 'x14']).slice(0, +m[1]).map(val);
       if (parts.includes(null)) return fail('stub:Concatenate-args');
       return set('x0', 'v', parts.map((p) => `$str(${p})`).join(' + '));
     }
@@ -1679,6 +1764,12 @@ export class Raiser {
       const els = Array.from({ length: +m[1] }, (_, k) => val('x' + (k + 1)));
       if (els.includes(null)) return fail('stub:ArrayLiteral-args');
       return set('x0', 'v', `[${els.join(', ')}]`);
+    }
+    if ((m = /^NewSlimClosureInFrame\.\w+\.n(\d+)$/.exec(name)) && +m[1] > 0) {
+      const fe = F.x9; if (!fe || fe.k !== 'c') return fail('stub:NewSlimClosure-runtime');
+      const caps = Array.from({ length: +m[1] }, (_, k) => val('x' + (k + 2)));
+      if (caps.includes(null)) return fail('stub:NewSlimClosure-captures');
+      return set('x0', 'v', `$closure(${this.closureId(Number(fe.v))}, [${caps.join(', ')}])`);
     }
     if (/^NewSlimClosure/.test(name)) { const fe = F.x9; if (!fe || fe.k !== 'c') return fail('stub:NewSlimClosure-runtime'); return set('x0', 'v', `$closure(${this.closureId(Number(fe.v))})`); }
     fail('stub:' + name.replace(/#\d+$/, '#N'));
@@ -1753,8 +1844,8 @@ ${this.opts.lib ? '' : '('}function () {
   const $toInt64 = (x) => (x !== x ? 0 : x >= 9223372036854775807 ? 9223372036854775807 : x <= -9223372036854775808 ? -9223372036854775808 : Math.trunc(x));
   // a closure is a host function that enters its generic call entry: x10 callee, x8 this, x9 count, x0.. arguments
   const $CL = { ${closures} };
-  const $closure = (n) => { const e = $CL[n]; if (!e) return function () { $fb("generic call of closure " + n); };
-    const fn = function (...a) { G.x10 = fn; G.x8 = this; G.x9 = a.length; for (let i = 0; i < 8; i++) G["x" + i] = a[i]; e(); return G.x0; }; return fn; };
+  const $closure = (n, caps) => { const e = $CL[n]; if (!e) return function () { $fb("generic call of closure " + n); };
+    const fn = function (...a) { G.x10 = fn; G.x8 = this; G.x9 = a.length; for (let i = 0; i < 8; i++) G["x" + i] = a[i]; e(); return G.x0; }; fn.$c = caps; return fn; };
   const $settlers = new WeakMap();
   const $newPromise = () => { let res, rej; const p = new Promise((r, j) => { res = r; rej = j; }); $settlers.set(p, [res, rej]); return p; };
   const $settle = (p, v) => { const r = p !== undefined && p !== null && $settlers.get(p); if (r) r[0](v); };
