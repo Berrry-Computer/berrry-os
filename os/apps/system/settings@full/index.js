@@ -70,6 +70,10 @@ module.exports = {
     return eachInputEvent(env, events, function() {
       if (handleBack(env)) return true;
       var hit = env.input.hit;
+      if (hit === 'default_home' && hostSupports(env, 'androidJni')) {
+        require('_android').openSettings(env, 'android.settings.HOME_SETTINGS');
+        return true;
+      }
       if (hit === 'open_jobs') { env.navigate('app.jobs@full()'); return true; }
       if (hit === 'agent_setup') { if (env.agents && env.agents.configure) env.agents.configure(); return true; }
       // The built-in rescue screen (docs/security-modes.md): mode switch,
@@ -193,6 +197,7 @@ function settingsTree(env) {
   }
 
   var blocks = items.map(settingBlock);
+  if (hostSupports(env, 'androidJni')) blocks.push(linkBlock('Default Home', 'default_home'));
   // Fx key + model live in the iOS keychain; the host's own sheet edits them.
   if (env.agents && env.agents.configure && provs.indexOf('fx') >= 0) blocks.push(linkBlock('Fx setup', 'agent_setup'));
   // Jobs row: what is running in the background (opens app.jobs).

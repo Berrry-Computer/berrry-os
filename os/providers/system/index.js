@@ -173,7 +173,18 @@ function hit(env, args) {
   return Promise.resolve({ layers: out ? out.trim().split('\n') : [] });
 }
 
+// Open the user-controlled default Home chooser through the foreground app.
+function homeSettings(env) {
+  return new Promise(function(resolve, reject) {
+    require('_android').openSettings(env, 'android.settings.HOME_SETTINGS', function(err) {
+      if (err) reject(new Error(String(err)));
+      else resolve({ opened: true });
+    });
+  });
+}
+
 module.exports = {
+  homeSettings: homeSettings,
   hit: hit,
   stats: stats,
   screen: screen,

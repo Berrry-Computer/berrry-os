@@ -138,20 +138,21 @@ function openUrl(env, url) {
 // android.openSettings(env, action) — launch a system Settings screen by its
 // intent action, e.g. 'android.settings.ACCESSIBILITY_SETTINGS'. Same shape as
 // openUrl but a bare-action Intent (no data URI).
-function openSettings(env, action) {
-  if (!action) return;
+function openSettings(env, action, cb) {
+  if (!action || !env.jni) { if (cb) cb('Android settings unavailable'); return; }
   var activity = env.jni.getActivity();
 
   env.jni.findClass('android/content/Intent', function(err, intentCls) {
-    if (err) return;
+    if (err) { if (cb) cb(err); return; }
     env.jni.newObject(intentCls, '(Ljava/lang/String;)V', [action], function(err, intent) {
       env.jni.release(intentCls);
-      if (err || !intent) return;
+      if (err || !intent) { if (cb) cb(err || 'No intent'); return; }
       // addFlags(FLAG_ACTIVITY_NEW_TASK = 0x10000000)
       env.jni.call(intent, 'addFlags', '(I)Landroid/content/Intent;', [0x10000000], function() {
         env.jni.call(activity, 'startActivity', '(Landroid/content/Intent;)V', [intent], function(err) {
           env.jni.release(intent);
           if (err) env.log('openSettings error: ' + err);
+          if (cb) cb(err || null);
         });
       });
     });
@@ -353,18 +354,18 @@ function listApps(env, cb) {
 
 // android.launchApp(env, pkg) — open an installed app by package name via its
 // launcher intent. No-op (logged) if the package has no launchable activity.
-function launchApp(env, pkg) {
-  if (!pkg || !hasJni(env)) return;
+function launchApp(env, pkg, cb) {
+  if (!pkg || !hasJni(env)) { if (cb) cb('App launching unavailable'); return; }
   var activity = env.jni.getActivity();
 
   env.jni.call(activity, 'getPackageManager',
     '()Landroid/content/pm/PackageManager;', [], function(err, pm) {
-      if (err || !pm) return;
+      if (err || !pm) { if (cb) cb(err || 'No package manager'); return; }
 
       env.jni.call(pm, 'getLaunchIntentForPackage',
         '(Ljava/lang/String;)Landroid/content/Intent;', [pkg], function(e1, intent) {
           env.jni.release(pm);
-          if (e1 || !intent) { env.log('launchApp: no launch intent for ' + pkg); return; }
+          if (e1 || !intent) { env.log('launchApp: no launch intent for ' + pkg); if (cb) cb(e1 || 'App not installed'); return; }
 
           // addFlags(FLAG_ACTIVITY_NEW_TASK = 0x10000000)
           env.jni.call(intent, 'addFlags', '(I)Landroid/content/Intent;',
@@ -373,6 +374,7 @@ function launchApp(env, pkg) {
                 '(Landroid/content/Intent;)V', [intent], function(e2) {
                   env.jni.release(intent);
                   if (e2) env.log('launchApp error: ' + e2);
+                  if (cb) cb(e2 || null);
                 });
             });
         });

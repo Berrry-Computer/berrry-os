@@ -87,7 +87,7 @@ module.exports = {
       var hit = env.input.hit;
       if (hit && hit.indexOf('app:') === 0 && _apps) {
         var a = _apps[parseInt(hit.slice(4), 10)];
-        if (a && a.pkg) android.launchApp(env, a.pkg);
+        if (a && a.pkg) require('_launcher_android').launch(env, 'android:' + a.pkg);
         else if (a && a.url) env.apps.open(a.url);
         return true;
       }

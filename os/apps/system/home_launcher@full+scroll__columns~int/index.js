@@ -10,6 +10,7 @@ var _months = MONTH_ABBR;
 var _agents = require('_agents');
 var _codexTitles = require('_codex_titles');
 var jobs = require('./_jobs.js');
+var _androidHome = require('_launcher_android');
 var notif = require('./_notif.js');
 var _boxTmuxPath = 'agent-track/box-tmux.json';
 var _terminalRunnerPath = 'agent-track/terminal-runner.json';
@@ -58,12 +59,13 @@ function _labelForSpec(apps, spec) {
   return spec;
 }
 
+var _androidHomeReady = false;
 function _pruneRecent(s, apps) {
   if (!s.recent || !s.recent.length) return;
   var keep = [];
   for (var i = 0; i < s.recent.length; i++) {
     var spec = s.recent[i];
-    if (_labelForSpec(apps, spec) !== spec) keep.push(spec);
+    if (_labelForSpec(apps, spec) !== spec || (spec.indexOf('android:') === 0 && !_androidHomeReady)) keep.push(spec);
   }
   s.recent = keep;
 }
@@ -167,6 +169,8 @@ function _gridPages(apps, perPage) {
   var bySection = {};
   var order = [];
   for (var i = 0; i < apps.length; i++) {
+    // Android apps live in the Apps drawer; keep their metadata for recents/search.
+    if (apps[i].spec.indexOf('android:') === 0) continue;
     var sec = apps[i].section || 'More';
     if (!bySection[sec]) { bySection[sec] = []; order.push(sec); }
     bySection[sec].push(apps[i]);
@@ -529,13 +533,23 @@ function _appKey(s, spec) {
 // An app tile: press wash, icon (env.renderIcon), label. t.iconX/Y and
 // t.labelX/Y are tile-local.
 function _tileNode(env, t) {
+  var nativeTile = t.spec.indexOf('android:') === 0;
+  var nativeIcon = nativeTile ? _androidHome.icon(env, t.spec) : null;
   return {
     key: t.key, x: t.x, y: t.y, w: t.w, h: t.h, z: t.z, hit: t.hit,
     deps: [t.w, t.h, t.spec, t.label.text, t.label.size, t.iconX, t.iconY, t.iconSize,
-           t.labelX, t.labelY, !!t.pressed],
+           t.labelX, t.labelY, !!t.pressed, nativeTile ? _androidHome.generation() : 0],
     draw: function(ctx, ox, oy) {
       if (t.pressed) _drawPressed(ctx, ox + t.iconX, oy + t.iconY, t.iconSize);
-      env.renderIcon(t.spec, { x: ox + t.iconX, y: oy + t.iconY, w: t.iconSize, h: t.iconSize });
+      if (nativeIcon) {
+        ctx.blitLuma(nativeIcon, 96, 96, ox + t.iconX, oy + t.iconY, t.iconSize, t.iconSize, { dither: 'bayer', levels: 4 });
+      } else if (nativeTile) {
+        ctx.setColor(THEME.ink); ctx.setLineWidth(RULE);
+        ctx.strokeRect(ox + t.iconX, oy + t.iconY, t.iconSize, t.iconSize);
+        ctx.setFont(Math.floor(t.iconSize / 2));
+        var initial = t.label.text.charAt(0).toUpperCase();
+        ctx.fillText(initial, ox + t.iconX + (t.iconSize - ctx.measureText(initial).width) / 2, oy + t.iconY + t.iconSize / 4);
+      } else env.renderIcon(t.spec, { x: ox + t.iconX, y: oy + t.iconY, w: t.iconSize, h: t.iconSize });
       ctx.setColor(THEME.ink);
       ctx.setFont(t.label.size);
       ctx.fillText(t.label.text, ox + t.labelX, oy + t.labelY);
@@ -739,6 +753,7 @@ module.exports = {
       { spec: 'tool.fonttest@full()', label: 'FontTest', section: 'Lab', dev: true },
       { spec: 'test.egl-service@full()', label: 'EGL Test', section: 'Lab', dev: true, requires: ['opengl'] }
     ];
+    _androidHomeReady = false;
     _pruneRecent(s, s.apps);
     _maybeShowWelcome(env);
   },
@@ -773,6 +788,7 @@ module.exports = {
         });
         return true;
       }
+      if (_androidHome.launch(env, launchApp.spec)) return true;
       _pushRecent(s, launchApp.spec);
       // Launched from the page -1 search: clear the panel's query with it.
       if ((s.page || 0) === -1) { s.agentPanelAction = 'clear_query'; s.agentQuery = ''; }
@@ -783,6 +799,7 @@ module.exports = {
     if (input.hit && input.hit.indexOf('recent:') === 0) {
       var rspec = s.recent[parseInt(input.hit.slice(7))];
       if (rspec) {
+        if (_androidHome.launch(env, rspec)) return true;
         _pushRecent(s, rspec);
         env.navigate(rspec);
         return true;
@@ -1038,6 +1055,15 @@ module.exports = {
     var W = env.w;
     var H = env.h;
     var s = env.state;
+    var nativeApps = _androidHome.sync(env);
+    if (nativeApps) {
+      _androidHomeReady = true;
+      s.apps = s.apps.filter(function(a) { return a.spec.indexOf('android:') !== 0; });
+      var insertAt = 0;
+      while (insertAt < s.apps.length && s.apps[insertAt].section === 'Essentials') insertAt++;
+      s.apps = s.apps.slice(0, insertAt).concat(nativeApps, s.apps.slice(insertAt));
+    }
+    _androidHome.drain().forEach(function(spec) { _pushRecent(s, spec); });
     var visibleApps = _appsForEnv(env, s.apps);
     _pruneRecent(s, visibleApps);
 
@@ -1425,6 +1451,12 @@ module.exports = {
     this._drawNav(ctx, env, s.page, m.minPage, m.maxPage, m.navTop, m.STRIP_H);
 
     if (tree) this._prewarmNeighbours(env, ctx, m);
+    if (_androidHome.pending()) env.timer(500);
+    if (_androidHome.error()) {
+      ctx.setColor(THEME.bg); ctx.fillRect(0, m.navTop - FONT.small - GAP * 2, env.w, FONT.small + GAP * 2);
+      ctx.setColor(THEME.ink); ctx.setFont(FONT.small);
+      ctx.fillText(truncateText(ctx, _androidHome.error(), env.w - PAD * 2), PAD, m.navTop - FONT.small - GAP);
+    }
   },
 
   // Agent-track summary for the dashboard line, or null when there is no

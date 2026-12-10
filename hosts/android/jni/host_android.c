@@ -2149,6 +2149,29 @@ static void apply_launch_intent(struct android_app *app) {
                                               "(Ljava/lang/String;)Ljava/lang/String;");
     jmethodID get_data = (*env)->GetMethodID(env, icls, "getDataString", "()Ljava/lang/String;");
 
+    /* HOME has no navigate extra. Route it through the existing root-unwind
+     * path so pressing Home leaves any Berrry screen, including Terminal. */
+    jmethodID get_action = (*env)->GetMethodID(env, icls, "getAction", "()Ljava/lang/String;");
+    jmethodID has_category = (*env)->GetMethodID(env, icls, "hasCategory", "(Ljava/lang/String;)Z");
+    jstring action = get_action ? (jstring)(*env)->CallObjectMethod(env, intent, get_action) : NULL;
+    jstring home_category = (*env)->NewStringUTF(env, "android.intent.category.HOME");
+    const char *action_text = action ? (*env)->GetStringUTFChars(env, action, NULL) : NULL;
+    int is_home = action_text && strcmp(action_text, "android.intent.action.MAIN") == 0 &&
+        has_category && (*env)->CallBooleanMethod(env, intent, has_category, home_category);
+    if (action_text) (*env)->ReleaseStringUTFChars(env, action, action_text);
+    if (action) (*env)->DeleteLocalRef(env, action);
+    (*env)->DeleteLocalRef(env, home_category);
+    if (is_home) {
+        berrry_host_lock(&g_link_mutex);
+        snprintf(g_pending_link, sizeof(g_pending_link), "app.home.launcher@full+scroll(columns~int)");
+        g_pending_link_url[0] = '\0';
+        berrry_host_unlock(&g_link_mutex);
+        (*env)->DeleteLocalRef(env, icls);
+        (*env)->DeleteLocalRef(env, intent);
+        jni_clear_exception(env);
+        return;
+    }
+
     jstring k = (*env)->NewStringUTF(env, "navigate");
     jstring v = (jstring)(*env)->CallObjectMethod(env, intent, get_extra, k);
     if (v) {
