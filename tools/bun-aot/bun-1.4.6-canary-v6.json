@@ -519,6 +519,13 @@
   "builtinCellsIndex": 59,
   "dataIndex": 57,
   "requestsIndex": 58,
+  "layoutsIndex": 2,
+  "allocationRowsIndex": 5,
+  "layoutDataSize": 32,
+  "instanceLayoutKind": 1,
+  "classDataSize": 56,
+  "classDataMethods": 16,
+  "layoutNote": "layouts[shape] = offset of LayoutData (32 bytes; word 0 bits 0-3 kind, 28 hasExtraPropertiesSlot, 29 hasExtensionData; u16 numberOfFields at 16, numberOfFieldOperands at 18), then FieldData[12 bytes: name24, flags, type, SlotData offset24|rep8], u32 field operands, MethodData[8 bytes: name, FunctionID]; Instance layouts have ClassData (56 bytes, numberOfMethods at 16) before it",
   "note": "ProgramTables: magic, ..., TableRange ranges[] at +68; builtinCells = FOR_EACH_AOT_PROGRAM_TABLE index 59 (27 object + 18 function + 14)"
  },
  "instance": {
@@ -526,6 +533,8 @@
   "note": "[x26+0x70] = Instance*; [x26+off] for 0<=off<staticsAbove = Instance fields, above and below = static slots",
   "staticsAbove": 4096,
   "fields": { "40": "stackLimit", "88": "singleCharacterStrings" },
+  "constants": { "60": 0 },
+  "constantsNote": "InstanceHeader byte 0x3c = mutatorShouldBeFenced: 0, raised code runs on one thread with no concurrent marker",
   "fieldsNote": "InstanceHeader words (runtime/AOTInstance.h), byte offset from x26: 0x28 stack limit (stackMirror; prologues compare sp with it), 0x58 singleCharacterStrings (one JSString* per char code)"
  },
  "cell": {

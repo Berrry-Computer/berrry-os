@@ -295,6 +295,9 @@ class Raiser {
     for (const r of S.use) init[r] = RT(r.startsWith('d') ? 'f' : gen ? (r === 'x9' ? 'w' : 'v') : '?');
     // the pinned notCellMask register is numberTag | 2, i.e. also the boxed int 2 (the compiler reuses it as that constant)
     const ncm = this.desc.registers.notCellMask;
+    // a method's own body (direct calls: x0 = this) knows the layout of its receiver
+    const fr = this.rec(f);
+    if (!gen && fr && fr.role === 0 && init.x0 && this.methodShapes().has(fr.id)) init.x0 = { k: 'rt', t: 'v', shape: this.methodShapes().get(fr.id) };
     init[ncm] = { k: 'c', v: (BigInt(this.desc.jsvalue.numberTag) | 2n) & M64 };
     entryFacts[0] = init;
     const meet = (A, B) => {
@@ -341,6 +344,7 @@ class Raiser {
               if (mem.post && i.writeback) F[rk(mem.base)] = { k: 'sp', off: base.off + mem.disp };
               continue;
             }
+            if (this.fieldAccess(m === 'ldp', [rk(o[0]), rk(o[1])], [isW(o[0]), isW(o[1])], rk(mem.base), F, mem.disp || 0, isW(o[0]) ? 4 : 8, setRt, st, usedLocal, i.writeback)) continue;
             fail('mem:pair-heap'); continue;
           }
           if (m === 'mov' && rk(o[1]) === 'sp' || (m === 'add' || m === 'sub') && (rk(o[1]) === 'sp' || rk(o[1]) === 'x29') && o[2].t === 'imm') {
@@ -364,6 +368,9 @@ class Raiser {
                   if (m === 'str') { const sf = F[d]; const e = sf && sf.k === 'c' ? this.constAs(sf.v, d.startsWith('d') ? 'f' : 'v', d) : sf && sf.k === 'rt' ? usedLocal(d) : null; if (e !== null) { st(`${usedLocal(br)}[${ie.e}] = ${e};`); continue; } }
                 }
               }
+              // an unmodelled table read: no code, an opaque fact; whatever consumes it reports the fallback
+              // (the usual consumer is an engine word of a new cell, which is dropped)
+              if (m.startsWith('ld') && d !== 'zr') { F[d] = { k: 'opaque', why: 'mem:indexed' }; continue; }
               fail('mem:indexed'); F[d] = RT('?'); continue;
             }
             if (base && base.k === 'pc' && m.startsWith('ld')) {
@@ -379,6 +386,7 @@ class Raiser {
               const inst = base.k === 'st' && off >= 0 && off < this.desc.instance.staticsAbove;
               if (inst && !isLoad) { fail('statics:store-instance-area'); continue; }
               if (base.k === 'st' && isLoad && off === this.desc.instance.offset) { F[d] = { k: 'inst' }; continue; }
+              if (inst && isLoad && this.desc.instance.constants && this.desc.instance.constants[off] !== undefined) { F[d] = { k: 'c', v: BigInt(this.desc.instance.constants[off]) }; continue; }
               if (inst && isLoad && this.desc.instance.fields && this.desc.instance.fields[off]) { F[d] = { k: 'ifld', name: this.desc.instance.fields[off] }; continue; }
               if (inst && isLoad) { fail('statics:instance-field@' + off.toString(16)); F[d] = RT('?'); continue; }
               if (isLoad) {
@@ -436,6 +444,7 @@ class Raiser {
                 if (e !== null) { st(`${obj}[${disp / 8}] = ${e};`); continue; }
               }
             }
+            if (['ldr', 'ldur', 'str', 'stur'].includes(m) && this.fieldAccess(isLoad, [d], [isW(o[0])], br, F, mem.disp || 0, 8, setRt, st, usedLocal, i.writeback)) continue;
             fail(isLoad ? 'mem:heap-load' : 'mem:heap-store'); if (isLoad) F[d] = RT('?'); continue;
           }
           // ---- constants and moves
@@ -462,6 +471,7 @@ class Raiser {
             if (sf && sf.k !== 'rt') { F[d] = sf; continue; }
             setRt(d, sf ? sf.t : '?', usedLocal(s));
             if (sf && sf.coll) F[d].coll = true;
+            if (sf && sf.shape !== undefined) F[d].shape = sf.shape;
             continue;
           }
           if (m === 'movi') { F[d] = { k: 'c', v: BigInt(o[1].v) }; continue; }
@@ -599,6 +609,9 @@ class Raiser {
                 default: e = null;
               }
             }
+            // sign mask (asr #63) and the abs / conditional-not idiom built on it: x ^ mask = mask ? ~x : x
+            if (!w && m === 'asr' && eb && eb.c === 63n) { setRt(d, 'i', `(${A} < 0 ? -1 : 0)`); F[d].signOf = rk(a); continue; }
+            if (!w && m === 'eor' && b && b.t === 'reg' && !b.shift && F[rk(b)] && F[rk(b)].signOf === rk(a)) { setRt(d, 'i', `(${Bv} ? -${A} - 1 : ${A})`); continue; }
             // the overflow fix-up after adds/subs + b.vs (sign-extend, flip the high word) gives back the
             // exact sum, which an exact register already holds
             if (m === 'eor' && !w && F[rk(a)] && F[rk(a)].exact && eb && eb.c === 0xffffffff00000000n && rk(a) === d) { F[d] = RT('i'); continue; }
@@ -635,6 +648,7 @@ class Raiser {
             continue;
           }
           if (m === 'udf' || m === 'brk' || m === 'nop') continue;
+          if (m === 'dmb' || m === 'dsb' || m === 'isb') continue;                 // fences: one thread in raised code
           fail('insn:' + m); if (d) F[d] = RT('?');
         } catch (e) {
           fail('raise-error:' + m); if (emitting && process.env.RAISE_DEBUG) console.error(e);
@@ -703,6 +717,7 @@ class Raiser {
       else if (!B.succ.length) T[B.b] = { k: 'stop' };
       if (term.ret) {
         const exp = [...S.exp].filter((r) => locals.has(r) || F[r]);
+        for (const r of exp) if (F[r] && F[r].k === 'opaque') fall(F[r].why, B.b);
         const sets = exp.map((r) => { const fe = F[r]; if (fe && fe.k === 'c') return `G.${r} = ${r.startsWith('d') ? numText(f64bits(fe.v)) : this.constAs(fe.v, '?', r)};`; if (fe && fe.k === 'rt') return `G.${usedLocal(r)} = ${r};`; return ''; }).filter(Boolean);
         emit(B.b, `${sets.join(' ')} return${S.async ? ' $ret' : ''};`); opsOut++;
       } else if (B.noreturn) {
@@ -963,6 +978,109 @@ class Raiser {
   }
 
   /** property-name identifier number -> JS text */
+  /** the fields of the layout of a shape (ProgramTables.layouts -> LayoutData + FieldData[]):
+   *  Map(byte offset in the cell -> {name, rep}) or null (aot/object/AOTLayoutData.h) */
+  layoutFields(shape) {
+    this.layoutCache ||= new Map();
+    if (this.layoutCache.has(shape)) return this.layoutCache.get(shape);
+    const T = this.desc.programTables || {}, lays = programTable(this.img, T.layoutsIndex), img = this.img;
+    let out = null;
+    if (lays && shape < lays.n && img.u32(lays.at + 4 * shape)) {
+      const L = img.off + img.sections.ProgramTables[0] + img.u32(lays.at + 4 * shape), nf = img.dv.getUint16(L + 16, true);
+      out = new Map();
+      for (let k = 0; k < nf; k++) {
+        const Fd = L + T.layoutDataSize + 12 * k, nm = img.u32(Fd) & 0xffffff, slot = img.u32(Fd + 8);
+        const name = this.ident(nm);
+        if (name !== null) out.set(slot & 0xffffff, { name, rep: slot >>> 24 });
+      }
+    }
+    this.layoutCache.set(shape, out);
+    return out;
+  }
+  /** FunctionID of a class method -> shape of the class's instances (Instance layouts: ClassData
+   *  before the LayoutData, MethodData[] after the fields and field operands) */
+  methodShapes() {
+    if (this.methodShapeMap) return this.methodShapeMap;
+    const M = this.methodShapeMap = new Map(), found = [], T = this.desc.programTables || {}, lays = programTable(this.img, T.layoutsIndex), img = this.img;
+    for (let sh = 0; lays && sh < lays.n; sh++) {
+      const lo = img.u32(lays.at + 4 * sh);
+      if (!lo) continue;
+      const L = img.off + img.sections.ProgramTables[0] + lo, w0 = img.u32(L);
+      if ((w0 & 15) !== T.instanceLayoutKind) continue;
+      const pre = (w0 >>> 29 & 1 ? 16 : 0) + (w0 >>> 28 & 1 ? 4 : 0);
+      const nMethods = img.u32(L - pre - T.classDataSize + T.classDataMethods);
+      const nf = img.dv.getUint16(L + 16, true), nfo = img.dv.getUint16(L + 18, true);
+      const at = L + T.layoutDataSize + 12 * nf + 4 * nfo;
+      for (let k = 0; k < nMethods && k < 4096; k++) found.push({ name: this.ident(img.u32(at + 8 * k) & 0xffffff), fid: img.u32(at + 8 * k + 4), sh });
+    }
+    // the image numbers functions differently from the map (whose ids are the compiler's): within the
+    // program's own unit the two differ by one constant, the one under which every method's name
+    // matches a map body of that name
+    const bodies = new Map();
+    (this.map ? this.map.functions : []).forEach((r) => { if (r && r.role === 0 && r.name && !(r.source || '').startsWith('/$bun/')) { if (!bodies.has(r.name)) bodies.set(r.name, []); bodies.get(r.name).push(r.id); } });
+    let ks = null;
+    for (const m of found) {
+      const c = new Set((bodies.get(m.name) || []).map((id) => m.fid - id));
+      ks = ks === null ? c : new Set([...ks].filter((k) => c.has(k)));
+    }
+    if (ks && ks.size === 1) { const K = [...ks][0]; for (const m of found) M.set(m.fid - K, m.sh); }
+    return M;
+  }
+  /** shape of an allocation number (ProgramTables.allocationRows: Number24 shape, Number24 form) */
+  allocationShape(n) {
+    const rows = programTable(this.img, (this.desc.programTables || {}).allocationRowsIndex);
+    return rows && n < rows.n ? this.img.u32(rows.at + 6 * n) & 0xffffff : null;
+  }
+  /** the field at a byte offset: of the object's layout when its shape is known ('internal' = a word
+   *  that is no named field), else the one every layout agrees on; null when unknown or ambiguous */
+  fieldAt(off, shape) {
+    if (shape !== undefined && shape !== null) { const fs = this.layoutFields(shape); return fs ? fs.get(off) || 'internal' : null; }
+    this.fieldByOff ||= new Map();
+    if (!this.fieldByOff.has(off)) {
+      const lays = programTable(this.img, (this.desc.programTables || {}).layoutsIndex);
+      let found;
+      for (let sh = 0; lays && sh < lays.n; sh++) {
+        const fs = this.layoutFields(sh), f = fs && fs.get(off);
+        if (!f) continue;
+        if (found === undefined) found = f; else if (found && (found.name !== f.name || found.rep !== f.rep)) found = null;
+      }
+      this.fieldByOff.set(off, found || null);
+    }
+    return this.fieldByOff.get(off);
+  }
+  /** field loads / stores on an object laid out by the image (regs[k] at disp + k*size): obj.name.
+   *  Returns false when this is not such an access (the caller reports the fallback) */
+  fieldAccess(isLoad, regs, ws, br, F, disp, size, setRt, st, usedLocal, writeback) {
+    const base = F[br];
+    if (writeback || !base || base.k !== 'rt' || (base.t !== 'v' && base.t !== '?') || base.coll) return false;
+    const shape = base.shape, plan = [];
+    for (let k = 0; k < regs.length; k++) {
+      const off = disp + k * size;
+      if (off < 16) { if (isLoad || shape === undefined) return false; plan.push(null); continue; }   // header words of a new cell
+      const f = this.fieldAt(off, shape);
+      if (!f || (f === 'internal' && isLoad)) return false;
+      if (f === 'internal') { plan.push(null); continue; }                       // an engine word of the new cell: not JS-visible
+      const r = regs[k], fp = r.startsWith('d');
+      const t = [0, 1].includes(f.rep) ? (fp ? null : 'v') : [9, 10].includes(f.rep) ? (fp ? 'f' : 'fb') : [4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17].includes(f.rep) ? (fp ? null : ws[k] ? 'w' : 'i') : null;
+      if (!t || (t === 'v' && ws[k])) return false;
+      let e = null;
+      if (!isLoad) {
+        const sf = F[r];
+        if (r === 'zr') e = t === 'v' ? null : '0';
+        else if (sf && sf.k === 'c') e = t === 'v' ? this.constAs(sf.v, 'v', r) : fp || t === 'fb' ? numText(f64bits(sf.v)) : String(Number(BigInt.asIntN(ws[k] ? 32 : 64, sf.v)));
+        else if (sf && sf.k === 'rt') e = usedLocal(r);
+        if (e === null) return false;
+      }
+      plan.push({ r, t, name: f.name, e });
+    }
+    const obj = usedLocal(br);
+    for (const p of plan) {
+      if (!p) continue;
+      const acc = /^[A-Za-z_$][\w$]*$/.test(p.name) ? `${obj}.${p.name}` : `${obj}[${JSON.stringify(p.name)}]`;
+      if (isLoad) setRt(p.r, p.t, acc); else st(`${acc} = ${p.e};`);
+    }
+    return true;
+  }
   /** a data word of ProgramTables.data (aot/runtime/AOTOperationData.h DataWord) -> JS source, or null */
   dataWord(w, depth = 0) {
     const NCM = BigInt(this.desc.jsvalue.numberTag) | 2n;
@@ -1125,6 +1243,18 @@ class Raiser {
       if (nm === null || thisv === null || args.includes(null)) return fail('stub:CallMethodById-args');
       return set('x0', 'v', `${thisv}[${JSON.stringify(nm)}](${args.join(', ')})`);
     }
+    // ---- a new cell of an allocation (x9 = allocation number): its fields are stored next, by name
+    if (/^AllocateCell\./.test(name)) {
+      const n = F.x9 && F.x9.k === 'c' ? Number(F.x9.v) : null;
+      if (n === null || this.allocationShape(n) === null) return fail('stub:AllocateCell-allocation');
+      set('x0', 'v', '{}'); F0.x0.shape = this.allocationShape(n); return;
+    }
+    // ---- a class object (x1 = NewClassRequest, x2 = the prototype cell made just before)
+    if (/->NewClass$/.test(name)) {
+      const req = F.x1 && F.x1.k === 'c' ? Number(F.x1.v) : null, proto = val('x2');
+      if (req === null || proto === null) return fail('stub:NewClass-args');
+      return set('x0', 'v', `$newClass(${req}, ${proto})`);
+    }
     // ---- constant collections built from ProgramTables.data: x1 = request
     if ((m = /->New(Set|Map)FromData$/.exec(name))) {
       const els = F.x1 && F.x1.k === 'c' ? this.collectionData(Number(F.x1.v)) : null;
@@ -1190,7 +1320,9 @@ ${this.opts.lib ? '' : '('}function () {
     "%AsyncFunction%": () => Object.getPrototypeOf(async function () {}).constructor, "%TypedArray%": () => Object.getPrototypeOf(Uint8Array) };
   const $B = (path) => { const ps = path.split("."); let v = ps[0][0] === "%" ? $intr[ps.shift()]() : $glob; for (const p of ps) v = v[p]; return v; };
   const $fb = (why) => { throw new Error("raise fallback: " + why); };
-  const $wide = (bits) => undefined;   // a raw 64-bit word with no JS meaning (dead where emitted)
+  const $wide = (bits) => undefined;
+  // a class whose constructor the compiled code never calls (it builds instances itself)
+  const $newClass = (req, proto) => { const c = function () { $fb("NewClass#" + req + " called"); }; c.prototype = proto; proto.constructor = c; return c; };   // a raw 64-bit word with no JS meaning (dead where emitted)
   const $stop = (why) => new Error("stop: " + why);
   const $isCell = (v) => (typeof v === "object" ? v !== null : typeof v === "string" || typeof v === "function" || typeof v === "symbol" || typeof v === "bigint");
   const $isObject = (v) => (typeof v === "object" ? v !== null : typeof v === "function");
