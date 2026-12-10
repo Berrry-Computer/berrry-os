@@ -414,7 +414,7 @@ function pathField(env, s, fx, fy, fw, fh) {
         h: fh,
         placeholder: 'path...',
         lineWidth: uiControlStroke(env),
-        focusLineWidth: uiSize(RULE, env, { min: RULE, max: RULE + 2 }),
+        focusLineWidth: uiSize(RULE, env, { min: RULE, max: RULE + 2, px: true }),
         hideOnSubmit: true
       });
     }

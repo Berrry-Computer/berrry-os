@@ -197,7 +197,7 @@ function searchField(env, s, fx, fy, fw, fh) {
         w: fw,
         h: fh,
         lineWidth: uiControlStroke(env),
-        focusLineWidth: uiSize(RULE, env, { min: RULE, max: RULE + 2 }),
+        focusLineWidth: uiSize(RULE, env, { min: RULE, max: RULE + 2, px: true }),
         hideOnSubmit: true,
         placeholder: 'Type word, press Enter...'
       });
