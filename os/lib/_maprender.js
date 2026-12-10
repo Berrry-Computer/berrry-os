@@ -8,7 +8,8 @@
 // light gray parks and blocks. Black text on white plates, never gray text.
 // ox/oy place each tile's top-left on screen; size is its edge in px. zoom is
 // the map's zoom on the 256px world (app.map's s.zoom), which picks widths
-// and what is shown. boxes collects label rects (callers can seed it so
+// and what is shown. It may be fractional: widths and fades follow it
+// continuously (zlerp), zoom tables use the whole zoom below it (zget). boxes collects label rects (callers can seed it so
 // their own labels win); labels stay between top and bottom. w/h are the
 // canvas being drawn (default the screen): a texture wider than the screen
 // must pass its own, or everything past env.w is culled.
@@ -32,7 +33,18 @@ var ROAD_W = { motorway: 12, trunk: 10, primary: 10, secondary: 8, tertiary: 7, 
 var ROAD_RANK = { path: 0, track: 1, service: 2, rail: 3, transit: 3, minor: 4, tertiary: 5,
                   secondary: 6, primary: 7, trunk: 8, motorway: 9 };
 var ZOOM_SCALE = { 11: 0.3, 12: 0.32, 13: 0.38, 14: 0.45, 15: 0.6, 16: 0.78, 17: 1, 18: 1.25, 19: 1.6, 20: 2 };
-var MIN_ROAD_RANK = { 11: 7, 12: 6, 13: 6, 14: 5, 15: 4, 16: 2, 17: 0, 18: 0, 19: 0, 20: 0 };
+// The zoom each road class shows from, on every screen (a dense one shows no
+// more roads than its ground scale carries: the grid only gets thinner).
+// Monotonic by rank, so zooming in never takes a road away. The tiles carry
+// minor streets from data zoom 12 and service roads from 13 (OpenMapTiles).
+var ROAD_MINZ = { motorway: 0, trunk: 0, primary: 8, secondary: 9, tertiary: 11, minor: 12,
+                  service: 14, rail: 15, transit: 15, track: 15, path: 15 };
+// Side streets, service roads and paths thin out by ROAD_BASE per zoom below
+// 17 (no steps), down to a hairline; arterials keep ZOOM_SCALE.
+var ROAD_BASE = 1.45;
+// Minor streets fade from this (a light rule under the arterials) at zoom 13
+// to ink at 15.
+var MINOR_LIGHT = { lcd: '#D8D2C4', ink: '#A0A0A0' };
 // Names: tertiary and up through detail zoom 15, side streets from 16.
 var MIN_NAME_RANK = { 11: 8, 12: 7, 13: 7, 14: 6, 15: 5, 16: 4, 17: 0, 18: 0, 19: 0, 20: 0 };
 // POIs by zoom: worst rank shown and how many labels to try.
@@ -46,7 +58,25 @@ function setColor(ctx, c) {
   if (c !== _color) { _color = c; ctx.setColor(c); }
 }
 
+// table[z] for a fractional z: geometric between the whole zooms around it.
+function zlerp(table, z) {
+  var a = Math.floor(z), f = z - a, va = zget(table, a);
+  if (!f) return va;
+  return va * Math.pow(zget(table, a + 1) / va, f);
+}
+
+function mixHex(a, b, t) {
+  var x = parseInt(a.slice(1), 16), y = parseInt(b.slice(1), 16), out = 0;
+  for (var sh = 16; sh >= 0; sh -= 8) {
+    var ca = (x >> sh) & 255, cb = (y >> sh) & 255;
+    out = out * 256 + Math.round(ca + (cb - ca) * t);
+  }
+  return '#' + (0x1000000 + out).toString(16).slice(1).toUpperCase();
+}
+
+// table[z] for the whole zoom at or below z (zoom is fractional at rest).
 function zget(table, z) {
+  z = Math.floor(z);
   if (table[z] != null) return table[z];
   return z < 11 ? table[11] : table[20];
 }
@@ -166,19 +196,24 @@ var _lineBuf = new Float32Array(4096);
 // minSize: skip a ring whose screen box is smaller than that both ways.
 function strokeRings(ctx, env, t, l, f, extent, w, cut, minSize) {
   ctx.setLineWidth(w);
-  var k = t.size / extent, r = _rot, W = env.w, H = env.h, disc = w >= 4, hw = w / 2;
+  var k = t.size / extent, r = _rot, W = env.w, H = env.h, disc = w >= 4, hw = w / 2, tol = Math.max(1.5, w * 0.35);
   for (var i = l.rings[f]; i < l.rings[f + 1]; i++) {
     var src = ringOf(l, i), n = src.length;
     if (n < 4) continue;
     if (_lineBuf.length < n) _lineBuf = new Float32Array(n * 2);
-    var buf = _lineBuf, minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    var buf = _lineBuf, minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, m = 0;
+    // Uncut lines drop vertices within tol px of the last one kept (1.5 px,
+    // a third of a wide road's width): at low zoom a street is dozens of
+    // points per pixel run, each a drawLine and a disc.
     for (var q = 0; q < n; q += 2) {
       var x = t.ox + src[q] * k, y = t.oy + src[q + 1] * k;
       if (r) { var dx = x - r.px, dy = y - r.py; x = r.px + dx * r.c - dy * r.s; y = r.py + dx * r.s + dy * r.c; }
-      buf[q] = x; buf[q + 1] = y;
+      if (!cut && m && q + 2 < n && Math.abs(x - buf[m - 2]) + Math.abs(y - buf[m - 1]) < tol) continue;
+      buf[m++] = x; buf[m++] = y;
       if (x < minX) minX = x; if (x > maxX) maxX = x;
       if (y < minY) minY = y; if (y > maxY) maxY = y;
     }
+    if (!cut) n = m;
     if (maxX < -w || minX > W + w || maxY < -w || minY > H + w) continue;
     if (minSize && maxX - minX < minSize && maxY - minY < minSize) continue;
     for (var p = 0; p + 3 < n; p += 2) {
@@ -219,20 +254,26 @@ function placeLabel(ctx, env, o, text, cx, cy, size, bold, nudge) {
 // Road hierarchy: arterials (secondary and up) wide with a heavy casing (and
 // a warm fill on color), tertiary cased, residential streets a single line
 // until detail zoom 17 (cased from there), service roads thinner and gray,
-// paths and tracks dotted.
+// paths and tracks dotted. Class cut-offs (ROAD_MINZ) and the thin classes'
+// widths follow the view zoom z continuously.
 function drawRoads(ctx, env, tiles, z, zd) {
-  var scale = zget(ZOOM_SCALE, z), minRank = zget(MIN_ROAD_RANK, zd);
+  var scale = zlerp(ZOOM_SCALE, z);
+  var thin = Math.pow(ROAD_BASE, Math.min(0, z - 17)) * (z > 17 ? scale : 1);
+  var minorInk = mixHex(_pal === COLOR ? MINOR_LIGHT.lcd : MINOR_LIGHT.ink, INK, Math.max(0, Math.min(1, (z - 13) / 2)));
   var roads = [], minCased = zd >= 17 ? 4 : 5;
   forFeatures(tiles, 'transportation', function (t, l, f, e) {
     var c = prop(l, 'class', f), rank = ROAD_RANK[c];
-    if (l.type[f] !== 2 || rank == null || rank < minRank || prop(l, 'brunnel', f) === 'tunnel') return;
+    if (l.type[f] !== 2 || rank == null || z < ROAD_MINZ[c] || prop(l, 'brunnel', f) === 'tunnel') return;
     // Sidewalks are mapped as separate ways in dense cities; on a 600px
     // screen they turn every street into a double line.
     // Steps and platforms are short stubs that read as stray marks.
     var sc = prop(l, 'subclass', f);
     if (c === 'path' && (sc === 'footway' || sc === 'pedestrian' || sc === 'steps' || sc === 'platform')) return;
-    var w = Math.max(px(2), Math.round(ROAD_W[c] * scale * _s * (rank >= 6 ? 1.15 : 1)));
-    roads.push({ t: t, l: l, f: f, e: e, rank: rank, w: w, cased: rank >= minCased });
+    var w = rank >= 5 ? Math.max(px(2), Math.round(ROAD_W[c] * scale * _s * (rank >= 6 ? 1.15 : 1)))
+                      : Math.max(px(1), Math.round(ROAD_W[c] * thin * _s));
+    // Below 13 a tertiary is part of the grid (data zoom 12 has hundreds).
+    var grid = rank === 4 || (rank === 5 && z < 13);
+    roads.push({ t: t, l: l, f: f, e: e, rank: rank, w: w, grid: grid, cased: rank >= minCased && !grid });
   });
   roads.sort(function (a, b) { return a.rank - b.rank; });
   // Single lines first: the cased roads crossing them cover them.
@@ -247,10 +288,16 @@ function drawRoads(ctx, env, tiles, z, zd) {
       if (ctx.setLineDash) ctx.setLineDash([]);
     } else if (g.rank === 2) {
       setColor(ctx, EDGE);
-      strokeRings(ctx, env, g.t, g.l, g.f, g.e, Math.max(2, Math.round(g.w * 0.3)));
-    } else {
+      strokeRings(ctx, env, g.t, g.l, g.f, g.e, Math.max(px(1), Math.round(g.w * 0.4)));
+    } else if (g.grid && g.rank === 5) {
+      setColor(ctx, minorInk);
+      strokeRings(ctx, env, g.t, g.l, g.f, g.e, Math.max(px(1), Math.round(ROAD_W.minor * thin * _s * 0.5)));
+    } else if (g.rank === 3) {
       setColor(ctx, INK);
-      strokeRings(ctx, env, g.t, g.l, g.f, g.e, g.rank === 3 ? px(2) : Math.max(2, Math.round(g.w * 0.4)));
+      strokeRings(ctx, env, g.t, g.l, g.f, g.e, px(2));
+    } else {
+      setColor(ctx, minorInk);
+      strokeRings(ctx, env, g.t, g.l, g.f, g.e, Math.max(px(1), Math.round(g.w * 0.4)));
     }
   }
   // Casings under fills, so crossings join instead of overlapping outlines.
@@ -268,7 +315,7 @@ function drawRoads(ctx, env, tiles, z, zd) {
 }
 
 function drawLabels(ctx, env, tiles, z, zd, o) {
-  var scale = zget(ZOOM_SCALE, z), close = z >= 17, closeD = zd >= 17;
+  var scale = zlerp(ZOOM_SCALE, z), close = z >= 17, closeD = zd >= 17;
   forFeatures(tiles, 'place', function (t, l, f, e) {
     var name = prop(l, 'name', f);
     if (!name) return;
@@ -399,6 +446,137 @@ function drawPois(ctx, env, tiles, z, o) {
   }
 }
 
+// ---- label candidates (the map's label layer) ------------------------------
+// collect(env, tiles, o) -> candidates for a label layout done by the caller
+// in screen space, kept stable across zooms, instead of labels drawn into the
+// texture. Points are unturned texture px (the caller applies o.rot). Each:
+// {key, kind, text, sym, x, y, size, bold, prio, sticky, alts, symOnly}.
+// prio: lower places first. sticky: this zoom's thresholds leave it out, so
+// it is kept only if it is already shown (a label shown at z stays at z+1).
+// Streets carry alts, on-tile segment midpoints [x, y, len], longest first,
+// so a layout can keep a name where it was.
+// Text sizes do not change with zoom: a label keeps its size through a pinch.
+var LABEL_SIZE = { place: 18, water: 18, street: 15, landmark: 14, poi: 14, sym: 18 };
+function labelSizes(scale) {
+  _s = scale > 1 ? scale : 1;
+  var out = {};
+  for (var k in LABEL_SIZE) out[k] = px(LABEL_SIZE[k]);
+  out.pad = px(3); out.edge = px(2);
+  return out;
+}
+function rawPoint(t, l, i, extent) {
+  var k = t.size / extent, q = l.at[l.rings[i]];
+  return [t.ox + l.pts[q] * k, t.oy + l.pts[q + 1] * k];
+}
+function collect(env, tiles, o) {
+  var z = o.zoom, zd = o.detailZoom != null ? o.detailZoom : z;
+  var W = o.w, H = o.h, out = [], byKey = {}, S = labelSizes(o.scale);
+  _rot = null;
+  for (var ti = 0; ti < tiles.length; ti++) {
+    var tt = tiles[ti], kk = 4096 / tt.size;
+    tt.view = { x0: -tt.ox * kk, y0: -tt.oy * kk, x1: (W - tt.ox) * kk, y1: (H - tt.oy) * kk };
+  }
+  function add(c) {
+    var prev = byKey[c.key];
+    if (prev) {
+      // The same name from two tiles (a street crossing a tile edge): one
+      // label, every segment a place it may sit.
+      if (c.alts && prev.alts) prev.alts = prev.alts.concat(c.alts);
+      if (prev.sticky && !c.sticky) { prev.sticky = false; prev.prio = Math.min(prev.prio, c.prio); }
+      return;
+    }
+    byKey[c.key] = c; out.push(c);
+  }
+  forFeatures(tiles, 'place', function (t, l, f, e) {
+    var name = prop(l, 'name', f);
+    if (!name) return;
+    var pc = prop(l, 'class', f), p = rawPoint(t, l, f, e), rank = prop(l, 'rank', f);
+    // A city's name in the middle of a street map is noise: from detail 15
+    // none is added (one already shown stays).
+    var big = pc === 'city' || pc === 'town' || pc === 'state' || pc === 'country' || pc === 'continent';
+    add({ key: 'pl:' + name, kind: 'place', text: name, x: p[0], y: p[1], size: S.place, bold: true,
+          prio: rank == null ? 50 : rank, sticky: zd >= 15 && big });
+  });
+  forFeatures(tiles, 'water_name', function (t, l, f, e) {
+    var name = prop(l, 'name', f);
+    if (!name || l.type[f] !== 1) return;
+    var p = rawPoint(t, l, f, e);
+    add({ key: 'wa:' + name, kind: 'water', text: name, x: p[0], y: p[1], size: S.water, bold: true, prio: 1000 });
+  });
+  // Landmarks from detail 15 on (stations, campuses, hospitals, stadiums,
+  // zoos; big named parks from the park layer): a few at 15, more at 16, as
+  // many as fit from 17 on.
+  if (zd >= 15) {
+    var lm = [];
+    forFeatures(tiles, 'poi', function (t, l, f, e) {
+      var pc = prop(l, 'class', f), name = prop(l, 'name', f), rank = prop(l, 'rank', f);
+      if (!name || !LANDMARK_SYMBOL[pc]) return;
+      var p = rawPoint(t, l, f, e);
+      lm.push({ name: name, pc: pc, x: p[0], y: p[1], rank: rank == null ? 1e9 : rank });
+    });
+    var bigPark = Math.min(W, H) / 5;
+    forFeatures(tiles, 'park', function (t, l, f, e) {
+      var name = prop(l, 'name', f);
+      if (!name || l.type[f] !== 3) return;
+      var k = t.size / e, bw = (l.box[f * 4 + 2] - l.box[f * 4]) * k, bh = (l.box[f * 4 + 3] - l.box[f * 4 + 1]) * k;
+      if (Math.min(bw, bh) < bigPark) return;
+      lm.push({ name: name, pc: 'park', x: t.ox + (l.box[f * 4] + l.box[f * 4 + 2]) / 2 * k,
+                y: t.oy + (l.box[f * 4 + 1] + l.box[f * 4 + 3]) / 2 * k,
+                rank: 3 - Math.min(2, bw * bh / (bigPark * bigPark * 25)) });
+    });
+    lm.sort(function (a, b) { return a.rank - b.rank; });
+    var maxL = zd >= 17 ? 1e9 : zd >= 16 ? 10 : 6, nl = 0;
+    for (var li = 0; li < lm.length; li++) {
+      var q = lm[li];
+      if (byKey['lm:' + q.name]) continue;
+      add({ key: 'lm:' + q.name, kind: 'landmark', text: q.name, sym: LANDMARK_SYMBOL[q.pc], x: q.x, y: q.y,
+            size: S.landmark, bold: true, prio: 2000 + li, sticky: nl++ >= maxL });
+    }
+  }
+  // Street names: every on-texture segment long enough to hold one,
+  // arterials first.
+  var scale = zlerp(ZOOM_SCALE, z), minRank = zget(MIN_NAME_RANK, zd), minLen = 60 * scale * _s;
+  forFeatures(tiles, 'transportation_name', function (t, l, f, e) {
+    var rank = ROAD_RANK[prop(l, 'class', f)], name = prop(l, 'name', f);
+    if (!name || rank == null) return;
+    var k = t.size / e, alts = [];
+    for (var ri = l.rings[f]; ri < l.rings[f + 1]; ri++) {
+      var src = ringOf(l, ri);
+      for (var p = 0; p + 3 < src.length; p += 2) {
+        var x0 = t.ox + src[p] * k, y0 = t.oy + src[p + 1] * k, x1 = t.ox + src[p + 2] * k, y1 = t.oy + src[p + 3] * k;
+        var mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+        if (mx < 0 || mx > W || my < 0 || my > H) continue;
+        var dx = x1 - x0, dy = y1 - y0, len = Math.sqrt(dx * dx + dy * dy);
+        if (len >= minLen) alts.push([mx, my, len]);
+      }
+    }
+    if (!alts.length) return;
+    alts.sort(function (a, b) { return b[2] - a[2]; });
+    if (alts.length > 8) alts.length = 8;
+    add({ key: 'st:' + name, kind: 'street', text: name, x: alts[0][0], y: alts[0][1], alts: alts,
+          size: S.street, bold: false, prio: 3000 + (10 - rank) * 100, sticky: rank < minRank });
+  });
+  // POIs from detail 17: symbol and name, or the symbol alone where the
+  // name does not fit or past the name budget (the layout decides).
+  if (zd >= 17) {
+    var maxRank = zget(POI_RANK, zd), maxN = zget(POI_MAX, zd), pois = [];
+    forFeatures(tiles, 'poi', function (t, l, f, e) {
+      var pc = prop(l, 'class', f), name = prop(l, 'name', f), rank = prop(l, 'rank', f);
+      if (!name || POI_SKIP[pc] || rank == null) return;
+      var p = rawPoint(t, l, f, e);
+      pois.push({ name: name, pc: pc, rank: rank, x: p[0], y: p[1] });
+    });
+    pois.sort(function (a, b) { return a.rank - b.rank; });
+    for (var pi = 0; pi < pois.length; pi++) {
+      var pq = pois[pi];
+      if (byKey['lm:' + pq.name]) continue;
+      add({ key: 'po:' + pq.name, kind: 'poi', text: pq.name, sym: POI_SYMBOL[pq.pc] || '•', x: pq.x, y: pq.y,
+            size: S.poi, bold: false, prio: 5000 + pi, sticky: pq.rank > maxRank, symOnly: pi >= maxN });
+    }
+  }
+  return out;
+}
+
 function draw(ctx, env, tiles, o) {
   var z = o.zoom, zd = o.detailZoom != null ? o.detailZoom : z;
   _color = null;   // the caller drew in its own colors
@@ -466,4 +644,4 @@ function draw(ctx, env, tiles, o) {
   if (o.labels !== false) { drawLabels(ctx, env, tiles, z, zd, o); mark('labels'); }
 }
 
-module.exports = { draw: draw };
+module.exports = { draw: draw, collect: collect, labelSizes: labelSizes };
