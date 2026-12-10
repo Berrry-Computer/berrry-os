@@ -56,6 +56,34 @@ export function programTable(img, index) {
   return { at: base + img.u32(r), n: img.u32(r + 4) };
 }
 
+/** unsigned 32-bit remainder by a constant, as the compiler emits it (magic-number quotient, then
+ *  x - q * c): `q = Math.floor((x >>> 0) / c); r = (x - Math.imul((q | 0), c)) | 0;` becomes
+ *  `r = ((x >>> 0) % c) | 0;` (one op instead of five on QuickJS), and the quotient line goes when
+ *  q is written again before it is read in the same block */
+export function fuseDivRem(lines) {
+  const out = lines.slice();
+  for (let k = 0; k + 1 < out.length; k++) {
+    const a = /^(\s*)(\w+) = Math\.floor\(\((\w+) >>> 0\) \/ (\d+)\);$/.exec(out[k]);
+    if (!a) continue;
+    const [, ind, q, x, c] = a;
+    const b = new RegExp(`^(\\s*)(\\w+) = \\(${x} - Math\\.imul\\(\\(${q} \\| 0\\), ${c}\\)\\) \\| 0;$`).exec(out[k + 1]);
+    if (!b || +c >= 2 ** 31) continue;
+    out[k + 1] = `${b[1]}${b[2]} = ((${x} >>> 0) % ${c}) | 0;`;
+    const re = new RegExp(`\\b${q}\\b`);
+    let dead = false;
+    for (let j = k + 2; j < out.length; j++) {
+      const t = out[j].trim();
+      if (t.startsWith('}') || t.endsWith('{') || /^\w+:/.test(t)) break;          // block edge: keep it
+      if (!re.test(t)) continue;
+      const w = new RegExp(`^${q} = (.*);$`).exec(t);
+      dead = !!w && !re.test(w[1]);
+      break;
+    }
+    if (dead) { out.splice(k, 1); k--; }
+  }
+  return out;
+}
+
 /** JSValue constant (raw 64-bit NaN-box) -> JS source text, or null */
 function jsConst(v, desc) {
   const t = { undefined: 0xa, null: 2, false: 6, true: 7, numberTag: desc.jsvalue.numberTag };
@@ -745,7 +773,7 @@ class Raiser {
       const sf = structureFunction(blocks, 0);
       if (sf) {
         this.stats.structured = (this.stats.structured || 0) + 1;
-        const al = this.opts.alias !== false && sf.loops ? aliasBuiltins(sf.code) : { lines: sf.code, decls: [] };
+        const al = this.opts.alias !== false && sf.loops ? aliasBuiltins(fuseDivRem(sf.code)) : { lines: fuseDivRem(sf.code), decls: [] };
         const kw = this.opts.letLocals ? 'let' : 'var';   // QuickJS checks the TDZ on every `let` access
         const text = al.lines.join('\n');
         const lets = [...(S.async ? ['$ret'] : []), ...sf.vars, ...al.decls, ...(webs ? decl.filter((r) => new RegExp(`\\b${r}\\b`).test(text)) : decl), ...(webs ? webs.added : [])];

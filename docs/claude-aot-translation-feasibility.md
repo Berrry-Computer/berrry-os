@@ -358,12 +358,15 @@ There is one program per feature. Each counts only when the raised JS prints the
 | s1-intloop | 145 | 86 | 0.59 | 1/1 | ok / ok |
 | s2-closure | 152 | 85 | 0.56 | 3/3 | ok / ok |
 | s3-nested | 125 | 83 | 0.66 | 1/1 | ok / ok |
-| 05-class | 77 | 28 | 0.36 | 2/4 | fallback |
-| 06-array | 1,498 | 575 | 0.38 | 0/6 | fallback |
-| 08-trycatch | 271 | 111 | 0.41 | 0/2 | fallback |
-| 10-generator | 571 | 254 | 0.45 | 0/6 | fallback |
-| 11-mapset | 336 | 155 | 0.46 | 0/2 | fallback |
+| 05-class | 77 | 35 | 0.45 | 4/4 | ok / ok |
+| 06-array | 149 | 69 | 0.46 | 3/3 (+3 host) | ok / ok |
+| 08-trycatch | 32 | 8 | 0.25 | 1/1 (+1 host) | ok / ok |
+| 10-generator | 37 | 13 | 0.35 | 1/1 (+5 host) | ok / ok |
+| 11-mapset | 97 | 58 | 0.60 | 1/1 (+1 host) | ok / ok |
 
+All 13 rungs and the three speed programs pass (December 2026 run). "+N host" counts Bun builtins
+compiled into the image that are no longer raised (below); the insn counts of 06/08/10/11 dropped
+for that reason (06 was 1,498 insns with them).
 **Ratio.** The raiser emits 0.3–0.7 JS operations per arm64 instruction. In loop-heavy code those operations are plain number arithmetic (`Math.imul`, `| 0`, `Math.floor(x / D)`). In call code they are host builtin calls.
 
 **What each passing rung needed:**
@@ -400,15 +403,56 @@ There is one program per feature. Each counts only when the raised JS prints the
 - **12: property names and boxed builtins.** `GetById*` sites take the identifier number from the w9 the per-site thunk loads; identifier N of kind Text is StringID N (`ImageText.identifier`). `CallMethodOf(Proven)BuiltinClass.<Form>.nN#ID` is `x8[name](args)`. `CallBoxedBuiltin.<Form>.nN` maps the BoxedCallForm onto a builtin path (`JSON.stringify`, `Math.max`, `Map.prototype.get`, getters such as `Map.prototype.size`). Instance field 0x58 (`singleCharacterStrings`) is read as one-character strings. Arrays are modelled by their JS values: the IndexingType byte is constant `ArrayWithContiguous`, the butterfly is an alias of the array, `[bf,#-8]` is `.length` and `[bf,x,lsl #3]` is `a[x]`.
 - **13: regular expressions.** `SharedRegExpLiteral` (x11 = record) reads the 32-byte `RegExps` record (pattern StringID at +0, Yarr flags at +28, bit order `dgimsuvy`) and becomes `new RegExp(src, flags)`. `RegExpMatchLiteral.{Test,Exec,Search,Match}WithoutObject` and `StringReplaceRegExp*` become the String/RegExp methods.
 
-**What the failing rungs still need:**
+- **Bun's JS builtins compiled into the image (06, 08, 10, every program).** A function whose map
+  `F` record names a source under `/$bun/js/` is not raised. `jsBuiltins` in the descriptor maps its
+  file to a host path (`engine/ArrayIteratorPrototype.ts:next` → `%ArrayIterator%.prototype.next`,
+  `engine/XPrototype.ts` → `X.prototype.name` by rule, plus a `names` table for the odd ones such as
+  `prelude/array-sort.ts:sort`). A `bl`/tail `b` to it becomes `$B(path).call(x0, x1..xk)` (direct
+  calls pass `this` in x0; k = the highest argument register the body reads). `%X%` intrinsics with
+  no global path come from a small prelude table (`[][Symbol.iterator]()` and so on). A builtin with
+  no host equivalent falls back as `host:no-equivalent:<file>:<name>` (p2 has two:
+  `iterator-consumers.ts:openIterator` / `wayToStepIterator`).
+- **10: generators.** Iteration over a generator compiles to calls of `%Generator%.prototype.next`
+  (a host builtin now), so the rung needed no generator raising; `StepGenerator`/`ResumeGenerator`
+  bodies are still open (p1 has some).
+- **06: arrays.** `NewEmptyArray.*` / `NewArrayWithIndexingType` → `[]`; `CallMethodById.nN` →
+  `x8[name](args)`; `tbz/tbnz` and w-register reads of a value use its int32 payload; a dead wide
+  constant is `$wide(bits)`.
+- **08: errors.** `NewError` (x1 = ErrorKind, x2 = message, x3 = options) → `new TypeError(msg)`;
+  `Catch` → the pending exception. The compiler had folded the try/catch into straight-line code, so
+  no SideTables handler was needed for this rung (p3 still has one). `GetById*` takes its base in x0
+  (`StubRegister::R0`), not x1.
+- **11: constant collections.** `NewSetFromData` / `NewMapFromData` (x1 = byte offset of a
+  `CollectionDataRequest` in `ProgramTables.requests`, table 58) read the element list from
+  `ProgramTables.data` (table 57: an array node is u32 count + a second header word + `DataWord`s:
+  immediates are JSValues, tag 0 = string constant, tag 4 = nested node) and become
+  `new Set([1, 2, 2, 3])`. The result carries a `coll` fact: `[set+0x10]` (storage, null while empty)
+  and `[storage+0xc]` (live count) become `.size` (`cell.collection` in the descriptor). `adds`/`subs`
+  on w registers keep the exact sum and give `b.vs` = "does not fit in int32"; the overflow fix-up
+  (`sxtw`, `eor #0xffffffff00000000`) is then the identity. The pinned x28 (`notCellMask` =
+  numberTag | 2) is also the boxed int 2, which the compiler reuses as that constant.
+- **05: objects from the image's layouts.** `ProgramTables.layouts` (table 2) gives each shape's
+  `LayoutData` (32 bytes) followed by `FieldData[]` (identifier, `SlotData` offset + representation)
+  and `MethodData[]`; `allocationRows` (table 5) gives an allocation's shape. `AllocateCell.*`
+  (x9 = allocation) → `{}` with a `shape` fact; stores/loads at its field offsets → `o.x` (raw int32
+  / int64 / double / JSValue representations all become JS numbers or values); header words and
+  unnamed engine words of the new cell are dropped. A method body's receiver (x0) gets its class's
+  instance shape: method FunctionIDs in the image differ from the map's ids by one per-unit offset,
+  found as the only offset under which every method name matches a map body of that name (31 in 05,
+  44 in p4). Without a known shape, an offset is accepted only when every layout agrees on its name.
+  `NewClass` → `$newClass(request, prototype)` (a constructor that is never called: the compiled
+  code builds instances itself). Also: `asr #63` sign masks and the `eor`/`sub` abs idiom, fences
+  as no-ops, InstanceHeader 0x3c (`mutatorShouldBeFenced`) = 0, and unmodelled indexed table loads
+  become opaque facts that fail only where something consumes them.
 
-| Rung | Needs |
+**What the bigger programs still need** (top fallbacks after this run):
+
+| Program | Needs |
 | --- | --- |
-| 05 | `AllocateCell.*` + `NewClass` and inline object initialisation: field offsets must come from the `layouts`/`fieldTable` ProgramTables (`LayoutData`), and `NewClass` takes a `NewClassRequest` (class index) |
-| 06 / 10 | `NewEmptyArray`, `ArrayLiteral`, `GetByValCached`, `GetLengthAtSite`, iterator stubs; 06 also runs Bun's own `ArrayIteratorPrototype.next` (980 insns), which every program that iterates carries |
-| 08 | `NewError`, the `Catch` handler entry from SideTables → `try/catch`; the bundled `ArrayIteratorPrototype.next` again |
-| 10 | `StepGenerator` / `ResumeGenerator` → generator functions, `Substring`, `CharacterAt`, `PutById` |
-| 11 | done: `NewMap`, `Map/Set{Set,Get,Has,Add,Delete}.*`. Left: `NewSetFromData` (a `CollectionDataRequest` into the data-builder tables), `Set.size` read inline as `[set+0x10]` then `[storage+0xc]`, int32 `adds` on a value whose int-ness a branch proved |
+| p4-shapes | `ResolveHeritage` (`extends`), receivers of inherited methods (a shape per subclass), `StoreStringConstant`, `Concatenate.n2`, field reads on `super`-built objects |
+| p3-asyncpipe | `ArrayLiteral.nN`, `PromiseThen.OnFulfilled`, `RejectPromise`, the SideTables `Catch` landing pad → `try/catch`, `fcsel`, `StringToNumber*` |
+| p2-wordfreq | `StringSplitString`, `ReserveTableCapacity`, `FindKeyInMap.String`, `AppendIterable`, the two iterator-consumer builtins with no host equivalent |
+| p1-jsonpretty | untyped tag tests (`branch:untyped-condition` 88, `cmp:untyped` 51), heap loads of objects with no known shape (94), 64-bit `orr` boxing (36), `StepGenerator` bodies |
 
 Every rung also needs tag tests on values whose type the raiser has not inferred (`cmp:untyped`): `tst x,x28`, `ldurb [x,#5]` (JSType) and the boolean/null/undefined compares become `typeof` tests.
 
@@ -417,12 +461,18 @@ Every rung also needs tag tests on values whose type the raiser has not inferred
 | program | arm64 insns | JS ops out | ratio | functions w/o fallback | node / qjs |
 | --- | ---: | ---: | ---: | --- | --- |
 | p5-asyncsum (two awaited adds) | 58 | 34 | 0.59 | 3/3 | ok / ok |
-| p4-shapes (class hierarchy, super) | 838 | 380 | 0.45 | 7/15 | fallback |
-| p3-asyncpipe (async + try/catch) | 932 | 378 | 0.41 | 0/12 | fallback |
-| p2-wordfreq (Map, split, sort) | 6,460 | 3,517 | 0.54 | 3/39 | fallback |
-| p1-jsonpretty (recursive pretty-printer) | 77,534 | 36,788 | 0.47 | 95/414 | fallback |
+| p4-shapes (class hierarchy, super) | 394 (was 838) | 188 | 0.48 | 7/12 (+3 host; was 7/15) | fallback |
+| p3-asyncpipe (async + try/catch) | 363 (was 932) | 155 | 0.43 | 0/5 (+7 host; was 0/12) | fallback |
+| p2-wordfreq (Map, split, sort) | 589 (was 6,460) | 299 | 0.51 | 0/3 (+36 host; was 3/39) | fallback |
+| p1-jsonpretty (recursive pretty-printer) | 40,657 (was 77,534) | 21,435 | 0.53 | 88/224 (+190 host; was 95/414) | fallback |
 
-Their fallbacks are the 05/08/10/11 gaps plus the Bun builtins written in JS that get compiled into the image (`Array.prototype.map`/`join`, the array iterator, `Object.keys`): p1 is 21 lines and carries 414 functions. Lifting those builtins is wasted work; the next generic step is to recognise a function whose source is `/$bun/js/...` (the `F` record's file) and call the host's builtin instead.
+Calling the host's builtins instead of raising Bun's `/$bun/js` functions removed 236 of the 480
+functions of p1–p4 and 48–91% of their instructions. p1's remaining 224 are still mostly Bun's
+Node-compat modules, not the program: by map source, `internal:util` 116 (util.inspect, the
+`console.log` formatter its output path pulls in), `internal:shared` 35, `internal:primordials` 32,
+`node:url` 22, `internal:validators` 11, and only 6 from the program's own file. Mapping those
+modules to the host the same way (`internal:util` → `util.inspect`, primordials → the intrinsics
+they alias) is the next generic step for p1. No p1–p4 program passes yet; the table above says why.
 
 ### Synthetic example (made up, not from any binary)
 
@@ -508,6 +558,13 @@ ldr  xzr, [x26, #0x4000]               // safepoint poll: dropped
   - Type inference for tag tests: ~5–10 agent-hours.
   - async, generators and try/catch: ~10 agent-hours.
   - A tail of one-off idioms to get from ~80% to ≥90% of functions raised: 20–60 agent-hours.
+- **December 2026 run.** ~5 agent-hours took the ladder from 8 to 13 of 13 (host builtins, errors,
+  data-built collections, layouts) and cut p1–p4 to their own code. Re-estimate of what is left for
+  the corpus: p4 (inheritance, per-subclass receivers) ~2–3 h, p3 (array literals, promise stubs,
+  SideTables catch) ~3–4 h, p2 (split / map-table stubs, two iterator builtins written in JS) ~2–3 h,
+  p1 (host mapping for `internal:*`/`node:*` modules, then type inference for tag tests, shapeless heap reads, generators) ~8–12 h: **~15–22 agent-hours**
+  to pass p1–p5. The Claude-scale total below is unchanged except that the builtin share of it is
+  gone (Bun's JS builtins are 20–92% of the functions in each corpus image).
 - **Total.** About **75–160 agent-hours**, or 4–8 days of wall time with 3–4 agents working on separate rule families against a shared corpus, plus 1–2 agent-days for each Bun release, because the descriptors and stub names change.
 - **Unvalidated risk.** At-scale correctness on Claude itself cannot be checked under this run's rules, which forbid differential tests of its functions.
 
@@ -577,7 +634,7 @@ case 26: if (((x0|0)>>>0) < (100>>>0))              while (((x2 | 0) >>> 0) < (2
 - **QuickJS gain.** The structured default takes 26–48% off the switch form on QuickJS. In run 2:
   - Structure alone (sw → stl) gives 6–13%.
   - `var` and the hoisted `Math` functions (stl → st) give another 21–41%.
-- **Against the original JS.** s2 and s3 now beat the original under QuickJS. The raise turned the closure call into a direct call over static slots, and the original program pays the TDZ checks on `let` and a global `Math` lookup each time it calls a Math function. s1 is still 2.5–3× slower: it keeps 64-bit arithmetic as `Math.floor(x / 1000)`, which is a raise rule, not control flow.
+- **Against the original JS.** s2 and s3 now beat the original under QuickJS. The raise turned the closure call into a direct call over static slots, and the original program pays the TDZ checks on `let` and a global `Math` lookup each time it calls a Math function. s1 was 2.5–3× slower: it kept the magic-number remainder as `Math.floor(x / 1000)` then `x - imul(q, 1000)`. A peephole (`fuseDivRem` in raise.mjs) now emits `(x >>> 0) % 1000 | 0` and drops the quotient when it is dead: s1 on QuickJS went 2.27 → 1.46 ms against 0.82 ms for the original (2.8× → 1.8×, December 2026 run, lighter load than the table: s2 0.85 vs 0.97 original, s3 1.29 vs 1.27). What is left in s1 is `(x | 0)` re-truncation of values already int32 and the unsigned compare form.
 - **Node.** Structured code removes V8's trouble with the switch loop. s3 goes from 8× slower than the original to equal, and s1/s2 stay faster than the original.
 - **`--ssa`.** It is correct, but 10–40% slower on QuickJS than st and 25–30% larger, so it stays off. QuickJS locals are frame slots either way, and more of them cost more.
 - **Size.** The structured form is 10–25% smaller without indentation. With 2-space indentation, s1 grows 6% because its loop body nests deeper.
