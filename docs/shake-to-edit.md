@@ -106,14 +106,30 @@ A shake never starts a session by itself: the service pushes
 
 Edit draws the marked screen once more at full size, writes it as a
 grayscale PNG to `vibe/data/shake/<time>.png` (JS encoder, stored deflate)
-and writes the handoff; the prompt lists every mark by number with its
-position and comment, and points the agent at the PNG.
+and writes the handoff. Every edit includes the PNG path and dimensions,
+even with no annotations, and asks the agent to look at it first. If saving
+fails, the prompt says so explicitly. Any marks are listed by number with
+their position and comment.
+
+Each submission also saves `vibe/data/shake/<time>.json` with the same basename
+as the PNG. This versioned context file contains the app name/spec/source,
+active screen parameters, the original navigation session (`stack` ordered
+from oldest to newest, plus `active`), viewport dimensions, screenshot path,
+request text, and annotations. The service captures navigation before pushing
+the editor. Direct editor launches without that capture report `navigation: null`.
+The screenshot is an embedded app render, identified as such in the context.
+The prompt links the context file and asks the agent to read it; a write
+failure is reported without preventing the session from opening.
 
 Handoff written to `vibe/data/.agent-handoff.json`:
 
+When supplied, the user's message starts the session prompt, preserving its
+line breaks. A blank line separates it from the app display name, spec and source directory,
+followed by screenshot and annotation details.
+
 ```json
 { "provider": "<default>", "action": "new", "sessionId": "<uuid for claude>",
-  "prompt": "Edit the Berrry app app.foo@full() (source: <dir>/). I marked the screen (<png>, 600x800 ...): 1 box x14 y40 572x104: merge into one line; 2 drawing around ...: add a photo; 3 note at x330 y460: \"...\".",
+  "prompt": "Make the heading easier to read.\n\nEdit Foo (app: app.foo@full(); source: <dir>/). Screenshot: <png> (600x800, with numbered marks); look at it first. I marked the screen: 1 box x14 y40 572x104: merge into one line.",
   "cwd": "/storage/emulated/0/berry-os", "ts": 0 }
 ```
 

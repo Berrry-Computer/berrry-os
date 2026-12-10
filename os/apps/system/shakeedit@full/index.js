@@ -68,7 +68,7 @@ function ago(ms) {
 function appInfo(env, p) {
   var key = p.spec + '|' + p.dir;
   if (_info && _info.key === key) return _info;
-  var name = String(p.spec || '').replace(/^app\./, '').replace(/[@(+].*$/, '');
+  var name = String(p.spec || '').replace(/^[^.]+\./, '').replace(/[@(+].*$/, '');
   var label = name.charAt(0).toUpperCase() + name.slice(1).replace(/[._]/g, ' ');
   var src = env.fs.readAbs(VIBE_CODE + '/' + LAUNCHER) || '';
   var esc = String(p.spec).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -260,18 +260,47 @@ function drawScreen(ctx, env, s, sel) {
 
 // ---- hand-off --------------------------------------------------------------
 
-function handoff(env, rel) {
+function saveContext(env, base, screenshot) {
+  var p = env.params || {}, s = st(env);
+  var rel = base + '.json';
+  var context = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    app: { name: appInfo(env, p).label, spec: p.spec, sourceDir: absDir(p), params: p.sourceParams || {} },
+    // Captured before opening this editor, so it contains the original stack.
+    navigation: p.sourceNavigation || null,
+    viewport: { width: env.w, height: env.h },
+    screenshot: screenshot ? VIBE_DATA + '/' + screenshot : null,
+    screenshotMode: 'embedded app render with annotations',
+    request: String(s.note || '').trim(),
+    annotations: s.marks
+  };
+  try {
+    if (env.fs.write && env.fs.write(rel, JSON.stringify(context, null, 2))) return rel;
+  } catch (e) { env.log('shakeedit: context ' + e); }
+  return null;
+}
+
+function handoff(env, rel, contextRel) {
   var p = env.params || {}, s = st(env);
   var prov = provider(env), lines = [];
-  var prompt = 'Edit the Berrry app ' + p.spec + ' (source: ' + p.dir + '/).';
+  var note = String(s.note || '').trim();
+  var prompt = note ? note + '\n\n' : '';
+  prompt += 'Edit ' + appInfo(env, p).label + ' (app: ' + p.spec + '; source: ' + p.dir + '/).';
+  if (rel) {
+    prompt += ' Screenshot: ' + VIBE_DATA + '/' + rel + ' (' + env.w + 'x' + env.h +
+              (s.marks.length ? ', with numbered marks' : '') + '); look at it first.';
+  } else {
+    prompt += ' Screenshot could not be saved.';
+  }
+  prompt += contextRel ? '\nContext: ' + VIBE_DATA + '/' + contextRel +
+    ' (navigation push stack, screen parameters, and annotations); read it before editing.' :
+    '\nContext file could not be saved.';
   if (s.marks.length) {
-    prompt += ' I marked the screen' + (rel ? ' (' + VIBE_DATA + '/' + rel + ', ' + env.w + 'x' + env.h +
-              ' screenshot with numbered marks; look at it first)' : '') + ':';
+    prompt += ' I marked the screen:';
     for (var i = 0; i < s.marks.length; i++) lines.push(describe(s.marks[i], i + 1));
     prompt += ' ' + lines.join('; ') + '.';
   }
-  var note = String(s.note || '').trim();
-  if (note) prompt += ' ' + note;
   if (!note && !s.marks.some(function(m) { return m.c; }))
     prompt += s.marks.length ? ' Ask me what to change there.' : ' Read it, then ask me what to change.';
   AGENTS.handoff(env, {
@@ -579,13 +608,14 @@ module.exports = {
       // The marked screen at full size, nothing else, then hand off.
       _export = false;
       drawScreen(ctx, env, s, -1);
+      var base = 'shake/' + new Date().toISOString().replace(/[:.]/g, '-');
       var rel = null;
-      if (s.marks.length && env.fs.writeBytes) {
-        rel = 'shake/' + new Date().toISOString().replace(/[:.]/g, '-') + '.png';
+      if (env.fs.writeBytes) {
+        rel = base + '.png';
         try { if (!env.fs.writeBytes(rel, pngGray(ctx.getImageData(0, 0, env.w, env.h)))) rel = null; }
         catch (e) { env.log('shakeedit: png ' + e); rel = null; }
       }
-      handoff(env, rel);
+      handoff(env, rel, saveContext(env, base, rel));
       return;
     }
     if (s.step === 'confirm') renderConfirm(ctx, env, s, p);
