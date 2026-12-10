@@ -4,6 +4,8 @@ Feasibility study, December 2026. Inputs: `build/claude-ios/2.1.339/claude-linux
 
 **Verdict: not feasible.** None of the translation routes gives a Claude Code that runs on the Kindle for less than about a person-year, and none would beat what the Kindle has today (2.1.337 under claude-qjs: 11.4 s to the prompt, 112 MiB anon). Bun's AOT is not JSC's JIT run ahead of time. It is a whole-program, type-directed optimizing compiler with its own back end. Its output has no bytecode, no deopt metadata and almost no position tables. It is tied to a 64-bit runtime and object layout, and the compiler has only ARM64 and x86-64 back ends. If the Kindle must show 2.1.339+, run it on a 64-bit machine and use the Kindle as its terminal (section 5).
 
+**Lifting experiment (section 6, added later).** An automatic lift of the 18,234 functions that run at startup to plain JS works better than expected: 5.7% unexplained glue, async and try/catch functions lift with the generic rules, and 648 of 648 differential runs match arm64. The lifted code is far too slow, though: startup would take ~30 s on node on a Mac and tens of minutes under QuickJS on the Kindle. So the verdict above stands.
+
 ## 1. What Bun's AOT is
 
 **Version.** `.note.bun`/strings: `Bun v1.4.6 (7fbdb3354) Linux arm64`; `.bun_aot` `BUNAOTHO` holds the full hash `7fbdb33545828784d5e429e5db951a296ce0dfd5`. Neither oven-sh/bun nor oven-sh/WebKit has that commit (`gh api .../commits/<sha>` → 422). The newest public release is bun-v1.4.5 (2026-11-19). So Claude ships an unpublished Bun, and public `main` is the closest source. Its image format is v6, while the binary's header says v5.
@@ -128,9 +130,197 @@ If someone still wants to probe B, a 2–3 week first milestone would tell how b
 
 The sample above suggests that share is most of the code.
 
+## 6. Lifting experiment (route B, measured)
+
+A one-day test of route B: lift the AOT functions that run at startup to plain JS automatically, with no per-function fixes, and check the result against arm64 behaviour.
+
+- **What the lift does.** Registers become JS locals with asm.js coercions. Stub calls become calls into a small runtime. Shape guards always take the slow path.
+- **Tools.** The generic tools are in `tools/aot-lift/`. Everything derived from Claude Code (traces, listings, lifted JS) stayed in the session scratchpad and was deleted afterwards. Only the aggregate numbers below were kept.
+
+**Verdict.**
+
+- **The stated thresholds pass**, with one condition (see the RAM threshold).
+  - Unexplained glue is 5.7% static and 5.4% dynamic, against a 15% limit.
+  - Async (coroutine resume points) and try/catch (handler entries) functions lift with the same rules as everything else, and match arm64 in every scenario.
+  - The condition: lifted bytecode for the startup set is **149 MB**, or **84 MB** if blocks the trace never ran are compiled on demand. The heap comes on top of that. So the ≤180 MiB budget holds only with that deferral.
+- **Speed rules it out as a Kindle runtime.**
+  - Lifted code with the test runtime costs about 0.35–0.9 µs per arm64 instruction on node and 2–3.5 µs on QuickJS (M-series Mac). An M-series core retires an instruction in about 0.1–0.3 ns, so per instruction this is 1,000–30,000× slower.
+  - Startup to the prompt runs 64 M instructions in compiled functions and 85 M in the stub blob. At those rates the 64 M function instructions alone take ~30 s on node on the Mac, minutes on QuickJS, and tens of minutes on the Kindle's A53, against 0.45 s of CPU for the native binary and 11.4 s for 2.1.337 under claude-qjs today. That is before the runtime shim does any real work.
+- **Conclusion.** The decompilation part is far more mechanical than section 3 feared. The runtime part (host objects behind 4,686 stub entry points and the field loads that skip them) and the speed are not solved, and section 5's recommendation stands.
+
+### Trace (step 1)
+
+**Setup.**
+
+- A QEMU TCG plugin (`aotcalltrace.c`, built in an arm64 Debian container) recorded the run of 2.1.339 from start to an idle TUI prompt. The run used a dummy key and no network.
+- It recorded every call into, inside and out of the AOT image, plus executed blocks and the entry/return sequence.
+- `node trace.mjs BIN PREFIX` aggregates the recording. The Python version it replaced gave identical output.
+
+| | |
+| --- | --- |
+| Functions run | **18,234** of 286,500 (6.4%); `--version` alone runs 40 |
+| Function entries | 744,016; 9,449 functions run once; top 100 = 52% of entries |
+| Code of the functions run | **12.85 MB** of 175 MB. Size median 176 B, p90 1,280 B, p99 ~6 KB |
+| Instructions in them that ever ran | 1.59 M of 3.21 M (49%) |
+| Dynamic instructions | 63.8 M in functions, **85.1 M in the stub blob** (57%) |
+| Call edges | 17,102 distinct function→function edges, 516 k calls |
+| Stub calls from functions | **2.31 M** to **4,686** distinct blob entry points. The top 10 entry points cover 39.5% of calls, the top 300 93.2%, the top 1,000 99.1% |
+| What those entry points are | 3,798 inline stub bodies ending in `ret` (79% of calls). 563 runtime-table thunks: `mov w9,#slot*8; b trampoline` → `ldr x11,[[x26],x9]; blr` (18%). 325 other (3%) |
+| Keyed stubs (`StubAddresses`) | 1 call in the whole run. Compiled functions do not call the 997 keyed stubs: they call blob entry points |
+| Functions entered mid-body | 603: coroutine resume points and exception handlers, entered from stubs |
+| Max call depth | 315 |
+
+### Decoder and disassembler
+
+The arm64 decoder (`arm64-decode.mjs`) is our own, in JS, with no Capstone or other native dependency.
+
+- **What it produces.** Each instruction decodes to a structured form: mnemonic, typed operands, writeback flags and condition code. It also carries semantics: registers read and written, flags read and written, memory access and branch kind.
+- **Validation** (`decode-check.mjs` against a reference listing): **690,124 distinct instruction words** from the functions run, **0 mismatches** in text form. 99.846% decode. The 1,061 words left are data words (literal pools and jump tables), which the reference also rejects. Undecoded words are reported as `.unknown` and counted, never skipped.
+- **Interpreter.** `arm64-interp.mjs` executes that form. Checked per instruction against Unicorn, the corpus forms (35,316 cases) matched apart from one known `bl`-to-unmapped timing case.
+  - Random encodings (95,400) found reserved encodings that the decoder accepted. Those are fixed now; none occurs in real code.
+
+**Bun-aware layers on top of the decoder.**
+
+- `bun-1.4.6-v5.json`: a versioned image descriptor. It holds the header and section layout, the register roles (x26 statics, x27 number tag, x28 not-cell mask, x9 site id), the JSValue encoding and 377 stub family names taken from the public `.def` files. `aotimage.mjs` matches the image's magic, format version and Bun build string against it, and throws on any image it does not know.
+- `bunops.mjs`: per-instruction idiom classes, a CFG with dominators and loops, and named pseudo-ops. Each pseudo-op keeps its raw instruction range. They are: `ShapeGuard`, `TagCheck`, `Box/UnboxDouble`, `CallStub<family or RuntimeSlot#n or blob+off>(site)`, `Throw`, `LoadStatic`, `LoadField`, `StackCheck`, `LoopPoll`, `Trap`, `Frame`, `Return`, `JSConst` and `ResumePoint`.
+- `disasm.mjs`: a CLI that prints an annotated listing, JSON, or a lift preview that shows the pseudo-ops next to the JS each one becomes. `--trace` overlays per-instruction counts, marks hot and never-executed blocks, lists call targets per site and shows mid-function entries.
+
+**Where public source and binary disagree.**
+
+- Public `main` writes image format v6; the binary is v5. The header fields and section order used here are the same in both.
+- `InnerEntries` is empty in v5, so resume points and handlers come from the trace.
+- Stub family numbering is assumed equal to `main`'s.
+- Bun build `7fbdb3354` is not public.
+
+### Idioms and coverage (step 3)
+
+**Method.** Every instruction of the 18,234 functions is classified by ordered rules: static counts are instructions, dynamic counts are weighted by the trace. "Always slow" means the shape guards' fast-path successors are cut, and blocks reached only through them are dropped (`dead_fast_path`).
+
+| Idiom class | static % | dynamic % | Lift rule |
+| --- | --- | --- | --- |
+| call argument setup (`mov x0..x10`, `x9` site id) | 17.4 | 7.5 | locals → `rt.R[]` at the call |
+| branches | 14.3 | 15.4 | `switch(pc)` block dispatch, flags as locals |
+| stub calls | 11.1 | 3.9 | `rt.call(stub, site)`, family + site name from tables |
+| 64-bit ALU | 9.7 | 7.7 | i32 pairs or BigInt |
+| fast path dead under always-slow | 7.8 | 18.8 | dropped |
+| statics `[x26+k]` | 7.7 | 4.4 | runtime static slots |
+| stack slots | 6.1 | 4.8 | locals (or `rt` stack memory if an address escapes) |
+| **fixed-offset heap loads/stores without a guard** | **5.1** | **4.5** | needs layouts (ProgramTables): **glue** |
+| compares | 4.1 | 6.5 | NZCV locals, liveness-pruned |
+| frame / prologue | 3.8 | 7.3 | dropped |
+| 32-bit ALU | 2.6 | 3.4 | `\|0`, `>>>0`, `Math.imul` |
+| NaN-box tag tests / box / unbox | 2.4 | 4.1 | `rt` helpers on bit patterns |
+| shape guards | 2.2 | 6.7 | always slow |
+| cell header bytes | 1.4 | 2.0 | `rt` type query |
+| direct calls to compiled functions | 1.3 | 0.8 | JS call |
+| scalar FP | 1.0 | 0.9 | `+x`, `Math.fround` |
+| barriers, traps, select, inner calls, consts | 2.0 | 0.3 | generic |
+| **indexed heap access, SIMD, indirect jumps, undecoded** | **0.7** | **0.9** | **glue** |
+
+**Coverage curve** (cumulative share explained as rule groups are added, static/dynamic):
+
+- frame, stubs, call setup and direct calls: 32/18%;
+- plus always-slow pruning and shape guards: 45/44%;
+- plus branches, compares and ALU: 74/76%;
+- plus stack, tags and statics: 90/90%;
+- plus cell header, FP, traps and barriers: 94/95%.
+
+The rest is the glue: **5.7% static, 5.4% dynamic**. It is loads and stores at fixed offsets that the compiler proved safe without a guard (escape-analysed objects, known layouts). They need the layout tables to become property accesses on host objects.
+
+**Two typical idioms** (synthetic sequences, not taken from the binary):
+
+```
+; shape guard + fixed-offset load      -> always slow: the stub, never the load
+ldur w1, [x0, #0xc]   ; cmp w1, w2   ; b.ne slow
+ldur x0, [x0, #0x18]                   (dropped)
+slow: mov x9, #site ; bl getter_stub   -> x0 = rt.getById(x0, name(site))
+
+; NaN-box: is x0 a number?             -> tag test on the bit pattern
+tst x0, x27 ; b.eq not_number          -> if (!rt.isNumber(x0l, x0h)) ...
+```
+
+### Lifter (step 2)
+
+`aotlift.mjs` takes the pseudo-ops and emits one JS function per AOT function.
+
+- **Control flow.** A `for(;;) switch(pc)` loop over basic blocks. Inner entries (resume points, handlers) are entered through `rt.pc0`.
+- **Locals.** NZCV flags are locals; flag liveness drops the dead ones. Registers stay locals across calls, and synced-register dataflow skips redundant `rt.R` stores.
+- **64-bit values.** Either two int32s per register (`x0l`, `x0h`, asm.js-style coercions) or BigInt.
+- **Results on all 18,234 functions** (15–18 s on node):
+  - 0 crashes.
+  - 3.21 M instructions lifted, 7.8% dropped as dead fast paths.
+  - 2,675 instructions (0.083%) have no rule: 2,061 data words in code, and 614 NEON ops such as `movi`, `cnt`, `addv` and `dup`.
+  - 96.7% of functions lift with no unimplemented instruction at all.
+- **Ported from Python.** The JS port reproduces the earlier Python version on the 20-function sample. Unoptimized output is identical. Optimized output differs only where Capstone reported `tst`/`cmp` as writing their first operand: those were redundant syncs, which the JS port drops.
+
+### Differential test (step 3)
+
+**Oracle.** The oracle (`difftest.mjs` + `arm64-interp.mjs`) runs the real arm64 function with:
+
+- seeded JSValue-shaped random inputs;
+- fake cells whose shape word never matches;
+- the image's own data segments;
+- every outgoing call answered from a fixed script.
+
+It records calls (target + x0..x10), heap stores and the end: `ret`, fault, trap or noreturn. `rt_fake.js` replays the same scenario through the lifted JS on node and QuickJS and compares the event lists. A fault must hit the same address; that is how `FaultSites`-style null checks show up.
+
+**Sample.** 20 functions:
+
+- 10 near the median size (156–208 B), 10 near p90 (1.2–1.5 KB);
+- 3 with exception handlers, entered at the handler too;
+- 1 coroutine with 4 resume points;
+- 1 more function re-entered from a stub.
+
+**Results.** **162 scenarios × 4 variants (node/QuickJS × pair/BigInt): 648 of 648 match.** That covers 42 scenarios that start at a handler or resume point. Each run is short (16–401 instructions) because random inputs reach a fault or a noreturn call early, so this checks the rules, not whole-program behaviour.
+
+### Size (projection for the touched set)
+
+Measured on an evenly spaced 600-function sample: QuickJS memory after compiling the lifted source with `"use strip"`, 64-bit qjs, baseline subtracted, divided by machine-code bytes. The JS source figures are for all 18,234 functions.
+
+| Variant | JS source | QuickJS mem / machine byte | Projected for 12.85 MB |
+| --- | --- | --- | --- |
+| i32 pairs | 26.9 B/B | 18.8× | 242 MB |
+| BigInt | 18.2 B/B | 16.6× | 214 MB |
+| pairs, optimized (flag liveness, sync elision) | 18.6 B/B (239 MB, 48 MB gz) | 11.6× | **149 MB** |
+| BigInt, optimized | 13.6 B/B | 12.7× | 163 MB |
+| pairs, optimized, never-run blocks deferred (`rt.cold`) | 10.8 B/B | 6.5× | **84 MB** |
+
+**Pairs vs BigInt.** BigInt source is 27% smaller and was as fast or faster on node in these runs. QuickJS's BigInt is a heap object on the 32-bit Kindle, though, so pairs are the safer default there, and a claude-qjs build could add native i64 helpers instead.
+
+**Projection.** Add a heap on top of the bytecode: 20 MB anon in native AOT, 112 MiB for the whole 2.1.337 claude-qjs process. That puts deferral at ~105–145 MB (pass) and no deferral at ~170–210 MB (borderline).
+
+### Design for a full lifter (if anyone continues)
+
+```
+image ─► aotimage.mjs + bun-<ver>-v<fmt>.json ─► tables: starts, flags, sites→ids,
+ (220 MiB)   [per Bun release: descriptor ~1 day]   stubs, layouts (ProgramTables: TODO)
+trace ─► aotcalltrace.c (qemu-user) ─► called set 18k fns / 12.9 MB, hot/cold blocks,
+            [per Claude release: 1 run]            resume/handler entries, stub targets
+code ──► arm64-decode.mjs ─► bunops.mjs pseudo-ops + CFG ─► aotlift.mjs rules
+            [generic]          [per Bun codegen change]      [generic]
+      ─► JS per function (hot blocks; cold = rt.cold → lift on demand)
+      ─► qjs -c bytecode bundle: ~85 MB for the startup set, 1–2 GB for all 286k fns
+runtime "Bun-32" shim (claude-qjs, armv7):
+  cells  = host JS objects; JSValue bit patterns ↔ handles in a side table
+  stubs  = 4,686 entry points → ~300 ops cover 93% (getById/putById/call/
+           construct/alloc/await/throw/iterate…), identified by clustering the
+           blob bodies + runtime slot numbers  [per Bun release: weeks]
+  fixed-offset field loads (5%) → property names via ProgramTables layouts
+  coroutines: resume points = rt.pc0 re-entry; frames in rt memory
+  faults: FaultSites → rt.fault(pc) → JS exception path
+  i64: int32 pairs; native helpers in claude-qjs for mul/div/shifts
+open risks:
+  - speed: 0.35-3.5 µs per arm64 insn now; startup = 150 M insns → minutes
+  - stub semantics: inferred, not documented; v5 binary vs v6 public source
+  - host-object mapping breaks every unguarded fixed-offset access (5%)
+  - output is reconstructed Claude Code: keep out of any repo, per terms of use
+effort: runtime shim 3-6 person-months; layouts + glue 1-2; perf work open-ended
+```
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
 - Disassembly: `objdump -d -j .bun --start-address=... --stop-address=...`. The slices were at `0xca80000 + i*0xf00000`, i = 0..9, 1 MiB each.
 - Container: `docker run --rm --network none --platform linux/arm64 -v <binary>:/c/claude:ro debian:bookworm-slim ...`. Copy the binary to `/tmp`, run it under `script -qfc`, and read `/proc/<pid>/{status,maps,smaps,stat}`.
 - Scripts and dumps were kept in the session scratchpad only.
+- Section 6: `tools/aot-lift/`, in JS run by node, with no npm dependencies (`arm64-decode.mjs` and `arm64-interp.mjs` also load in QuickJS); `aotcalltrace.c` is the QEMU plugin. In order: `node aotimage.mjs BIN header|starts OUT|stubs` → qemu-user with the plugin (build and run lines in the `aotcalltrace.c` header) → `node trace.mjs BIN PREFIX --json called.json` → `node bunops.mjs BIN called.json PREFIX` (idiom table and coverage curve) → `node liftall.mjs BIN called.json [--opt] [--mode big] [--cold PREFIX]` → `node liftcheck.mjs BIN OUT OFF[@ENTRY],... --bench N` (differential test and timing) → `node disasm.mjs BIN 0xOFF --trace PREFIX --preview`. Decoder check: `node decode-check.mjs CORPUS.tsv` (word, mnemonic, operands from a reference disassembler). Point the outputs at a scratch directory: they describe the binary.
