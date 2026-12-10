@@ -14,7 +14,7 @@
 #   bash scripts/test-gestures.sh
 set -e
 
-if [ -d /sdcard/berry-os/vibe/android ] && [ -w /sdcard/berry-os/vibe ]; then
+if [ -d /sdcard/berry-os/os ] && [ -w /sdcard/berry-os/vibe ]; then
   ON_DEVICE=1
   sh_run() { sh -c "$1"; }
   put() { cat > "$2"; }

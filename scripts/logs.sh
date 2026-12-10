@@ -5,7 +5,7 @@ set -e
 N="${1:-80}"
 FILTER='Vibe|JSC|com\.vibe\.os|libvibe|Fatal signal|FATAL|Abort message|backtrace|tombstone'
 
-if [ -d /sdcard/berry-os/vibe/android ] && [ -w /sdcard/berry-os/vibe ]; then
+if [ -d /sdcard/berry-os/os ] && [ -w /sdcard/berry-os/vibe ]; then
   LOGCAT=(logcat)
 else
   LOGCAT=(adb logcat)

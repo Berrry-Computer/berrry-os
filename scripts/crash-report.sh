@@ -63,7 +63,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [ -d /sdcard/berry-os/vibe/android ] && [ -w /sdcard/berry-os/vibe ]; then
+if [ -d /sdcard/berry-os/os ] && [ -w /sdcard/berry-os/vibe ]; then
   LOGCAT=(logcat)
   DEVICE_MODE="on-device"
 else

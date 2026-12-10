@@ -512,7 +512,14 @@ int hab_rescue_action(const char *action, const char *arg, char *msg, size_t n) 
     }
     if (!strcmp(action, "mode")) {
         if (!arg) { snprintf(msg, n, "mode needs normal|dev"); return 0; }
-        if (!switch_mode(to, msg, n)) return 0;
+        if (to == BERRRY_MODE_NORMAL && g_mode == BERRRY_MODE_DEV &&
+            jni_bridge_storage_access() == 0) {
+            /* The Dev home on /sdcard is unreadable without storage access,
+             * so there is nothing to copy: start Normal from the shipped
+             * code (or an earlier Normal home) and leave /sdcard untouched. */
+            if (!choose_mode(BERRRY_MODE_NORMAL, msg, n)) return 0;
+            snprintf(msg, n, "Normal mode (Dev files on /sdcard not copied: no storage access)");
+        } else if (!switch_mode(to, msg, n)) return 0;
         berrry_boot_clear(VIBE_PRIVATE_DIR);
         g_screen = HAB_CODE;
         g_restart = 1;
