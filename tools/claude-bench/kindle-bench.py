@@ -137,7 +137,10 @@ class Pty:
         return None
 
     def write(self, s):
-        os.write(self.master, s.encode())
+        try:
+            os.write(self.master, s.encode())
+        except OSError:  # the ssh side went away (device dropped off USBNet)
+            pass
 
 
 def blocks(text):
@@ -261,7 +264,7 @@ def berrry(a, act):
 
 
 def berrry_pids(k):
-    return k.sh("ps | awk '/berrry-js-runner/ && !/awk/ {print $1}'").split()
+    return k.sh("ps | awk '/berrry-js-runn/ && !/awk/ {print $1}'").split()
 
 
 def oom_lines(k):

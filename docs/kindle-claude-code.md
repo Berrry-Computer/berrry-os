@@ -243,13 +243,65 @@ session CPU              1,881 ms                                  3,932 ms
 
 ### On the PW5
 
-Not run yet. ssh to 192.168.15.244 timed out at 15:12, 15:22 and 15:32,
-and again after the Kindle was reported plugged in. At that point the Mac
-saw no USB device under either XHCI controller (`ioreg -p IOUSB`) and no
-RNDIS interface (no en12; en1-en4 inactive), so the Kindle had not
-enumerated at all: it was asleep, the cable was charge-only, or USBNet was
-off. Everything is ready. With the Kindle on USBNet (and
-`hosts/kindle/configure-usbnet-macos.sh` done):
+Measured 2026-12-09 at 16:53-17:20 on the PW5: kernel 4.9.77-lab126,
+28 days up, node v24.18.1 in the chroot. Both `push` and `push-node302`
+went through, about 35 s each over USBNet (75 MB of bytecode plus 12 MB of
+host JS), and both ran `--version` in the chroot. The planned `bench --runs 3`
+got through one stopped run of qjs and node 2.1.337, plus node 2.1.302's
+`--version` and `-p`. Then, during node 2.1.302's first interactive ping
+turn, the Kindle dropped off USBNet: the mock had already answered the
+request, the ssh pty closed, and afterwards `en12` showed `inactive` with
+the RNDIS gadget still enumerated. It answered no ping or ssh for the next
+30+ min. Swap was already full before that turn (SwapFree 1.1 MB of 128 MB,
+MemAvailable 223 MB with Berrry stopped). So a hang or thrash on the
+device is as likely as the device going to sleep. The driver could not
+start Berrry again (rc=255): **Berrry is stopped on the Kindle** until
+someone wakes it and runs `control-berrry-os-usbnet.sh start`. I recorded
+no OOM kill (dmesg had none before or during the run; after the drop it
+could not be read).
+
+Single runs (wall ms; memory in MiB from /proc; MemAvailable is system-wide):
+
+| | qjs, Berrry stopped | node 2.1.337, stopped | node 2.1.302, stopped | qjs, Berrry running |
+|---|---|---|---|---|
+| `--version` | 11,345 | 2,906 (fast path, no bundle) | 1,689 | 10,551 |
+| `-p` BENCHPING | 16,260, peak 151 | 84,276, peak 169 | 47,719, peak 145 | 21,193, peak 113 |
+| first output / prompt | 9,860 / 11,356 | 44,400 / 66,669 | Kindle dropped | 14,799 / 17,400 |
+| ping turn (CPU) | 3,833 (4,930) | 27,404 (33,230) | Kindle dropped | 6,398 (5,990) |
+| Bash turn, `ls \| wc -l` | 4,957 | 17,042 | - | 10,245 |
+| at the prompt: VmRSS / RssAnon / RssFile | 157 / 106 / 51 | 155 / 134 / 22 | - | 114 / 107 / 7 |
+| after Bash: VmRSS / RssAnon (JS heap) | 163 / 112 (106) | 189 / 171 | - | 117 / 112 (106) |
+| session peak RSS (VmHWM) | 163 | 206 | - | 119 |
+| session CPU | 31.3 s | 131.5 s | - | 38.0 s |
+| MemAvailable at prompt / after Bash | 117 / 111 | 87 / 51 | - | 27 / 22 |
+| OOM kills | 0 | 0 | none in dmesg; device lost | 0 |
+
+The qjs "Berrry running" column comes from a one-run smoke test just
+before the full bench (`--configs qjs --berrry running`). Its driver
+restarted Berrry once because of a `ps` name bug, since fixed (`ps` cuts
+the name to `berrry-js-runne`). Berrry was running for all three phases.
+
+What the numbers say:
+- To the prompt claude-qjs is 5.9x faster than node 2.1.337 (11.4 s vs 66.7 s),
+  and its turns are 4-7x faster.
+- Session CPU is 4.2x lower (31 s vs 132 s).
+- Anonymous memory is the number that matters on a 474 MB device with no
+  free swap. After the Bash turn qjs holds 112 MiB of RssAnon and node 171.
+- qjs's RssFile (51 MiB) is the mmap'ed bytecode. The kernel can drop and
+  re-read those pages, and it does under pressure: with Berrry running
+  they fell to 7 MiB and VmRSS to 117, at the cost of a slower run
+  (prompt in 17.4 s).
+- Node 2.1.337's RssAnon grew 37 MiB over two turns. qjs's grew 6.
+- `--version` is the one place node wins: launch.cjs answers it without
+  loading the bundle. qjs evaluates the hot top level (78 MiB heap) before
+  printing.
+- With Berrry running, qjs left 22-27 MB available and nothing was killed.
+  The node rows with Berrry running were not reached. On 2026-12-08, with
+  Berrry running, node 2.1.337 got the runner OOM-killed.
+
+The commands below repeat the run. The driver now survives a dropped pty.
+Wake the Kindle first; `free` should show swap not exhausted. A reboot
+clears it.
 
 ```sh
 sh hosts/kindle/claude-qjs-kindle.sh push
