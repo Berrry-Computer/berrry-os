@@ -528,6 +528,11 @@
   "layoutNote": "layouts[shape] = offset of LayoutData (32 bytes; word 0 bits 0-3 kind, 28 hasExtraPropertiesSlot, 29 hasExtensionData; u16 numberOfFields at 16, numberOfFieldOperands at 18), then FieldData[12 bytes: name24, flags, type, SlotData offset24|rep8], u32 field operands, MethodData[8 bytes: name, FunctionID]; Instance layouts have ClassData (56 bytes, numberOfMethods at 16) before it",
   "note": "ProgramTables: magic, ..., TableRange ranges[] at +68; builtinCells = FOR_EACH_AOT_PROGRAM_TABLE index 59 (27 object + 18 function + 14)"
  },
+ "sites": {
+  "base": 425984,
+  "stride": 2,
+  "note": "x9 at a by-name access stub = statics offset 0x68000 + 2*site; NamesOfSites = u16 identifier per site"
+ },
  "instance": {
   "offset": 112,
   "note": "[x26+0x70] = Instance*; [x26+off] for 0<=off<staticsAbove = Instance fields, above and below = static slots",
@@ -551,10 +556,20 @@
   },
   "indexingTypeByte": 4,
   "contiguousArrayIndexingType": 9,
+  "arrayHeaderWord": 4194313,
+  "arrayHeaderNote": "u32 at byte 4 read whole: IndexingType 9 | inline flag bit 22 (the for-of fast path over an array requires it set; else ThrowAtSite)",
+  "stringImpl": {
+   "characters": 8,
+   "length": 4,
+   "flags": 16,
+   "flags8Bit": 4,
+   "note": "JSString word 8 = impl (bit 0 = rope); impl+8 characters, u32 impl+4 length, u32 impl+0x10 flags (bit 2 = 8-bit)"
+  },
   "butterfly": 8,
   "layoutNote": "JSObject: byte 4 = IndexingType (IsArray 1 | shape 0x0e, ContiguousShape 8), word 8 = butterfly (length u32 at -8, capacity u32 at -4, elements at +0)",
   "types": {
    "string": 2,
+   "array": 48,
    "firstObject": 34
   },
   "note": "JSCell byte 5 = JSType"
