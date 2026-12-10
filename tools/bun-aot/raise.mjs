@@ -381,8 +381,12 @@ export class Raiser {
           const br = i.sem.br;
           const hostCall = br && (br.kind === 'call' || (i.mnemonic === 'b' && k === B.e && B.tail !== undefined)) && this.hostFnAt(br.target) >= 0;
           if (!hostCall && br && br.kind === 'call' && this.startSet.has(br.target)) { calls.push({ at: k, callee: this.startSet.get(br.target), defsBefore: new Set(local) }); continue; }
+          const ce = !hostCall && br && br.kind === 'call' && !this.startSet.has(br.target) ? this.heap.tailEntry(br.target) : null;
+          if (ce) { for (const [, dst] of ce.moves) if (!local.has(dst)) use.add(dst); calls.push({ at: k, callee: ce.g, defsBefore: new Set([...local, ...ce.moves.map(([src]) => src)]) }); continue; }
           // a tail jump to another function: a call whose results are this function's results
           if (!hostCall && i.mnemonic === 'b' && k === B.e && B.tail !== undefined && this.startSet.has(B.tail)) { calls.push({ at: k, callee: this.startSet.get(B.tail), defsBefore: new Set(local), tail: true }); continue; }
+          const te = !hostCall && i.mnemonic === 'b' && k === B.e && B.tail !== undefined ? this.heap.tailEntry(B.tail) : null;   // rules-heap.mjs: past the callee's argument moves
+          if (te) { for (const [, dst] of te.moves) if (!local.has(dst)) use.add(dst); calls.push({ at: k, callee: te.g, defsBefore: new Set([...local, ...te.moves.map(([src]) => src)]), tail: true }); continue; }
           if (hostCall) {   // a Bun JS builtin, called as the host's builtin: reads this + arguments, writes x0
             for (let a = 0; a < 8; a++) if (!local.has('x' + a)) use.add('x' + a);
             local.add('x0'); def.add('x0'); continue;
@@ -502,6 +506,7 @@ export class Raiser {
               continue;
             }
             if (this.fieldAccess(m === 'ldp', [rk(o[0]), rk(o[1])], [isW(o[0]), isW(o[1])], rk(mem.base), F, mem.disp || 0, isW(o[0]) ? 4 : 8, setRt, st, usedLocal, i.writeback)) continue;
+            if (this.heap.memPair({ m, o, F, i, mem, setRt, st, usedLocal })) continue;
             fail('mem:pair-heap'); continue;
           }
           if (m === 'mov' && rk(o[1]) === 'sp' || (m === 'add' || m === 'sub') && (rk(o[1]) === 'sp' || rk(o[1]) === 'x29') && o[2].t === 'imm') {
@@ -898,6 +903,7 @@ export class Raiser {
             const t = i.sem.br.target;
             if (this.hostFnAt(t) >= 0) { this.callHost(this.hostFnAt(t), F, st, usedLocal, fail); continue; }
             if (this.startSet.has(t)) { this.callFunction(this.startSet.get(t), F, st, usedLocal, fail); continue; }
+            if (this.heap.tailEntry(t)) { this.heap.tailCall(t, F, st, usedLocal); this.callFunction(this.heap.tailEntry(t).g, F, st, usedLocal, fail); continue; }   // past the callee's argument moves
             this.curOperand = k === B.e ? B.operand : undefined;
             this.stubFlags = null;
             for (const [to, from] of this.thunkMoves(t)) {
@@ -939,6 +945,7 @@ export class Raiser {
         curK = B.e;
         if (this.hostFnAt(B.tail) >= 0) { this.callHost(this.hostFnAt(B.tail), F, st, usedLocal, fail); term.ret = true; }
         else if (this.startSet.has(B.tail)) { this.callFunction(this.startSet.get(B.tail), F, st, usedLocal, fail); term.ret = true; }
+        else if (this.heap.tailEntry(B.tail)) { this.heap.tailCall(B.tail, F, st, usedLocal); this.callFunction(this.heap.tailEntry(B.tail).g, F, st, usedLocal, fail); term.ret = true; }
       }
       return { F, term };
     };
@@ -1014,7 +1021,7 @@ export class Raiser {
         else if (term.cond === null) { fall('branch:untyped-condition', B.b); if (process.env.RAISE_DEBUG) console.error('  untyped branch at', (c.start + 4 * B.e).toString(16), c.ins[B.e].mnemonic, JSON.stringify(term.flags, (k, v) => typeof v === 'bigint' ? v.toString(16) : v)); }
         else { emit(B.b, `if (${term.cond}) { ${goto(taken)} }`); opsOut++; const g = goto(fallThrough); if (g) emit(B.b, g); }
       } else if (B.succ.length === 1) { const g = goto(B.succ[0]); if (g) emit(B.b, g); }
-      else if (B.tail !== undefined) { fall('tail-jump', B.b); }
+      else if (B.tail !== undefined && !this.heap.tailEntry(B.tail)) { fall('tail-jump', B.b); }
       else if (!B.succ.length && !['ret', 'udf', 'brk'].includes(c.ins[B.e].mnemonic)) fall('end:' + c.ins[B.e].mnemonic, B.b);
     }
     // assemble
@@ -2009,7 +2016,7 @@ export class Raiser {
 // raised by tools/bun-aot/raise.mjs
 ${this.opts.lib ? '' : '('}function () {
   const K = ${JSON.stringify(this.K)};
-  const G = {};
+${this.heap.prelude()}  const G = {};
   const $glob = globalThis;
   // host intrinsics with no global path, named as Bun's builtin table names them (%X%.prototype...)
   const $itp = (it) => ({ prototype: Object.getPrototypeOf(it) });

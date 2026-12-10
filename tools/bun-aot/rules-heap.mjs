@@ -12,6 +12,7 @@
 //   select(ctx)   a csel family op whose flags are not typed (before select:untyped-condition)
 
 import { programTable } from './raise.mjs';
+import { decode } from './arm64-decode.mjs';
 
 const M32 = 0xffffffffn, M64 = (1n << 64n) - 1n;
 const f64 = (v) => { const b = new DataView(new ArrayBuffer(8)); b.setBigUint64(0, v & M64); return b.getFloat64(0); };
@@ -30,8 +31,119 @@ export class HeapRules {
   constructor(R) {
     this.R = R; this.desc = R.desc;
     this.counts = {};
+    this.usedOffs = new Set();
   }
-  mem() { return false; }
+  /** a JS-value word at a fixed offset of an object whose shape is not known here: when some layout
+   *  of the image has a value field at that offset, the read / write is `$heapGet(o, off)` /
+   *  `$heapSet(o, off, v)`, resolved at run time through the object's own shape (objects the raised
+   *  code lays out carry it, $shapes) and a per-offset table emitted with the prelude ($FLD). An
+   *  object with no such field there stops with a fallback at run time instead of guessing */
+  mem(c) {
+    const { m, o, F, d, mem, br, isLoad, setRt, st, usedLocal } = c;
+    if (!['ldr', 'ldur', 'str', 'stur'].includes(m) || c.i.writeback || mem.index) return false;
+    return this.fieldWords(isLoad, [d], [isW(o[0])], br, F, mem.disp || 0, setRt, st, usedLocal);
+  }
+  /** ldp / stp of two field words */
+  memPair(c) {
+    const { m, o, F, i, mem, setRt, st, usedLocal } = c;
+    if (!['ldp', 'stp'].includes(m) || i.writeback || mem.index) return false;
+    return this.fieldWords(m === 'ldp', [rk(o[0]), rk(o[1])], [isW(o[0]), isW(o[1])], rk(mem.base), F, mem.disp || 0, setRt, st, usedLocal);
+  }
+  fieldWords(isLoad, regs, ws, br, F, disp, setRt, st, usedLocal) {
+    const base = F[br];
+    if (this.off('heap-get') || !base || base.k !== 'rt' || (base.t !== 'v' && base.t !== '?') || base.coll) return false;
+    const plan = [];
+    for (let k = 0; k < regs.length; k++) {
+      const off = disp + 8 * k, r = regs[k];
+      if (ws[k] || r.startsWith('d') || off < 16 || off % 8) return false;
+      const fw = this.fieldsAt(off);
+      if (!fw) return false;
+      let e = null;
+      if (!isLoad) {
+        const sf = F[r];
+        if (r === 'zr') e = fw.t === 'v' ? null : '0';
+        else if (sf && sf.k === 'c') e = fw.t === 'v' ? this.R.constAs(sf.v, 'v', r) : fw.t === 'fb' ? numText(f64(sf.v)) : String(Number(BigInt.asIntN(64, sf.v)));
+        else if (sf && sf.k === 'rt' && (fw.t !== 'v' || sf.t === 'v' || sf.t === '?')) e = usedLocal(r);
+        if (e === null) return false;
+      }
+      plan.push({ r, off, t: fw.t, e });
+    }
+    const obj = usedLocal(br);
+    for (const p of plan) {
+      this.usedOffs.add(p.off);
+      if (isLoad) setRt(p.r, p.t, `$heapGet(${obj}, ${p.off})`); else st(`$heapSet(${obj}, ${p.off}, ${p.e});`);
+    }
+    return this.hit(isLoad ? 'heap:get' : 'heap:set');
+  }
+  /** {t, by: shape -> name} for every layout with a field at off: t the word's type as raise.mjs reads
+   *  field reps (0/1 a JS value 'v', 9/10 double bits 'fb', the integer reps 'i'); null when no layout
+   *  has a field there or the layouts disagree on the type */
+  fieldsAt(off) {
+    this.byOff ||= new Map();
+    if (this.byOff.has(off)) return this.byOff.get(off);
+    const T = this.desc.programTables || {}, lays = programTable(this.R.img, T.layoutsIndex);
+    const tOf = (rep) => [0, 1].includes(rep) ? 'v' : [9, 10].includes(rep) ? 'fb' : [4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17].includes(rep) ? 'i' : null;
+    let by = {}, t, n = 0;
+    for (let sh = 0; lays && sh < lays.n; sh++) {
+      const fs = this.R.layoutFields(sh), f = fs && fs.get(off);
+      if (!f) continue;
+      const ft = tOf(f.rep);
+      if (!ft) { by = null; break; }
+      t = t === undefined || t === ft ? ft : "?"; by[sh] = f.name; n++;   // layouts disagree: the word is untyped (the property holds the JS number either way)
+    }
+    const r = by && n ? { t, by } : null;
+    this.byOff.set(off, r);
+    return r;
+  }
+  /** a tail jump a few instructions into another function, past its argument moves (a method's entry
+   *  `mov x2, x1; mov x1, x0; mov x0, x8` puts this and the arguments in place; the jump enters
+   *  with them already there): {g, moves: [[src, dst]]}, the callee and the moves to undo so the
+   *  callee can be called from its start. Null when the skipped instructions are not register moves */
+  tailEntry(t) {
+    this.tails ||= new Map();
+    if (this.tails.has(t)) return this.tails.get(t);
+    let r = null;
+    const R = this.R;
+    if (!this.off('tail-entry')) for (let k = 1; k <= 4 && !r; k++) {
+      const g = R.startSet.get(t - 4 * k);
+      if (g === undefined) continue;
+      const moves = [];
+      for (let j = 0; j < k; j++) {
+        const i = decode(R.img.word(t - 4 * (k - j)), t - 4 * (k - j));
+        if (i.mnemonic !== 'mov' || i.ops[0].t !== 'reg' || i.ops[1].t !== 'reg' || isW(i.ops[0]) || isW(i.ops[1])) { moves.length = 0; break; }
+        moves.push([rk(i.ops[1]), rk(i.ops[0])]);
+      }
+      if (moves.length !== k) break;
+      // each source read before any move overwrites it, each destination written once
+      const dsts = moves.map((m) => m[1]);
+      if (new Set(dsts).size !== k || moves.some(([src], j) => dsts.slice(0, j).includes(src))) break;
+      r = { g, moves };
+    }
+    this.tails.set(t, r);
+    return r;
+  }
+  /** the register values a call from the callee's start needs: a source register takes the value
+   *  its destination holds now (in reverse, so a chain x8 -> x0 -> x1 -> x2 unwinds) */
+  tailCall(t, F, st, usedLocal) {
+    const { moves } = this.tailEntry(t);
+    const tmp = moves.map(([, dst]) => ({ dst, f: F[dst], e: F[dst] && F[dst].k === 'rt' ? usedLocal(dst) : null }));
+    const lhs = [], rhs = [];
+    moves.forEach(([src], j) => { F[src] = tmp[j].f; if (tmp[j].e !== null) { lhs.push(usedLocal(src)); rhs.push(tmp[j].e); } });
+    if (lhs.length) st(`[${lhs.join(', ')}] = [${rhs.join(', ')}];`);   // all at once: the moves form a chain
+    this.hit('tail:entry-moves');
+  }
+  /** prelude text for the helpers the emitted code uses */
+  prelude() {
+    if (!this.usedOffs.size) return '';
+    const tab = {};
+    for (const off of [...this.usedOffs].sort((a, b) => a - b)) tab[off] = this.fieldsAt(off).by;
+    return `  // a field word of an object whose shape the code did not know: the name by the object's own shape
+  const $FLD = ${JSON.stringify(tab)};
+  const $heapName = (o, off) => { const s = $shapes.get(o), n = s === undefined ? undefined : $FLD[off][s]; if (n === undefined) $fb("heap word " + off + " of an object with no field there"); return n; };
+  const $heapGet = (o, off) => o[$heapName(o, off)];
+  const $heapSet = (o, off, v) => { o[$heapName(o, off)] = v; };
+`;
+  }
   /** pass-through argument registers of value-operator stubs (a function whose body is just
    *  `bl BinaryOperation.Add; ret` reads its own x0 / x1 there): calling convention, not the rule */
   stubReads(name) {
@@ -174,6 +286,15 @@ export class HeapRules {
   /** add / sub of an immediate to a shape word keeps it a shape word with a bias */
   alu(c) {
     const { m, o, F, d } = c;
+    // `orr x0, x0, #6` on a 0/1 word: boxing a boolean (false = 6, true = 7); !! reads the word the
+    // same whether the raised local holds 0/1 or already a JS boolean
+    if (m === 'orr' && !isW(o[0]) && o[2] && o[2].t === 'imm' && BigInt(o[2].v) === 6n && !this.off('box-bool')) {
+      const a = F[rk(o[1])];
+      if (a && a.k === 'rt' && ['w', 'i', '?'].includes(a.t)) {
+        c.setRt(d, 'v', `!!${c.usedLocal(rk(o[1]))}`);
+        return this.hit('nanbox:box-bool');
+      }
+    }
     // and of two untyped words, then `cmp x, numberTag`: both are int32 (the 'both' test of raise.mjs,
     // which only took typed values; a direct callee's arguments are untyped words that hold JS values)
     if (m === 'and' && !isW(o[0]) && o[2] && o[2].t === 'reg' && !o[2].shift && !this.off('both-untyped')) {
