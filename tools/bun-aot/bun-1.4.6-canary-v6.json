@@ -538,6 +538,7 @@
   "note": "[x26+0x70] = Instance*; [x26+off] for 0<=off<staticsAbove = Instance fields, above and below = static slots",
   "staticsAbove": 4096,
   "fields": {
+   "16": "vm",
    "40": "stackLimit",
    "88": "singleCharacterStrings"
   },
@@ -586,7 +587,13 @@
    "engine/SetIteratorPrototype.ts": "%SetIterator%.prototype"
   },
   "names": {
-   "prelude/array-sort.ts:sort": "Array.prototype.sort"
+   "prelude/array-sort.ts:sort": "Array.prototype.sort",
+   "prelude/iterator-consumers.ts:openIterator": "%IteratorConsumers%.openIterator",
+   "prelude/iterator-consumers.ts:wayToStepIterator": "=10",
+   "prelude/iterator-consumers.ts:stepIteratorInWay": "%IteratorConsumers%.stepIteratorInWay"
+  },
+  "arity": {
+   "prelude/iterator-consumers.ts:openIterator": 0
   }
  },
  "hostModules": {
