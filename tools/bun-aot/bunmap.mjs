@@ -5,7 +5,8 @@
 // compiled ourselves.
 //
 // Records (tab-separated):
-//   F  index off size ? ? ? name kind ? source pos    a compiled function
+//   F  index off size module id role name kind ? source pos    a compiled function (id = FunctionID =
+//      closure number, role = CodeRole: 0 Body, 1 GenericCallEntry, 4 CoroutineBody, 6 SlowBody, 7 ParameterGuard)
 //   FO (op form count)*                               IR operations in it
 //   FC (stub count)*                                  stub calls it makes
 //   T  off name [to operationAOTX] [with arguments]   a shared stub entry
@@ -24,7 +25,7 @@ export class BunMap {
       const c = ln.split('\t');
       switch (c[0]) {
         case 'F':
-          cur = { index: +c[1], off: +c[2], size: +c[3], name: c[7], kind: c[8], source: c[10], pos: +c[11], ops: [], stubs: [] };
+          cur = { index: +c[1], off: +c[2], size: +c[3], unit: +c[4], id: +c[5], role: +c[6], name: c[7], kind: c[8], source: c[10], pos: +c[11], ops: [], stubs: [] };
           this.functions.push(cur);
           break;
         case 'FO':

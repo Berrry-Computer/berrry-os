@@ -517,6 +517,8 @@
   "magic": 1146116419,
   "ranges": 68,
   "builtinCellsIndex": 59,
+  "dataIndex": 57,
+  "requestsIndex": 58,
   "note": "ProgramTables: magic, ..., TableRange ranges[] at +68; builtinCells = FOR_EACH_AOT_PROGRAM_TABLE index 59 (27 object + 18 function + 14)"
  },
  "instance": {
@@ -528,6 +530,7 @@
  },
  "cell": {
   "typeByte": 5,
+  "collection": { "storage": 16, "liveCount": 12, "note": "JSSet/JSMap: word 0x10 = storage (null while empty), u32 storage+0xc = live entries (.size)" },
   "indexingTypeByte": 4,
   "contiguousArrayIndexingType": 9,
   "butterfly": 8,
@@ -537,5 +540,20 @@
    "firstObject": 34
   },
   "note": "JSCell byte 5 = JSType"
+ },
+ "jsBuiltins": {
+  "note": "functions whose map source starts with sourcePrefix are Bun's own JS builtins compiled into the image: they are not raised, and a call to one becomes a call of the host engine's builtin (x0 = this, x1.. = arguments). Path rule: engine/<X>Prototype.ts -> <X>.prototype.<name>, engine/<X>Constructor.ts -> <X>.<name>; 'files' maps a whole file to a holder, 'names' maps file:name to a path (null = no host equivalent); %Name% = a host intrinsic with no global path",
+  "sourcePrefix": "/$bun/js/",
+  "files": {
+   "engine/ArrayIteratorPrototype.ts": "%ArrayIterator%.prototype",
+   "engine/GeneratorPrototype.ts": "%Generator%.prototype",
+   "engine/AsyncGeneratorPrototype.ts": "%AsyncGenerator%.prototype",
+   "engine/StringIteratorPrototype.ts": "%StringIterator%.prototype",
+   "engine/MapIteratorPrototype.ts": "%MapIterator%.prototype",
+   "engine/SetIteratorPrototype.ts": "%SetIterator%.prototype"
+  },
+  "names": {
+   "prelude/array-sort.ts:sort": "Array.prototype.sort"
+  }
  }
 }
