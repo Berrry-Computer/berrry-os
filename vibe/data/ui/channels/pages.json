@@ -31,6 +31,27 @@
       ]
     },
     {
+      "title": "Bands",
+      "spec": "app.channels_preview@full()",
+      "params": {
+        "view": "bands"
+      }
+    },
+    {
+      "type": "slide",
+      "title": "Bands",
+      "heading": "Bands, like a real receiver",
+      "body": "Band keys replace the guide's sections. Each band has its own dial, its own kind of channel and its own default sound.",
+      "bullets": [
+        "FM: live internet stations. Clean.",
+        "AM: old-time radio dramas, 78s, talk (Archive OTR is public domain). AM sound.",
+        "SW: shortwave DX. Scan random far-away stations; static and fading between.",
+        "PHONO: records: albums, saved and tonight's shows. Vinyl.",
+        "TAPE: your Music folders as cassettes. Cassette."
+      ],
+      "footer": "Keyboard: F / A / S / P / T switch band."
+    },
+    {
       "title": "2 Now playing",
       "spec": "app.channels_preview@full()",
       "params": {

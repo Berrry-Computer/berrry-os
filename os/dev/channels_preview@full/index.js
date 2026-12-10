@@ -1,7 +1,7 @@
 // Mockups for the proposed Channels app (Music + Radio merged): the guide,
 // the now-playing faceplate, a tape and Add. Static pictures for the design
 // deck (vibe/data/ui/channels/pages.json); nothing here plays.
-// params.view: 'guide' | 'now' | 'tape' | 'add' | 'filters'
+// params.view: 'guide' | 'now' | 'tape' | 'add' | 'filters' | 'bands'
 
 var GUIDE = [
   { sec: 'LIVE ON AIR' },
@@ -212,6 +212,71 @@ function add(ctx, env) {
   }
 }
 
+var BANDS = ['FM', 'AM', 'SW', 'PHONO', 'TAPE'];
+var AM_DIAL = [
+  { f: '540', name: 'Suspense', meta: 'old-time radio · 1948' },
+  { f: '680', name: 'X Minus One', meta: 'sci-fi drama · 1956', on: true },
+  { f: '880', name: 'Jazz Age 78s', meta: 'shellac · public domain' },
+  { f: '1010', name: 'News reel', meta: 'talk · live stream' },
+  { f: '1450', name: 'Swing Shift', meta: 'big band · 1938' }
+];
+
+// A receiver: band keys on top, that band's dial, its stations below.
+function bands(ctx, env) {
+  var W = env.w, x = PAD, iw = W - PAD * 2, y = top(env);
+  ctx.setColor(THEME.ink);
+  ctx.setFont(FONT.label, 'mono');
+  ctx.fillText('BAND', x, y);
+  rightText(ctx, '● ON AIR', y, W);
+  y += FONT.label + GAP;
+  var kh = uiTouchSize(env, 44), cols = layoutX(x, iw).cols(BANDS.length, GAP / 2);
+  for (var b = 0; b < BANDS.length; b++) {
+    var on = BANDS[b] === 'AM';
+    if (on) ctx.fillRect(cols[b].x, y, cols[b].w, kh);
+    else { ctx.setLineWidth(RULE); ctx.strokeRect(cols[b].x, y, cols[b].w, kh); ctx.setLineWidth(1); }
+    if (on) ctx.setColor(THEME.bg);
+    ctx.setFont(FONT.small, 'mono');
+    var tw = ctx.measureText(BANDS[b]).width;
+    ctx.fillText(BANDS[b], cols[b].x + Math.floor((cols[b].w - tw) / 2), midTextY(ctx, y, kh));
+    ctx.setColor(THEME.ink);
+  }
+  y += kh + GAP * 2;
+  // AM dial: 530-1700 kHz
+  var dh = uiPx(env, 64);
+  ctx.setLineWidth(RULE); ctx.strokeRect(x, y, iw, dh); ctx.setLineWidth(1);
+  var fx = function(k) { return Math.round(x + 24 + (k - 530) / (1700 - 530) * (iw - 48)); };
+  var base = y + dh - uiPx(env, 8);
+  ctx.setFont(FONT.label, 'mono');
+  [600, 800, 1000, 1200, 1400, 1600].forEach(function(k) {
+    ctx.fillRect(fx(k) - 1, base - uiPx(env, 14), 2, uiPx(env, 14));
+    var l = String(k / 10 | 0), lw = ctx.measureText(l).width;
+    ctx.fillText(l, fx(k) - Math.floor(lw / 2), y + uiPx(env, 8));
+  });
+  for (var k = 550; k <= 1700; k += 50) ctx.fillRect(fx(k) - 1, base - uiPx(env, 6), 2, uiPx(env, 6));
+  ctx.fillRect(fx(530), base, fx(1700) - fx(530), RULE);
+  var nx = fx(680);
+  ctx.fillRect(nx - 2, y + uiPx(env, 26), 4, base - y - uiPx(env, 26));
+  y += dh + GAP * 2;
+  ctx.setFont(FONT.small);
+  ctx.fillText('AM: old-time radio, 78s, talk. Sounds like AM.', x, y);
+  y += FONT.small + GAP * 2;
+  var rowH = uiTouchSize(env, 44);
+  for (var i = 0; i < AM_DIAL.length && y + rowH < env.h; i++) {
+    var r = AM_DIAL[i];
+    if (r.on) { ctx.fillRect(x, y, iw, rowH); ctx.setColor(THEME.bg); }
+    ctx.setFont(FONT.small, 'mono');
+    ctx.fillText(r.f, x + GAP, midTextY(ctx, y, rowH));
+    var cw = ctx.measureText('0000').width + GAP * 2;
+    ctx.setFont(FONT.body, 'bold');
+    ctx.fillText(r.name, x + GAP + cw, midTextY(ctx, y, rowH));
+    ctx.setFont(FONT.small);
+    rightText(ctx, r.meta, midTextY(ctx, y, rowH), W - GAP);
+    ctx.setColor(THEME.ink);
+    if (!r.on) ctx.fillRect(x, y + rowH - RULE, iw, RULE);
+    y += rowH;
+  }
+}
+
 var SOUNDS = [
   { name: 'Clean', glyph: '—', how: 'As recorded' },
   { name: 'Cassette', glyph: '(oo)', how: 'Warm, soft top, hiss, a little wow', on: true },
@@ -253,6 +318,7 @@ module.exports = {
     else if (v === 'tape') tape(ctx, env);
     else if (v === 'add') add(ctx, env);
     else if (v === 'filters') filters(ctx, env);
+    else if (v === 'bands') bands(ctx, env);
     else guide(ctx, env);
   }
 };
