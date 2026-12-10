@@ -50,6 +50,18 @@ claude() {
   return "$status"
 }
 
+# agy keeps its update lock under $HOME/.gemini; flock is ENOSYS on /sdcard
+# FUSE, so `agy update` there always says "update already in progress".
+# Run update against the ext4 home (agy replaces $PREFIX/bin/agy itself, so
+# this has to be a function, not a wrapper file). Other commands keep $HOME.
+agy() {
+  if [ "$1" = update ]; then
+    HOME=/data/data/com.vibe.os/files/home command agy "$@"
+  else
+    command agy "$@"
+  fi
+}
+
 # Warm the codex loopback CONNECT proxy (docs/codex-on-device.md). Probe in a
 # subshell: an `exec 9<>/dev/tcp` in this interactive shell breaks readline.
 CODEX_PROXY_PORT=${CODEX_PROXY_PORT:-8891}
