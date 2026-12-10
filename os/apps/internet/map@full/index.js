@@ -43,6 +43,14 @@ var _holdUntil = 0;      // a pinch is settling onto its whole zoom
 var _lastMissing = 0;
 var _areaRev = 0;        // bumped while the raster map area is incomplete
 var _tilesDeps = null;   // what the tiles canvas shows; kept while a gesture holds it
+var _texDrawnAt = 0;     // when the tiles canvas last repainted
+var PINCH_REPAINT_MS = 400;
+// A texture repaint holds the JS thread (100-300 ms on a phone), and the body
+// only follows the fingers from JS: mid-pinch it repaints once the fingers
+// have held still this long, and the old texture keeps scaling until then.
+var PINCH_STILL_MS = 120;
+// Logs where each map paint goes (phases in ms, decode time); dev only.
+var PROFILE = false, _prof = null, _texPaintMs = 0;
 var _bodyRest = null, _bodyOff = false;
 var _L = null;           // the last frame's mapLayout, for directions
 var _card = null;        // the place whose card is up (a tapped pin, a search result)
@@ -58,11 +66,36 @@ function mapMargin(env) {
   return Math.round(Math.min(env.w, env.h) / 4);
 }
 
-// Where the map texture's center sits on screen for the live gesture.
-function gestureCardCenter(env, g) {
+// Where the map texture's center sits on screen for the live gesture. A
+// pinch that crossed a whole zoom redrew the texture at that zoom (g.tex,
+// mapTree): it was drawn as the gesture stood then (scale tex.K, fingers at
+// tex.fx/fy), so from there it is a pinch of k / K about those fingers.
+// orig: the center of the texture the gesture started on.
+function gestureCardCenter(env, g, orig) {
   var R = _mapRect, vx = env.w / 2, vy = R.top + R.h / 2;
+  if (g.pinch && g.tex && !orig) {
+    var kr = g.k / g.tex.K;
+    return { x: g.fx + (vx - g.tex.fx) * kr, y: g.fy + (vy - g.tex.fy) * kr, k: kr };
+  }
   if (g.pinch) return { x: g.fx + (vx - g.f0x) * g.k, y: g.fy + (vy - g.f0y) * g.k, k: g.k };
   return { x: vx + g.dx, y: vy + g.dy, k: 1 };
+}
+
+// The whole zoom step (relative to s.zoom) a pinch at scale k lands on.
+function pinchLevel(s, k) {
+  var n = Math.round(Math.log(k) / Math.LN2);
+  return Math.max(MIN_ZOOM - s.zoom, Math.min(MAX_ZOOM - s.zoom, n));
+}
+
+// The view at s.zoom + n that the pinch shows with the fingers where they
+// are now: what release would land on (mapPinch), as a copy of s.
+function pinchView(env, s, g, n) {
+  var K = Math.pow(2, n), R = _mapRect, vx = env.w / 2, vy = R.top + R.h / 2;
+  var pd = worldDelta(vx - (g.fx + (vx - g.f0x) * K), vy - (g.fy + (vy - g.f0y) * K));
+  var v = {};
+  for (var key in s) v[key] = s[key];
+  v.zoom = s.zoom + n; v.cx = K * s.cx + pd[0]; v.cy = K * s.cy + pd[1];
+  return v;
 }
 
 // Put the body's center at screen point c (view-local in ui.to).
@@ -81,28 +114,44 @@ function syncLatLon(s) {
 // fingers where it is.
 function mapPinch(env, p, layered) {
   var s = env.state;
-  if (p.began || !_gest || !_gest.pinch) _gest = { pinch: true, f0x: p.x, f0y: p.y, k: 1, fx: p.x, fy: p.y };
+  if (p.began || !_gest || !_gest.pinch)
+    _gest = { pinch: true, f0x: p.x, f0y: p.y, k: 1, fx: p.x, fy: p.y, moveAt: Date.now(), at: { k: 1, x: p.x, y: p.y } };
+  // Still: within 2% of scale and a few px of where it was when it last
+  // moved (a slow pinch creeps under any per-event threshold).
+  var ga = _gest.at;
+  if (Math.abs(Math.log(p.scale / ga.k)) > 0.02 || Math.abs(p.x - ga.x) + Math.abs(p.y - ga.y) > uiPx(env, 3)) {
+    _gest.moveAt = Date.now(); _gest.at = { k: p.scale, x: p.x, y: p.y };
+  }
   _gest.k = p.scale; _gest.fx = p.x; _gest.fy = p.y;
+  if (PROFILE) {
+    // The longest wait between two pinch events: how long the body froze.
+    var pnow = Date.now(), pr = _gest.pr || (_gest.pr = { at: pnow, gap: 0, n: 0 });
+    if (!p.ended) pr.gap = Math.max(pr.gap, pnow - pr.at);
+    pr.at = pnow; pr.n++;
+    if (p.ended) env.log('map prof pinch events=' + pr.n + ' maxGap=' + pr.gap + 'ms scale=' + p.scale.toFixed(2));
+  }
   if (!p.ended) {
-    if (layered) moveBody(env, gestureCardCenter(env, _gest), 0);
-    return false;
+    if (!layered) return false;
+    moveBody(env, gestureCardCenter(env, _gest), 0);
+    // Crossed a whole zoom: a frame redraws the texture at it (mapTree).
+    return pinchLevel(s, _gest.k) !== (_gest.tex ? _gest.tex.n : 0);
   }
   var g = _gest;
   _gest = null;
   if (p.cancelled) return true;
-  var n = Math.round(Math.log(p.scale) / Math.LN2);
-  n = Math.max(MIN_ZOOM - s.zoom, Math.min(MAX_ZOOM - s.zoom, n));
+  var n = pinchLevel(s, p.scale);
   if (!_mapRect) { s.zoom += n; return true; }
   g.k = Math.pow(2, n);
-  var c = gestureCardCenter(env, g);
+  var c0 = gestureCardCenter(env, g, true);
   var R = _mapRect;
-  var pd = worldDelta(env.w / 2 - c.x, R.top + R.h / 2 - c.y);
+  var pd = worldDelta(env.w / 2 - c0.x, R.top + R.h / 2 - c0.y);
   s.cx = g.k * s.cx + pd[0];
   s.cy = g.k * s.cy + pd[1];
   s.zoom += n;
   syncLatLon(s);
   if (!layered) return true;
-  moveBody(env, c, 150);
+  // The texture on screen may be a later one (g.tex): settle that one.
+  moveBody(env, gestureCardCenter(env, g), 150);
   _holdUntil = Date.now() + 160;
   env.timeout(170);
   return false;
@@ -394,37 +443,145 @@ function worldDelta(dx, dy) {
 // overzoomed past the source's maxzoom). Returns how many tiles are not on
 // screen yet (fetching, or still decoding). ctx null only counts the tiles
 // ready to draw (and advances their decodes) into _frameTiles.ready.
-var _frameTiles = null;  // { until, deferred, ready }: this frame's decode budget
-function drawTiles(ctx, env, s, W, mapH, mapTop, labelBottom, boxes) {
+// A tile not decoded yet draws the best decoded stand-in instead of blank
+// paper: the same tile at another detail level, else its decoded ancestor
+// scaled up and its decoded children (zooming out), clipped to its square.
+// lab {top, left, right}: the visible part of the canvas, in its own
+// coordinates; tile labels stay inside it (and above labelBottom), so none
+// runs under the status bar or off a texture's margin past the screen edge.
+var _frameTiles = null;  // { until, deferred, ready, reserved }: this frame's decode budget
+var STANDIN_UP = 6, STANDIN_DOWN = 3;
+
+// Detail zoom: what a zoom shows (buildings, POIs, minor roads). A dense
+// screen (env.scale >= 2) shows one level more detail at the same ground
+// scale; widths and text sizes keep the real zoom.
+function detailZoom(zoom) { return zoom + (_mapScale >= 2 ? 1 : 0); }
+function tileDetail(zoom) { var zd = detailZoom(zoom); return zd >= 17 ? 2 : zd >= 16 ? 1 : 0; }
+
+// Data zoom, tile edge (px) and tile range covering a w x h view of s.
+function tileGrid(env, s, W, mapH) {
   var st = maptiles.status(env);
   var dz = Math.max(st.minzoom, Math.min(st.maxzoom, s.zoom - 1));
   var size = TILE_SIZE * _mapScale * Math.pow(2, s.zoom - dz);
   var x0 = s.cx - W / 2, y0 = s.cy - mapH / 2;
-  var budget = _frameTiles || { until: Date.now() + 250 };
-  var list = [], missing = 0;
   // Turned, the screen's corners reach a disc around the centre: cover it.
   var rr = _viewRot ? Math.ceil(Math.sqrt(W * W + mapH * mapH) / 2) : 0;
-  var tx0 = Math.floor((rr ? s.cx - rr : x0) / size), tx1 = Math.floor((rr ? s.cx + rr : x0 + W - 1) / size);
-  var ty0 = Math.floor((rr ? s.cy - rr : y0) / size), ty1 = Math.floor((rr ? s.cy + rr : y0 + mapH - 1) / size);
-  maptiles.reserve((tx1 - tx0 + 1) * (ty1 - ty0 + 1));
-  for (var ty = ty0; ty <= ty1; ty++) {
-    for (var tx = tx0; tx <= tx1; tx++) {
-      var t = maptiles.get(env, dz, tx, ty, budget, s.zoom >= 17 ? 2 : s.zoom >= 16 ? 1 : 0);
-      if (t) list.push({ tile: t, ox: Math.round(tx * size - x0), oy: Math.round(ty * size - y0) + mapTop, size: size });
-      else missing++;
+  return { dz: dz, minzoom: st.minzoom, size: size, x0: x0, y0: y0,
+           tx0: Math.floor((rr ? s.cx - rr : x0) / size), tx1: Math.floor((rr ? s.cx + rr : x0 + W - 1) / size),
+           ty0: Math.floor((rr ? s.cy - rr : y0) / size), ty1: Math.floor((rr ? s.cy + rr : y0 + mapH - 1) / size) };
+}
+function tileCount(env, s, W, mapH) {
+  var g = tileGrid(env, s, W, mapH);
+  return (g.tx1 - g.tx0 + 1) * (g.ty1 - g.ty0 + 1);
+}
+
+function drawTiles(ctx, env, s, W, mapH, mapTop, labelBottom, boxes, lab) {
+  var G = tileGrid(env, s, W, mapH), dz = G.dz, size = G.size, x0 = G.x0, y0 = G.y0;
+  var budget = _frameTiles || { until: Date.now() + 250 };
+  var detail = tileDetail(s.zoom);
+  var list = [], missing = 0, holes = [];
+  // A frame that loads several views (a pinch prefetching the next zoom)
+  // reserves for all of them once; else each call is its own frame.
+  if (!budget.reserved) maptiles.reserve((G.tx1 - G.tx0 + 1) * (G.ty1 - G.ty0 + 1));
+  for (var ty = G.ty0; ty <= G.ty1; ty++) {
+    for (var tx = G.tx0; tx <= G.tx1; tx++) {
+      var ox = Math.round(tx * size - x0), oy = Math.round(ty * size - y0) + mapTop;
+      var t = maptiles.get(env, dz, tx, ty, budget, detail);
+      if (t) { list.push({ tile: t, ox: ox, oy: oy, size: size }); continue; }
+      missing++;
+      if (!ctx) continue;
+      // The same tile decoded at another detail level draws as itself.
+      var same = maptiles.peek(dz, tx, ty, detail);
+      if (same) list.push({ tile: same, ox: ox, oy: oy, size: size });
+      else holes.push({ tx: tx, ty: ty, x: ox, y: oy });
     }
   }
-  budget.ready = list.length;
-  if (ctx && list.length) maprender.draw(ctx, env, list, { zoom: s.zoom, top: mapTop, bottom: labelBottom, boxes: boxes,
-                                            w: W, h: mapTop + mapH,
+  if (!ctx) { budget.ready = list.length; return missing; }
+  var o = { zoom: s.zoom, detailZoom: detailZoom(s.zoom), scale: _mapScale, w: W, h: mapTop + mapH, color: mapColor(env) };
+  // Stand-ins go under everything else; a rotated view cannot clip a tile's
+  // turned square, so heading-up shows only same-tile stand-ins.
+  if (_prof) _prof.standinT0 = Date.now();
+  if (!_viewRot && holes.length) drawStandIns(ctx, env, o, G, dz, holes, list, detail, mapTop, mapH);
+  if (_prof) { _prof.standins = (_prof.standins || 0) + Date.now() - _prof.standinT0; delete _prof.standinT0; _prof.holes = holes.length; }
+  if (list.length) maprender.draw(ctx, env, list, { prof: _prof, zoom: s.zoom, detailZoom: o.detailZoom, color: o.color, top: lab ? lab.top : mapTop,
+                                            bottom: labelBottom, left: lab ? lab.left : 0, right: lab ? lab.right : W, boxes: boxes, w: W, h: mapTop + mapH,
                                             rot: _viewRot, px: W / 2, py: mapTop + mapH / 2, scale: _mapScale });
   return missing;
 }
 
+// One tile (z, tx, ty) drawn at `size` with its top-left at (ox, oy), its
+// features cut to rect r (clip + cull), no labels.
+function drawClipped(ctx, env, o, tile, ox, oy, size, r, mapTop, mapH) {
+  var x0 = Math.max(0, r.x), y0 = Math.max(mapTop, r.y);
+  var x1 = Math.min(o.w, r.x + r.w), y1 = Math.min(mapTop + mapH, r.y + r.h);
+  if (x1 <= x0 || y1 <= y0) return;
+  ctx.save();
+  ctx.clip(x0, y0, x1 - x0, y1 - y0);
+  maprender.draw(ctx, env, [{ tile: tile, ox: ox, oy: oy, size: size }],
+                 { zoom: o.zoom, detailZoom: o.detailZoom, color: o.color, scale: o.scale, w: o.w, h: o.h, labels: false,
+                   top: y0, bottom: y1, boxes: [], cull: { x0: x0, y0: y0, x1: x1, y1: y1 } });
+  ctx.restore();
+}
+
+// Stand-ins for the missing tiles (holes): the nearest decoded ancestor of
+// each, drawn once per ancestor clipped to the box round its holes (one
+// paint for the four quarters of a parent, not four), then decoded
+// descendants per hole (each on cleared paper, or the ancestor's lines would
+// show through). The real tiles inside such a box get paper first, as they
+// draw no background of their own.
+function drawStandIns(ctx, env, o, G, dz, holes, list, detail, mapTop, mapH) {
+  var groups = {}, keys = [], boxes = [];
+  for (var hi = 0; hi < holes.length; hi++) {
+    var hq = holes[hi], sq = { x: hq.x, y: hq.y, w: Math.round((hq.tx + 1) * G.size - G.x0) - hq.x,
+                               h: Math.round((hq.ty + 1) * G.size - G.y0) + mapTop - hq.y };
+    hq.sq = sq;
+    for (var k = 1; k <= STANDIN_UP && dz - k >= G.minzoom; k++) {
+      var ax = hq.tx >> k, ay = hq.ty >> k, a = maptiles.peek(dz - k, ax, ay, detail);
+      if (!a) continue;
+      var key = k + '/' + ax + '/' + ay, gr = groups[key];
+      if (!gr) { gr = groups[key] = { a: a, k: k, ax: ax, ay: ay, x0: sq.x, y0: sq.y, x1: sq.x + sq.w, y1: sq.y + sq.h }; keys.push(key); }
+      gr.x0 = Math.min(gr.x0, sq.x); gr.y0 = Math.min(gr.y0, sq.y);
+      gr.x1 = Math.max(gr.x1, sq.x + sq.w); gr.y1 = Math.max(gr.y1, sq.y + sq.h);
+      break;
+    }
+  }
+  for (var gi = 0; gi < keys.length; gi++) {
+    var g = groups[keys[gi]], as = G.size * (1 << g.k), box = { x: g.x0, y: g.y0, w: g.x1 - g.x0, h: g.y1 - g.y0 };
+    drawClipped(ctx, env, o, g.a, Math.round(g.ax * as - G.x0), Math.round(g.ay * as - G.y0) + mapTop, as, box, mapTop, mapH);
+    boxes.push(box);
+  }
+  for (var di = 0; di < holes.length; di++) drawDescendants(ctx, env, o, G, dz, holes[di].tx, holes[di].ty, detail, mapTop, mapH, 1);
+  if (!boxes.length) return;
+  ctx.setColor(THEME.bg);
+  for (var li = 0; li < list.length; li++) {
+    var t = list[li];
+    for (var bi = 0; bi < boxes.length; bi++) {
+      var bx = boxes[bi];
+      if (t.ox < bx.x + bx.w && bx.x < t.ox + t.size && t.oy < bx.y + bx.h && bx.y < t.oy + t.size) { ctx.fillRect(t.ox, t.oy, t.size, t.size); break; }
+    }
+  }
+}
+
+function drawDescendants(ctx, env, o, G, z, tx, ty, detail, mapTop, mapH, depth) {
+  if (depth > STANDIN_DOWN || z + 1 > 22) return;
+  var cs = G.size / (1 << depth);
+  for (var j = 0; j < 2; j++) {
+    for (var i = 0; i < 2; i++) {
+      var cx = tx * 2 + i, cy = ty * 2 + j, c = maptiles.peek(z + 1, cx, cy, detail);
+      if (!c) { drawDescendants(ctx, env, o, G, z + 1, cx, cy, detail, mapTop, mapH, depth + 1); continue; }
+      var ox = Math.round(cx * cs - G.x0), oy = Math.round(cy * cs - G.y0) + mapTop;
+      var r = { x: ox, y: oy, w: Math.round((cx + 1) * cs - G.x0) - ox, h: Math.round((cy + 1) * cs - G.y0) + mapTop - oy };
+      ctx.setColor(THEME.bg);
+      ctx.fillRect(r.x, r.y, r.w, r.h);
+      drawClipped(ctx, env, o, c, ox, oy, cs, r, mapTop, mapH);
+    }
+  }
+}
+
 function getMapH(env) {
-  // The full-bleed map area. Controls float on top of the map instead of
-  // consuming map height.
-  return Math.max(200, env.h - uiHeaderTopInset(env));
+  // The map runs edge to edge, under the status and navigation bars; the
+  // controls float on top of it inside the safe insets.
+  return Math.max(200, env.h);
 }
 
 function centerOnLocation(s, loc) {
@@ -434,8 +591,6 @@ function centerOnLocation(s, loc) {
   s.cy = lat2y(s.lat, s.zoom);
 }
 
-// Frame every overlay pin: center on their midpoint and pick the closest zoom
-// at which the whole cluster fits inside the map viewport (with a px margin).
 // Center/zoom to frame all overlay pins WITHOUT issuing a fetch, so init can
 // try the disk cache first. Returns true if it moved the view.
 function fitPinsView(env) {
@@ -455,14 +610,14 @@ function fitPinsView(env) {
   var padTop = b + GAP * 2 + 24;
   var padBot = b + uiFooterBottomPad(env) + mapLineH(FONT.small) * 2 + GAP * 3 + 8;
   fitBox(env, { minLat: minLat, maxLat: maxLat, minLon: minLon, maxLon: maxLon },
-         uiHeaderTopInset(env) + padTop, uiHeaderTopInset(env) + H - padBot, 48);
+         uiHeaderTopInset(env) + padTop, H - padBot, 48);
   return true;
 }
 
 // Center on a lat/lon box at the closest zoom where it fits between screen
 // rows top..bottom with `pad` px at the sides (pins, a route).
 function fitBox(env, box, top, bottom, pad) {
-  var s = env.state, W = env.w, mapTop = uiHeaderTopInset(env), H = getMapH(env);
+  var s = env.state, W = env.w, mapTop = 0, H = getMapH(env);
   var minLat = box.minLat, maxLat = box.maxLat, minLon = box.minLon, maxLon = box.maxLon;
   var cLat = (minLat + maxLat) / 2, cLon = (minLon + maxLon) / 2;
   var padTop = top - mapTop, padBot = mapTop + H - bottom;
@@ -538,6 +693,13 @@ function handleMapInput(env, ev) {
     var what = inp.hit.slice(10);
     if (what !== 'close') risk.mark(env, _riskCard.key, what === 'clear' ? null : what);
     _riskCard = null;
+    return true;
+  }
+  if (ev && ev.kind === 'hold' && !inp.held && inp.touch && _L && !directions.active(env) &&
+      inp.touch.y >= _L.viewTop && inp.touch.y < _L.viewTop + _L.viewH) {
+    var dp = fromScreen(s, inp.touch.x, inp.touch.y, env.w, _L.viewH, _L.viewTop);
+    _riskCard = null;
+    _card = { name: 'Dropped pin', label: '', lat: dp.lat, lon: dp.lon, star: false, open: null };
     return true;
   }
   if (ev && ev.kind === 'tap' && !inp.hit && inp.touch && _L && !directions.active(env)) {
@@ -720,12 +882,12 @@ module.exports = {
     _frameTiles = { until: Date.now() + 250, deferred: false, ready: 0 };
     var L = mapLayout(ctx, env, drawMapHeader(ctx, env, s));
     _L = L;
-    _mapRect = { top: L.mapTop, h: L.mapH };
+    _mapRect = { top: L.viewTop, h: L.viewH };
     var tileStatus = maptiles.status(env);
     var paintArea = function () {
-      ctx.clip(0, L.mapTop, W, L.mapH);
+      ctx.clip(0, L.viewTop, W, L.viewH);
       var zones = [];
-      _lastMissing = drawMapArea(ctx, env, s, W, L.mapH, L.mapTop, L.labelBottom, zones);
+      _lastMissing = drawMapArea(ctx, env, s, W, L.viewH, L.viewTop, L.labelBottom, zones, { top: L.mapTop, left: 0, right: W, avoid: controlBoxes(env, L, 0, 0) });
       ctx.unclip();
       for (var zi = 0; zi < zones.length; zi++) env.hitZone(zones[zi][0], zones[zi][1], zones[zi][2], zones[zi][3], zones[zi][4]);
       // Still loading or decoding: the next frame must draw again.
@@ -736,9 +898,9 @@ module.exports = {
     // only repaints the button and its inversion lands while the finger is
     // still down.
     if (typeof env.layer === 'function') {
-      env.layer('mapview', { x: 0, y: L.mapTop, w: W, h: L.mapH },
-                [s.zoom, s.cx, s.cy, W, L.mapTop, L.mapH, _pinsKey, _placePin, _areaRev,
-                 _gps.valid ? [_gps.lat, _gps.lon] : 0, s.bookmarks.length, directions.lineDeps(env), _viewRot, riskDeps(env)], paintArea);
+      env.layer('mapview', { x: 0, y: L.viewTop, w: W, h: L.viewH },
+                [s.zoom, s.cx, s.cy, W, L.viewTop, L.viewH, L.mapTop, _pinsKey, _placePin, _areaRev,
+                 _gps.valid ? [_gps.lat, _gps.lon, _gps.acc] : 0, s.bookmarks.length, directions.lineDeps(env), _viewRot, riskDeps(env)], paintArea);
     } else {
       paintArea();
     }
@@ -899,36 +1061,77 @@ function mapTree(env) {
   var L = mapLayout(mc, env, drawMapHeader(mc, env, s));
   mc.restore();
   _L = L;
-  _mapRect = { top: L.mapTop, h: L.mapH };
+  _mapRect = { top: L.viewTop, h: L.viewH };
   var tileStatus = maptiles.status(env);
 
-  var m = live ? mapMargin(env) : 0, texW = W + 2 * m, texH = L.mapH + 2 * m;
-  var texLabelBottom = L.labelBottom - (L.mapTop - m);
+  var m = live ? mapMargin(env) : 0, texW = W + 2 * m, texH = L.viewH + 2 * m;
+  var texLabelBottom = L.labelBottom - (L.viewTop - m), texLabelTop = L.mapTop - (L.viewTop - m);
   if (_holdUntil && Date.now() >= _holdUntil) _holdUntil = 0;
-  // A finger down or a pinch settling keeps the texture it started on. Else
-  // decode this frame's share first: the canvas repaints when the view moved
-  // or another tile became ready, and draws only what is ready now.
-  if (!(_gest || _holdUntil) || !_tilesDeps) {
-    _lastMissing = drawTiles(null, env, s, texW, texH, 0, 0, null);
-    _tilesDeps = [s.zoom, s.cx, s.cy, texW, texH, L.mapTop, texLabelBottom, _pinsKey, _placePin,
-                  _frameTiles.ready, _lastMissing, _gps.valid ? [_gps.lat, _gps.lon] : 0,
+  // A live pinch: when its scale reaches another whole zoom, the texture is
+  // redrawn at that zoom (tv, the view it shows) and the body rebased onto
+  // it, so the map under the fingers gains real detail instead of stretching.
+  // The next zoom in the direction of the pinch (nb) is fetched and decoded
+  // with what is left of the frame's budget.
+  var tv = s, nb = null, rebased = false, pg = live && _gest && _gest.pinch ? _gest : null;
+  var still = pg && Date.now() - pg.moveAt >= PINCH_STILL_MS;
+  if (pg) {
+    var pn = pinchLevel(s, pg.k), cur = pg.tex ? pg.tex.n : 0;
+    if (pn !== cur && still) {
+      pg.tex = { n: pn, K: Math.pow(2, pn), fx: pg.fx, fy: pg.fy, view: pinchView(env, s, pg, pn) };
+      cur = pn; rebased = true;
+    }
+    if (pg.tex) tv = pg.tex.view;
+    // Decoded ahead: the zoom a rebase is waiting on (the fingers still
+    // moving), else the next one in the pinch's direction.
+    var lk = Math.log(pg.k) / Math.LN2;
+    var nn = pn !== cur ? pn : pinchLevel(s, Math.pow(2, lk > cur ? cur + 1 : cur - 1));
+    if (nn !== cur) nb = pinchView(env, s, pg, nn);
+    if (pn !== cur) env.timeout(PINCH_STILL_MS);
+  }
+  // A finger down or a pinch settling keeps the texture it started on (a
+  // pinch: the one at its current zoom). Else decode this frame's share
+  // first: the canvas repaints when the view moved or another tile became
+  // ready, and draws only what is ready now.
+  // A texture repaint is a few hundred ms of drawing; mid-pinch only a new
+  // zoom repaints at once, more tiles ready at most every PINCH_REPAINT_MS.
+  var pinchStale = pg && (rebased || (still && Date.now() - _texDrawnAt >= PINCH_REPAINT_MS));
+  // A moving pinch decodes (its frame's budget) but keeps the texture.
+  var repaint = !(_gest || _holdUntil) || !_tilesDeps || pinchStale;
+  if (repaint || pg) {
+    maptiles.reserve(tileCount(env, tv, texW, texH) + (nb ? tileCount(env, nb, texW, texH) : 0));
+    _frameTiles.reserved = true;
+    var miss = drawTiles(null, env, tv, texW, texH, 0, 0, null);
+    var ready = _frameTiles.ready;
+    if (nb) drawTiles(null, env, nb, texW, texH, 0, 0, null);
+  }
+  if (repaint) {
+    _lastMissing = miss;
+    _tilesDeps = [tv.zoom, tv.cx, tv.cy, texW, texH, L.mapTop, texLabelBottom, _pinsKey, _placePin,
+                  ready, _lastMissing, _gps.valid ? [_gps.lat, _gps.lon, _gps.acc] : 0,
                   s.bookmarks.length, directions.lineDeps(env), _viewRot, riskDeps(env)];
   }
+  // The body moves onto a new texture only once that texture is painted
+  // (bodyAfter, at the end): moved first, the old texture would show at the
+  // new transform for the whole paint, a jump to the wrong zoom.
+  var bodyAfter = null;
+  if (rebased) bodyAfter = function () { moveBody(env, gestureCardCenter(env, pg), 0); };
+  // Mid-pinch tiles still decoding: come back for them.
+  if (pg && !pinchStale && _lastMissing) env.timeout(still ? PINCH_REPAINT_MS : PINCH_STILL_MS);
   // The rest of a deferred decode, soon: input runs in between.
   if (_frameTiles.deferred) env.timeout(live ? 16 : 50);
 
   var nodes = [];
-  nodes.push(ui.group({ key: 'view', x: 0, y: L.mapTop, w: W, h: L.mapH,
-                        clip: { x: 0, y: 0, w: W, h: L.mapH }, transition: _UI_CUT }, [])
+  nodes.push(ui.group({ key: 'view', x: 0, y: L.viewTop, w: W, h: L.viewH,
+                        clip: { x: 0, y: 0, w: W, h: L.viewH }, transition: _UI_CUT }, [])
              .enter({ opacity: 1, scale: 1 }));
-  nodes.push(ui.group({ key: 'body', parent: MAP_VIEW, x: 0, y: 0, w: W, h: L.mapH,
+  nodes.push(ui.group({ key: 'body', parent: MAP_VIEW, x: 0, y: 0, w: W, h: L.viewH,
                         driven: ['cx', 'cy', 'scale'], transition: _UI_CUT }, [])
              .enter({ opacity: 1, scale: 1 }));
   // The body sits at rest unless a gesture holds it (moveBody); a gesture
   // that ended, or a new rest (rotation, inset), goes straight back.
-  var rest = W + ',' + L.mapH;
+  var rest = W + ',' + L.viewH;
   if (!_gest && !_holdUntil && (_bodyOff || _bodyRest !== rest)) {
-    if (_bodyRest !== null) ui.to(env, 'body', { cx: W / 2, cy: L.mapH / 2, scale: 1, duration: 0 });
+    if (_bodyRest !== null) bodyAfter = function () { ui.to(env, 'body', { cx: W / 2, cy: L.viewH / 2, scale: 1, duration: 0 }); };
     _bodyOff = false;
   }
   _bodyRest = rest;
@@ -941,7 +1144,10 @@ function mapTree(env) {
       // Only the tiles decoded above: what the deps say is on it.
       _frameTiles.until = 0;
       var zones = [];
-      drawMapArea(c, env, s, texW, texH, 0, texLabelBottom, zones);
+      _texDrawnAt = Date.now();
+      drawMapArea(c, env, tv, texW, texH, 0, texLabelBottom, zones, { top: texLabelTop, left: m, right: m + W,
+                                                                avoid: controlBoxes(env, L, m, m - L.viewTop) });
+      _texPaintMs = Date.now() - _texDrawnAt;
       for (var zi = 0; zi < zones.length; zi++) env.hitZone.apply(env, zones[zi]);
     }
   }).enter({ opacity: 1, scale: 1 }));
@@ -950,13 +1156,23 @@ function mapTree(env) {
   nodes.push(ui.canvas({
     key: 'ui', x: 0, y: 0, w: W, h: env.h, z: 1, origin: 'widget', zones: true,
     deps: [s.zoom, s.cx, s.cy, _lastMissing ? 1 : 0, tileStatus.error || '', tileStatus.attribution,
-           _gps.valid, !!(_pins && _pins.length), W, env.h, L.mapTop, L.controlY, L.btnSz, L.locateW,
+           _gps.valid, !!(_pins && _pins.length), W, env.h, L.mapTop, L.controlY, L.btnSz, L.locateW, L.touch,
            directions.uiDeps(env), _card ? _card.name : 0, riskUiDeps(env),
            Date.now() < _locMsgUntil ? _locMsg : ''],
     transition: _UI_CUT,
     draw: function (c) { drawMapOverlays(c, env, s, L, _lastMissing, tileStatus); }
   }).enter({ opacity: 1, scale: 1 }));
-  return ui.zstack({ key: 'map' }, nodes);
+  var tree = ui.zstack({ key: 'map' }, nodes);
+  if (bodyAfter) {
+    // Paint the tiles texture now (the reconcile finds it and only binds
+    // it): a paint swaps the texture in when it is done, so the body moves
+    // right after, in the same instant, not before a 100-300 ms paint.
+    var pw0 = Date.now();
+    uiPrewarm(env, tree);
+    if (PROFILE) env.log('map prof prewarm ' + (Date.now() - pw0) + 'ms (draw ' + _texPaintMs + 'ms) ' + texW + 'x' + texH);
+    bodyAfter();
+  }
+  return tree;
 }
 
 // Header row: title, back, zoom level and the GPS dot. Returns its bottom.
@@ -967,39 +1183,232 @@ function drawMapHeader(ctx, env, s) {
   return uiHeaderTopInset(env);
 }
 
-// Floating Back key and a small zoom plate, styled like the bottom controls.
-function drawMapTopControls(ctx, env, s, L) {
-  var W = env.w, b = L.btnSz, y = L.mapTop + GAP;
-  drawMapFloatingIconButton(ctx, env, 'back', L.inset, y, b, b, 'back_btn');
-  ctx.setFont(FONT.small);
-  var zoomText = 'Zoom ' + s.zoom;
-  var zm = ctx.measureText(zoomText);
-  var dot = _gps.valid ? 12 : 0;
-  var pw = zm.width + dot + GAP * 2, ph = mapLineH(FONT.small) + GAP;
-  var px = W - L.inset - pw;
-  mapFloatingPlate(ctx, env, px, y, pw, ph);
-  ctx.setLineWidth(RULE);
-  ctx.strokeRect(px, y, pw, ph);
-  ctx.setLineWidth(1);
-  if (_gps.valid) ctx.fillCircle(px + GAP + 4, y + Math.floor(ph / 2), 4);
-  ctx.fillText(zoomText, px + GAP + dot, y + Math.floor((ph - zm.height) / 2));
-  // Risk toggle under the zoom plate, only where there is risk data.
-  if (risk.covers(env, y2lat(s.cy, s.zoom), x2lon(s.cx, s.zoom))) {
-    var on = s.riskOn !== false, rt = on ? 'Risk on' : 'Risk off';
-    var rw = Math.max(pw, ctx.measureText(rt).width + GAP * 2), ry = y + ph + GAP, rx = W - L.inset - rw;
-    mapFloatingPlate(ctx, env, rx, ry, rw, ph);
-    if (on) { ctx.setColor(THEME.ink); ctx.fillRect(rx, ry, rw, ph); ctx.setColor(THEME.bg); }
-    ctx.setLineWidth(RULE); ctx.strokeRect(rx, ry, rw, ph); ctx.setLineWidth(1);
-    ctx.fillText(rt, rx + Math.floor((rw - ctx.measureText(rt).width) / 2), ry + Math.floor((ph - zm.height) / 2));
-    ctx.setColor(THEME.ink);
-    // A taller zone than the plate: a 72px target.
-    env.hitZone(rx - GAP, ry - GAP, rw + GAP, Math.max(72, ph + GAP * 2), 'risk_toggle');
-  }
+// Touch hosts (no hardware keyboard, not e-ink) get a phone map's chrome: a
+// search field at the top with Back inside it, a round locate key and small
+// zoom keys stacked bottom right. Hardware-keyboard and e-ink hosts (Minimal
+// Phone, Kindle) keep the big fixed bottom row.
+function mapTouchUI(env) {
+  var sc = env.screen, sys = env.system, caps = env.capabilities;
+  if (sc && sc.eink) return false;
+  if (sys && sys.hardwareKeyboard != null) return sys.hardwareKeyboard === false;
+  return !!(caps && caps.hardwareKeyboard === false && caps.touch !== false);
 }
 
+// Color map (parks, water, the you-are-here dot) on a color panel only.
+function mapColor(env) { return !!(env.screen && env.screen.eink === false); }
+
+// ---- scale bar ------------------------------------------------------------
+// Metres per screen px at the view's centre, and a round distance that fits
+// in maxPx: metric, or feet/miles while the map shows the US.
+var SCALE_M = [5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000];
+var SCALE_FT = [10, 20, 50, 100, 200, 500, 1000, 2000];
+var SCALE_MI = [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
+function inUS(lat, lon) {
+  return (lat > 24 && lat < 50 && lon > -125 && lon < -66) ||
+         (lat > 51 && lat < 72 && lon > -170 && lon < -129) ||
+         (lat > 18 && lat < 23 && lon > -161 && lon < -154);
+}
+function scaleBarSpec(s, maxPx) {
+  var lat = y2lat(s.cy, s.zoom), lon = x2lon(s.cx, s.zoom);
+  var mpp = 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, s.zoom) / _mapScale;
+  var best = null, i;
+  if (inUS(lat, lon)) {
+    for (i = 0; i < SCALE_FT.length; i++) {
+      var f = SCALE_FT[i] * 0.3048 / mpp;
+      if (f <= maxPx) best = { px: f, label: SCALE_FT[i] + ' ft' };
+    }
+    for (i = 0; i < SCALE_MI.length; i++) {
+      var mi = SCALE_MI[i] * 1609.344 / mpp;
+      if (mi <= maxPx && (!best || mi > best.px)) best = { px: mi, label: SCALE_MI[i] + ' mi' };
+    }
+  } else {
+    for (i = 0; i < SCALE_M.length; i++) {
+      var m = SCALE_M[i] / mpp;
+      if (m <= maxPx) best = { px: m, label: SCALE_M[i] >= 1000 ? (SCALE_M[i] / 1000) + ' km' : SCALE_M[i] + ' m' };
+    }
+  }
+  return best || { px: SCALE_M[0] / mpp, label: SCALE_M[0] + ' m' };
+}
+function scaleBarMax(env) { return Math.round(Math.min(env.w * 0.3, uiPx(env, 120))); }
+function scaleBarH(env) { return mapLineH(FONT.small) + uiPx(env, 8) + GAP; }
+
+// A white plate with the label over a bar with end ticks; the plate's left
+// edge at x (or its right edge at x when alignRight). Returns its width.
+function drawScaleBar(ctx, env, s, x, y, alignRight) {
+  var spec = scaleBarSpec(s, scaleBarMax(env)), lw = uiLine(env, 2), tick = uiPx(env, 6);
+  ctx.setFont(FONT.small);
+  var tw = ctx.measureText(spec.label).width, bw = Math.round(spec.px);
+  var w = Math.max(bw, tw) + GAP * 2, h = scaleBarH(env);
+  if (alignRight) x -= w;
+  ctx.setColor(THEME.bg);
+  ctx.fillRect(x, y, w, h);
+  ctx.setColor(THEME.ink);
+  ctx.fillText(spec.label, x + GAP, y + Math.floor(GAP / 2));
+  var by = y + h - Math.floor(GAP / 2) - lw;
+  ctx.fillRect(x + GAP, by, bw, lw);
+  ctx.fillRect(x + GAP, by - tick + lw, lw, tick);
+  ctx.fillRect(x + GAP + bw - lw, by - tick + lw, lw, tick);
+  return w;
+}
+
+// ---- touch chrome ---------------------------------------------------------
+function mapPressed(env, x, y, w, h, id) { return pressing(env, x, y, w, h) || pressedId(env, id); }
+
+// Round key: ink ring on a white disc (inverted while pressed); glyph(ctx,
+// cx, cy, r) draws in the current color.
+function drawRoundKey(ctx, env, x, y, d, id, glyph) {
+  var r = d / 2, cx = x + r, cy = y + r, lw = uiLine(env, 2), on = mapPressed(env, x, y, d, d, id);
+  ctx.setColor(THEME.ink);
+  ctx.fillCircle(cx, cy, r);
+  ctx.setColor(on ? THEME.ink : THEME.bg);
+  ctx.fillCircle(cx, cy, r - lw);
+  ctx.setColor(on ? THEME.bg : THEME.ink);
+  glyph(ctx, cx, cy, r);
+  ctx.setColor(THEME.ink);
+  env.hitZone(x, y, d, d, id);
+}
+// + or -: bars 20 dp long, uiLine(2) thick.
+function glyphPlusMinus(env, plus) {
+  return function (ctx, cx, cy) {
+    var a = Math.round(uiPx(env, 20) / 2), t = uiLine(env, 2);
+    ctx.fillRect(cx - a, cy - Math.floor(t / 2), 2 * a, t);
+    if (plus) ctx.fillRect(cx - Math.floor(t / 2), cy - a, t, 2 * a);
+  };
+}
+// The locate target, 24 dp across.
+function glyphLocate(env) {
+  return function (ctx, cx, cy) {
+    var lw = uiLine(env, 2), rr = Math.round(uiPx(env, 24) * 0.3);
+    ctx.setLineWidth(lw);
+    ctx.drawCircle(cx, cy, rr);
+    ctx.setLineWidth(1);
+    ctx.fillCircle(cx, cy, Math.max(2, Math.round(rr * 0.4)));
+    var a = Math.round(uiPx(env, 24) / 2) - rr;
+    ctx.fillRect(cx - lw / 2, cy - rr - a, lw, a); ctx.fillRect(cx - lw / 2, cy + rr, lw, a);
+    ctx.fillRect(cx - rr - a, cy - lw / 2, a, lw); ctx.fillRect(cx + rr, cy - lw / 2, a, lw);
+  };
+}
+function glyphText(text) {
+  return function (ctx, cx, cy) {
+    ctx.setFont(FONT.small, 'bold');
+    var m = ctx.measureText(text);
+    ctx.fillText(text, cx - Math.round(m.width / 2), cy - Math.round(m.height / 2));
+  };
+}
+
+// The search field: rounded, Back inside on the left, the search glyph on
+// the right; a tap on the field opens search (app.mapsearch).
+function drawSearchField(ctx, env, L) {
+  var f = L.search, x = f.x, y = f.y, w = f.w, h = f.h, r = Math.floor(h / 2), lw = uiLine(env, 2);
+  ctx.setColor(THEME.ink);
+  ctx.fillRoundRect(x, y, w, h, r);
+  ctx.setColor(THEME.bg);
+  ctx.fillRoundRect(x + lw, y + lw, w - 2 * lw, h - 2 * lw, r - lw);
+  var g = uiPx(env, 24), backOn = mapPressed(env, x, y, h, h, 'back_btn');
+  if (backOn) { ctx.setColor(THEME.ink); ctx.fillCircle(x + r, y + r, r - lw); ctx.setColor(THEME.bg); }
+  else ctx.setColor(THEME.ink);
+  drawIcon(ctx, 'back', x + r - g / 2, y + r - g / 2, g, g);
+  ctx.setColor(THEME.ink);
+  // The search icon has a wide inner margin: a larger box gives the same 24 dp glyph.
+  var gs = Math.round(g * 1.45);
+  drawIcon(ctx, 'search', x + w - r - gs / 2, y + r - gs / 2, gs, gs);
+  ctx.setFont(FONT.body);
+  var tx = x + h, tw = w - 2 * h;
+  ctx.setColor(mapColor(env) ? '#5E5A55' : THEME.ink);
+  ctx.fillText('Search here', tx, y + Math.floor((h - ctx.measureText('Search here').height) / 2), tw);
+  ctx.setColor(THEME.ink);
+  env.hitZone(x, y, h, h, 'back_btn');
+  env.hitZone(x + h, y, w - h, h, 'search_btn');
+}
+
+// Risk toggle plate; right edge at rx, top at y.
+function drawRiskToggle(ctx, env, s, rx, y) {
+  if (!risk.covers(env, y2lat(s.cy, s.zoom), x2lon(s.cx, s.zoom))) return;
+  ctx.setFont(FONT.small);
+  var on = s.riskOn !== false, rt = on ? 'Risk on' : 'Risk off';
+  var ph = mapLineH(FONT.small) + GAP, rw = ctx.measureText('Risk off').width + GAP * 2, x = rx - rw;
+  mapFloatingPlate(ctx, env, x, y, rw, ph);
+  if (on) { ctx.setColor(THEME.ink); ctx.fillRect(x, y, rw, ph); ctx.setColor(THEME.bg); }
+  ctx.setLineWidth(RULE); ctx.strokeRect(x, y, rw, ph); ctx.setLineWidth(1);
+  ctx.fillText(rt, x + Math.floor((rw - ctx.measureText(rt).width) / 2), y + Math.floor((ph - ctx.measureText(rt).height) / 2));
+  ctx.setColor(THEME.ink);
+  // A taller zone than the plate: a 72px target.
+  env.hitZone(x - GAP, y - GAP, rw + GAP, Math.max(uiTouchSize(env, 72, { min: 72 }), ph + GAP * 2), 'risk_toggle');
+}
+
+// Top controls. Touch: the search field (risk toggle under it). Keys: the
+// Back key, the scale bar plate top right and the risk toggle under it.
+function drawMapTopControls(ctx, env, s, L) {
+  var W = env.w, b = L.btnSz, y = L.mapTop + GAP;
+  if (L.touch) {
+    drawSearchField(ctx, env, L);
+    drawRiskToggle(ctx, env, s, W - L.inset, L.search.y + L.search.h + GAP);
+    return;
+  }
+  drawMapFloatingIconButton(ctx, env, 'back', L.inset, y, b, b, 'back_btn');
+  drawScaleBar(ctx, env, s, W - L.inset, y, true);
+  drawRiskToggle(ctx, env, s, W - L.inset, y + scaleBarH(env) + GAP);
+}
+
+// Rects the floating controls cover, as label boxes in a canvas whose origin
+// is at screen (-dx, -dy): no tile label under a key.
+function controlBoxes(env, L, dx, dy) {
+  var W = env.w, b = L.btnSz, out = [], riskH = mapLineH(FONT.small) + GAP * 2;
+  function add(x, y, w, h) { out.push({ x: x + dx, y: y + dy, w: w, h: h }); }
+  if (L.touch) {
+    add(L.search.x, L.search.y, L.search.w, L.search.h + riskH);
+    var top = L.stackTop;
+    add(L.locate.x - GAP, top - GAP, env.w - L.locate.x + GAP, env.h - top + GAP);
+    add(0, L.scaleY - GAP, L.inset + scaleBarMax(env) + GAP * 3, env.h - L.scaleY + GAP);
+  } else {
+    var y = L.mapTop + GAP, pw = scaleBarMax(env) + GAP * 2;
+    add(L.inset, y, b, b);
+    add(W - L.inset - pw, y, pw, scaleBarH(env) + GAP + riskH);
+  }
+  return out;
+}
+
+// Centre crosshair, scaled, with a thin paper halo so it reads on a road.
+function drawCrosshair(ctx, env, cx, cy) {
+  var a = uiPx(env, 8), t = uiLine(env, 2), h = Math.max(1, Math.round(t / 2));
+  ctx.setColor(THEME.bg);
+  ctx.fillRect(cx - a - h, cy - t / 2 - h, 2 * a + 2 * h, t + 2 * h);
+  ctx.fillRect(cx - t / 2 - h, cy - a - h, t + 2 * h, 2 * a + 2 * h);
+  ctx.setColor(THEME.ink);
+  ctx.fillRect(cx - a, cy - t / 2, 2 * a, t);
+  ctx.fillRect(cx - t / 2, cy - a, t, 2 * a);
+}
+
+// You are here: a dot in a white ring (blue on color) and, when the fix is
+// rough, a ring as wide as its accuracy.
+function drawYouAreHere(ctx, env, s, x, y) {
+  var r = uiPx(env, 9), color = mapColor(env), dot = color ? '#1A73E8' : THEME.ink;
+  if (_gps.acc) {
+    var mpp = 156543.03392 * Math.cos(_gps.lat * Math.PI / 180) / Math.pow(2, s.zoom) / _mapScale;
+    var ar = Math.round(_gps.acc / mpp);
+    if (ar > r * 1.5 && ar < Math.max(env.w, env.h)) {
+      if (color) {
+        ctx.setColor(dot); ctx.setAlpha(0.14); ctx.fillCircle(x, y, ar); ctx.setAlpha(1);
+        ctx.setColor('#7FA9EC');
+      } else ctx.setColor(THEME.ink);
+      ctx.setLineWidth(uiLine(env, color ? 1 : 2));
+      ctx.drawCircle(x, y, ar);
+      ctx.setLineWidth(1);
+    }
+  }
+  ctx.setColor(color ? THEME.bg : THEME.ink);
+  ctx.fillCircle(x, y, r + uiLine(env, 2));
+  ctx.setColor(color ? dot : THEME.bg);
+  ctx.fillCircle(x, y, color ? r : r - uiLine(env, 2));
+  if (!color) { ctx.setColor(THEME.ink); ctx.fillCircle(x, y, Math.round(r * 0.45)); }
+  ctx.setColor(THEME.ink);
+}
+
+// mapTop/mapH: the safe band the controls sit in (below the status bar or
+// cutout). viewTop/viewH: the map itself, the whole screen.
 function mapLayout(ctx, env, hdrY) {
   var W = env.w, H = env.h;
-  var L = { mapTop: hdrY, mapH: Math.max(120, H - hdrY), btnSz: mapButtonSize(env) };
+  var L = { mapTop: hdrY, mapH: Math.max(120, H - hdrY), viewTop: 0, viewH: Math.max(120, H), btnSz: mapButtonSize(env) };
   // Wide enough for the label: "Locate" at body size outgrows 1.35 keys on
   // a 420dpi panel.
   ctx.setFont(FONT.body);
@@ -1009,32 +1418,62 @@ function mapLayout(ctx, env, hdrY) {
   L.leftControlX = L.inset;
   L.rightControlX = W - L.inset - L.locateW - L.btnSz - GAP;
   L.labelBottom = Math.max(L.mapTop + FONT.small + GAP, L.controlY - mapLineH(FONT.small) * 2 - GAP * 2);
+  L.touch = mapTouchUI(env);
+  L.creditH = mapLineH(FONT.tiny);
+  if (L.touch) {
+    // Search field on top; locate, zoom (and Fit) keys stacked bottom right;
+    // scale bar and credit bottom left. Labels may use the whole safe band:
+    // the corners are kept clear by controlBoxes.
+    // Material sizes in dp, never under the touch minimum (72 px at scale 1):
+    // 56 dp search field and locate key, 48 dp zoom keys.
+    var tmin = Math.max(72, uiMinTouchPx(env));
+    var d = Math.max(tmin, uiPx(env, 56)), dz = Math.max(tmin, uiPx(env, 48)), bot = H - uiFooterBottomPad(env);
+    L.search = { x: L.inset, y: L.mapTop + GAP, w: W - 2 * L.inset, h: d };
+    L.locate = { x: W - L.inset - d, y: bot - d, d: d };
+    L.zoomD = dz;
+    L.zoomIn = { x: W - L.inset - Math.round((d + dz) / 2), y: L.locate.y - GAP * 2 - dz * 2 };
+    // (GAP between the zoom keys, two GAPs above locate.)
+    L.zoomOut = { x: L.zoomIn.x, y: L.zoomIn.y + dz + GAP };
+    L.stackTop = L.zoomIn.y;
+    if (_pins && _pins.length) { L.fit = { x: L.zoomIn.x, y: L.zoomIn.y - GAP * 2 - dz }; L.stackTop = L.fit.y; }
+    L.creditY = bot - L.creditH;
+    L.scaleY = L.creditY - GAP - scaleBarH(env);
+    L.labelBottom = bot - GAP;
+  }
   return L;
 }
 
 // Tiles, GPS dot, bookmarks and curated pins for a w x h view centered on
 // (s.cx, s.cy), its top edge at `top`. Pin tap zones go to `zones` as
 // [x, y, w, h, id] in the same coordinates. Returns tiles still missing.
-function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones) {
+// Labels stay inside lab {top, left, right} (default the whole canvas below
+// top) and above labelBottom.
+var _lab = null;
+function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones, lab) {
+  _lab = lab || { top: top, left: 0, right: w };
   // Curated pins outrank base-map text (as in Google Maps): place every pin
   // marker and label first, then the tile labels skip whatever they would hit.
   var pinLayout = layoutPins(ctx, s, w, h, top, labelBottom);
   var pinBoxes = pinLayout.boxes.slice();
-  var missing = drawTiles(ctx, env, s, w, h, top, labelBottom, pinBoxes);
+  // The floating keys at the top: no tile label under them.
+  if (_lab.avoid) pinBoxes = pinBoxes.concat(_lab.avoid);
+  _prof = PROFILE ? {} : null;
+  var pt0 = Date.now(), ds = PROFILE ? maptiles.stats().decodeMs : 0;
+  var missing = drawTiles(ctx, env, s, w, h, top, labelBottom, pinBoxes, _lab);
+  if (_prof) {
+    var parts = [];
+    for (var pk in _prof) parts.push(pk + '=' + _prof[pk]);
+    env.log('map prof z' + s.zoom + ' ' + w + 'x' + h + ' paint=' + (Date.now() - pt0) + 'ms ' + parts.join(' ') +
+            ' missing=' + missing + ' decodeTotal=' + maptiles.stats().decodeMs + 'ms/' + maptiles.stats().decoded);
+    _prof = null;
+  }
   drawRisk(ctx, env, s, w, h, top);
   directions.drawLine(ctx, env, s, w, h, top);
 
   if (_gps.valid && !directions.isNav(env)) {
     var gp = toScreen(_gps.lat, _gps.lon, s.cx, s.cy, s.zoom, w, h);
-    if (gp.x > -20 && gp.x < w + 20 && gp.y > -20 && gp.y < h + 20) {
-      var gpY = gp.y + top;
-      ctx.setColor(THEME.ink);
-      ctx.fillCircle(gp.x, gpY, 8);
-      ctx.setColor(THEME.bg);
-      ctx.fillCircle(gp.x, gpY, 5);
-      ctx.setColor(THEME.ink);
-      ctx.fillCircle(gp.x, gpY, 3);
-    }
+    var gr = uiPx(env, 12);
+    if (gp.x > -gr && gp.x < w + gr && gp.y > -gr && gp.y < h + gr) drawYouAreHere(ctx, env, s, gp.x, gp.y + top);
   }
 
   for (var i = 0; i < s.bookmarks.length; i++) {
@@ -1063,46 +1502,50 @@ function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones) {
   return missing;
 }
 
-// Center crosshair, coordinates/status, credit and the floating buttons.
+// Centre crosshair, status, scale bar, credit and the floating keys.
+// Coordinates show in the place card (a tapped pin or a long press).
 function drawMapOverlays(ctx, env, s, L, missingTiles, tileStatus) {
   var W = env.w;
   if (directions.overlays(ctx, env, s, L)) return;
   if (_card) { drawMapTopControls(ctx, env, s, L); drawPlaceCard(ctx, env, _card, L); return; }
   if (_riskCard) { drawMapTopControls(ctx, env, s, L); drawRiskCard(ctx, env, _riskCard, L); return; }
   drawMapTopControls(ctx, env, s, L);
-  ctx.setColor(THEME.ink);
-  var crossY = L.mapTop + Math.floor(L.mapH / 2);
-  ctx.fillRect(W / 2 - 8, crossY - 1, 16, 2);
-  ctx.fillRect(W / 2 - 1, crossY - 8, 2, 16);
+  // The crosshair marks what the pan keys move; a touch map has none.
+  if (!L.touch) drawCrosshair(ctx, env, Math.floor(W / 2), L.viewTop + Math.floor(L.viewH / 2));
 
-  // Coordinates + loading overlay (above the floating controls). Its own line
-  // above the credit line, so status, coordinates and credit never share a row.
-  ctx.setFont(FONT.small);
-  var lineH = mapLineH(FONT.small);
-  var overlayY = Math.max(L.mapTop + GAP, L.controlY - lineH * 2 - GAP - Math.floor(GAP / 2));
-  var coords = y2lat(s.cy, s.zoom).toFixed(4) + ', ' + x2lon(s.cx, s.zoom).toFixed(4);
   var status = null;
   if (_locMsg && Date.now() < _locMsgUntil) status = _locMsg;
   else if (missingTiles && tileStatus.error) status = tileStatus.error;
   else if (missingTiles) status = 'Loading...';
-  var coordsW = ctx.measureText(coords).width;
-  if (status) status = truncateText(ctx, status, W - PAD * 2 - coordsW - GAP * 2);
+  var lineH = mapLineH(FONT.small), credit = tileStatus.attribution;
+  // Status on its own line above the credit (keys) or the scale bar (touch).
+  var creditY = L.touch ? L.creditY : L.controlY - L.creditH - GAP;
+  var statusY = (L.touch ? L.scaleY : creditY) - lineH - GAP;
+  ctx.setFont(FONT.small);
+  if (status) {
+    status = truncateText(ctx, status, W - L.inset * 2 - (L.touch ? L.btnSz + GAP : 0));
+    ctx.setColor(THEME.bg);
+    ctx.fillRect(L.inset - 2, statusY - 2, ctx.measureText(status).width + 4, lineH + 4);
+    ctx.setColor(THEME.ink);
+    ctx.fillText(status, L.inset, statusY);
+  }
+  ctx.setFont(FONT.tiny);
+  var creditW = ctx.measureText(credit).width;
   ctx.setColor(THEME.bg);
-  ctx.fillRect(W - PAD - coordsW - 2, overlayY - 2, coordsW + 4, lineH + 4);
-  if (status) ctx.fillRect(PAD - 2, overlayY - 2, ctx.measureText(status).width + 4, lineH + 4);
-  ctx.setColor(THEME.ink);
-  rightText(ctx, coords, overlayY, W);
-  if (status) ctx.fillText(status, PAD, overlayY);
-
-  var credit = tileStatus.attribution;
-  var creditWidth = ctx.measureText(credit).width;
-  var creditY = L.controlY - lineH - GAP;
-  ctx.setColor(THEME.bg);
-  ctx.fillRect(L.inset - 2, creditY - 2, creditWidth + 4, lineH + 4);
+  ctx.fillRect(L.inset - 2, creditY - 1, creditW + 4, L.creditH + 2);
   ctx.setColor(THEME.ink);
   ctx.fillText(credit, L.inset, creditY);
   ctx.setFont(FONT.body);
 
+  if (L.touch) {
+    drawScaleBar(ctx, env, s, L.inset, L.scaleY, false);
+    var dz = L.zoomD;
+    if (L.fit) drawRoundKey(ctx, env, L.fit.x, L.fit.y, dz, 'fit_btn', glyphText('Fit'));
+    drawRoundKey(ctx, env, L.zoomIn.x, L.zoomIn.y, dz, 'zoom_in', glyphPlusMinus(env, true));
+    drawRoundKey(ctx, env, L.zoomOut.x, L.zoomOut.y, dz, 'zoom_out', glyphPlusMinus(env, false));
+    drawRoundKey(ctx, env, L.locate.x, L.locate.y, L.locate.d, 'locate_btn', glyphLocate(env));
+    return;
+  }
   var b = L.btnSz, gap = GAP;
   drawMapFloatingIconButton(ctx, env, 'minus', L.leftControlX, L.controlY, b, b, 'zoom_out');
   drawMapFloatingIconButton(ctx, env, 'plus', L.leftControlX + b + gap, L.controlY, b, b, 'zoom_in');
@@ -1162,8 +1605,8 @@ function fromScreen(s, x, y, W, H, top) {
 }
 
 function riskCellAtScreen(env, s, x, y) {
-  if (!riskShown(env, s) || y < _L.mapTop || y > _L.mapTop + _L.mapH) return null;
-  var p = fromScreen(s, x, y, env.w, _L.mapH, _L.mapTop), c = risk.keyAt(env, p.lat, p.lon);
+  if (!riskShown(env, s) || y < _L.viewTop || y > _L.viewTop + _L.viewH) return null;
+  var p = fromScreen(s, x, y, env.w, _L.viewH, _L.viewTop), c = risk.keyAt(env, p.lat, p.lon);
   var sc = risk.score(env, c.key, riskMode(env), risk.isNight());
   if (sc < risk.CAUTION && !risk.markOf(env, c.key)) return null;
   c.lat = p.lat; c.lon = p.lon;
@@ -1276,7 +1719,8 @@ function drawRiskCard(ctx, env, rc, L) {
 
 function drawPlaceCard(ctx, env, p, L) {
   var W = env.w, H = env.h, K = L.btnSz, I = L.inset, x = PAD, w = W - PAD * 2;
-  var top = L.controlY - GAP - 96;
+  var coords = p.lat.toFixed(5) + ', ' + p.lon.toFixed(5), cH = mapLineH(FONT.small);
+  var top = L.controlY - GAP - 96 - cH;
   ctx.setColor(THEME.bg); ctx.fillRect(0, top, W, H - top);
   ctx.setColor(THEME.ink); ctx.fillRect(0, top, W, RULE);
   ctx.setFont(24, 'bold'); ctx.fillText(p.name || 'Place', x, top + 14, w);
@@ -1287,6 +1731,8 @@ function drawPlaceCard(ctx, env, p, L) {
     line = route.fmtDist(dm) + (line ? ' · ' + line : '');
   }
   if (line) ctx.fillText(line, x, top + 50, w);
+  ctx.setFont(FONT.small);
+  ctx.fillText(coords, x, top + (line ? 50 + mapLineH(FONT.body) + 4 : 50), w);
   var bw = Math.floor((W - 2 * I - GAP) / 2);
   drawMapFloatingButton(ctx, env, 'Details', I, L.controlY, bw, K, 'card_info');
   mapFloatingPlate(ctx, env, I + bw + GAP, L.controlY, W - 2 * I - bw - GAP, K);
@@ -1304,7 +1750,8 @@ function rectsOverlap(a, b) {
 }
 
 function rectFits(rect, W, bottom) {
-  return rect.x >= 2 && rect.x + rect.w <= W - 2 && rect.y >= 50 && rect.y + rect.h <= bottom;
+  var L = _lab || { top: 0, left: 0, right: W };
+  return rect.x >= L.left + 2 && rect.x + rect.w <= L.right - 2 && rect.y >= L.top + 50 && rect.y + rect.h <= bottom;
 }
 
 function rectIsFree(rect, boxes) {
@@ -1329,7 +1776,8 @@ function pickLabelRect(x, cy, r, tm, W, boxes, bottom) {
   ];
   // A pin near the screen edge: the same above/below spots slid sideways onto
   // the screen (and one row further down), so its label still finds a place.
-  var cx = Math.max(4, Math.min(W - w - 4, x - Math.floor(w / 2)));
+  var lx = _lab ? _lab.left : 0, rx = _lab ? _lab.right : W;
+  var cx = Math.max(lx + 4, Math.min(rx - w - 4, x - Math.floor(w / 2)));
   candidates.push({ x: cx, y: cy + 14, w: w, h: h }, { x: cx, y: cy - r - h - 2, w: w, h: h },
                   { x: cx, y: cy + 14 + h + 4, w: w, h: h });
   for (var i = 0; i < candidates.length; i++) {

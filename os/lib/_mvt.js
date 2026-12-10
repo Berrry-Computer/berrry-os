@@ -7,7 +7,8 @@
 //
 // `only` picks the layers to decode. 1 keeps every property; {props, need}
 // keeps just those keys and drops features that lack `need` before their
-// geometry is read. A layer comes back packed, with no object per feature:
+// geometry is read; keep(props) -> false drops a feature the same way (only
+// the picked props are passed). A layer comes back packed, with no object per feature:
 //
 //   l = { name, extent, n,                   // n features
 //         type:  Uint8Array(n),              // 1 point, 2 line, 3 polygon
@@ -143,6 +144,7 @@ function readFeature(r, end, keys, values, b) {
     (got || (got = {}))[k] = values[tags[t + 1]];
   }
   if (b.need && (!got || got[b.need] == null)) return;
+  if (b.keep && !b.keep(got || {})) return;
   var save = r.pos, at0 = b.at.n;
   r.pos = geomStart;
   var nr = readGeometry(r, geomEnd, b);
@@ -181,7 +183,7 @@ function newLayer(spec) {
   var b = { n: 0, type: new Grow(Uint8Array, 64), box: new Grow(Int16Array, 256),
             rings: new Grow(Uint32Array, 64), at: new Grow(Uint32Array, 64),
             hole: new Grow(Uint8Array, 64), holes: false,
-            pts: new Grow(Int16Array, 1024), props: {}, want: null, need: null };
+            pts: new Grow(Int16Array, 1024), props: {}, want: null, need: null, keep: null };
   b.rings.push(0);
   if (spec && typeof spec === 'object') {
     if (spec.props) {
@@ -189,6 +191,7 @@ function newLayer(spec) {
       for (var i = 0; i < spec.props.length; i++) { b.want[spec.props[i]] = 1; b.props[spec.props[i]] = []; }
     }
     b.need = spec.need || null;
+    b.keep = typeof spec.keep === 'function' ? spec.keep : null;
   }
   return b;
 }

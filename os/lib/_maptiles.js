@@ -5,6 +5,7 @@
 //   budget = { until: Date.now() + ms }               // how long this frame may decode
 //   tiles.status(env)                  // { loading, error, attribution, maxzoom }
 //   tiles.reserve(n)                   // keep at least n decoded (tiles in the view)
+//   tiles.peek(z, x, y, detail)        // decoded tile at any detail, or null: no fetch, no decode
 //
 // get() never blocks on the network: a miss starts a binary env.http fetch and
 // returns null; the reply lands on disk and the repaint that follows decodes
@@ -35,14 +36,25 @@ var UA = 'Berrry-Map/1.0 (+https://github.com/Berrry-Computer/berrry-os)';
 // missing. Everything else (housenumber, boundary, waterway, the ~80 name:xx
 // translations on a POI) is skipped by the decoder: a downtown z14 tile
 // decoded whole took ~12MB of JS heap, ~6MB of it POIs. By detail level:
-// 0 below z16, 1 adds buildings (z16), 2 adds POIs (z17+, where they draw).
-var LAYERS = { water: 1, park: { props: ['class'] }, landcover: { props: ['class'] },
+// 0 below z16, 1 adds buildings (z16), 2 adds POIs (z17+, where they draw);
+// 0 and 1 carry landmark POIs only.
+var LAYERS = { water: 1, park: { props: ['class', 'name'] }, landcover: { props: ['class'] },
                transportation: { props: ['class', 'subclass', 'brunnel'] },
                transportation_name: { props: ['class', 'name'], need: 'name' },
                place: { props: ['class', 'name'], need: 'name' },
                water_name: { props: ['name'], need: 'name' } };
-var LAYERS_BY_DETAIL = [LAYERS, withLayers({ building: { props: [] } }),
-                        withLayers({ building: { props: [] }, poi: { props: ['class', 'name', 'rank'], need: 'name' } })];
+// Below POI zoom only landmarks are kept (lib/_maprender.js LANDMARK): the
+// few stations, campuses, hospitals and stadiums a mid-zoom map names (big
+// parks are named from the park layer).
+// Pocket parks and clinics share a class with the big ones: subclass picks.
+var LANDMARK_SUB = { railway: { station: 1, halt: 1 }, college: { university: 1, college: 1 },
+                     hospital: { hospital: 1 }, stadium: { stadium: 1 }, zoo: { zoo: 1 } };
+var LANDMARK_POI = { props: ['class', 'subclass', 'name', 'rank'], need: 'name', keep: function (p) {
+  var sub = LANDMARK_SUB[p['class']];
+  return !!(sub && sub[p.subclass]);
+} };
+var LAYERS_BY_DETAIL = [withLayers({ poi: LANDMARK_POI }), withLayers({ building: { props: [] }, poi: LANDMARK_POI }),
+                        withLayers({ building: { props: [] }, poi: { props: ['class', 'subclass', 'name', 'rank'], need: 'name' } })];
 
 function withLayers(extra) {
   var o = {}, k;
@@ -67,6 +79,8 @@ var _writes = 0;
 var _capacity = MAX_DECODED;
 
 function now() { return Date.now(); }
+// Decode time and tiles finished, since load (the map's PROFILE switch).
+var _stats = { decodeMs: 0, decoded: 0 };
 
 function readJson(env, path) {
   var raw = env.fs.read(path);
@@ -209,7 +223,8 @@ function get(env, z, x, y, budget, detail) {
   job.frame = _frame;
   if (budget && now() >= budget.until) { budget.deferred = true; return null; }
   var tile;
-  try { tile = job.dec.step(budget ? budget.until : Infinity); } catch (e) {
+  var t0 = now();
+  try { tile = job.dec.step(budget ? budget.until : Infinity); _stats.decodeMs += now() - t0; } catch (e) {
     // Let go of the half-decoded tile before allocating anything else.
     job = null;
     delete _jobs[dkey];
@@ -223,8 +238,31 @@ function get(env, z, x, y, budget, detail) {
   }
   if (!tile) { budget.deferred = true; return null; }
   delete _jobs[dkey];
+  _stats.decoded++;
   remember(dkey, tile);
   return tile;
+}
+
+// A tile already decoded, for drawing a stand-in (an ancestor or children of
+// a tile still loading): no fetch, no disk read, no decode. Prefers `detail`,
+// then more, then less. It is touched in the LRU like a drawn tile, and the
+// capacity grows by one for the rest of this frame so keeping it never evicts
+// a tile the view reserved.
+var _peeked = {};
+function peek(z, x, y, detail) {
+  var n = 1 << z;
+  if (z < 0 || y < 0 || y >= n) return null;
+  x = ((x % n) + n) % n;
+  var key = tileKey(z, x, y), d = detail > 2 ? 2 : detail > 0 ? detail | 0 : 0;
+  var order = d === 2 ? [2, 1, 0] : d === 1 ? [1, 2, 0] : [0, 1, 2];
+  for (var i = 0; i < 3; i++) {
+    var dk = order[i] ? key + '+' + order[i] : key, t = _decoded[dk];
+    if (!t) continue;
+    if (_peeked[dk] !== _frame) { _peeked[dk] = _frame; _capacity++; }
+    remember(dk, t);
+    return t;
+  }
+  return null;
 }
 
 // The view needs n tiles at once. Below that the LRU evicts tiles still on
@@ -234,6 +272,7 @@ function get(env, z, x, y, budget, detail) {
 function reserve(n) {
   _capacity = Math.max(MAX_DECODED, n + 4);
   for (var k in _jobs) if (_jobs[k].frame < _frame) delete _jobs[k];
+  _peeked = {};
   _frame++;
 }
 
@@ -264,4 +303,5 @@ function trim() {
   while (_order.length > _capacity) delete _decoded[_order.shift()];
 }
 
-module.exports = { get: get, status: status, source: source, release: release, trim: trim, reserve: reserve };
+module.exports = { get: get, peek: peek, status: status, source: source, release: release, trim: trim, reserve: reserve,
+                   stats: function () { return _stats; } };
