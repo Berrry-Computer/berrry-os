@@ -31,3 +31,18 @@ h.launch(env, 'android-home-settings'); assert.equal(settings, 'android.settings
 assert.equal(h.icon(env, 'android:example.app').length, 96 * 96);
 assert.equal(h.pending(), false);
 console.log('Android Home: scan, deduplication, launch success/failure, recents queue, settings, icons PASS');
+
+// Search must use the same successful-launch queue as the drawer/Home.
+const searchContext = { module: { exports: {} }, require: name => {
+  if (name === '_launcher_android') return h;
+  return {};
+} };
+vm.runInNewContext(fs.readFileSync('os/apps/system/claude@full/_search.js', 'utf8'), searchContext);
+const search = searchContext.module.exports;
+assert.equal(search.open(env, 'sr:droid:example.app'), true);
+assert.equal(h.drain().length, 0);
+completeLaunch(null);
+assert.equal(h.drain()[0], 'android:example.app');
+search.open(env, 'sr:droid:example.app'); completeLaunch('Launch failed');
+assert.equal(h.drain().length, 0);
+console.log('Search launches feed Home recents only on success PASS');

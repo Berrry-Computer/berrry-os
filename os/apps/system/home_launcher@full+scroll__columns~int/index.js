@@ -1050,6 +1050,8 @@ module.exports = {
     if (s.page === -1 && env.cacheShared) {
       var searchApps = [];
       for (var ai = 0; ai < visibleApps.length; ai++) {
+        // Search owns its Android source, icons and launch handler.
+        if (visibleApps[ai].spec.indexOf('android:') === 0) continue;
         var sai = s.apps.indexOf(visibleApps[ai]);
         if (sai >= 0) searchApps.push({ i: sai, label: visibleApps[ai].label, spec: visibleApps[ai].spec });
       }
