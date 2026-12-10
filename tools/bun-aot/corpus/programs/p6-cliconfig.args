@@ -1,0 +1,1 @@
+--config p6-config.json --format={id}={label} -v alpha beta

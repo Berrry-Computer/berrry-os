@@ -593,7 +593,8 @@
    "prelude/array-sort.ts:sort": "Array.prototype.sort",
    "prelude/iterator-consumers.ts:openIterator": "%IteratorConsumers%.openIterator",
    "prelude/iterator-consumers.ts:wayToStepIterator": "=10",
-   "prelude/iterator-consumers.ts:stepIteratorInWay": "%IteratorConsumers%.stepIteratorInWay"
+   "prelude/iterator-consumers.ts:stepIteratorInWay": "%IteratorConsumers%.stepIteratorInWay",
+   "prelude/iterator-consumers.ts:stepIterator": "%IteratorConsumers%.stepIterator"
   },
   "arity": {
    "prelude/iterator-consumers.ts:openIterator": 0
@@ -630,5 +631,12 @@
    "internal:validators": null
   },
   "names": {}
+ },
+ "vm": {
+  "note": "VM words read through the instance vm field: [[x26+0x10]+off]",
+  "fields": {
+   "40080": "iterationDone"
+  },
+  "fieldsNote": "0x9c90: the marker prelude/iterator-consumers.ts stepIterator returns when the iterator is done"
  }
 }
