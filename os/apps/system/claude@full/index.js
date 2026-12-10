@@ -2,64 +2,9 @@
 // Kept as app.claude for launcher compatibility.
 var AGENTS = require('_agents');
 var CODEX_TITLES = require('_codex_titles');
+var CLAUDE_TITLES = require('_claude_titles');
 var SEARCH = require('./_search.js');
 var BELL = require('./_termbell.js');
-
-var META_PREFIXES = [
-  '<command-name>', '<command-message>', '<command-args>',
-  '<local-command-caveat>', '<system-reminder>', '<no-input>',
-  'Caveat:'
-];
-
-function _isMetaContent(s) {
-  if (!s) return true;
-  for (var i = 0; i < META_PREFIXES.length; i++) {
-    if (s.indexOf(META_PREFIXES[i]) === 0) return true;
-  }
-  return false;
-}
-
-function _firstTextFromContent(content) {
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    for (var i = 0; i < content.length; i++) {
-      var b = content[i];
-      // Claude blocks are 'text'; Codex response_items use 'input_text'.
-      if (b && (b.type === 'text' || b.type === 'input_text') && typeof b.text === 'string') return b.text;
-    }
-  }
-  return null;
-}
-
-function _clipTitle(first) {
-  first = (first || '').split('\n')[0].replace(/^\s+|\s+$/g, '');
-  if (!first) return null;
-  return first.length > 80 ? first.substring(0, 77) + '...' : first;
-}
-
-function _extractTitle(data) {
-  // Walk lines until we find a real user message. Bail early once found.
-  var i = 0, n = data.length;
-  while (i < n) {
-    var nl = data.indexOf('\n', i);
-    var end = nl < 0 ? n : nl;
-    var line = data.substring(i, end);
-    i = end + 1;
-    if (!line || line.charAt(0) !== '{') continue;
-    if (line.indexOf('"type":"user"') < 0) continue;
-    if (line.indexOf('"isMeta":true') >= 0) continue;
-    try {
-      var rec = JSON.parse(line);
-      if (rec.type !== 'user' || rec.isMeta) continue;
-      var text = _firstTextFromContent(rec.message && rec.message.content);
-      if (!text || _isMetaContent(text)) continue;
-      var first = _clipTitle(text);
-      if (!first) continue;
-      return first;
-    } catch (e) {}
-  }
-  return null;
-}
 
 function _formatAge(ms, nowMs) {
   // ms = file mtime (epoch ms from fs.readDirStat).
@@ -84,11 +29,6 @@ function _uuid() {
     return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
   });
 }
-
-// Title window: read only the head of each jsonl. Big enough to skip past the
-// meta preamble (injected CLAUDE.md / memory) and reach the first real user
-// message, but far cheaper than reading a multi-MB file whole.
-var TITLE_HEAD_BYTES = 65536;
 
 // Memoized merged session list (see _sessions).
 var SESSIONS_TTL_MS = 5000;
@@ -333,15 +273,9 @@ module.exports = {
       if (fn.length < 7 || fn.substring(fn.length - 6) !== '.jsonl') continue;
       var id = fn.substring(0, fn.length - 6);
       var mtime = e.mtime || 0;
-      var c = titles[id];
-      var title;
-      if (c && c.mtime === mtime) {
-        title = c.title;
-      } else {
-        var head = env.fs.readHead(SESSIONS_DIR + '/' + fn, TITLE_HEAD_BYTES);
-        title = (head && _extractTitle(head)) || '(no prompt)';
-        titles[id] = { title: title, mtime: mtime };
-      }
+      var c = CLAUDE_TITLES.title(env, SESSIONS_DIR + '/' + fn, mtime, titles[id]);
+      titles[id] = c;
+      var title = c.title;
       out.push({ provider: 'claude', id: id, title: title, mtime: mtime });
     }
     env.cache('titles', titles);

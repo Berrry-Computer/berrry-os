@@ -9,18 +9,12 @@ var _daysShort = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 var _months = MONTH_ABBR;
 var _agents = require('_agents');
 var _codexTitles = require('_codex_titles');
+var _claudeTitles = require('_claude_titles');
 var jobs = require('./_jobs.js');
 var _androidHome = require('_launcher_android');
 var notif = require('./_notif.js');
 var _boxTmuxPath = 'agent-track/box-tmux.json';
 var _terminalRunnerPath = 'agent-track/terminal-runner.json';
-var _metaPrefixes = [
-  '<command-name>', '<command-message>', '<command-args>',
-  '<local-command-caveat>', '<system-reminder>', '<no-input>',
-  '<environment_context>', '<permissions instructions>', 'Caveat:'
-];
-
-
 // v4 uuid (Math.random is fine for naming a session).
 function _agentUuid() {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
@@ -274,58 +268,6 @@ function _horizontalDragDir(env) {
   var threshold = Math.max(70, Math.min(180, minPx));
   if (adx < threshold || adx < ady * 1.5) return null;
   return dx < 0 ? 'left' : 'right';
-}
-
-function _isAgentMeta(s) {
-  if (!s) return true;
-  for (var i = 0; i < _metaPrefixes.length; i++) {
-    if (s.indexOf(_metaPrefixes[i]) === 0) return true;
-  }
-  return false;
-}
-
-function _firstAgentText(content) {
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    for (var i = 0; i < content.length; i++) {
-      var b = content[i];
-      if (b && (b.type === 'text' || b.type === 'input_text') && typeof b.text === 'string') return b.text;
-    }
-  }
-  return null;
-}
-
-function _clipAgentTitle(text) {
-  text = (text || '').split('\n')[0].replace(/^\s+|\s+$/g, '');
-  if (!text) return null;
-  return text.length > 90 ? text.substring(0, 87) + '...' : text;
-}
-
-function _extractAgentTitle(data, provider) {
-  var i = 0, n = data ? data.length : 0;
-  while (i < n) {
-    var nl = data.indexOf('\n', i);
-    var end = nl < 0 ? n : nl;
-    var line = data.substring(i, end);
-    i = end + 1;
-    if (!line || line.charAt(0) !== '{') continue;
-    try {
-      var rec = JSON.parse(line);
-      var text = null;
-      if (provider === 'claude') {
-        if (rec.type !== 'user' || rec.isMeta) continue;
-        text = _firstAgentText(rec.message && rec.message.content);
-      } else if (rec.type === 'event_msg' && rec.payload && rec.payload.type === 'user_message') {
-        text = rec.payload.message;
-      } else if (rec.type === 'response_item' && rec.payload && rec.payload.type === 'message' && rec.payload.role === 'user') {
-        text = _firstAgentText(rec.payload.content);
-      }
-      if (!text || _isAgentMeta(text)) continue;
-      var title = _clipAgentTitle(text);
-      if (title) return title;
-    } catch (e) {}
-  }
-  return provider === 'codex' ? '(codex session)' : '(no prompt)';
 }
 
 function _agentAge(ms, nowMs) {
@@ -1507,12 +1449,8 @@ module.exports = {
       if (e.isDir || fn.substring(fn.length - 6) !== '.jsonl') continue;
       var id = fn.substring(0, fn.length - 6);
       var key = 'claude:' + id;
-      var c = titles[key];
-      if (!c || c.mtime !== e.mtime) {
-        var head = env.fs.readHead(_claudeSessionsDir + '/' + fn, 65536);
-        c = { title: _extractAgentTitle(head, 'claude'), mtime: e.mtime };
-        titles[key] = c;
-      }
+      var c = _claudeTitles.title(env, _claudeSessionsDir + '/' + fn, e.mtime || 0, titles[key]);
+      titles[key] = c;
       sessions.push({ provider: 'claude', key: key, title: c.title, mtime: e.mtime || 0 });
     }
   },
