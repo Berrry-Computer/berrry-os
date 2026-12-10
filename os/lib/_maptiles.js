@@ -36,14 +36,25 @@ var UA = 'Berrry-Map/1.0 (+https://github.com/Berrry-Computer/berrry-os)';
 // missing. Everything else (housenumber, boundary, waterway, the ~80 name:xx
 // translations on a POI) is skipped by the decoder: a downtown z14 tile
 // decoded whole took ~12MB of JS heap, ~6MB of it POIs. By detail level:
-// 0 below z16, 1 adds buildings (z16), 2 adds POIs (z17+, where they draw).
-var LAYERS = { water: 1, park: { props: ['class'] }, landcover: { props: ['class'] },
+// 0 below z16, 1 adds buildings (z16), 2 adds POIs (z17+, where they draw);
+// 0 and 1 carry landmark POIs only.
+var LAYERS = { water: 1, park: { props: ['class', 'name'] }, landcover: { props: ['class'] },
                transportation: { props: ['class', 'subclass', 'brunnel'] },
                transportation_name: { props: ['class', 'name'], need: 'name' },
                place: { props: ['class', 'name'], need: 'name' },
                water_name: { props: ['name'], need: 'name' } };
-var LAYERS_BY_DETAIL = [LAYERS, withLayers({ building: { props: [] } }),
-                        withLayers({ building: { props: [] }, poi: { props: ['class', 'name', 'rank'], need: 'name' } })];
+// Below POI zoom only landmarks are kept (lib/_maprender.js LANDMARK): the
+// few stations, campuses, hospitals and stadiums a mid-zoom map names (big
+// parks are named from the park layer).
+// Pocket parks and clinics share a class with the big ones: subclass picks.
+var LANDMARK_SUB = { railway: { station: 1, halt: 1 }, college: { university: 1, college: 1 },
+                     hospital: { hospital: 1 }, stadium: { stadium: 1 }, zoo: { zoo: 1 } };
+var LANDMARK_POI = { props: ['class', 'subclass', 'name', 'rank'], need: 'name', keep: function (p) {
+  var sub = LANDMARK_SUB[p['class']];
+  return !!(sub && sub[p.subclass]);
+} };
+var LAYERS_BY_DETAIL = [withLayers({ poi: LANDMARK_POI }), withLayers({ building: { props: [] }, poi: LANDMARK_POI }),
+                        withLayers({ building: { props: [] }, poi: { props: ['class', 'subclass', 'name', 'rank'], need: 'name' } })];
 
 function withLayers(extra) {
   var o = {}, k;
