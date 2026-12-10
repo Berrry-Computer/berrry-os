@@ -1,0 +1,8 @@
+stdout: pipe
+md    readme.md    4   10
+file  notes.txt    3    9
+json  meta.json    1    1
+  readme.md headings=1
+  meta.json keys=name,size,tags
+total 3 files, 8 lines, 20 words
+summary 3 20 false

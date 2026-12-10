@@ -1,0 +1,1 @@
+-j 2 --stdin hello 'echo one' 'cat | tr a-z A-Z' 'echo err >&2; exit 3' 'echo $((6*7))'

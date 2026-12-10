@@ -1,0 +1,6 @@
+#1 ok   code=0 out="one"
+#2 ok   code=0 out="HELLO"
+#3 fail code=3 out=""
+#4 ok   code=0 out="42"
+events=4 maxActive<=2:true failed=1
+sync status=4 stdout=sync-arg

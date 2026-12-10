@@ -459,7 +459,7 @@ plain qjs has no `require`, so p6 (`require("fs")`, `process.argv`) runs only on
 | p2-wordfreq (Map, split, sort, spread) | 589 | 0.51 | 3/3 (+36 host) | ok / ok / ok | 0/3 |
 | p1-jsonpretty (recursive pretty-printer) | 40,657 → 6 own fns | 0.64 | 6/6 (+190 builtin, +218 Node-compat on the host) | ok / ok / ok | 88/224 |
 | p6-cliconfig (argv flags, fs JSON config, {name} templates) | 1,211 | 0.53 | 4/4 (+193 / +350) | ok / n/a / ok | new |
-| p7-fetchclasses (getters, fake fetch, Promise.all, try/catch, filter/reduce) | 1,120 | 0.57 | 18/25 (+18 host) | fail | new |
+| p7-fetchclasses (getters, fake fetch, Promise.all, try/catch, filter/reduce) | 1,120 | 0.57 | 18/25 (+18 host); 25/25 ok in round 5 (7.z) | fail | new |
 
 All 13 rungs, s1–s3, p1–p6 pass on node, qjs and cq (p6: node and cq).
 
@@ -765,6 +765,102 @@ So *exact* and *high* are trustworthy at family level and *low* is not. The desc
 
 That is about the 75–160 of section 7, plus the runtime work it left out, minus naming and layouts, which this run did in ~3 agent-hours. Each Bun release then needs a rebuilt reference (`stubmatch.mjs refs`, under a minute of builds) and a descriptor check.
 
+### 7.z Round 5: host runtime (measured, December 2026)
+
+The question was what a raised program needs from the host to run on claude-qjs, and which of it the claude-qjs Node layer (`hosts/ios/ClaudeHost/js`, which already runs Claude 2.1.337's JS) lacks. As before, everything taken from Claude stayed in a scratchpad that was deleted. Only the counts below were kept.
+
+**v5 builtin IDs are not the canary's.** `builtintable.mjs --from BIN` reads an image's own builtin table out of a Bun binary. It finds the names text and the 40-byte records by matching the canary's first entries, then walks to the table ends.
+
+- Claude's Bun has 7,752 records and 6,688 names. Only 17 IDs mean the same as in the canary's 7,443, so a v5 image must be raised with its own table: the canary's `builtins.json` names the wrong things.
+- Name ids past the text count are JSC's well-known symbols, in this order: asyncIterator, hasInstance, isConcatSpreadable, iterator, match, matchAll, replace, search, species, split, toPrimitive, toStringTag, unscopables. They print as `[Symbol.x]` (for example `RegExp.prototype.[Symbol.replace]`).
+
+**Inventory** (`hostinventory.mjs BIN --builtins T --map M`; counts only):
+
+- Claude 2.1.339 loads 4,190 builtin cells over 47,788 sites: inline `[x26-0x18]` loads plus 503 per-cell stubs. Another 235 refs point past the table, probably false positives.
+- 487 builtin names have at least one ref. By refs the biggest groups are Object 14.3k, Array 11.0k, JSON 3.5k, String 1.8k, Number 1.7k, process 1.6k, Promise 1.3k, Math 1.2k, Buffer 1.2k, Bun 1.2k, %Generator% 1.1k and node:path 474.
+- 23 Node modules are referenced, from path (475) and zlib (18) down to repl, sqlite and querystring (1 each).
+- Property reads *on* `Bun` / `process` (GetById by name) are not counted. Counting them would mean reading identifiers.
+
+**Coverage on claude-qjs** (`runtime/hostcheck.js`, run inside cq, weighted by refs):
+
+| | names | refs |
+| --- | ---: | ---: |
+| before: raise's `$B` (global paths and a few intrinsics), HEAD Node layer | 374 / 487 | 97.6% |
+| after: `runtime/bunhost.js` + the layer additions below | 453 / 487 | 99.9% (44 refs left) |
+| every name in the table, before → after | 1,127 → 1,528 / 3,637 | |
+
+On node the same check goes from 95.2% to 99.9%.
+
+The 34 names still missing cover 44 refs:
+
+- Bun internals: `internal/cluster/*`, `internal/async_hooks`, `internal/worker/stdio`, `internal/fs/binding`, `%PrivateGlobals%`, `%CompilerHelpers%` (about 17 refs).
+- bun:test and HTMLRewriter classes: `%Expect%`, `%ExpectTypeOf%`, `%Element%`, `%EndTag%`, `%DocType%`, `Bun.jest` (15).
+- `%DebugHTTPServer%` (4).
+- One ref each: URLPattern, WebSocket, ReadableStreamBYOBRequest, Atomics.waitAsync, `%ELDHistogram%`, `%NodeHTTPResponse%`.
+
+**`tools/bun-aot/runtime/bunhost.js`** installs `globalThis.__bunAotHost`. When it is present, raise's `$B(name)` resolves through it. It handles:
+
+- `%X%` intrinsics: iterator, generator and TypedArray prototypes, `%NodeJSFS%`, `%Stats%`, `%Dirent%`, `%Subprocess%`, `%FileSink%`, `%BunFile%`, …
+- `%LinkTimeConstant:x%`: promise resolve/reject, typedArrayLength, toIntegerOrInfinity, …
+- `@mod.name` and `node:` / `bun:` module paths.
+- `[Symbol.x]` names.
+- `prototype.x` accessors, read as getters.
+- `Bun.*` fills, added only where the host lacks them: file / write / spawn / spawnSync / which / sleep / stdout / inspect / deepEquals / stringWidth / stripANSI / CryptoHasher / readableStreamTo* and more.
+
+An unknown name gets a stub that throws, and is counted.
+
+The layer itself gained the Performance* classes (entry, mark, measure, observer), `reportError`, `Buffer.copyBytesFrom` and `perf_hooks` exports. These are also useful on the 2.1.337 path.
+
+**Whole-program runs.** `runprog.sh node|qjs|cq FILE` prepends bunhost. In cq mode it wraps the file as a claude-qjs flat bundle, using this checkout's layer. `corpus-check.sh` builds every corpus program with the canary, raises the whole image and runs it on all three hosts. "The whole image" means:
+
+- the program's own functions are raised;
+- every Bun JS builtin and every Node-compat module function is mapped to the host;
+- module functions called through their Body, with no generic entry, are also mapped.
+
+Per-instruction lifting (section 6) was not used as a fallback. Its values are machine words in a simulated heap, which cannot cross into raised code, where values are JS values. A function with a fallback throws where the fallback sits.
+
+| program | image functions: raised / host | node / qjs / cq |
+| --- | --- | --- |
+| 13 rungs, s1–s3, p1–p6 | as round 4 | all ok (p6: qjs n/a) |
+| p7-fetchclasses | 25/25 raised, 18 host | ok / ok / ok (was 18/25, fail) |
+| p8-filestats (new: argv, readdir/stat, fs.promises, tty, getter classes, tmp-file JSON) | 17/31 raised, 236 + 2,761 host (3,028 total) | source ok on cq; raised fails, 39 fallback kinds |
+| p9-taskrunner (new: spawn + stdin + events, spawnSync, async worker pool, EventEmitter subclass) | 7/25 raised, 230 + 3,359 host | source ok on cq; raised fails, 42 fallback kinds |
+
+The p7 rules, all generic:
+
+- An inlined `new Promise(executor)` passes resolve/reject as cells laid out on the stack: a header word with the tag byte, and the promise at +0x28. They are raised as settler functions.
+- An inlined `Promise.resolve(v)` writes the promise's result and flags words. It becomes `$settle`.
+- `AwaitBySavingFrame.Value` returns its result in x0.
+- Statics initialised to undefined/null keep the JS value, not the double with those bits.
+- 32-bit compressed string fields (rep 2, `lsr #3` / `lsl #3`).
+- A merge after a shape guard keeps the union of the shapes.
+- An unguarded field read falls back to the layout every class instance agrees on.
+- `ConcatenateWithConstants.<positions>Of<Two|Three>` takes its constants by position.
+- `CallCompiledMethodOfArray.<M>.nK` (receiver x8) and `ValueIsTruthy(xN)`.
+- Builtins that read their argument count (reduce: x1 = count, arguments from x2; listed as `argumentCount` in the descriptor).
+- Thunks that reload a frame slot (`ReturnAsyncResult` reads the coroutine's promise from `[x29-k]`).
+- Raised code stays strict under runprog's wrapper. Sloppy mode turned an `undefined` this into the global object and tripped a generic entry's this check.
+
+The fallbacks left in p8 and p9 are rule work, not host work:
+
+- ReadAtSite / CallMethodAtSite argument forms
+- ArrayPush / ReserveArrayCapacity
+- WriteBarrier
+- instance field 0x50 (the closure table) on new paths
+- PutById / PutKnownField
+- InstanceOf
+- ChangedClosureHasNumber
+- `fs.promises.readFile`, which Bun inlines down to an internal `withHandle` with no host export
+- class construction through `super()` / AllocateInstance
+
+These are the stub and heap families of 7.y.
+
+**Estimate update, agent hours.**
+
+- Runtime row of 7.y: 15–30 → 5–10. The 44 refs left and `Bun.*` property reads take 2–4 hours. Behaviour testing of fs, tty and child_process under raised startup code takes 3–6.
+- p8 + p9 raised end to end: 6–10. These hours overlap the stub and heap rows; they are not added to them.
+- New total for Claude startup to the prompt: **~85–150 agent hours.**
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
@@ -780,3 +876,4 @@ That is about the 75–160 of section 7, plus the runtime work it left out, minu
   5. Coverage on a large image: `--sample K --stats --per-fn` (statistics only, no output, no string reads).
   6. Structured control flow (7.x): `node structure.mjs --selftest`, then `sh structbench.sh BUILD_DIR [check|bench|all]` (variants sw / stl / st / ssa; outputs under `BUILD_DIR/struct/`).
   7. v5 stub names (7.y): `node stubmatch.mjs refs REFS.json REF...` over canary builds with maps; `node stubmatch.mjs check REF REFS.json` (held-out mapped image) and `check BIN REFS.json KEYREF` (keyed stubs); then `node stubmatch.mjs match BIN REFS.json OUT.map --min high` and `node --max-old-space-size=9000 raise.mjs BIN --map OUT.map --sample 500 --stats --per-fn`. OUT.map describes the binary: keep it in a scratch directory.
+  8. Host runtime (7.z): `node builtintable.mjs --from BIN CANARY_PROFILE_ELF LINKER_MAP T.json` (the image's own builtin table, located through the canary's), `node hostinventory.mjs BIN --builtins T.json [--map M] --out inv.json`, `BUNHOST=0 ./runprog.sh cq runtime/hostcheck.js inv.json --host $PWD/runtime/bunhost.js [--names]` (coverage inside claude-qjs; HOST_JS= points at another Node layer for a before run), `./corpus-check.sh [-m node,qjs,cq] [P ...]` (build, raise the whole image, run on all three hosts). inv.json and T.json describe the binary: keep them in a scratch directory.

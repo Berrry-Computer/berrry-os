@@ -163,16 +163,35 @@ export class Raiser {
     // Bun's Node-compat modules (internal:*, node:*): the host's Node layer (require(module).name)
     const hm = this.desc.hostModules;
     this.hostModuleFns = new Set();
+    this.hostBodyFns = new Set();
+    this.hostRestFns = new Set();
     if (hm) this.starts.forEach((_, f) => {
       const r = this.rec(f);
       if (!r || !r.source || !hm.prefixes.some((p) => r.source.startsWith(p))) return;
       const key = `${r.source}:${r.name}`, mod = hm.modules[r.source];
-      this.hostFns.set(f, key in hm.names ? hm.names[key] : mod && r.name && r.kind === 'GenericCallEntry' ? `@${mod}.${r.name}` : null);
+      // a module function's Body called directly (no generic entry: its arguments from x0, no this)
+      // with a generic entry the Body takes this in x0 and the arguments from x1 (callHost's convention); a rest
+      // parameter arrives as one array (the generic entry builds it: NewArrayFromBuffer) and is spread back
+      const bodyKind = ['Body', 'ParameterGuard', 'SlowBody'].includes(r.kind);
+      const gi = bodyKind ? this.map.functions.findIndex((q) => q && q.id === r.id && q.kind === 'GenericCallEntry') : -1;
+      const body = r.kind === 'Body' && gi < 0;
+      if (body) this.hostBodyFns.add(f);
+      if (gi >= 0 && this.callsStub(gi, /^NewArrayFromBuffer/)) this.hostRestFns.add(f);
+      this.hostFns.set(f, key in hm.names ? hm.names[key] : mod && r.name && (r.kind === 'GenericCallEntry' || bodyKind) ? `@${mod}.${r.name}` : null);
       this.hostModuleFns.add(f);
     });
     // closure number (FunctionID) -> index of its GenericCallEntry
     this.closureEntry = new Map();
     if (this.map) this.map.functions.forEach((r, f) => { if (r.kind === 'GenericCallEntry' && !this.hostFns.has(f)) this.closureEntry.set(r.id, f); });
+  }
+
+  /** does function f call a stub whose name matches re */
+  callsStub(f, re) {
+    for (let a = this.starts[f], e = this.img.functionEnd(f); a < e; a += 4) {
+      const i = decode(this.img.word(a), a);
+      if (i.mnemonic === 'bl' && i.sem && i.sem.br && re.test(this.stubName(i.sem.br.target))) return true;
+    }
+    return false;
   }
 
   hostPath(r, jb) {
@@ -1316,8 +1335,17 @@ export class Raiser {
     // a builtin that reads its argument count gets it in x1 (boxed int) and its arguments from x2
     const counted = key && jb.argumentCount && jb.argumentCount.includes(key) && F.x1 && F.x1.k === 'c' ? Number(F.x1.v & 0xffffffffn) : null;
     const v = (r) => { const fe = F[r]; if (fe && fe.k === 'c') return this.constAs(fe.v, 'v', r); if (fe && fe.k === 'rt') return usedLocal(fe.alias || r); if (!fe) return 'undefined'; return null; };
+    if (this.hostBodyFns.has(g)) {
+      let n = 0;
+      for (let a = 0; a < 8; a++) if (C.use.has('x' + a)) n = a + 1;
+      const bargs = Array.from({ length: n }, (_, a) => v('x' + a));
+      if (bargs.includes(null)) { fail('host:symbolic-arg'); F.x0 = RT('?'); return; }
+      usedLocal('x0'); st(`x0 = $B(${JSON.stringify(path)})(${bargs.join(', ')});`);
+      F.x0 = RT('v'); return;
+    }
     const args = (counted !== null ? ['x0', ...Array.from({ length: counted }, (_, a) => 'x' + (a + 2))] : ['x0', ...Array.from({ length: k }, (_, a) => 'x' + (a + 1))]).map(v);
     if (args.includes(null)) { fail('host:symbolic-arg'); F.x0 = RT('?'); return; }
+    if (this.hostRestFns.has(g) && args.length > 1) args[args.length - 1] = '...' + args[args.length - 1];
     usedLocal('x0'); st(`x0 = $B(${JSON.stringify(path)}).call(${args.join(', ')});`);
     F.x0 = RT('v');
   }
