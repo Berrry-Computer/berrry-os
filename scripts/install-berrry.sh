@@ -127,11 +127,11 @@ echo "==> verifying checksums"
 verify "$TMP/berrry.apk"     "$APK_NAME"     "$TMP/SHA256SUMS.txt"
 verify "$TMP/payload.tar.gz" "$PAYLOAD_NAME" "$TMP/SHA256SUMS.txt"
 
-# The payload is one vibe/ tree: refuse absolute paths and '..' before
+# The payload holds the vibe/, os/ and agents/ trees: refuse absolute paths and '..' before
 # unpacking anything.
 tar tzf "$TMP/payload.tar.gz" > "$TMP/payload.list"
-if grep -Eqv '^vibe(/|$)' "$TMP/payload.list" || grep -Eq '(^|/)\.\.(/|$)' "$TMP/payload.list"; then
-  echo "widget payload has entries outside vibe/ — refusing to unpack it" >&2
+if grep -Eqv '^(vibe|os|agents)(/|$)' "$TMP/payload.list" || grep -Eq '(^|/)\.\.(/|$)' "$TMP/payload.list"; then
+  echo "widget payload has entries outside vibe/, os/, agents/ — refusing to unpack it" >&2
   exit 1
 fi
 
@@ -156,10 +156,10 @@ echo "==> installing APK"
 # whole on-device userland (shell, agents, ssh keys) and it goes with it.
 adb install -r "$TMP/berrry.apk"
 
-echo "==> installing widgets to /sdcard/berry-os/vibe"
+echo "==> installing widgets to /sdcard/berry-os (os/, agents/, vibe/)"
 tar xzf "$TMP/payload.tar.gz" -C "$TMP"
 adb shell mkdir -p /sdcard/berry-os/vibe/state /sdcard/berry-os/vibe/data
-adb push "$TMP/vibe" /sdcard/berry-os
+for d in vibe os agents; do [ -d "$TMP/$d" ] && adb push "$TMP/$d" /sdcard/berry-os; done
 
 if [ "$WITH_BOOTSTRAP" = 1 ]; then
   echo "==> staging bootstrap on the phone"

@@ -185,13 +185,13 @@ mkdir -p "$STAGE/vibe/fonts/licenses" "$STAGE/vibe/data/services"
 # Code itself (cli.js, bundle/), which is not ours to redistribute. All of
 # that is gitignored, so a git export of HEAD leaves it out and the payload
 # describes exactly what $VERSION_NAME says.
-#   vibe/android      every widget, lib and service
+#   os                every widget, lib and service
 #   agents/claude-node  our Bun shim + launcher + vendored ws (no cli.js)
 #   agents/codex        codex wrapper + loopback proxy (no binary)
 #   agents/fx           fx wrapper (no fx-aarch64)
 #   vibe/browser.css  WebView stylesheet
 git archive --format=tar HEAD \
-  vibe/android agents/claude-node agents/codex agents/fx vibe/browser.css \
+  os agents/claude-node agents/codex agents/fx vibe/browser.css \
   | tar x -C "$STAGE"
 # Copy one committed file out of HEAD. A --dry-run of a dirty tree may use a
 # file that is not committed yet (with a warning); a real release may not.
@@ -229,7 +229,7 @@ JSON
 # outside fonts/ (codex/fx binaries are fetched on-device, never shipped).
 # No Windows content either: programs, DLLs and fonts for app.wine come from
 # the berrry.wine site at run time (docs/berrry-wine.md, "Windows content").
-bad="$(cd "$STAGE" && find vibe \( -name 'cli.js*' -o -path 'agents/claude-node/bundle' \
+bad="$(cd "$STAGE" && find vibe os agents \( -name 'cli.js*' -o -path 'agents/claude-node/bundle' \
         -o -name 'fx-aarch64' -o -name '*.so' -o -name '*.apk' \
         -o -iname '*.exe' -o -iname '*.dll' -o -iname '*.fon' -o -iname '*.cpl' -o -iname '*.scr' \
         -o -path '*/data/wine/*' \) -print)"
@@ -238,14 +238,14 @@ while IFS= read -r f; do
     7f454c46) bad="$bad $f" ;;   # ELF
     4d5a*) bad="$bad $f" ;;      # MZ: a DOS/Windows executable or .FON
   esac
-done < <(cd "$STAGE" && find vibe -type f ! -path 'vibe/fonts/*')
+done < <(cd "$STAGE" && find vibe os agents -type f ! -path 'vibe/fonts/*')
 [ -z "$bad" ] || { echo "payload contains files it must not ship: $bad" >&2; exit 1; }
 
 # No macOS xattrs/AppleDouble in the archive (GNU tar warns on every entry).
 TAR_OPTS=()
 tar --no-xattrs --no-mac-metadata -cf /dev/null -C "$STAGE" vibe/LICENSE 2>/dev/null \
   && TAR_OPTS=(--no-xattrs --no-mac-metadata)
-COPYFILE_DISABLE=1 tar ${TAR_OPTS[@]+"${TAR_OPTS[@]}"} -czf "build/$PAYLOAD" -C "$STAGE" vibe
+COPYFILE_DISABLE=1 tar ${TAR_OPTS[@]+"${TAR_OPTS[@]}"} -czf "build/$PAYLOAD" -C "$STAGE" vibe os agents
 echo "payload: build/$PAYLOAD ($(du -h "build/$PAYLOAD" | cut -f1))"
 
 # SHA256SUMS.txt (a stable name, so releases/latest/download/SHA256SUMS.txt
