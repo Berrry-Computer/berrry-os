@@ -18,9 +18,10 @@
 # it would page through fsp; the chroot image is ext4 (exec, clean page
 # cache the kernel can drop). The node install (/opt/claude-node,
 # /usr/local/bin/claude) is never touched; neither is /root/.claude.
-# claude-qjs has no TLS in the POSIX backend (plain http only) and no
-# processes (spawn is ENOSYS; Bash runs in-process on just-bash): it is for
-# the mock API today, not for a real login.
+# claude-qjs has no TLS in the POSIX backend (plain http only): it is for
+# the mock API today, not for a real login. Processes are real
+# (engine/claude_host/proc_posix.c, posix_spawn); the Bash tool needs bash
+# or zsh in the chroot (CLAUDE_QJS_NO_SPAWN=1 brings back just-bash).
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 MAIN=$(cd "$ROOT" && git rev-parse --path-format=absolute --git-common-dir)/..
@@ -80,7 +81,7 @@ push() {
     cat > $MNT/usr/local/bin/claude-qjs <<'EOF'
 #!/bin/sh
 # claude-qjs: Claude Code 2.1.337 on the QuickJS host (hosts/kindle/claude-qjs-kindle.sh).
-# Plain http only (no TLS) and no processes; 'claude' is still the node install.
+# Plain http only (no TLS); 'claude' is still the node install.
 D=$DST
 export CLAUDE_QBC_MMAP=\${CLAUDE_QBC_MMAP:-1}
 exec \$D/claude-qjs --host-dir \$D/host --cli \$D/cli.qbc -- \"\$@\"

@@ -4,8 +4,10 @@
 // last user message:
 //   ... BENCHPING ...      -> text "BENCH_PONG" (any case: QEMU sendkey typing drops shift)
 //   ... BENCHBASH ...      -> tool_use Bash {command: "ls | wc -l"} (BASH_CMD env: another command)
+//   BENCHCMD[ms]: <cmd>    -> tool_use Bash {command: <cmd>, timeout: ms (optional)}
 //   ... BENCHREAD / BENCHEDIT -> tool_use Read / Edit ("alpha" -> "BENCH_EDITED") of EDIT_FILE
-//   a tool_result          -> text "BENCH_TOOL_DONE <result>"
+//   a tool_result          -> text "BENCH_TOOL_DONE <result>" (EVENTS gets the whole
+//                             result as {ev: "tool_result", text})
 // Side requests (titles, topic checks, quota probes) get a small JSON text.
 // Every request and the end of every reply goes to EVENTS as one JSON line
 // {t: epoch ms, ev, ...}; bench.py reads it for the tool_use -> tool_result time.
@@ -42,8 +44,12 @@ function reply(body) {
   const u = lastUser(body);
   if (main) {
     const tr = toolResult(u);
+    if (tr !== null) log({ ev: 'tool_result', text: tr.slice(0, 4000), len: tr.length });
     if (tr !== null) return { kind: 'tool_result', blocks: [{ type: 'text', text: 'BENCH_TOOL_DONE ' + tr.replace(/\s+/g, ' ').slice(0, 40) }], stop: 'end_turn' };
     const tx = textOf(u);
+    const cm = /BENCHCMD(?:\[(\d+)\])?:\s*([^\n]+)/.exec(tx);
+    if (cm)
+      return { kind: 'tool_use', blocks: [{ type: 'tool_use', id: 'toolu_bench' + ++seq, name: 'Bash', input: { command: cm[2].trim(), description: 'Run a command', ...(cm[1] ? { timeout: +cm[1] } : {}) } }], stop: 'tool_use' };
     if (/benchbash/i.test(tx))
       return { kind: 'tool_use', blocks: [{ type: 'tool_use', id: 'toolu_bench' + ++seq, name: 'Bash', input: { command: BASH_CMD, description: 'Count entries' } }], stop: 'tool_use' };
     // EDIT_FILE (absolute): BENCHREAD reads it, BENCHEDIT then replaces "alpha"

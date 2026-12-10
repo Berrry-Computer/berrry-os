@@ -642,7 +642,7 @@ differ (none found on iOS since 2.1.310).
 
 ## Not done / limits
 
-- Bash: no processes. Bash runs in-process on just-bash (`/claude/host/just-bash`); everything else that spawns gets ENOSYS. The only programs are just-bash's builtins plus the `bin/` commands (`node`, `git`) and its `curl`/`wget`.
+- Bash: no processes on bare metal (the POSIX hosts, Mac and Kindle, have real ones: `engine/claude_host/proc_posix.c`, docs/kindle-claude-code.md). Bash runs in-process on just-bash (`/claude/host/just-bash`); everything else that spawns gets ENOSYS. The only programs are just-bash's builtins plus the `bin/` commands (`node`, `git`) and its `curl`/`wget`.
 - `node` shares Claude Code's process: one cwd, one set of builtins, no `worker_threads`, no native addons; a script that spins forever freezes Claude too.
 - `git`: no merges (pull is fast-forward only), rebase, stash, submodules or ssh remotes; no editor (`commit -m` only).
 - `curl -k` is accepted and ignored: the kernel's TLS always verifies (Mozilla roots).

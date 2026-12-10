@@ -925,13 +925,174 @@ static JSValue f_fetchAbort(JSContext *ctx, JSValueConst this, int argc, JSValue
     claude_fetch_abort(H_(ctx), i32(ctx, ARG(0)));
     return JS_UNDEFINED;
 }
-/* No processes on this host: bash/sh run in-process on just-bash (node.js
- * spawnShell) when the host dir has it; anything else is ENOSYS. */
-static JSValue f_spawn(JSContext *ctx, JSValueConst this, int argc, JSValueConst *argv) {
-    return JS_NewInt32(ctx, 78);
-}
 static JSValue f_nop(JSContext *ctx, JSValueConst this, int argc, JSValueConst *argv) { return JS_UNDEFINED; }
 static JSValue f_epipe(JSContext *ctx, JSValueConst this, int argc, JSValueConst *argv) { return JS_NewInt32(ctx, 32); }
+
+/* Child processes, when the platform has them (proc_spawn); __host.processes
+ * tells node.js. Without them bash/sh run in-process on just-bash (node.js
+ * spawnShell) when the host dir has it, and anything else is ENOSYS.
+ * The JS side (hosts/ios/ClaudeHost/js/node.js, child_process) is iOS's:
+ *   spawn(id, argv, cwd, env, stdio, detached) -> [errno, pid]
+ *   spawnSync(argv, cwd, env, input, timeoutMs, {stdio, killSignal, maxBuffer, detached})
+ *     -> errno | [status|null, stdout, stderr, ''|'timeout'|'maxbuffer', signal|null, pid]
+ *   childWrite(id, data[, index]) / childCloseStdin(id[, index]) / childKill(id, sig) -> errno
+ *   childRef(id, on), kill(pid, sig) -> errno
+ * Events ('child', id): ('stdout'|'stderr', ArrayBuffer|null at EOF),
+ * ('fd', index, ArrayBuffer|null) for the other pipes, ('exit', code|null, signal|null). */
+typedef struct { char **argv, **envp, *cwd; ClaudeSpawn s; } SpawnArgs;
+
+static char **str_list(JSContext *ctx, JSValueConst a) {
+    int64_t n = 0;
+    if (JS_IsArray(ctx, a) > 0) JS_GetLength(ctx, a, &n);
+    char **v = calloc(n + 1, sizeof(char *));
+    for (int64_t i = 0; i < n; i++) {
+        JSValue x = JS_GetPropertyUint32(ctx, a, (uint32_t)i);
+        const char *s = JS_ToCString(ctx, x);
+        v[i] = strdup(s ? s : "");
+        if (s) JS_FreeCString(ctx, s); else clear_exc(ctx);
+        JS_FreeValue(ctx, x);
+    }
+    return v;
+}
+static void str_list_free(char **v) {
+    for (char **p = v; p && *p; p++) free(*p);
+    free(v);
+}
+/* stdio entries: 'pipe' 'ignore' 'inherit' or a host fd (0-2 = inherit) */
+static void stdio_of(JSContext *ctx, JSValueConst a, ClaudeSpawn *s) {
+    int64_t n = 0;
+    if (JS_IsArray(ctx, a) > 0) JS_GetLength(ctx, a, &n);
+    if (n > CLAUDE_MAX_STDIO) n = CLAUDE_MAX_STDIO;
+    s->nstdio = n < 3 ? 3 : (int)n;
+    for (int i = 0; i < s->nstdio; i++) {
+        JSValue x = i < n ? JS_GetPropertyUint32(ctx, a, i) : JS_UNDEFINED;
+        int m = i < 3 ? CLAUDE_STDIO_PIPE : CLAUDE_STDIO_IGNORE;
+        if (JS_IsNumber(x)) m = i32(ctx, x);
+        else if (JS_IsString(x)) {
+            const char *t = JS_ToCString(ctx, x);
+            if (t && !strcmp(t, "ignore")) m = CLAUDE_STDIO_IGNORE;
+            else if (t && !strcmp(t, "inherit")) m = CLAUDE_STDIO_INHERIT;
+            else m = CLAUDE_STDIO_PIPE;
+            if (t) JS_FreeCString(ctx, t);
+        }
+        if (m >= 0 && m <= 2 && m == i) m = CLAUDE_STDIO_INHERIT;
+        s->stdio[i] = m;
+        JS_FreeValue(ctx, x);
+    }
+}
+static int spawn_args(JSContext *ctx, JSValueConst argv_, JSValueConst cwd, JSValueConst env, SpawnArgs *a) {
+    memset(a, 0, sizeof *a);
+    a->argv = str_list(ctx, argv_);
+    a->envp = str_list(ctx, env);
+    a->cwd = path_arg(ctx, cwd);
+    if (!a->cwd) clear_exc(ctx), a->cwd = strdup(H_(ctx)->cwd);
+    a->s.argv = (const char *const *)a->argv;
+    a->s.envp = (const char *const *)a->envp;
+    a->s.cwd = a->cwd;
+    a->s.nstdio = 3;
+    for (int i = 0; i < 3; i++) a->s.stdio[i] = CLAUDE_STDIO_PIPE;
+    return a->argv[0] ? 0 : EINVAL;
+}
+static void spawn_args_free(SpawnArgs *a) { str_list_free(a->argv); str_list_free(a->envp); free(a->cwd); }
+
+static JSValue f_spawn(JSContext *ctx, JSValueConst this, int argc, JSValueConst *argv) {
+    ClaudeHost *h = H_(ctx);
+    if (!h->pf->proc_spawn) return JS_NewInt32(ctx, 78);
+    SpawnArgs a;
+    int pid = 0, r = spawn_args(ctx, ARG(1), ARG(2), ARG(3), &a);
+    if (!r) {
+        if (JS_IsArray(ctx, ARG(4)) > 0) stdio_of(ctx, ARG(4), &a.s);
+        a.s.detached = JS_ToBool(ctx, ARG(5));
+        r = h->pf->proc_spawn(h, i32(ctx, ARG(0)), &a.s, &pid);
+    }
+    spawn_args_free(&a);
+    JSValue res = JS_NewArray(ctx);
+    JS_SetPropertyUint32(ctx, res, 0, JS_NewInt32(ctx, r ? darwin_errno(r) : 0));
+    JS_SetPropertyUint32(ctx, res, 1, JS_NewInt32(ctx, pid));
+    return res;
+}
+static char *opt_str(JSContext *ctx, JSValueConst o, const char *k) {
+    if (!JS_IsObject(o)) return NULL;
+    JSValue v = JS_GetPropertyStr(ctx, o, k);
+    char *r = NULL;
+    if (JS_IsString(v)) { const char *s = JS_ToCString(ctx, v); if (s) { r = strdup(s); JS_FreeCString(ctx, s); } }
+    JS_FreeValue(ctx, v);
+    return r;
+}
+static JSValue f_spawnSync(JSContext *ctx, JSValueConst this, int argc, JSValueConst *argv) {
+    ClaudeHost *h = H_(ctx);
+    if (!h->pf->proc_run) return JS_NewInt32(ctx, 78);
+    SpawnArgs a;
+    ClaudeRunResult rr;
+    memset(&rr, 0, sizeof rr);
+    JSValueConst o = ARG(5);
+    char *ks = opt_str(ctx, o, "killSignal");
+    double maxbuf = 0;
+    int r = spawn_args(ctx, ARG(0), ARG(1), ARG(2), &a);
+    if (JS_IsObject(o)) {
+        JSValue v = JS_GetPropertyStr(ctx, o, "stdio");
+        if (JS_IsArray(ctx, v) > 0) stdio_of(ctx, v, &a.s);
+        JS_FreeValue(ctx, v);
+        v = JS_GetPropertyStr(ctx, o, "maxBuffer");
+        maxbuf = num(ctx, v);
+        JS_FreeValue(ctx, v);
+        v = JS_GetPropertyStr(ctx, o, "detached");
+        a.s.detached = JS_ToBool(ctx, v);
+        JS_FreeValue(ctx, v);
+    }
+    if (!r) {
+        Bytes in = {0};
+        int has_in = !JS_IsUndefined(ARG(3)) && !JS_IsNull(ARG(3)) && !bytes_of(ctx, ARG(3), &in);
+        r = h->pf->proc_run(&a.s, has_in ? in.p : NULL, has_in ? in.n : 0, num(ctx, ARG(4)), ks ? ks : "SIGTERM", maxbuf, &rr);
+        if (has_in) bytes_free(ctx, &in);
+    }
+    spawn_args_free(&a);
+    free(ks);
+    if (r) return JS_NewInt32(ctx, darwin_errno(r));
+    JSValue res = JS_NewArray(ctx);
+    JS_SetPropertyUint32(ctx, res, 0, rr.signal ? JS_NULL : JS_NewInt32(ctx, rr.status));
+    JS_SetPropertyUint32(ctx, res, 1, rr.out ? ab_adopt(ctx, rr.out, rr.outn) : ab_copy(ctx, NULL, 0));
+    JS_SetPropertyUint32(ctx, res, 2, rr.err ? ab_adopt(ctx, rr.err, rr.errn) : ab_copy(ctx, NULL, 0));
+    JS_SetPropertyUint32(ctx, res, 3, JS_NewString(ctx, rr.timed_out ? "timeout" : rr.overflow ? "maxbuffer" : ""));
+    JS_SetPropertyUint32(ctx, res, 4, rr.signal ? JS_NewString(ctx, rr.signal) : JS_NULL);
+    JS_SetPropertyUint32(ctx, res, 5, JS_NewInt32(ctx, rr.pid));
+    return res;
+}
+static JSValue f_childWrite(JSContext *ctx, JSValueConst this, int argc, JSValueConst *argv) {
+    ClaudeHost *h = H_(ctx);
+    if (!h->pf->proc_write) return JS_NewInt32(ctx, 32);
+    Bytes b;
+    if (bytes_of(ctx, ARG(1), &b)) return JS_EXCEPTION;
+    int r = h->pf->proc_write(i32(ctx, ARG(0)), i32(ctx, ARG(2)), b.p, b.n);
+    bytes_free(ctx, &b);
+    return JS_NewInt32(ctx, r ? darwin_errno(r) : 0);
+}
+static JSValue f_childCloseStdin(JSContext *ctx, JSValueConst this, int argc, JSValueConst *argv) {
+    ClaudeHost *h = H_(ctx);
+    if (h->pf->proc_close) h->pf->proc_close(i32(ctx, ARG(0)), i32(ctx, ARG(1)));
+    return JS_UNDEFINED;
+}
+static JSValue f_childKill(JSContext *ctx, JSValueConst this, int argc, JSValueConst *argv) {
+    ClaudeHost *h = H_(ctx);
+    if (!h->pf->proc_kill) return JS_NewInt32(ctx, 3);
+    const char *sig = JS_IsString(ARG(1)) ? JS_ToCString(ctx, ARG(1)) : NULL;
+    int r = h->pf->proc_kill(i32(ctx, ARG(0)), sig ? sig : "SIGTERM");
+    if (sig) JS_FreeCString(ctx, sig);
+    return JS_NewInt32(ctx, r ? darwin_errno(r) : 0);
+}
+static JSValue f_childRef(JSContext *ctx, JSValueConst this, int argc, JSValueConst *argv) {
+    ClaudeHost *h = H_(ctx);
+    if (h->pf->proc_ref) h->pf->proc_ref(i32(ctx, ARG(0)), JS_ToBool(ctx, ARG(1)));
+    return JS_UNDEFINED;
+}
+static JSValue f_kill(JSContext *ctx, JSValueConst this, int argc, JSValueConst *argv) {
+    ClaudeHost *h = H_(ctx);
+    if (!h->pf->kill) return JS_NewInt32(ctx, 3); /* ESRCH */
+    const char *sig = JS_IsString(ARG(1)) ? JS_ToCString(ctx, ARG(1)) : NULL;
+    int r = h->pf->kill(i32(ctx, ARG(0)), sig ? sig : "SIGTERM");
+    if (sig) JS_FreeCString(ctx, sig);
+    return JS_NewInt32(ctx, r ? darwin_errno(r) : 0);
+}
 /* Listening sockets (the OAuth loopback callback, the uds inbox) are not
  * offered: Claude Code's login falls back to "paste the code". */
 static JSValue f_listen(JSContext *ctx, JSValueConst this, int argc, JSValueConst *argv, int magic) {
@@ -1252,11 +1413,13 @@ static const JSCFunctionListEntry host_funcs[] = {
     JS_CFUNC_DEF("zlib", 2, f_zlib),
     JS_CFUNC_DEF("fetchStart", 7, f_fetchStart),
     JS_CFUNC_DEF("fetchAbort", 1, f_fetchAbort),
-    JS_CFUNC_DEF("spawn", 4, f_spawn),
-    JS_CFUNC_DEF("spawnSync", 5, f_spawn),
-    JS_CFUNC_DEF("childWrite", 2, f_epipe),
-    JS_CFUNC_DEF("childCloseStdin", 1, f_nop),
-    JS_CFUNC_DEF("childKill", 1, f_nop),
+    JS_CFUNC_DEF("spawn", 6, f_spawn),
+    JS_CFUNC_DEF("spawnSync", 6, f_spawnSync),
+    JS_CFUNC_DEF("childWrite", 3, f_childWrite),
+    JS_CFUNC_DEF("childCloseStdin", 2, f_childCloseStdin),
+    JS_CFUNC_DEF("childKill", 2, f_childKill),
+    JS_CFUNC_DEF("childRef", 2, f_childRef),
+    JS_CFUNC_DEF("kill", 2, f_kill),
     JS_CFUNC_MAGIC_DEF("tcpListen", 3, f_listen, 1),
     JS_CFUNC_MAGIC_DEF("unixListen", 2, f_listen, 0),
     JS_CFUNC_MAGIC_DEF("unixConnect", 1, f_listen, 0),
@@ -1296,6 +1459,18 @@ void claude_host_on_net(ClaudeHost *h, int sid, int kind, const void *p, size_t 
     claude_fetch_net(h, sid, kind, p, n, error);
 }
 void claude_host_on_resize(ClaudeHost *h) { claude_event_push(h, claude_event_new(EV_TTY, 0, 0)); }
+void claude_host_on_child(ClaudeHost *h, int id, int kind, int index, const void *p, size_t n,
+                          int status, const char *signal) {
+    ClaudeEvent *e = claude_event_new(EV_CHILD, id, kind);
+    if (kind == CLAUDE_CHILD_EXIT) {
+        e->status = status;
+        if (signal) e->text = strdup(signal);
+    } else {
+        e->status = index;
+        if (kind == CLAUDE_CHILD_DATA && n) { e->data = malloc(n); memcpy(e->data, p, n); e->len = n; }
+    }
+    claude_event_push(h, e);
+}
 int claude_host_pending(ClaudeHost *h) { return h->head != NULL || h->exiting || h->cancelled; }
 void claude_host_cancel(ClaudeHost *h) { h->cancelled = 1; }
 
@@ -1437,6 +1612,20 @@ static void dispatch(ClaudeHost *h, ClaudeEvent *e) {
         if (e->sub) a[n++] = JS_NULL;
         else { a[n++] = ab_adopt(ctx, e->data, e->len); e->data = NULL; }
         break;
+    case EV_CHILD:
+        a[n++] = JS_NewString(ctx, "child");
+        a[n++] = JS_NewInt32(ctx, e->id);
+        if (e->sub == CLAUDE_CHILD_EXIT) {
+            a[n++] = JS_NewString(ctx, "exit");
+            a[n++] = e->text ? JS_NULL : JS_NewInt32(ctx, e->status);
+            a[n++] = e->text ? JS_NewString(ctx, e->text) : JS_NULL;
+            break;
+        }
+        if (e->status == 1 || e->status == 2) a[n++] = JS_NewString(ctx, e->status == 1 ? "stdout" : "stderr");
+        else { a[n++] = JS_NewString(ctx, "fd"); a[n++] = JS_NewInt32(ctx, e->status); }
+        if (e->sub == CLAUDE_CHILD_EOF) a[n++] = JS_NULL;
+        else { a[n++] = ab_adopt(ctx, e->data ? e->data : malloc(1), e->len); e->data = NULL; }
+        break;
     case EV_TTY:
         a[n++] = JS_NewString(ctx, "tty");
         a[n++] = JS_NewInt32(ctx, 0);
@@ -1563,7 +1752,7 @@ ClaudeHost *claude_host_new(const ClaudeHostConfig *cfg) {
     ClaudeHost *h = calloc(1, sizeof *h);
     h->cfg = *cfg;
     h->pf = cfg->platform;
-    h->pid = 4242;
+    h->pid = cfg->platform && cfg->platform->pid > 0 ? cfg->platform->pid : 4242;
     char buf[4096];
     h->cwd = strdup(cfg->cwd ? cfg->cwd : getcwd(buf, sizeof buf) ? buf : "/");
     return h;
@@ -1586,6 +1775,7 @@ int claude_host_run(ClaudeHost *h) {
     JSValue host = JS_NewObject(ctx);
     JS_SetPropertyFunctionList(ctx, host, host_funcs, countof(host_funcs));
     JS_SetPropertyStr(ctx, host, "hostDirectory", JS_NewString(ctx, h->cfg.host_dir));
+    if (pf->proc_spawn) JS_SetPropertyStr(ctx, host, "processes", JS_TRUE);
     char *script = NULL;
     {
         JSValue sv = JS_NewString(ctx, h->cfg.script ? h->cfg.script : "");
@@ -1637,7 +1827,7 @@ int claude_host_run(ClaudeHost *h) {
         JS_FreeValue(ctx, dv); JS_FreeValue(ctx, alv); JS_FreeValue(ctx, st);
         if (h->exiting || h->cancelled) break;
         if (!h->head) {
-            if (!alive && h->pending <= 0) break;
+            if (!alive && h->pending <= 0 && !(pf->proc_busy && pf->proc_busy())) break;
             double fdl = claude_fetch_timeouts(h);
             if (!h->head) {
                 double wait = delay;

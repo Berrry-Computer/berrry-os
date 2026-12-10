@@ -520,9 +520,15 @@ proc.resourceUsage = function () { return { maxRSS: H.rss() / 1024, userCPUTime:
 // status 128+n and no 'exit' event. Other pids are not ours to signal.
 var IGNORED_SIGNALS = { SIGCHLD: 1, SIGCONT: 1, SIGWINCH: 1, SIGURG: 1 };
 proc.kill = function (pid, sig) {
-  if (pid !== proc.pid && pid !== 0) { var e = new Error('kill ESRCH'); e.code = 'ESRCH'; e.errno = -3; e.syscall = 'kill'; throw e; }
   var nums = need('os').constants.signals, name = sig === undefined ? 'SIGTERM' : sig;
   if (typeof name === 'number') name = Object.keys(nums).find(function (k) { return nums[k] === sig; }) || (sig === 0 ? 0 : name);
+  if (pid !== proc.pid && pid !== 0 && pid !== -proc.pid) {
+    // Another process: real with H.processes (its children, their groups).
+    var r = H.processes && H.kill ? H.kill(pid, name === 0 ? '0' : String(name)) : 3;
+    if (!r) return true;
+    var codes = { 1: 'EPERM', 3: 'ESRCH', 22: 'EINVAL' }, c = codes[r] || 'E' + r;
+    var e = new Error('kill ' + c); e.code = c; e.errno = -r; e.syscall = 'kill'; throw e;
+  }
   if (name === 0) return true;
   if (!(name in nums)) { var u = new TypeError('Unknown signal: ' + sig); u.code = 'ERR_UNKNOWN_SIGNAL'; throw u; }
   if (name !== 'SIGKILL' && name !== 'SIGSTOP') {
@@ -1453,7 +1459,9 @@ define('child_process', function () {
     var argv;
     if (opts.shell) {
       // There is no /bin on iOS: run the registered `sh` command by name.
-      var sh = (typeof opts.shell === 'string' ? opts.shell : 'sh').replace(/^\/(usr\/)?bin\//, '');
+      // A host with real processes runs node's /bin/sh.
+      var sh = H.processes ? (typeof opts.shell === 'string' ? opts.shell : '/bin/sh')
+        : (typeof opts.shell === 'string' ? opts.shell : 'sh').replace(/^\/(usr\/)?bin\//, '');
       argv = [sh, '-c', [file].concat(args).join(' ')];
     } else argv = [file].concat(args.map(String));
     // A Bun standalone binary re-runs itself as a bundled tool by spawning
@@ -1493,6 +1501,9 @@ define('child_process', function () {
   var jbShell;
   function inProcessShell(argv0) {
     if (!/^(ba)?sh$/.test(String(argv0).replace(/.*\//, '')) || env.BERRRY_JB_SHELL === '0') return null;
+    // Real processes (engine/claude_host proc_posix.c): the real shell,
+    // unless BERRRY_JB_SHELL=1 asks for just-bash anyway.
+    if (H.processes && env.BERRRY_JB_SHELL !== '1') return null;
     if (jbShell === undefined) {
       var dir = H.hostDirectory + '/just-bash';
       // Host extras (jb-shell.js): <hostDirectory>/bin/<name>.js command
@@ -1574,10 +1585,118 @@ define('child_process', function () {
     });
     return cp;
   }
+  // Signal option -> name ("SIGTERM"); numbers are os.constants.signals'.
+  function sigName(sig) {
+    if (sig === undefined || sig === null) return 'SIGTERM';
+    if (typeof sig === 'number') {
+      var nums = need('os').constants.signals;
+      return Object.keys(nums).find(function (k) { return nums[k] === sig; }) || String(sig);
+    }
+    return String(sig);
+  }
+  // stdio option -> per-fd 'pipe' | 'ignore' | 'inherit' | an fd of ours.
+  function stdioSpec(o) {
+    if (typeof o === 'string') o = [o, o, o];
+    o = Array.isArray(o) ? o.slice() : [];
+    while (o.length < 3) o.push(undefined);
+    return o.map(function (x, i) {
+      if (x === undefined || x === null) return i < 3 ? 'pipe' : 'ignore';
+      if (x === 'ignore' || x === 'inherit') return x;
+      if (typeof x === 'number') return x;
+      if (x && typeof x === 'object' && typeof x.fd === 'number') return x.fd;
+      if (x === 'ipc') return 'ignore'; // no IPC channel
+      return 'pipe';                     // 'pipe', 'overlapped', a stream without an fd
+    });
+  }
+  // A real child (H.processes: engine/claude_host proc_posix.c). The host
+  // sets up its stdio, so an fd or 'inherit' reaches the child itself and
+  // only pipes become streams; 'exit' comes when it ends, 'close' once its
+  // output pipes are drained as well (node's order).
+  function spawnNative(n) {
+    var cp = new ChildProcess();
+    cp.spawnfile = n.argv[0]; cp.spawnargs = n.argv;
+    var spec = stdioSpec(n.opts.stdio), raw = n.opts.stdio;
+    if (typeof raw === 'string') raw = [raw, raw, raw];
+    raw = Array.isArray(raw) ? raw : [];
+    var id = ++seq;
+    cp._id = id;
+    var S = stream(), open = 0, exited = false, closed = false, code = null, sig = null;
+    function pipeStream(i) {
+      if (i === 0) return new S.Writable({
+        write: function (chunk, enc, cb) { var r = H.childWrite(id, chunk, 0); cb(r ? sysErr(r, 'write', '') : null); },
+        final: function (cb) { H.childCloseStdin(id, 0); cb(); },
+      });
+      if (i < 3) return new S.Readable({ read: function () {} });
+      return new S.Duplex({
+        read: function () {},
+        write: function (chunk, enc, cb) { var r = H.childWrite(id, chunk, i); cb(r ? sysErr(r, 'write', '') : null); },
+        final: function (cb) { H.childCloseStdin(id, i); cb(); },
+      });
+    }
+    var stdio = spec.map(function (m, i) {
+      if (m !== 'pipe') return null;
+      if (i > 0) open++;
+      var s = pipeStream(i);
+      s.on('error', function () {});
+      return s;
+    });
+    function maybeClose() {
+      if (closed || !exited || open > 0) return;
+      closed = true;
+      delete G.__hostHandlers.child[id];
+      G.setImmediate(function () { cp.emit('close', code, sig); });
+    }
+    G.__hostHandlers.child[id] = function (kind, a, b) {
+      var i = kind === 'stdout' ? 1 : kind === 'stderr' ? 2 : kind === 'fd' ? a : -1;
+      if (i >= 0) {
+        var data = kind === 'fd' ? b : a, s = stdio[i];
+        if (data == null) { if (s) s.push(null); open--; maybeClose(); }
+        else if (s) s.push(Buffer.from(data));
+      } else if (kind === 'exit') {
+        exited = true; code = a; sig = b || null;
+        cp.exitCode = code; cp.signalCode = sig;
+        cp.emit('exit', code, sig);
+        maybeClose();
+      }
+    };
+    var r = H.spawn(id, n.argv, n.cwd, n.env, spec, !!n.opts.detached);
+    if (r[0]) {
+      delete G.__hostHandlers.child[id];
+      var err = sysErr(r[0], 'spawn ' + n.argv[0], n.argv[0], n.argv.slice(1));
+      cp._id = 0;
+      G.setImmediate(function () {
+        cp.emit('error', err); cp.emit('close', -2, null);
+        stdio.forEach(function (s, i) { if (s && i > 0) s.push(null); });
+      });
+    } else {
+      cp.pid = r[1];
+      cp.kill = function (s) {
+        if (cp.exitCode !== null || cp.signalCode !== null) return false;
+        if (H.childKill(id, sigName(s))) return false;
+        cp.killed = true;
+        return true;
+      };
+      cp.ref = function () { H.childRef(id, 1); return cp; };
+      cp.unref = function () { H.childRef(id, 0); return cp; };
+      // a stream without an fd as stdio: connect it to the pipe
+      raw.forEach(function (x, i) {
+        if (!x || typeof x !== 'object' || typeof x.fd === 'number' || !stdio[i]) return;
+        if (i === 0 && typeof x.pipe === 'function') x.pipe(stdio[0]);
+        else if (i > 0 && typeof x.write === 'function') stdio[i].pipe(x);
+      });
+      if (n.opts.signal) n.opts.signal.addEventListener('abort', function () { cp.kill(n.opts.killSignal); }, { once: true });
+      if (n.opts.timeout > 0) { var t = G.setTimeout(function () { cp.kill(n.opts.killSignal); }, n.opts.timeout); cp.once('exit', function () { G.clearTimeout(t); }); }
+      G.setImmediate(function () { cp.emit('spawn'); });
+    }
+    cp.stdio = stdio;
+    cp.stdin = stdio[0]; cp.stdout = stdio[1]; cp.stderr = stdio[2];
+    return cp;
+  }
   function spawn(file, args, opts) {
     var n = normalize(file, args, opts);
     var shell = inProcessShell(n.argv[0]);
     if (shell) return spawnShell(shell, n);
+    if (H.processes) return spawnNative(n);
     var cp = new ChildProcess();
     cp.spawnfile = n.argv[0]; cp.spawnargs = n.argv;
     var Readable = stream().Readable, Writable = stream().Writable;
@@ -1669,9 +1788,29 @@ define('child_process', function () {
   };
   function exec(cmd, opts, cb) { if (typeof opts === 'function') { cb = opts; opts = {}; } return execFile(cmd, [], Object.assign({ shell: true }, opts), cb); }
   exec[util.promisify.custom] = function (cmd, opts) { return execFile[util.promisify.custom](cmd, [], Object.assign({ shell: true }, opts)); };
+  // node's result: status null and signal set when it was killed; ETIMEDOUT
+  // past the timeout, ENOBUFS past maxBuffer (default 1 MiB, as node).
+  function spawnSyncNative(n, input) {
+    var mb = n.opts.maxBuffer == null ? 1024 * 1024 : n.opts.maxBuffer;
+    var r = H.spawnSync(n.argv, n.cwd, n.env, input, n.opts.timeout || 0,
+                        { stdio: stdioSpec(n.opts.stdio), killSignal: sigName(n.opts.killSignal), maxBuffer: isFinite(mb) ? mb : 0, detached: !!n.opts.detached });
+    var enc = n.opts.encoding, text = enc && enc !== 'buffer';
+    if (typeof r === 'number') {
+      var e = sysErr(r, 'spawnSync ' + n.argv[0], n.argv[0], n.argv.slice(1));
+      return { pid: 0, output: null, stdout: null, stderr: null, status: null, signal: null, error: e };
+    }
+    var so = Buffer.from(r[1]), se = Buffer.from(r[2]);
+    if (text) { so = so.toString(enc); se = se.toString(enc); }
+    var res = { pid: r[5], output: [null, so, se], stdout: so, stderr: se, status: r[0], signal: r[4] };
+    if (r[3] === 'timeout') res.error = sysErr(60, 'spawnSync ' + n.argv[0], n.argv[0], n.argv.slice(1));
+    else if (r[3] === 'maxbuffer') { res.error = new Error('spawnSync ' + n.argv[0] + ' ENOBUFS'); res.error.code = 'ENOBUFS'; res.error.errno = -55; res.error.syscall = 'spawnSync ' + n.argv[0]; res.error.path = n.argv[0]; res.error.spawnargs = n.argv.slice(1); }
+    if (env.CLAUDE_HOST_TRACE) H.write(2, '[trace] spawnSync ' + JSON.stringify(n.argv).slice(0, 120) + ' -> ' + r[0] + (r[4] ? ' ' + r[4] : '') + (r[3] ? ' ' + r[3] : '') + '\n', -1);
+    return res;
+  }
   function spawnSync(file, args, opts) {
     var n = normalize(file, args, opts);
     var input = n.opts.input != null ? (typeof n.opts.input === 'string' ? n.opts.input : n.opts.input) : null;
+    if (H.processes && !inProcessShell(n.argv[0])) return spawnSyncNative(n, input);
     var r = H.spawnSync(n.argv, n.cwd, n.env, input, n.opts.timeout || 0);
     var enc = n.opts.encoding;
     if (typeof r === 'number') {

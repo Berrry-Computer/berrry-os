@@ -34,7 +34,7 @@ TARGET="-target arm-linux-musleabihf -mcpu=cortex_a53 -mfloat-abi=hard"
 "$ZIG" cc $TARGET -static -O2 -fwrapv -D_GNU_SOURCE -DCLAUDE_POSIX_STD \
   -DCONFIG_VERSION='"2026-06-04"' -I"$QJS" -I"$H" -w -Wl,--gc-sections -s \
   -o "$OUT/claude-qjs" \
-  "$H/claude_host.c" "$H/claude_http.c" "$H/platform_posix.c" "$H/main_posix.c" \
+  "$H/claude_host.c" "$H/claude_http.c" "$H/platform_posix.c" "$H/proc_posix.c" "$H/main_posix.c" \
   "$QJS/quickjs.c" "$QJS/libregexp.c" "$QJS/libunicode.c" "$QJS/cutils.c" "$QJS/dtoa.c" \
   "$OUT/posix_std.o" -lm -lpthread
 rm -f "$OUT/posix_std.o"

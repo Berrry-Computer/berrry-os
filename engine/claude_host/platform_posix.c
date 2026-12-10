@@ -44,6 +44,12 @@ int claude_std_zlib(int kind, const uint8_t *in, size_t len, uint8_t **outp, siz
 #endif
 
 #define MAX_SOCK 64
+/* proc_posix.c: child processes in this poll loop */
+#define PROC_FDS 256
+void claude_proc_posix_install(ClaudePlatform *pf);
+int claude_proc_posix_pollfds(struct pollfd *fds, int max);
+void claude_proc_posix_dispatch(ClaudeHost *h, struct pollfd *fds, int n);
+int claude_proc_posix_owns_stdin(void);
 static struct { int sid, fd, connecting; } socks[MAX_SOCK];
 static int stdin_on, stdin_eof;
 static int winch_pipe[2] = {-1, -1};
@@ -181,15 +187,17 @@ static void net_close(int sid) {
 static void on_winch(int sig) { (void)sig; if (winch_pipe[1] >= 0) { char c = 1; (void)!write(winch_pipe[1], &c, 1); } }
 
 static void wait_events(ClaudeHost *h, double timeout_ms) {
-    struct pollfd fds[MAX_SOCK + 2];
+    struct pollfd fds[MAX_SOCK + 2 + PROC_FDS];
     int map[MAX_SOCK + 2], n = 0;
     if (winch_pipe[0] >= 0) { fds[n] = (struct pollfd){winch_pipe[0], POLLIN, 0}; map[n++] = -2; }
-    if (stdin_on && !stdin_eof) { fds[n] = (struct pollfd){0, POLLIN, 0}; map[n++] = -1; }
+    if (stdin_on && !stdin_eof && !claude_proc_posix_owns_stdin()) { fds[n] = (struct pollfd){0, POLLIN, 0}; map[n++] = -1; }
     for (int i = 0; i < MAX_SOCK; i++)
         if (socks[i].fd > 0) { fds[n] = (struct pollfd){socks[i].fd, socks[i].connecting ? POLLOUT : POLLIN, 0}; map[n++] = i; }
+    int np = claude_proc_posix_pollfds(fds + n, PROC_FDS);
     int to = timeout_ms < 0 ? -1 : (int)(timeout_ms + 0.999);
-    int r = poll(fds, n, to);
+    int r = poll(fds, n + np, to);
     if (r <= 0) return;
+    claude_proc_posix_dispatch(h, fds + n, np);
     static uint8_t buf[65536];
     for (int k = 0; k < n; k++) {
         if (!fds[k].revents) continue;
@@ -379,6 +387,7 @@ const ClaudePlatform *claude_platform_posix(void) {
     pf.net_write = net_write;
     pf.net_close = net_close;
     pf.wait = wait_events;
+    claude_proc_posix_install(&pf);
 #ifdef __APPLE__
     pf.digest = digest;
     pf.hmac = hmac;
