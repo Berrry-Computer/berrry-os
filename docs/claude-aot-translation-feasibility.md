@@ -445,34 +445,60 @@ for that reason (06 was 1,498 insns with them).
   as no-ops, InstanceHeader 0x3c (`mutatorShouldBeFenced`) = 0, and unmodelled indexed table loads
   become opaque facts that fail only where something consumes them.
 
-**What the bigger programs still need** (top fallbacks after this run):
+**Bigger programs (ours, `tools/bun-aot/corpus/programs/`), December 2026 round 4.** "cq" is
+claude-qjs (`engine/claude_host` with the Node layer `hosts/ios/ClaudeHost/js/*`), the target runtime;
+plain qjs has no `require`, so p6 (`require("fs")`, `process.argv`) runs only on node and cq.
 
-| Program | Needs |
-| --- | --- |
-| p4-shapes | `ResolveHeritage` (`extends`), receivers of inherited methods (a shape per subclass), `StoreStringConstant`, `Concatenate.n2`, field reads on `super`-built objects |
-| p3-asyncpipe | `ArrayLiteral.nN`, `PromiseThen.OnFulfilled`, `RejectPromise`, the SideTables `Catch` landing pad → `try/catch`, `fcsel`, `StringToNumber*` |
-| p2-wordfreq | `StringSplitString`, `ReserveTableCapacity`, `FindKeyInMap.String`, `AppendIterable`, the two iterator-consumer builtins with no host equivalent |
-| p1-jsonpretty | untyped tag tests (`branch:untyped-condition` 88, `cmp:untyped` 51), heap loads of objects with no known shape (94), 64-bit `orr` boxing (36), `StepGenerator` bodies |
+| program | arm64 insns | ratio | functions w/o fallback | node / qjs / cq | round 3 |
+| --- | ---: | ---: | --- | --- | --- |
+| p5-asyncsum (two awaited adds) | 58 | 0.59 | 3/3 | ok / ok / ok | 3/3 ok |
+| p4-shapes (class hierarchy, super, getters) | 394 | 0.56 | 12/12 (+3 host) | ok / ok / ok | 7/12 |
+| p3-asyncpipe (async, try/catch, then) | 363 | 0.54 | 5/5 (+7 host) | ok / ok / ok | 0/5 |
+| p2-wordfreq (Map, split, sort, spread) | 589 | 0.51 | 3/3 (+36 host) | ok / ok / ok | 0/3 |
+| p1-jsonpretty (recursive pretty-printer) | 40,657 → 6 own fns | 0.64 | 6/6 (+190 builtin, +218 Node-compat on the host) | ok / ok / ok | 88/224 |
+| p6-cliconfig (argv flags, fs JSON config, {name} templates) | 1,211 | 0.53 | 4/4 (+193 / +350) | ok / n/a / ok | new |
+| p7-fetchclasses (getters, fake fetch, Promise.all, try/catch, filter/reduce) | 1,120 | 0.57 | 18/25 (+18 host) | fail | new |
 
-Every rung also needs tag tests on values whose type the raiser has not inferred (`cmp:untyped`): `tst x,x28`, `ldurb [x,#5]` (JSType) and the boolean/null/undefined compares become `typeof` tests.
+All 13 rungs, s1–s3, p1–p6 pass on node, qjs and cq (p6: node and cq).
 
-**Bigger programs (ours, `tools/bun-aot/corpus/programs/`):**
+**What it took (generic rules, no per-program code):**
 
-| program | arm64 insns | JS ops out | ratio | functions w/o fallback | node / qjs |
-| --- | ---: | ---: | ---: | --- | --- |
-| p5-asyncsum (two awaited adds) | 58 | 34 | 0.59 | 3/3 | ok / ok |
-| p4-shapes (class hierarchy, super) | 394 (was 838) | 188 | 0.48 | 7/12 (+3 host; was 7/15) | fallback |
-| p3-asyncpipe (async + try/catch) | 363 (was 932) | 155 | 0.43 | 0/5 (+7 host; was 0/12) | fallback |
-| p2-wordfreq (Map, split, sort) | 589 (was 6,460) | 299 | 0.51 | 0/3 (+36 host; was 3/39) | fallback |
-| p1-jsonpretty (recursive pretty-printer) | 40,657 (was 77,534) | 21,435 | 0.53 | 88/224 (+190 host; was 95/414) | fallback |
+- **Node-compat modules → the host's Node layer.** A function whose map source is `internal:*` / `node:*`
+  is not raised (`hostModules` in the descriptor): `node:util`, `internal:util/inspect` → `require("util")`,
+  `node:url` → `url`, `node:fs` → `fs`, … and `internal:primordials` / `internal:shared` /
+  `internal:validators` (helpers only called from module code) → dropped. `require("fs")` compiles to
+  `RequireModule` (thunk x10 = unit − 1): it becomes `$mod("fs")` when that unit's source is in the table.
+  **The existing Node layer needed nothing new** for p1–p6: `util.inspect` (console.log formatting),
+  `fs.readFileSync`, `process.argv` are all there. p1 dropped from 224 raised functions to 6.
+- **Heritage (p4):** `ResolveHeritage` → the parent class; receivers of inherited methods get the
+  subclass's shape; `super`-built objects read fields by layout; `Concatenate.n2/n3`, `ConvertAndConcatenate`,
+  `ConcatenateWithConstants.*` (which operand is constant is in the form name).
+- **Async + exceptions (p3, p7):** SideTables `Catch` landing pads → `try { switch } catch` with the
+  pcs each handler covers; `PromiseThen.*`, `RejectPromise`, `ArrayLiteral.nN`,
+  `NewCopyOnWriteArray` (storage = a static slot the loader fills from a `ProgramTables.requests` word
+  pair: data node, slot offset from x26 − 0x110000), JSType 89 = promise (the await fast path).
+- **Collections and iteration (p2):** `FindKeyInMap`, `MapSet`, `StringSplitString`, spread / destructuring
+  through host `openIterator` / `stepIterator` (`%IteratorConsumers%` in the prelude, done marker =
+  VM word 0x9c90 → `$VM.iterationDone`).
+- **Closures (p1):** the unit's 1-based closure table (ids with a generic entry plus ids never called
+  directly) indexes both `NewSlimClosure` x9 and instance field 0x50; captures are `callee.$c[k]`.
+- **Strings (p6, p7):** characters of an 8-bit string impl → `$chars(s, at, n)` (also through a
+  pointer `chars + i`), `FindCharacter8/16`, `Substring`, `StringReplace` with a shared pattern,
+  method calls of builtin classes by form name (`CallMethodOfBuiltinClassAtSite.StringSlice.n2` → `.slice`),
+  the builtin-value table (`FillBuiltinValue`: `process.argv`, …).
+- **Untyped tag tests (goal 5).** No separate inference pass was needed: register facts now carry
+  the value kind (`v` JS value, `?` unknown word, `bf`/`str`/`sch` cell parts, `w` int32 payload) through
+  the fixpoint, and each tag idiom has a rule for those kinds: `tst x,x28` → `$isCell`, JSType bytes →
+  `typeof`/`Array.isArray`/`instanceof Promise`, `and #~8; cmp #2` → `== null`, W reads of a value →
+  its int32 payload, `cmp` of two values → `===`, an unknown word against the undefined tag → both
+  readings. `cmp:untyped` / `branch:untyped-condition` went from 51 / 88 in p1 to 0 in every passing
+  program (p7: 1 / 3 left, behind the open stubs below).
 
-Calling the host's builtins instead of raising Bun's `/$bun/js` functions removed 236 of the 480
-functions of p1–p4 and 48–91% of their instructions. p1's remaining 224 are still mostly Bun's
-Node-compat modules, not the program: by map source, `internal:util` 116 (util.inspect, the
-`console.log` formatter its output path pulls in), `internal:shared` 35, `internal:primordials` 32,
-`node:url` 22, `internal:validators` 11, and only 6 from the program's own file. Mapping those
-modules to the host the same way (`internal:util` → `util.inspect`, primordials → the intrinsics
-they alias) is the next generic step for p1. No p1–p4 program passes yet; the table above says why.
+**Open (p7, the next round):** `new Promise(executor)` is inlined with the resolve/reject functions
+built *on the stack* (header from instance word 0x2440, executables 0x13/0x14 of the function table,
+promise at +0x28) and passed as `sp` pointers to the executor body (`call:symbolic-arg`, `alu:orr64`);
+then `CallCompiledMethodOfArray.Filter/Reduce`, `GetLength` on a pair-loaded value, and stores into a
+getter-class instance with a `shape` fact but no field at that offset. Estimate: 2–3 agent hours for p7.
 
 ### Synthetic example (made up, not from any binary)
 
@@ -510,6 +536,8 @@ ldr  xzr, [x26, #0x4000]               // safepoint poll: dropped
 | original JS, node | 0.06 ms | 0.21 ms | 0.02 ms |
 | raised, QuickJS | 5.6–9.6 ms | 2.6–5.1 ms | 4.1–5.7 ms |
 | original JS, QuickJS | 1.2–2.1 ms | 2.0–3.1 ms | 2.3–3.7 ms |
+| raised (structured `st`), QuickJS, round 4 | 4.1 ms | 3.5 ms | 4.6 ms |
+| original JS, QuickJS, round 4 | 1.7 ms | 4.9 ms | 4.8 ms |
 | raised, QuickJS per arm64 insn | 27–47 ns | 21–41 ns | 25–35 ns |
 | section 6 lift, QuickJS per insn | 2,000–3,500 ns | | |
 | native binary (whole process) | 70 ms wall | 110 ms | 140 ms |
