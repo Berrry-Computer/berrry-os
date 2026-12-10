@@ -3,20 +3,48 @@
     {
       "type": "slide",
       "title": "Channels",
-      "heading": "One app, everything is a channel",
-      "body": "Music and Radio merge into four bands: NET (radio), ARCHIVE (concerts, netlabels), AUDIUS (indie) and TAPE (your files). One guide, one player.",
+      "heading": "One app, four bands",
       "bullets": [
+        "NET: internet radio. ARCHIVE: concerts, netlabels, public domain.",
+        "AUDIUS: independent artists. TAPE: your own files.",
         "Today: 2 apps, 4 tabs, 2 transports, Queue + Help screens.",
-        "After: 3 screens. Guide, Now playing, Add.",
-        "Channel metaphor: what most radio/streaming apps use."
+        "After: 3 screens + 2 sheets. Guide, Now playing, Add; Sound and channel menu."
       ],
-      "footer": "Swipe for the screens"
+      "body": "Music and Radio merge into one app where everything is a numbered channel.",
+      "footer": "Swipe: flow, then every screen"
     },
     {
-      "title": "1 Guide",
+      "title": "Flow",
+      "type": "mermaid",
+      "mermaid": "flowchart TD\n  G[Guide] -->|tap| N[Now playing]\n  G -->|+ Add| A[Add]\n  G -->|hold| M[Channel menu]\n  M --> S[Sound]\n  N --> S",
+      "text": "Guide is home. Back from any screen returns to it; the mini bar also opens Now playing."
+    },
+    {
+      "title": "1 Guide \u00b7 NET",
       "spec": "app.channels_preview@full()",
       "params": {
-        "view": "guide"
+        "view": "guide_net"
+      }
+    },
+    {
+      "title": "2 Guide \u00b7 ARCHIVE",
+      "spec": "app.channels_preview@full()",
+      "params": {
+        "view": "guide_archive"
+      }
+    },
+    {
+      "title": "3 Guide \u00b7 AUDIUS",
+      "spec": "app.channels_preview@full()",
+      "params": {
+        "view": "guide_audius"
+      }
+    },
+    {
+      "title": "4 Guide \u00b7 TAPE",
+      "spec": "app.channels_preview@full()",
+      "params": {
+        "view": "guide_tape"
       }
     },
     {
@@ -24,71 +52,63 @@
       "title": "Guide",
       "heading": "The guide is home",
       "bullets": [
-        "Sections: Live on air, Tonight in history, Archive, Tapes.",
-        "Tap a row to tune. The playing channel is inverted.",
-        "Mini bar at the bottom: tap it for Now playing.",
-        "QWERTY: type 1 1 to jump to channel 11."
+        "Band keys on top; N / R / A / T on the keyboard.",
+        "Channel numbers per band: NET 01-19, ARCHIVE 21-39, AUDIUS 41-59, TAPE 61+.",
+        "Tap a row to tune; the playing channel is inverted.",
+        "Typing a number (4 2) tunes from anywhere.",
+        "Mini bar: what plays; tap for Now playing, its button pauses."
       ]
     },
     {
-      "title": "Bands",
+      "title": "5 Now \u00b7 NET (live)",
       "spec": "app.channels_preview@full()",
       "params": {
-        "view": "bands"
+        "view": "now_net"
       }
     },
     {
-      "type": "slide",
-      "title": "Bands",
-      "heading": "Four bands: NET, ARCHIVE, AUDIUS, TAPE",
-      "body": "Band keys replace the guide sections. Each band has its own channels and default sound.",
-      "bullets": [
-        "NET: internet radio stations (radio-browser). Clean.",
-        "ARCHIVE: The Vault + Live Wire (shows on this date), Netlabels (CC electronic/ambient), public domain. Vinyl.",
-        "AUDIUS: indie artists; Trending, genres, playlists. Keyless API, tested.",
-        "TAPE: your Music folders as cassettes, plus kept shows. Cassette.",
-        "Maybe later: TALK (podcasts via iTunes search, keyless), ccMixter remixes inside AUDIUS or ARCHIVE."
-      ],
-      "footer": "Keyboard: N / R / A / T switch band."
-    },
-    {
-      "title": "2 Now playing",
+      "title": "6 Now \u00b7 ARCHIVE",
       "spec": "app.channels_preview@full()",
       "params": {
-        "view": "now"
+        "view": "now_archive"
+      }
+    },
+    {
+      "title": "7 Now \u00b7 AUDIUS",
+      "spec": "app.channels_preview@full()",
+      "params": {
+        "view": "now_audius"
+      }
+    },
+    {
+      "title": "8 Now \u00b7 TAPE",
+      "spec": "app.channels_preview@full()",
+      "params": {
+        "view": "now_tape"
       }
     },
     {
       "type": "slide",
       "title": "Now playing",
-      "heading": "One player for every channel",
+      "heading": "One face, four kinds",
       "bullets": [
-        "CH+ / CH- (arrow up/down) change channel, static in between.",
-        "Skip = next song; greyed out on live streams.",
-        "Concerts show the venue and N YEARS AGO TONIGHT.",
-        "Up next replaces the Queue tab."
+        "Same layout everywhere: channel, title, line of context, progress, 4 keys.",
+        "NET is live: STOP instead of pause, no skip, no progress, the station's song title.",
+        "ARCHIVE concerts show the venue and N YEARS AGO TONIGHT.",
+        "AUDIUS: trending rank and plays; Like records it onto a tape.",
+        "TAPE: reels show how far the side has played.",
+        "Arrow up / down = CH + / -, space = pause."
       ]
     },
     {
-      "title": "3 Tapes",
+      "title": "9 Tuning",
       "spec": "app.channels_preview@full()",
       "params": {
-        "view": "tape"
+        "view": "tuning"
       }
     },
     {
-      "type": "slide",
-      "title": "Tapes",
-      "heading": "Local files become tapes",
-      "bullets": [
-        "Each folder in Music/ is a cassette with its own channel.",
-        "Loose files go on one Mixtape.",
-        "Keep a show you heard: it becomes a tape too.",
-        "Replaces the mostly empty Library tab."
-      ]
-    },
-    {
-      "title": "4 Add",
+      "title": "10 Add",
       "spec": "app.channels_preview@full()",
       "params": {
         "view": "add"
@@ -97,20 +117,51 @@
     {
       "type": "slide",
       "title": "Add",
-      "heading": "One search, three kinds",
+      "heading": "One search, every source",
       "bullets": [
-        "LIVE: radio-browser stations (today's Radio search).",
-        "SHOW: Internet Archive live concerts.",
-        "ALBUM: public-domain albums.",
-        "+ adds it as a channel. Replaces Search and Radio presets."
+        "Results tagged NET (radio-browser), ARCHIVE (Live Music Archive, netlabels), AUDIUS (genres, playlists).",
+        "Filter chips narrow it; + adds a channel to its band.",
+        "Tapes are never added: they come from the Music folder."
       ]
     },
     {
-      "title": "5 Sound",
+      "title": "11 Channel menu",
       "spec": "app.channels_preview@full()",
       "params": {
-        "view": "filters"
+        "view": "menu"
       }
+    },
+    {
+      "title": "12 Sound",
+      "spec": "app.channels_preview@full()",
+      "params": {
+        "view": "sound"
+      }
+    },
+    {
+      "title": "13 Empty TAPE",
+      "spec": "app.channels_preview@full()",
+      "params": {
+        "view": "empty_tape"
+      }
+    },
+    {
+      "title": "14 Offline",
+      "spec": "app.channels_preview@full()",
+      "params": {
+        "view": "offline"
+      }
+    },
+    {
+      "type": "slide",
+      "title": "States",
+      "heading": "Empty, offline, unavailable",
+      "bullets": [
+        "Empty TAPE: what a tape is and a Rescan button.",
+        "Offline: one banner; online bands list as offline, Tapes still play.",
+        "No audio (Kindle): the app shows drawUnavailable.",
+        "Live stream drops: reconnects 6 times with static, then says so."
+      ]
     },
     {
       "type": "slide",
@@ -142,13 +193,14 @@
     {
       "type": "slide",
       "title": "Plan",
-      "heading": "What changes",
+      "heading": "Build order",
       "bullets": [
-        "Goes: Dial tab, Albums carousel, Library, Search, Queue, Help.",
-        "Stays: lib/_player.js, static, archive.js, downloads.",
-        "From Radio: station search and the faceplate look.",
-        "Name: Radio (Music tile opens the same app)?",
-        "Build: guide + player, then tapes, then Add, then Sound."
+        "1. Guide + Now playing + mini bar, with NET and TAPE.",
+        "2. ARCHIVE channels (reuse stations.js, archive.js).",
+        "3. AUDIUS channels.",
+        "4. Add, channel menu.",
+        "5. Sound filters (Android first).",
+        "Retire: Music tabs, Dial, Radio app (Music tile opens Channels)."
       ],
       "footer": "Reply with changes, or say build"
     }
