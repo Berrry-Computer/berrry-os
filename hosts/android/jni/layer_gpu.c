@@ -10,6 +10,7 @@
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <android/log.h>
+#include <errno.h>
 #include <stdarg.h>
 
 /* host_android.c: end the JS thread's idle sleep (host_android.h). */
@@ -1043,9 +1044,25 @@ int request_gpu_swipe_capture(LayerEngine* e) {
     }
     uint32_t serial = ++e->gpu_capture_serial;
     e->gpu_capture_swipe_pending = 1;
-    while (e->render_thread_running && e->gpu_capture_done != serial)
-        pthread_cond_wait(&e->render_cond, &e->mutex);
+    /* A parked GL thread only wakes on app_unlock's kick, and this wait
+     * releases e->mutex through pthread_cond_wait, not app_unlock: without
+     * the kick it slept until some unrelated wakeup (a touch, ~5-10 s later)
+     * while JS held the layers lock, the glue thread blocked on that lock and
+     * the main thread on the glue thread (ANR on BACK, A142 2026-12-10).
+     * The deadline keeps a dead or stalled frame clock from hanging JS. */
+    if (e->frame_kick) e->frame_kick(e);
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_nsec += 500 * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000L; }
+    while (e->render_thread_running && e->gpu_capture_done != serial) {
+        if (pthread_cond_timedwait(&e->render_cond, &e->mutex, &deadline) == ETIMEDOUT) {
+            LOGI("swipe capture: GL thread did not answer in 500 ms");
+            break;
+        }
+    }
     int ok = e->gpu_capture_done == serial && e->swipe_snapshot_valid;
+    if (!ok) e->gpu_capture_swipe_pending = 0;
     return ok;
 }
 
