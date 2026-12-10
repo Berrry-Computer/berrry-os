@@ -22,7 +22,7 @@ const reg = (o) => (o && o.t === 'reg' ? (o.k === 'sp' || o.k === 'wsp' ? 'sp' :
 const immOf = (o) => Number(o.v) * 2 ** (typeof o.shift === 'number' ? o.shift : o.shift === 'lsl' ? o.amt : 0);
 
 /** families refineStub resolves from code (RAISE_FAMILY_NAMES degrades these to the family) */
-const REFINED = /^(ValueEqualsCharacters|StringEqualsCharacters|ValueEqualsLiteralOfLength|StringEqualsLiteralOfLength|UnaryOperation|AllocateCell|CallValue|CallValueWithoutThis|CallValueCell|CallValueCellWithoutThis|CallMethodAtSite|CallMethodAtSiteLending|ReadAtSite|ReadAtSiteAskingStructureFirst|WriteBarrier)$/;
+const REFINED = /^(BinaryOperation|ValueEqualsCharacters|StringEqualsCharacters|ValueEqualsLiteralOfLength|StringEqualsLiteralOfLength|UnaryOperation|AllocateCell|CallValue|CallValueWithoutThis|CallValueCell|CallValueCellWithoutThis|CallMethodAtSite|CallMethodAtSiteLending|ReadAtSite|ReadAtSiteAskingStructureFirst|WriteBarrier)$/;
 
 /** the family part of a stub name (`CallValue.Ordinary.n2` -> CallValue) */
 const familyOf = (name) => name.replace(/->.*$/, '').replace(/#\d+$/, '').split('.')[0];
@@ -61,7 +61,7 @@ function readsSiteTable(R, t) {
 }
 
 // the operand registers of stubs these rules raise (a caller may pass its own argument straight through)
-const OPERANDS = [[/^UnaryOperation(\.|$)/, ['x0']], [/^ValueIsTruthy\(x\d+\)$/, null], [/^ToBoolean\(x\d+\)$/, null], [/^ToBoolean$/, ['x0']], [/^ValueIsTruthy$/, ['x0']], [/^Equal\./, ['x0', 'x1']], [/^DistinctStringsAreEqual(\.|$)/, ['x11', 'x12']],
+const OPERANDS = [[/^UnaryOperation(\.|$)/, ['x0']], [/^BinaryOperation(\.|$)/, ['x0', 'x1']], [/^GetByValAtKnownIndex\./, ['x0']], [/^ValueIsTruthy\(x\d+\)$/, null], [/^ToBoolean\(x\d+\)$/, null], [/^ToBoolean$/, ['x0']], [/^ValueIsTruthy$/, ['x0']], [/^Equal\./, ['x0', 'x1']], [/^DistinctStringsAreEqual(\.|$)/, ['x11', 'x12']],
   [/^GetByValKeepingRegisters(\.|$)/, ['x0', 'x1']]];
 const ENTRY_READS = /^((Value|String)Equals(LiteralOfLength|Characters)\.|ReadTruthAtSite)/;
 
@@ -115,6 +115,7 @@ export function refineStub(R, name, target) {
   }
   if (name === 'AllocateCell') return 'AllocateCell.Any';
   if (name === 'UnaryOperation') return unaryKind(R, target) || name;
+  if (name === 'BinaryOperation') { const k = binaryKind(R, target); return k ? `BinaryOperation.${k}` : name; }
   // a string compare whose length was not told apart: the body's length check `ldur w17, [xS, 4]; cmp w17, #n`
   if (/^(Value|String)Equals(Characters|LiteralOfLength)$/.test(name)) { const n = lengthChecked(R, target); return n === null ? name : `${name}.n${n}`; }
   return name;
@@ -128,6 +129,39 @@ function lengthChecked(R, t) {
     if (m === 'ret') return null;
     if (m === 'ldur' && o[1] && o[1].t === 'mem' && o[1].disp === 4 && o[0].t === 'reg' && o[0].k === 'w') { lenReg = reg(o[0]); continue; }
     if (m === 'cmp' && lenReg && o[0].t === 'reg' && reg(o[0]) === lenReg && o[1].t === 'imm') return immOf(o[1]);
+  }
+  return null;
+}
+
+/** a stub entry past its thunk: leading register moves, then up to two unconditional jumps */
+function bodyOf(R, t) {
+  for (let a = t, n = 0, jumps = 0; n < 8 && a >= 0 && a + 4 <= R.img.codeSize; n++, a += 4) {
+    const i = decode(R.img.word(a), a);
+    if (i.mnemonic === 'b' && jumps++ < 2) { a = i.sem.br.target - 4; continue; }
+    if (i.mnemonic === 'mov' && i.ops[1] && i.ops[1].t === 'reg') continue;
+    return a;
+  }
+  return t;
+}
+
+/** which BinaryOperation a body is: the first arithmetic, compare-result or float op of its straight-line
+ *  code (the int32 fast path, or the double path of an AfterInt32Check body); null when nothing tells */
+const BIN_INT = { adds: 'Add', subs: 'Sub', smull: 'Mul', sdiv: 'Mod', and: 'BitAnd', orr: 'BitOr', eor: 'BitXor', lsl: 'LShift', asr: 'RShift', lsr: 'URShift' };
+const BIN_FP = { fadd: 'Add', fsub: 'Sub', fmul: 'Mul', fdiv: 'Div' };
+const BIN_CC = { gt: 'Greater', ge: 'GreaterEq', lt: 'Less', mi: 'Less', lo: 'Less', le: 'LessEq', ls: 'LessEq' };
+export function binaryKind(R, t) {
+  t = bodyOf(R, t);
+  // Add alone first checks both operands for strings (concatenation): tst x0, x28; b.ne; tst x1, x28
+  const w = (k) => decode(R.img.word(t + 4 * k), t + 4 * k);
+  const tst = (i, r) => i.mnemonic === 'tst' && reg(i.ops[0]) === r && i.ops[1].t === 'reg' && reg(i.ops[1]) === 'x28';
+  if (t + 12 <= R.img.codeSize && tst(w(0), 'x0') && tst(w(2), 'x1')) return 'Add';
+  for (let a = t, n = 0; n < 96 && a >= 0 && a + 4 <= R.img.codeSize; n++, a += 4) {
+    const i = decode(R.img.word(a), a), m = i.mnemonic, o = i.ops;
+    if (m === 'cset' && reg(o[0]) === 'x0' && BIN_CC[i.cc]) return BIN_CC[i.cc];
+    if (BIN_FP[m] && o.length === 3) return BIN_FP[m];
+    // int ops of two registers (not the tag arithmetic on x27/x28, not immediates)
+    if (BIN_INT[m] && o.length >= 3 && o[1].t === 'reg' && o[2].t === 'reg' && reg(o[0]) === 'x11'
+        && ![reg(o[1]), reg(o[2])].some((r) => r === 'x27' || r === 'x28')) return BIN_INT[m];
   }
   return null;
 }
@@ -263,6 +297,12 @@ export function stubRule(R, name, c) {
     const e = { Negate: `-(${v})`, BitNot: `~(${v})`, ToNumeric: num, Increment: `${num} + (typeof (${v}) === "bigint" ? 1n : 1)`,
       Decrement: `${num} - (typeof (${v}) === "bigint" ? 1n : 1)`, AddToEmptyString: `"" + (${v})` }[m[1]];
     set('x0', 'v', `(${e})`); return true;
+  }
+  // ---- o[K] for a constant index K: x0 = o -> x0
+  if ((m = /^GetByValAtKnownIndex\.n(\d+)$/.exec(name))) {
+    const o = val('x0');
+    if (o === null) { fail('stub:GetByValAtKnownIndex-args'); return true; }
+    set('x0', 'v', `${o}[${m[1]}]`); return true;
   }
   // ---- o[k]: x0 = o, x1 = k -> x0, every other register kept
   if (/^GetByValKeepingRegisters(\.|$)/.test(name)) {

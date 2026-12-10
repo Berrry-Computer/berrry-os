@@ -1574,10 +1574,13 @@ export class Raiser {
   thunkFacts(t, F) {
     if (t === undefined) return F;
     const T = { ...F };
+    let lead = true;   // the leading x-register moves: thunkMoves already applied them at the call site
     for (let a = t, n = 0; n < 8; n++, a += 4) {
       if (n > 0 && this.map && this.map.target(a)) return T;        // fell into a named shared entry
       const i = decode(this.img.word(a), a), m = i.mnemonic, d = rk(i.ops[0]);
       if (m === 'b') return T;
+      if (lead && m === 'mov' && i.ops[0].t === 'reg' && i.ops[1].t === 'reg' && !isW(i.ops[0]) && !isW(i.ops[1]) && rk(i.ops[1]) !== 'sp') continue;
+      lead = false;
       if ((m === 'mov' || m === 'movz') && i.ops[1].t === 'imm') { T[d] = { k: 'c', v: (BigInt(i.ops[1].v) << BigInt(immShift(i.ops[1]))) & M64 }; continue; }
       if (m === 'movk' && T[d] && T[d].k === 'c') { const sh = BigInt(immShift(i.ops[1])), mask = 0xffffn << sh; T[d] = { k: 'c', v: (T[d].v & ~mask) | ((BigInt(i.ops[1].v) << sh) & mask) }; continue; }
       if (m === 'mov' && i.ops[1].t === 'reg') { const s2 = rk(i.ops[1]); if (s2 === 'zr') T[d] = { k: 'c', v: 0n }; else if (T[s2] && T[s2].k === 'rt') T[d] = { ...T[s2], alias: T[s2].alias || s2 }; else if (T[s2]) T[d] = T[s2]; else delete T[d]; continue; }
