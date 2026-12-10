@@ -20,6 +20,19 @@ function searchUrl(query, mode, page) {
   return BASE + 'advancedsearch.php?q=' + encodeURIComponent(q) +
     '&fl[]=identifier&fl[]=title&fl[]=creator&fl[]=date&fl[]=licenseurl&rows=20&page=' + Math.max(1, page || 1) + '&sort[]=downloads+desc&output=json';
 }
+// The Dial's archive stations: a broad, popular slice of one scope. With
+// monthDay ("12-10") only shows played on that calendar date match.
+var STATION_SCOPES = {
+  live: 'mediatype:etree AND collection:etree AND NOT collection:GratefulDead',
+  dead: 'collection:GratefulDead',
+  pd: 'mediatype:audio AND NOT collection:(librivoxaudio OR audio_bookspoetry) AND (collection:audio_music OR subject:music) AND licenseurl:*publicdomain*'
+};
+function stationUrl(scope, monthDay, page, rows) {
+  var q = '(' + STATION_SCOPES[scope] + ')' + (monthDay ? ' AND title:"' + monthDay.replace(/[^0-9-]/g, '') + '"' : '');
+  return BASE + 'advancedsearch.php?q=' + encodeURIComponent(q) +
+    '&fl[]=identifier&fl[]=title&fl[]=creator&fl[]=date&fl[]=venue&fl[]=coverage&rows=' + (rows || 50) +
+    '&page=' + Math.max(1, page || 1) + '&sort[]=downloads+desc&output=json';
+}
 function seconds(v) {
   var a = String(v || '').split(':'), n = 0;
   for (var i = 0; i < a.length; i++) n = n * 60 + (parseFloat(a[i]) || 0);
@@ -48,7 +61,8 @@ function album(data, id, mode) {
   var restricted = data.is_restricted || m.no_download || m.nodownload;
   return { id: 'ia-' + id, archiveId: id, title: text(m.title) || id,
     composer: text(m.creator) || 'Unknown artist', artist: live ? 'Live concert' : 'Internet Archive',
-    source: 'archive.org/details/' + id, license: live && rights === 'See source rights' ? 'Artist-permitted live recording' : rights,
+    source: 'archive.org/details/' + id, date: text(m.date).slice(0, 10),
+    venue: text(m.venue), coverage: text(m.coverage), license: live && rights === 'See source rights' ? 'Artist-permitted live recording' : rights,
     // Public domain/CC0 downloads use our existing offline pipeline. Live
     // recordings stay streaming-only here because band policies vary.
     downloadable: !restricted && !live && (rights === 'CC0' || rights === 'Public domain mark'),
@@ -63,4 +77,4 @@ function request(env, url, cb) {
     cb(null, data);
   });
 }
-module.exports = {text:text, license:license, validId:validId, searchUrl:searchUrl, album:album, request:request};
+module.exports = {text:text, license:license, validId:validId, searchUrl:searchUrl, stationUrl:stationUrl, album:album, request:request};

@@ -358,6 +358,15 @@ function startStatic(env, vol) {
   });
 }
 
+// The radio dial's "between stations" hiss, for the seconds before there is
+// a queue to tune (a station looking up tonight's show). play() takes over
+// from here: a `tuning` item keeps it until audio, anything else stops it.
+function tuningStatic(env, on) {
+  if (!usable(env) || env.audio) return;
+  if (on) startStatic(env, typeof status(env).volume === 'number' ? status(env).volume : 1);
+  else stopStatic(env);
+}
+
 function stopStatic(env) {
   _staticOn = false;
   if (_static && _static.ready && env && env.jni) env.jni.call(_static.track, 'pause', '()V', [], function() {});
@@ -1046,6 +1055,7 @@ module.exports = {
   stop: stop,
   seek: seek,
   setVolume: setVolume,
+  tuningStatic: tuningStatic,
   isPlaying: isPlaying,
   poll: poll,
   adopt: adopt

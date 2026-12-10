@@ -6,12 +6,24 @@
 //
 //   hosts/kindle/render-app-host.sh app.music@full --params '{"fixture":"demo"}'
 //
-// Seeded with track 3 of the first catalogue album, paused at 1:00.
+// Seeded with track 3 of the first catalogue album, paused at 1:00. With
+// {fixture: "radio"} the Dial is on the air instead: The Vault, mid-show.
 var CATALOG = require('./catalog.js');
 
 var KEY = '_musicFixture';
 
-function seed() {
+function seedRadio() {
+  var names = [['Bertha', 451], ["Playin' in the Band", 1229], ['Casey Jones', 442], ['Dark Star', 1505],
+               ['Sugar Magnolia', 422], ['Stella Blue', 470], ['Morning Dew', 690]];
+  var q = names.map(function(n) {
+    return { name: n[0], path: 'https://archive.org/download/gd72-12-10/' + n[0] + '.mp3', secs: n[1], stream: true, tuning: true };
+  });
+  return { source: 'music', queue: q, index: 1, queueKey: 'radio:vault', playing: true, buffering: false,
+           position: 754000, duration: 1229000, error: null };
+}
+
+function seed(env) {
+  if (env.params && env.params.fixture === 'radio') return seedRadio();
   var a = CATALOG[0], q = [];
   for (var i = 0; i < a.tracks.length; i++)
     q.push({ name: a.tracks[i].name, path: a.tracks[i].url, secs: a.tracks[i].secs, stream: true });
@@ -22,7 +34,7 @@ function seed() {
 
 function status(env) {
   var st = env.cache(KEY);
-  if (!st || typeof st !== 'object') { st = seed(); env.cache(KEY, st); }
+  if (!st || typeof st !== 'object') { st = seed(env); env.cache(KEY, st); }
   return st;
 }
 function save(env, st) { env.cache(KEY, st); }
@@ -57,6 +69,7 @@ module.exports = {
   status: status,
   current: current,
   play: play,
+  stop: function(env) { save(env, { source: 'music', queue: [], index: 0, playing: false, buffering: false, position: 0, duration: 0 }); },
   toggle: function(env) { var st = status(env); st.playing = !st.playing; save(env, st); },
   next: function(env) { return step(env, 1); },
   prev: function(env) { return step(env, -1); },

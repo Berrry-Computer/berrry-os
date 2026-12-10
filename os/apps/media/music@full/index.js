@@ -6,12 +6,13 @@ var player = require('./_player.js');
 // params {fixture: "demo"}: a stand-in player with no audio, so the carousel
 // and the scrub bar render and respond on a host without a player.
 var fixture = require('./fixture.js');
-function isFixture(env) { return !!(env.params && env.params.fixture === 'demo'); }
+function isFixture(env) { return !!(env.params && (env.params.fixture === 'demo' || env.params.fixture === 'radio')); }
 function P(env) { return isFixture(env) ? fixture : player; }
 
 // CC0 / public-domain albums streamed from archive.org (see catalog.js).
 var CATALOG = require('./catalog.js');
 var discover = require('./discover.js');
+var dial = require('./dial.js');       // the Dial tab: Music as a radio
 var intents = require('./_intents.js');
 var download = require('./download.js');   // offline copies of catalogue albums
 
@@ -39,7 +40,9 @@ function startScan(env) {
 }
 
 // --- queue / view model -----------------------------------------------------
-// s.tab   : 'local' | 'pd' | 'queue'          which list the user is looking at
+// s.tab   : 'dial' | 'pd' | 'local' | 'discover' | 'queue'   what is on screen
+//           (the queue opens from the now-playing panel; s.queueFrom is
+//           the tab Back returns to)
 // s.album : catalogue id | null     open album inside the Public domain tab
 // The queue itself lives in the player (status.queueKey = 'local' |
 // 'pd:<id>' names the list it came from). The list on screen and the queue
@@ -325,7 +328,9 @@ module.exports = {
       files: null,
       scanDone: false,
       error: null,
-      tab: 'local',
+      tab: 'dial',
+      station: null,
+      onAir: null,
       queueScroll: 0,
       archiveAlbums: [],
       archiveMode: 'pd',
@@ -362,16 +367,30 @@ module.exports = {
         s.pdScroll = 0;
         return claimed();
       }
+      if (s.tab === 'queue' && (key === 'Escape' || hit === 'back_btn' || hit === 'queue_close')) {
+        s.tab = s.queueFrom || 'dial';
+        return claimed();
+      }
       if (s.tab === 'discover' && (key === 'Escape' || hit === 'back_btn')) {
         if (s.focus === 'archive_query') { s.focus = null; if (env.hideKeyboard) env.hideKeyboard(); return claimed(); }
         discover.cancel(env); s.tab = 'pd'; return claimed();
       }
       if (handleBack(env)) return true;
 
-      if (hit === 'tab_local' || hit === 'tab_pd' || hit === 'tab_queue' || hit === 'tab_discover') {
+      if (hit === 'tab_dial' || hit === 'tab_local' || hit === 'tab_pd' || hit === 'tab_discover') {
         if (s.tab === 'discover') discover.cancel(env);
-        s.tab = hit === 'tab_pd' ? 'pd' : hit === 'tab_queue' ? 'queue' : hit === 'tab_discover' ? 'discover' : 'local';
+        s.tab = hit === 'tab_pd' ? 'pd' : hit === 'tab_dial' ? 'dial' : hit === 'tab_discover' ? 'discover' : 'local';
         return true;
+      }
+      // The now-playing panel opens what is queued.
+      if (hit === 'np_queue' && s.tab !== 'queue') {
+        s.queueFrom = s.tab; s.tab = 'queue'; s.queueScroll = 0;
+        return true;
+      }
+      if (s.tab === 'dial') {
+        var dr = dial.onInput(env, P(env));
+        if (dr != null) return dr;
+        return false;
       }
       if (s.tab === 'discover') return discover.onInput(env, function(album) {
         var saved = s.archiveAlbums || [], found = false;
@@ -547,14 +566,14 @@ function musicTree(env) {
       var ly = layoutY(y + GAP);
       ctx.setColor(THEME.ink);
       ctx.setFont(FONT.title, 'bold');
-      ly.text(ctx, 'Music, made simple', {x: PAD, gap: GAP * 2});
+      ly.text(ctx, 'How to listen', {x: PAD, gap: GAP * 2});
       var blocks = [
+        'Dial: a radio. Tap a call sign, swipe the dial or press TUNE. Live Wire and The Vault play concerts recorded on today\'s date, years ago. Keep show puts one on your Albums shelf.',
+        'Albums: swipe through the shelf. Play album starts at track 1; View tracks opens the song list.',
         'Library: your MP3, OGG and M4A files. Add them to the Music folder, then Rescan.',
-        'Albums: swipe left or right, or use the bottom arrows. Play album starts at track 1; View tracks opens the song list.',
-        'Queue: the current play queue. Tap any track to jump to it. Browsing does not stop playback.',
-        'Discover searches Internet Archive. Choose Public domain / CC0 or Live concerts, type an artist or album, then Search. Opened results stay in Albums.',
-        'Licenses come from Archive metadata. Source opens the original item and rights information. Concerts stream here; eligible public-domain albums can be downloaded.',
-        'Download inside an album saves it for offline listening. Back returns to albums. Space plays or pauses; the player arrows skip tracks.'
+        'Search: Internet Archive, public domain or live concerts. Opened results stay in Albums.',
+        'Tap the black now-playing panel for what is up next. Browsing never stops the music.',
+        'Licenses come from Archive metadata; Source opens the original. Public-domain albums can be downloaded for offline.'
       ];
       ctx.setFont(FONT.body);
       for (var i = 0; i < blocks.length; i++) {
@@ -572,29 +591,41 @@ function musicTree(env) {
   var displayY = topY + tabH + GAP;
   var displayH = FONT.small + FONT.title + GAP * 4;
   var curName = cur ? cur.name : null;
-  var statusLabel = buffering ? 'Connecting' : playing ? 'Now playing' : cur ? 'Paused' : 'Ready to listen';
+  var station = dial.onAirLabel(env, st);
+  var statusLabel = buffering ? 'Tuning in' : playing ? (station ? 'On air ' + station : 'Now playing') : cur ? 'Paused' : 'Ready to listen';
+  var bare = s.tab === 'discover' || s.tab === 'dial';   // tabs only, no now-playing panel
   kids.push(ui.canvas({
-    key: 'top', x: 0, y: topY, w: W, h: s.tab === 'discover' ? tabH : displayY + displayH - topY, origin: 'widget', zones: true,
-    transition: _UI_CUT, deps: [W, topY, tabH, s.tab, curName, statusLabel, st && st.index, st && st.queue.length, pressed],
+    key: 'top', x: 0, y: topY, w: W, h: bare ? tabH : displayY + displayH - topY, origin: 'widget', zones: true,
+    transition: _UI_CUT, deps: [W, topY, tabH, s.tab, s.queueFrom, curName, statusLabel, st && st.index, st && st.queue.length, pressed],
     draw: function(ctx) {
       ctx.setColor(THEME.ink);
-      drawSegmented(ctx, env, ['Library', 'Albums', 'Discover', 'Queue'], PAD, topY, W - PAD * 2, tabH,
-                    s.tab === 'pd' ? 1 : s.tab === 'discover' ? 2 : s.tab === 'queue' ? 3 : 0, ['tab_local', 'tab_pd', 'tab_discover', 'tab_queue']);
-      if (s.tab === 'discover') return;
+      var tabs = ['dial', 'pd', 'local', 'discover'], from = s.tab === 'queue' ? s.queueFrom : s.tab;
+      drawSegmented(ctx, env, ['Dial', 'Albums', 'Library', 'Search'], PAD, topY, W - PAD * 2, tabH,
+                    Math.max(0, tabs.indexOf(from)), ['tab_dial', 'tab_pd', 'tab_local', 'tab_discover']);
+      if (bare) return;
       ctx.setColor(THEME.ink);
       ctx.fillRect(PAD, displayY, W - PAD * 2, displayH);
       ctx.setColor(THEME.bg);
       var x = PAD + GAP * 2, tw = W - x * 2;
       ctx.setFont(FONT.small, 'mono');
       ctx.fillText(statusLabel + (cur ? '  ' + (st.index + 1) + '/' + st.queue.length : ''), x, displayY + GAP);
+      // Tapping the panel opens the queue (and closes it again).
+      var hint = s.tab === 'queue' ? 'CLOSE ×' : cur ? 'UP NEXT ›' : '';
+      if (hint) ctx.fillText(hint, W - x - ctx.measureText(hint).width, displayY + GAP);
       ctx.setFont(FONT.title, 'bold');
-      ctx.fillText(truncateText(ctx, cur ? cur.name.replace(/\.(mp3|m4a|ogg|wav|flac|aac)$/i, '') : 'Your listening room', tw), x, displayY + FONT.small + GAP * 2);
+      ctx.fillText(truncateText(ctx, cur ? cur.name.replace(/\.(mp3|m4a|ogg|wav|flac|aac)$/i, '') : 'Quiet in here. Try the Dial.', tw), x, displayY + FONT.small + GAP * 2);
       ctx.setColor(THEME.ink);
+      if (hint) env.hitZone(PAD, displayY, W - PAD * 2, displayH, s.tab === 'queue' ? 'queue_close' : 'np_queue');
     }
   }).enter({ opacity: 1, scale: 1 }));
   if (s.tab === 'discover') {
     env.cache('_scrubGeo', null);
     kids.push(discover.tree(env, topY + tabH + GAP));
+    return ui.zstack({key:'music'}, kids);
+  }
+  if (s.tab === 'dial') {
+    env.cache('_scrubGeo', null);
+    kids.push(dial.tree(env, P(env), topY + tabH + GAP));
     return ui.zstack({key:'music'}, kids);
   }
   y = displayY + displayH + GAP * 2;
@@ -662,10 +693,10 @@ function musicTree(env) {
     var queueY = y;
     kids.push(contentCard(env, 'queueLabel', y, [W, H, y, st && st.queue.length], function(ctx) {
       ctx.setColor(THEME.ink);
-      sectionLabel(ctx, env, 'Play queue', queueY, {right: st ? st.queue.length + ' tracks' : ''});
+      sectionLabel(ctx, env, 'Up next', queueY, {right: st ? st.queue.length + ' tracks' : ''});
       if (!st) {
         ctx.setFont(FONT.body);
-        centerLines(ctx, 'Play an album or a library track to start a queue.', queueY + FONT.label + GAP * 3, W, {maxW: W - PAD * 4});
+        centerLines(ctx, 'Nothing queued. Tune the Dial or play an album.', queueY + FONT.label + GAP * 3, W, {maxW: W - PAD * 4});
       }
     }));
     if (st) kids.push(trackListTree(env, s, y + FONT.label + GAP, st.queue, 'queueScroll', st.queueKey));
