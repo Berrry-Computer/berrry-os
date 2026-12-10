@@ -1,0 +1,393 @@
+QuickJS 2026-06-04: ROM atoms, so a big bytecode file can run in place
+(JS_READ_OBJ_ROM_DATA) from a mapped file. Upstream ROM mode keeps the
+bytecode in the caller's buffer only when every atom of the file already
+has the same index in the runtime (`atoms must be relocated` otherwise),
+which never holds once anything has created an atom.
+
+- JS_WriteRomAtoms(ctx): serialize the writer's atom table above
+  JS_ATOM_END (index order, free slots as holes); remembers its hash.
+- JS_WRITE_OBJ_ROM_ATOMS: JS_WriteObject writes atoms as those runtime
+  indexes, version byte BC_VERSION_ROM_ATOMS + the table hash, no per-object
+  atom table. The writer must keep every written function alive until the
+  last write (an index freed and reused would change meaning).
+- JS_LoadRomAtoms(rt, buf): install the table at the same indexes in a
+  runtime that has only the predefined atoms (before JS_NewContext); each
+  index is checked, holes are held by placeholder symbols and freed after.
+- The reader accepts BC_VERSION_ROM_ATOMS only with bytecode allowed and the
+  matching table loaded, and checks every atom index (opcode operands too)
+  against the table. With JS_READ_OBJ_ROM_DATA the opcodes run from the
+  buffer as before and now pc2line too (not freed, not counted in
+  JS_ComputeMemoryUsage); the buffer must outlive the runtime.
+
+Normal (non-ROM-atoms) files and the plain read/write paths are unchanged:
+claude-qjs --compile output is byte-identical with and without this patch.
+Used by engine/claude_host (`--compile ... --rom`, CLAUDE_QBC_MMAP=1);
+docs/baremetal-claude.md, "Bytecode in place".
+
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -983,6 +983,8 @@
+ #define JS_WRITE_OBJ_REFERENCE (1 << 3) /* allow object references to
+                                            encode arbitrary object
+                                            graph */
++#define JS_WRITE_OBJ_ROM_ATOMS (1 << 4) /* atoms as runtime indexes (needs
++                                           JS_WriteRomAtoms() first) */
+ uint8_t *JS_WriteObject(JSContext *ctx, size_t *psize, JSValueConst obj,
+                         int flags);
+ uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
+@@ -994,6 +996,15 @@
+ #define JS_READ_OBJ_REFERENCE (1 << 3) /* allow object references */
+ JSValue JS_ReadObject(JSContext *ctx, const uint8_t *buf, size_t buf_len,
+                       int flags);
++/* ROM atoms: bytecode written with JS_WRITE_OBJ_ROM_ATOMS refers to atoms
++   by their index in the writing runtime, so JS_READ_OBJ_ROM_DATA can run it
++   in place without relocating atoms. JS_WriteRomAtoms() serializes the
++   writer's atom table (call it after compiling, before writing);
++   JS_LoadRomAtoms() installs it at the same indexes and must be called on a
++   runtime that has only the predefined atoms (before JS_NewContext). The
++   bytecode then reads in any order, as many times as wanted. */
++uint8_t *JS_WriteRomAtoms(JSContext *ctx, size_t *psize);
++int JS_LoadRomAtoms(JSRuntime *rt, const uint8_t *buf, size_t buf_len);
+ /* instantiate and evaluate a bytecode function. Only used when
+    reading a script or module with JS_ReadObject() */
+ JSValue JS_EvalFunction(JSContext *ctx, JSValue fun_obj);
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -327,6 +327,10 @@
+     uint32_t *atom_hash;
+     JSAtomStruct **atom_array;
+     int atom_free_index; /* 0 = none */
++    /* JS_WriteRomAtoms()/JS_LoadRomAtoms(): atoms [JS_ATOM_END,
++       rom_atoms_end) are the ROM atom table, rom_atoms_hash identifies it */
++    uint32_t rom_atoms_end;
++    uint32_t rom_atoms_hash;
+ 
+     int class_count;    /* size of class_array */
+     JSClass *class_array;
+@@ -6902,7 +6906,7 @@
+             memory_used_count++;
+             js_func_size += b->debug.source_len + 1;
+         }
+-        if (b->debug.pc2line_len) {
++        if (b->debug.pc2line_len && !b->read_only_bytecode) {
+             memory_used_count++;
+             hp->js_func_pc2line_count += 1;
+             hp->js_func_pc2line_size += b->debug.pc2line_len;
+@@ -36498,7 +36502,8 @@
+     JS_FreeAtomRT(rt, b->func_name);
+     if (b->has_debug) {
+         JS_FreeAtomRT(rt, b->debug.filename);
+-        js_free_rt(rt, b->debug.pc2line_buf);
++        if (!b->read_only_bytecode)
++            js_free_rt(rt, b->debug.pc2line_buf);
+         js_free_rt(rt, b->debug.source);
+     }
+ 
+@@ -37690,6 +37695,10 @@
+ } BCTagEnum;
+ 
+ #define BC_VERSION 5
++/* JS_WRITE_OBJ_ROM_ATOMS: version byte, then the u32 hash of the ROM atom
++   table, then an empty atom table */
++#define BC_VERSION_ROM_ATOMS (BC_VERSION | 0x40)
++#define BC_ROM_ATOMS_TAG 0x52 /* JS_WriteRomAtoms() blob: tag, BC_VERSION */
+ 
+ typedef struct BCWriterState {
+     JSContext *ctx;
+@@ -37697,6 +37706,7 @@
+     BOOL allow_bytecode : 8;
+     BOOL allow_sab : 8;
+     BOOL allow_reference : 8;
++    BOOL rom_atoms : 8; /* JS_WRITE_OBJ_ROM_ATOMS */
+     uint32_t first_atom;
+     uint32_t *atom_to_idx;
+     int atom_to_idx_size;
+@@ -37794,6 +37804,17 @@
+         *pres = atom;
+         return 0;
+     }
++    if (s->rom_atoms) {
++        JSRuntime *rt = s->ctx->rt;
++        if (atom >= rt->rom_atoms_end ||
++            rt->atom_array[atom]->atom_type != JS_ATOM_TYPE_STRING) {
++            JS_ThrowInternalError(s->ctx, "atom %u not in the ROM atom table", atom);
++            *pres = 0;
++            return -1;
++        }
++        *pres = atom;
++        return 0;
++    }
+     atom -= s->first_atom;
+     if (atom < s->atom_to_idx_size && s->atom_to_idx[atom] != 0) {
+         *pres = s->atom_to_idx[atom];
+@@ -38468,7 +38489,13 @@
+ 
+     dbuf1 = s->dbuf;
+     js_dbuf_init(s->ctx, &s->dbuf);
+-    bc_put_u8(s, BC_VERSION);
++    if (s->rom_atoms) {
++        /* no table: the atoms are the ROM atom table's indexes */
++        bc_put_u8(s, BC_VERSION_ROM_ATOMS);
++        bc_put_u32(s, rt->rom_atoms_hash);
++    } else {
++        bc_put_u8(s, BC_VERSION);
++    }
+ 
+     bc_put_leb128(s, s->idx_to_atom_count);
+     for(i = 0; i < s->idx_to_atom_count; i++) {
+@@ -38504,6 +38531,12 @@
+     s->allow_bytecode = ((flags & JS_WRITE_OBJ_BYTECODE) != 0);
+     s->allow_sab = ((flags & JS_WRITE_OBJ_SAB) != 0);
+     s->allow_reference = ((flags & JS_WRITE_OBJ_REFERENCE) != 0);
++    s->rom_atoms = ((flags & JS_WRITE_OBJ_ROM_ATOMS) != 0);
++    if (s->rom_atoms && (!s->allow_bytecode || ctx->rt->rom_atoms_end == 0)) {
++        JS_ThrowInternalError(ctx, "JS_WRITE_OBJ_ROM_ATOMS needs bytecode and JS_WriteRomAtoms()");
++        *psize = 0;
++        return NULL;
++    }
+     /* XXX: could use a different version when bytecode is included */
+     if (s->allow_bytecode)
+         s->first_atom = JS_ATOM_END;
+@@ -38555,6 +38588,7 @@
+     BOOL allow_bytecode : 8;
+     BOOL is_rom_data : 8;
+     BOOL allow_reference : 8;
++    BOOL rom_atoms : 8; /* written with JS_WRITE_OBJ_ROM_ATOMS */
+     /* object references */
+     JSObject **objects;
+     int objects_count;
+@@ -38719,6 +38753,15 @@
+     if (__JS_AtomIsTaggedInt(idx)) {
+         atom = idx;
+     } else if (idx < s->first_atom) {
++        atom = JS_DupAtom(s->ctx, idx);
++    } else if (s->rom_atoms) {
++        JSRuntime *rt = s->ctx->rt;
++        if (idx >= rt->rom_atoms_end || atom_is_free(rt->atom_array[idx])) {
++            JS_ThrowSyntaxError(s->ctx, "invalid ROM atom (pos=%u)",
++                                (unsigned int)(s->ptr - s->buf_start));
++            *patom = JS_ATOM_NULL;
++            return s->error_state = -1;
++        }
+         atom = JS_DupAtom(s->ctx, idx);
+     } else {
+         idx -= s->first_atom;
+@@ -38834,7 +38877,12 @@
+         case OP_FMT_atom_label_u8:
+         case OP_FMT_atom_label_u16:
+             idx = get_u32(bc_buf + pos + 1);
+-            if (s->is_rom_data) {
++            if (s->is_rom_data && s->rom_atoms) {
++                if (bc_idx_to_atom(s, &atom, idx)) {
++                    b->byte_code_len = pos;
++                    return -1;
++                }
++            } else if (s->is_rom_data) {
+                 /* just increment the reference count of the atom */
+                 JS_DupAtom(s->ctx, (JSAtom)idx);
+             } else {
+@@ -39093,7 +39141,15 @@
+ #endif
+         if (bc_get_leb128_int(s, &b->debug.pc2line_len))
+             goto fail;
+-        if (b->debug.pc2line_len) {
++        if (b->debug.pc2line_len && b->read_only_bytecode) {
++            /* in place, like the bytecode */
++            if (unlikely(s->buf_end - s->ptr < b->debug.pc2line_len)) {
++                bc_read_error_end(s);
++                goto fail;
++            }
++            b->debug.pc2line_buf = (uint8_t *)s->ptr;
++            s->ptr += b->debug.pc2line_len;
++        } else if (b->debug.pc2line_len) {
+             b->debug.pc2line_buf = js_mallocz(ctx, b->debug.pc2line_len);
+             if (!b->debug.pc2line_buf)
+                 goto fail;
+@@ -39618,13 +39674,27 @@
+ 
+     if (bc_get_u8(s, &v8))
+         return -1;
+-    if (v8 != BC_VERSION) {
++    if (v8 == BC_VERSION_ROM_ATOMS && s->allow_bytecode) {
++        uint32_t hash;
++        if (bc_get_u32(s, &hash))
++            return -1;
++        if (s->ctx->rt->rom_atoms_end == 0 ||
++            hash != s->ctx->rt->rom_atoms_hash) {
++            JS_ThrowSyntaxError(s->ctx, "bytecode needs its ROM atom table (JS_LoadRomAtoms)");
++            return -1;
++        }
++        s->rom_atoms = TRUE;
++    } else if (v8 != BC_VERSION) {
+         JS_ThrowSyntaxError(s->ctx, "invalid version (%d expected=%d)",
+                             v8, BC_VERSION);
+         return -1;
+     }
+     if (bc_get_leb128(s, &s->idx_to_atom_count))
+         return -1;
++    if (s->rom_atoms && s->idx_to_atom_count != 0) {
++        JS_ThrowSyntaxError(s->ctx, "ROM atom bytecode with an atom table");
++        return -1;
++    }
+ 
+     bc_read_trace(s, "%d atom indexes {\n", s->idx_to_atom_count);
+ 
+@@ -39690,8 +39760,158 @@
+     }
+     bc_reader_free(s);
+     return obj;
++}
++
++static uint32_t rom_atoms_fnv(const uint8_t *p, size_t n)
++{
++    uint32_t h = 2166136261u;
++    while (n--) {
++        h ^= *p++;
++        h *= 16777619u;
++    }
++    return h;
++}
++
++/* blob: tag, BC_VERSION, leb128 JS_ATOM_END, leb128 count, then per index
++   from JS_ATOM_END: u8 0 (free slot or not a string atom) or u8 1 and the
++   string as JS_WriteString() writes it. */
++uint8_t *JS_WriteRomAtoms(JSContext *ctx, size_t *psize)
++{
++    JSRuntime *rt = ctx->rt;
++    BCWriterState ss, *s = &ss;
++    uint32_t i, end;
++
++    memset(s, 0, sizeof(*s));
++    s->ctx = ctx;
++    js_dbuf_init(ctx, &s->dbuf);
++    end = JS_ATOM_END;
++    for(i = JS_ATOM_END; i < rt->atom_size; i++) {
++        if (!atom_is_free(rt->atom_array[i]))
++            end = i + 1;
++    }
++    bc_put_u8(s, BC_ROM_ATOMS_TAG);
++    bc_put_u8(s, BC_VERSION);
++    bc_put_leb128(s, JS_ATOM_END);
++    bc_put_leb128(s, end - JS_ATOM_END);
++    for(i = JS_ATOM_END; i < end; i++) {
++        JSAtomStruct *p = rt->atom_array[i];
++        if (atom_is_free(p) || p->atom_type != JS_ATOM_TYPE_STRING) {
++            bc_put_u8(s, 0);
++        } else {
++            bc_put_u8(s, 1);
++            JS_WriteString(s, p);
++        }
++    }
++    if (dbuf_error(&s->dbuf)) {
++        dbuf_free(&s->dbuf);
++        JS_ThrowOutOfMemory(ctx);
++        *psize = 0;
++        return NULL;
++    }
++    rt->rom_atoms_end = end;
++    rt->rom_atoms_hash = rom_atoms_fnv(s->dbuf.buf, s->dbuf.size);
++    *psize = s->dbuf.size;
++    return s->dbuf.buf;
+ }
+ 
++static int rom_get_leb128(const uint8_t **pp, const uint8_t *end, uint32_t *pv)
++{
++    const uint8_t *p = *pp;
++    uint32_t v = 0;
++    int i;
++    for(i = 0; i < 5; i++) {
++        if (p >= end)
++            return -1;
++        v |= (uint32_t)(*p & 0x7f) << (7 * i);
++        if (!(*p++ & 0x80)) {
++            *pp = p;
++            *pv = v;
++            return 0;
++        }
++    }
++    return -1;
++}
++
++/* Returns 0, or -1 when the blob is malformed, the runtime already has
++   atoms past the predefined ones (call it right after JS_NewRuntime) or
++   memory runs out. The installed atoms stay for the life of the runtime. */
++int JS_LoadRomAtoms(JSRuntime *rt, const uint8_t *buf, size_t buf_len)
++{
++    const uint8_t *p = buf, *end = buf + buf_len;
++    uint32_t v, count, i, n_holes = 0;
++    JSAtom *holes = NULL;
++    int ret = -1;
++
++    if (rt->rom_atoms_end != 0 || buf_len < 2 ||
++        p[0] != BC_ROM_ATOMS_TAG || p[1] != BC_VERSION)
++        return -1;
++    p += 2;
++    if (rom_get_leb128(&p, end, &v) || v != JS_ATOM_END ||
++        rom_get_leb128(&p, end, &count) || count > JS_ATOM_MAX - JS_ATOM_END)
++        return -1;
++    for(i = 0; i < count; i++) {
++        JSAtom want = JS_ATOM_END + i, got;
++        int hole;
++        if (p >= end)
++            goto done;
++        hole = (*p++ == 0);
++        if (hole) {
++            /* hold the slot with a symbol, freed below */
++            if ((n_holes & 63) == 0) {
++                JSAtom *h = js_realloc_rt(rt, holes, sizeof(*holes) * (n_holes + 64));
++                if (!h)
++                    goto done;
++                holes = h;
++            }
++            got = __JS_NewAtom(rt, NULL, JS_ATOM_TYPE_SYMBOL);
++        } else {
++            uint32_t len, size;
++            int wide;
++            JSString *str;
++            if (rom_get_leb128(&p, end, &len))
++                goto done;
++            wide = len & 1;
++            len >>= 1;
++            if (len > JS_STRING_LEN_MAX)
++                goto done;
++            size = len << wide;
++            if ((size_t)(end - p) < size)
++                goto done;
++            str = js_alloc_string_rt(rt, len, wide);
++            if (!str)
++                goto done;
++            memcpy(str->u.str8, p, size);
++            p += size;
++            if (wide) {
++                if (is_be()) {
++                    uint32_t k;
++                    for(k = 0; k < len; k++)
++                        str->u.str16[k] = bswap16(str->u.str16[k]);
++                }
++            } else {
++                str->u.str8[size] = '\0';
++            }
++            got = __JS_NewAtom(rt, str, JS_ATOM_TYPE_STRING);
++        }
++        if (got != want) {
++            /* not a fresh runtime, or a duplicate string */
++            if (got != JS_ATOM_NULL)
++                JS_FreeAtomRT(rt, got);
++            goto done;
++        }
++        if (hole)
++            holes[n_holes++] = got;
++    }
++    rt->rom_atoms_end = JS_ATOM_END + count;
++    rt->rom_atoms_hash = rom_atoms_fnv(buf, p - buf);
++    ret = 0;
++ done:
++    for(i = 0; i < n_holes; i++)
++        JS_FreeAtomRT(rt, holes[i]);
++    js_free_rt(rt, holes);
++    return ret;
++}
++
+ /*******************************************************************/
+ /* runtime functions & objects */
+ 

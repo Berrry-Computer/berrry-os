@@ -2,8 +2,10 @@
  * stdin and nonblocking sockets, CommonCrypto + zlib, the real terminal.
  * The Mac harness of the bare-metal Claude host (main_posix.c); bare metal
  * fills the same table in hosts/baremetal/src/claude_platform.zig.
- * Plain HTTP only: TLS belongs to the bare-metal stack (tls.zig), and the
- * Mac runs test against a local mock.
+ * https:// with -DCLAUDE_POSIX_TLS: net_tls_posix.c (a thread per stream,
+ * HTTPS_PROXY CONNECT tunnel) + posix_tls.zig (Zig std tls.Client, verified
+ * roots: SSL_CERT_FILE, cacert.pem next to the binary, the system store).
+ * Without it, plain http only.
  */
 #include "claude_host.h"
 #include <errno.h>
@@ -15,13 +17,29 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/utsname.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+#ifndef CLAUDE_POSIX_STD
 #include <zlib.h>
+#else
+#include <sys/random.h>
+/* posix_std.zig: Zig std crypto + flate for a static Linux build (Kindle) */
+int claude_std_digest(const char *alg, const void *p, size_t n, uint8_t out[64]);
+int claude_std_hmac(const char *alg, const void *k, size_t kl, const void *p, size_t n, uint8_t out[64]);
+int claude_std_aes_ecb(int enc, const uint8_t *key, size_t kl, const uint8_t *in, uint8_t *out, size_t len);
+int claude_std_pbkdf2(const char *alg, const void *pass, size_t pl, const void *salt, size_t sl, unsigned it, uint8_t *out, size_t ol);
+int claude_std_zlib(int kind, const uint8_t *in, size_t len, uint8_t **outp, size_t *outn);
+#endif
+#ifdef CLAUDE_POSIX_TLS
+int claude_tls_stream(const char *host, int port);   /* net_tls_posix.c */
+#endif
 #ifdef __APPLE__
 #include <CommonCrypto/CommonCryptor.h>
 #include <CommonCrypto/CommonDigest.h>
@@ -31,6 +49,12 @@
 #endif
 
 #define MAX_SOCK 64
+/* proc_posix.c: child processes in this poll loop */
+#define PROC_FDS 256
+void claude_proc_posix_install(ClaudePlatform *pf);
+int claude_proc_posix_pollfds(struct pollfd *fds, int max);
+void claude_proc_posix_dispatch(ClaudeHost *h, struct pollfd *fds, int n);
+int claude_proc_posix_owns_stdin(void);
 static struct { int sid, fd, connecting; } socks[MAX_SOCK];
 static int stdin_on, stdin_eof;
 static int winch_pipe[2] = {-1, -1};
@@ -39,7 +63,25 @@ static int raw_on;
 
 static double now_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return tv.tv_sec * 1e3 + tv.tv_usec / 1e3; }
 static double mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e9 + t.tv_nsec; }
+#ifndef CLAUDE_POSIX_STD
 static int rnd(void *p, size_t n) { arc4random_buf(p, n); return 0; }
+#else
+static int rnd(void *p, size_t n) {   /* musl: no arc4random */
+    uint8_t *b = p;
+    while (n) {
+        ssize_t r = getrandom(b, n > 256 ? 256 : n, 0);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        b += r; n -= r;
+    }
+    if (!n) return 0;
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0) return -1;
+    while (n) { ssize_t r = read(fd, b, n); if (r <= 0) { close(fd); return -1; } b += r; n -= r; }
+    close(fd);
+    return 0;
+}
+#endif
 
 static long write_out(int fd, const void *p, size_t n) {
     size_t off = 0;
@@ -92,13 +134,22 @@ static int slot_of(int sid) {
     return -1;
 }
 static int net_connect(ClaudeHost *h, int sid, const char *host, int port, int tls) {
-    if (tls) {
-        claude_host_on_net(h, sid, CLAUDE_NET_ERROR, NULL, 0, "TLS is not available in the POSIX backend (use http:// or bare metal)");
-        return 0;
-    }
     int slot = -1;
     for (int i = 0; i < MAX_SOCK; i++) if (socks[i].fd <= 0) { slot = i; break; }
     if (slot < 0) return -1;
+    if (tls) {
+#ifdef CLAUDE_POSIX_TLS
+        /* net_tls_posix.c: a thread runs proxy + TLS; we get one end of a
+         * socketpair, and its first byte says connected ('K') or error ('E') */
+        int fd = claude_tls_stream(host, port);
+        if (fd < 0) return -1;
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+        socks[slot].sid = sid; socks[slot].fd = fd; socks[slot].connecting = 2;
+#else
+        claude_host_on_net(h, sid, CLAUDE_NET_ERROR, NULL, 0, "TLS is not available in this build (CLAUDE_POSIX_TLS)");
+#endif
+        return 0;
+    }
     struct addrinfo hints = {0}, *res = NULL;
     hints.ai_socktype = SOCK_STREAM;
     char ps[8];
@@ -150,15 +201,17 @@ static void net_close(int sid) {
 static void on_winch(int sig) { (void)sig; if (winch_pipe[1] >= 0) { char c = 1; (void)!write(winch_pipe[1], &c, 1); } }
 
 static void wait_events(ClaudeHost *h, double timeout_ms) {
-    struct pollfd fds[MAX_SOCK + 2];
+    struct pollfd fds[MAX_SOCK + 2 + PROC_FDS];
     int map[MAX_SOCK + 2], n = 0;
     if (winch_pipe[0] >= 0) { fds[n] = (struct pollfd){winch_pipe[0], POLLIN, 0}; map[n++] = -2; }
-    if (stdin_on && !stdin_eof) { fds[n] = (struct pollfd){0, POLLIN, 0}; map[n++] = -1; }
+    if (stdin_on && !stdin_eof && !claude_proc_posix_owns_stdin()) { fds[n] = (struct pollfd){0, POLLIN, 0}; map[n++] = -1; }
     for (int i = 0; i < MAX_SOCK; i++)
-        if (socks[i].fd > 0) { fds[n] = (struct pollfd){socks[i].fd, socks[i].connecting ? POLLOUT : POLLIN, 0}; map[n++] = i; }
+        if (socks[i].fd > 0) { fds[n] = (struct pollfd){socks[i].fd, socks[i].connecting == 1 ? POLLOUT : POLLIN, 0}; map[n++] = i; }
+    int np = claude_proc_posix_pollfds(fds + n, PROC_FDS);
     int to = timeout_ms < 0 ? -1 : (int)(timeout_ms + 0.999);
-    int r = poll(fds, n, to);
+    int r = poll(fds, n + np, to);
     if (r <= 0) return;
+    claude_proc_posix_dispatch(h, fds + n, np);
     static uint8_t buf[65536];
     for (int k = 0; k < n; k++) {
         if (!fds[k].revents) continue;
@@ -173,6 +226,26 @@ static void wait_events(ClaudeHost *h, double timeout_ms) {
             else claude_host_on_stdin(h, buf, m);
         } else {
             int i = map[k], sid = socks[i].sid;
+            if (socks[i].connecting == 2) {   /* TLS thread status */
+                char st[320];
+                ssize_t m = read(socks[i].fd, st, 1);
+                if (m < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+                if (m == 1 && st[0] == 'K') {
+                    socks[i].connecting = 0;
+                    claude_host_on_net(h, sid, CLAUDE_NET_CONNECTED, NULL, 0, NULL);
+                    continue;
+                }
+                size_t l = 0;   /* 'E' + message, then EOF */
+                if (m == 1 && st[0] == 'E') {
+                    int fl = fcntl(socks[i].fd, F_GETFL);
+                    fcntl(socks[i].fd, F_SETFL, fl & ~O_NONBLOCK);
+                    for (ssize_t k; l < sizeof st - 1 && (k = read(socks[i].fd, st + l, sizeof st - 1 - l)) > 0;) l += k;
+                }
+                st[l] = 0;
+                close(socks[i].fd); socks[i].fd = 0; socks[i].sid = 0;
+                claude_host_on_net(h, sid, CLAUDE_NET_ERROR, NULL, 0, l ? st : "TLS connection failed");
+                continue;
+            }
             if (socks[i].connecting) {
                 int err = 0;
                 socklen_t el = sizeof err;
@@ -238,6 +311,51 @@ static double rss(void) {
 }
 #endif
 
+static double peak_rss(void) {
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru)) return 0;
+#ifdef __APPLE__
+    return (double)ru.ru_maxrss;          /* bytes */
+#else
+    return (double)ru.ru_maxrss * 1024;   /* KiB */
+#endif
+}
+#ifdef __APPLE__
+static int mem_split(double *anon, double *file) {
+    task_vm_info_data_t vi; mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &n) != KERN_SUCCESS) return -1;
+    *anon = (double)vi.phys_footprint;
+    *file = (double)vi.external;
+    return 0;
+}
+#else
+static double rss(void) {
+    long pages = 0, res = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (!f) return 0;
+    if (fscanf(f, "%ld %ld", &pages, &res) != 2) res = 0;
+    fclose(f);
+    return (double)res * sysconf(_SC_PAGESIZE);
+}
+static int mem_split(double *anon, double *file) {
+    FILE *f = fopen("/proc/self/status", "r");
+    if (!f) return -1;
+    char l[256]; int got = 0; long kb;
+    while (fgets(l, sizeof l, f)) {
+        if (sscanf(l, "RssAnon: %ld", &kb) == 1) { *anon = kb * 1024.0; got |= 1; }
+        else if (sscanf(l, "RssFile: %ld", &kb) == 1) { *file = kb * 1024.0; got |= 2; }
+    }
+    fclose(f);
+    return got == 3 ? 0 : -1;
+}
+#endif
+static double cpu_ms(void) {
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru)) return 0;
+    return (ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1e3 + (ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1e3;
+}
+
+#ifndef CLAUDE_POSIX_STD
 /* zlib one-shot: 0 inflate 1 deflate 2 gunzip 3 gzip 4 inflateRaw 5 deflateRaw 6 unzip; no brotli */
 static int zlib_run(int kind, const uint8_t *in, size_t len, uint8_t **outp, size_t *outn) {
     if (kind > 6) return Z_DATA_ERROR;
@@ -262,6 +380,21 @@ static int zlib_run(int kind, const uint8_t *in, size_t len, uint8_t **outp, siz
     if (r != Z_STREAM_END) { free(out); return r; }
     *outp = out; *outn = n;
     return 0;
+}
+#else
+#define zlib_run claude_std_zlib
+#endif
+
+static const void *map_file(const char *path, size_t *len) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return NULL;
+    struct stat st;
+    void *p = MAP_FAILED;
+    if (fstat(fd, &st) == 0 && st.st_size > 0) p = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) return NULL;
+    *len = st.st_size;
+    return p;
 }
 
 static struct utsname uts;
@@ -288,14 +421,27 @@ const ClaudePlatform *claude_platform_posix(void) {
     pf.net_write = net_write;
     pf.net_close = net_close;
     pf.wait = wait_events;
+    claude_proc_posix_install(&pf);
 #ifdef __APPLE__
     pf.digest = digest;
     pf.hmac = hmac;
     pf.aes_ecb = aes_ecb;
     pf.pbkdf2 = pbkdf2;
     pf.rss = rss;
+#else
+    pf.rss = rss;
+#endif
+#ifdef CLAUDE_POSIX_STD
+    pf.digest = claude_std_digest;
+    pf.hmac = claude_std_hmac;
+    pf.aes_ecb = claude_std_aes_ecb;
+    pf.pbkdf2 = claude_std_pbkdf2;
 #endif
     pf.zlib = zlib_run;
+    pf.peak_rss = peak_rss;
+    pf.cpu_ms = cpu_ms;
+    pf.map_file = map_file;
+    pf.mem_split = mem_split;
     /* Claude Code sees Linux (proc.platform defaults to linux in node.js) */
     pf.sysname = "Linux";
     pf.nodename = uts.nodename;
@@ -304,5 +450,9 @@ const ClaudePlatform *claude_platform_posix(void) {
     pf.machine = "x86_64";
     pf.cpus = 1;
     pf.totalmem = 512.0 * 1048576;
+#ifdef __linux__
+    {   long pg = sysconf(_SC_PHYS_PAGES);
+        if (pg > 0) pf.totalmem = (double)pg * sysconf(_SC_PAGESIZE); }
+#endif
     return &pf;
 }

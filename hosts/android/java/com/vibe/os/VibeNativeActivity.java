@@ -176,6 +176,47 @@ public class VibeNativeActivity extends NativeActivity {
     }
 
     /*
+     * glue_guard.h, from the glue thread: this is a second VibeNativeActivity
+     * in a process whose engine already runs for another one (e.g. Android
+     * 10+ put a HOME intent in the home task). It never gets an engine and
+     * stays dormant: it only moves the live instance's task to the front, now
+     * and on each later intent. Two things that loop instead (both seen on
+     * MP01 with HOME on this activity): finishing it (a finished activity that
+     * was the home task's only one makes the system start Home again at once)
+     * and forwarding with startActivity (singleTask delivers the forward back
+     * to this duplicate's onNewIntent, ~100/s). moveTaskToFront needs
+     * REORDER_TASKS (manifest).
+     */
+    private volatile boolean dormant;
+    private static final java.util.ArrayList<java.lang.ref.WeakReference<VibeNativeActivity>> sInstances =
+        new java.util.ArrayList<>();
+
+    public void yieldToLiveInstance() {
+        runOnUiThread(() -> {
+            dormant = true;
+            Log.e(TAG, "dormant duplicate activity (glue_guard.h): no engine, moving the live task forward");
+            moveLiveTaskToFront();
+        });
+    }
+
+    private void moveLiveTaskToFront() {
+        int task = -1;
+        synchronized (sInstances) {
+            for (java.lang.ref.WeakReference<VibeNativeActivity> w : sInstances) {
+                VibeNativeActivity a = w.get();
+                if (a != null && a != this && !a.dormant && !a.isFinishing() && !a.isDestroyed()) task = a.getTaskId();
+            }
+        }
+        if (task < 0) return;
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) am.moveTaskToFront(task, 0);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "dormant duplicate: moveTaskToFront failed", e);
+        }
+    }
+
+    /*
      * launchMode=singleTask delivers re-launches (e.g. an alarm PendingIntent
      * firing while we're alive) here, not onCreate. NativeActivity's glue keeps
      * returning the original intent unless we setIntent(), so update it and
@@ -184,6 +225,7 @@ public class VibeNativeActivity extends NativeActivity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (dormant) { moveLiveTaskToFront(); return; }
         setIntent(intent);
         if (intent != null && (intent.hasExtra("alarm") || intent.hasExtra("call"))) enterAlarmMode();
         takeDialIntent(intent);
@@ -201,6 +243,7 @@ public class VibeNativeActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         configureFullscreenWindow();
+        synchronized (sInstances) { sInstances.add(new java.lang.ref.WeakReference<>(this)); }
         super.onCreate(savedInstanceState);
         configureFullscreenWindow();
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
@@ -303,6 +346,9 @@ public class VibeNativeActivity extends NativeActivity {
     protected void onDestroy() {
         if (a11yManager != null && a11yListener != null)
             a11yManager.removeAccessibilityStateChangeListener(a11yListener);
+        synchronized (sInstances) {
+            sInstances.removeIf(w -> w.get() == null || w.get() == this);
+        }
         super.onDestroy();
     }
 
@@ -319,6 +365,8 @@ public class VibeNativeActivity extends NativeActivity {
 
     @Override
     protected void onPause() {
+        /* The overlays are the live instance's: a dormant duplicate leaves them. */
+        if (dormant) { super.onPause(); return; }
         hideSoftInput();
         WebViewBridge.hide();
         CameraOverlay.onActivityPause();
@@ -330,6 +378,7 @@ public class VibeNativeActivity extends NativeActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (dormant) return;   /* onNewIntent moves the live task forward */
         configureFullscreenWindow();
         activityResumed = true;
         applyOrientationTracking();

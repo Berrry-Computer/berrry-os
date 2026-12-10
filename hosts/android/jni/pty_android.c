@@ -119,6 +119,120 @@ static void set_env_now(void* ud, const char* key, const char* val, int overwrit
     setenv(key, val, overwrite);
 }
 
+/* Write `text` to path with mode, replacing whatever was there. */
+static void write_file(const char* path, const char* text, mode_t mode) {
+    unlink(path);
+    FILE* f = fopen(path, "w");
+    if (!f) return;
+    fputs(text, f);
+    fclose(f);
+    chmod(path, mode);
+}
+
+/* The one line ~/.bashrc needs: source the tracked rc. BERRRY_AGENTS is set
+   just before exec (the agents dir below), so a later layout move or a mode
+   switch never leaves a stale path in the user's file. */
+#define BERRRY_RC_MARKER "# berrry-rc"
+#define BERRRY_RC_LINE \
+    "_berrry_rc=\"${BERRRY_AGENTS:-$HOME/agents}/shell/bashrc.sh\"; " \
+    "[ -f \"$_berrry_rc\" ] && . \"$_berrry_rc\"; unset _berrry_rc  " BERRRY_RC_MARKER "\n"
+
+/* A missing ~/.bashrc is created as the source line alone; an existing one
+   gets it appended once. Appended, not prepended: the tracked definitions
+   (claude() above all) then win over a stale copy from an older template. */
+static void bashrc_ensure_source(const char* bashrc) {
+    FILE* f = fopen(bashrc, "rb");
+    if (!f) {
+        f = fopen(bashrc, "w");
+        if (!f) return;
+        fputs("# Berrry OS Terminal: the shell setup is tracked in the repo,\n"
+              "# agents/shell/bashrc.sh. Add your own lines below.\n", f);
+        fputs(BERRRY_RC_LINE, f);
+        fclose(f);
+        chmod(bashrc, 0644);
+        return;
+    }
+    const size_t ml = sizeof(BERRRY_RC_MARKER) - 1;
+    char buf[4096];
+    size_t n, keep = 0;
+    int found = 0, last = '\n';
+    /* Chunked scan; the last ml-1 bytes carry over so a marker split
+       across two reads is still seen. */
+    while (!found && (n = fread(buf + keep, 1, sizeof(buf) - keep, f)) > 0) {
+        size_t len = keep + n;
+        last = (unsigned char)buf[len - 1];
+        for (size_t i = 0; i + ml <= len; i++)
+            if (memcmp(buf + i, BERRRY_RC_MARKER, ml) == 0) { found = 1; break; }
+        keep = len < ml - 1 ? len : ml - 1;
+        memmove(buf, buf + len - keep, keep);
+    }
+    fclose(f);
+    if (found) return;
+    f = fopen(bashrc, "a");
+    if (!f) return;
+    if (last != '\n') fputc('\n', f);
+    fputs("\n# Berrry OS Terminal: the tracked shell setup (agents/shell/bashrc.sh)\n", f);
+    fputs(BERRRY_RC_LINE, f);
+    fclose(f);
+}
+
+/* Native's part of the terminal's shell files: only what must exist even
+   when the checkout is broken, missing or from before a layout move. */
+static void pty_android_write_shell_files(const char* prefix, const char* home,
+                                          const char* agents) {
+    char path[700], text[2560];
+
+    /* claude: exec the tracked wrapper; without it, the plain node re-host,
+       so Terminal never loses Claude. */
+    snprintf(path, sizeof(path), "%s/bin/claude", prefix);
+    snprintf(text, sizeof(text),
+             "#!%s/bin/bash\n"
+             "# Written by Terminal on each shell start (pty_android.c).\n"
+             "[ -f '%s/claude-node/claude' ] && exec '%s/bin/bash' '%s/claude-node/claude' \"$@\"\n"
+             "CLAUDE_NODE_DIR='%s/claude-node'\n"
+             "'%s/bin/node' -r \"$CLAUDE_NODE_DIR/bun-shim.js\" \"$CLAUDE_NODE_DIR/launch.cjs\" \"$@\"\n"
+             "status=$?\n"
+             "[ -t 1 ] && printf '\\r\\n'\n"
+             "exit \"$status\"\n",
+             prefix, agents, prefix, agents, agents, prefix);
+    write_file(path, text, 0755);
+
+    snprintf(path, sizeof(path), "%s/bin/codex", prefix);
+    snprintf(text, sizeof(text), "#!%s/bin/bash\nexec '%s/bin/bash' '%s/codex/codex' \"$@\"\n",
+             prefix, prefix, agents);
+    write_file(path, text, 0755);
+
+    /* The client half of the OSC 9;9 open-url this terminal parses: no
+       policy in it, and gh/claude login need it with no checkout at all. */
+    static const char* const open_names[] = { "open", "xdg-open", "termux-open-url", NULL };
+    static const char browser_launcher[] =
+        "#!/system/bin/sh\n"
+        "url=\"$1\"\n"
+        "if [ -z \"$url\" ]; then\n"
+        "  echo \"usage: $0 <url>\" >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        "printf '\\033]9;9;open-url=%s\\a' \"$url\"\n";
+    for (int i = 0; open_names[i]; i++) {
+        snprintf(path, sizeof(path), "%s/bin/%s", prefix, open_names[i]);
+        write_file(path, browser_launcher, 0755);
+    }
+
+    /* bash starts with --rcfile ~/.profile, which reads ~/.bashrc. */
+    snprintf(path, sizeof(path), "%s/.profile", home);
+    if (access(path, F_OK) != 0) {
+        FILE* f = fopen(path, "w");
+        if (f) {
+            fputs("[ -f ~/.bashrc ] && . ~/.bashrc\n", f);
+            fclose(f);
+            chmod(path, 0644);
+        }
+    }
+
+    snprintf(path, sizeof(path), "%s/.bashrc", home);
+    bashrc_ensure_source(path);
+}
+
 void pty_android_exec_shell(const char* shell) {
     /* Child process */
     setenv("TERM", "xterm-256color", 1);
@@ -150,157 +264,16 @@ void pty_android_exec_shell(const char* shell) {
         berrry_ensure_git_identity(gitconfig, model);
     }
 
-    /* Restore shell wrappers for on-device agents. Keep these in native
-       startup so a stale bootstrap cannot strand Terminal without Claude
-       or Codex after an APK update. */
-    {
-        char claude_bin[256];
-        char codex_bin[256];
-        char open_bin[256];
-        char xdg_open_bin[256];
-        char termux_open_bin[256];
-        char profile_file[512];
-        char bashrc_file[512];
-        snprintf(claude_bin, sizeof(claude_bin), "%s/bin/claude", prefix);
-        snprintf(codex_bin, sizeof(codex_bin), "%s/bin/codex", prefix);
-        snprintf(open_bin, sizeof(open_bin), "%s/bin/open", prefix);
-        snprintf(xdg_open_bin, sizeof(xdg_open_bin), "%s/bin/xdg-open", prefix);
-        snprintf(termux_open_bin, sizeof(termux_open_bin), "%s/bin/termux-open-url", prefix);
-        snprintf(profile_file, sizeof(profile_file), "%s/.profile", home_buf);
-        snprintf(bashrc_file, sizeof(bashrc_file), "%s/.bashrc", home_buf);
-
-        unlink(claude_bin);
-        unlink(codex_bin);
-        unlink(open_bin);
-        unlink(xdg_open_bin);
-        unlink(termux_open_bin);
-
-        FILE* dst = fopen(claude_bin, "w");
-        if (dst) {
-            fprintf(dst, "#!%s/bin/bash\n", prefix);
-            /* The official musl binary (scripts/install-claude-musl.sh) when
-               the user opted in with --default (the marker file), unless
-               CLAUDE_NODE=1. Exit 127 = claude-musl is not installed: fall
-               through to the node re-host, so Terminal never loses Claude. */
-            fprintf(dst, "if [ -z \"$CLAUDE_NODE\" ] && [ -f %s/opt/claude-musl/default ] && [ -x %s/bin/claude-musl ]; then\n",
-                    prefix, prefix);
-            fprintf(dst, "  %s/bin/claude-musl \"$@\"\n", prefix);
-            fprintf(dst, "  status=$?\n");
-            fprintf(dst, "  if [ \"$status\" -ne 127 ]; then [ -t 1 ] && printf '\\r\\n'; exit \"$status\"; fi\n");
-            fprintf(dst, "fi\n");
-            fprintf(dst, "CLAUDE_NODE_DIR=%s/claude-node\n", agents);
-            fprintf(dst, "%s/bin/node -r \"$CLAUDE_NODE_DIR/bun-shim.js\" \"$CLAUDE_NODE_DIR/launch.cjs\" \"$@\"\n",
-                    prefix);
-            fprintf(dst, "status=$?\n");
-            fprintf(dst, "[ -t 1 ] && printf '\\r\\n'\n");
-            fprintf(dst, "exit \"$status\"\n");
-            fclose(dst);
-            chmod(claude_bin, 0755);
-        }
-
-        dst = fopen(codex_bin, "w");
-        if (dst) {
-            fprintf(dst, "#!%s/bin/bash\n", prefix);
-            fprintf(dst, "exec %s/bin/bash %s/codex/codex \"$@\"\n",
-                    prefix, agents);
-            fclose(dst);
-            chmod(codex_bin, 0755);
-        }
-
-        if (access(profile_file, F_OK) != 0) {
-            dst = fopen(profile_file, "w");
-            if (dst) {
-                fputs("[ -f ~/.bashrc ] && . ~/.bashrc\n", dst);
-                fclose(dst);
-                chmod(profile_file, 0644);
-            }
-        }
-
-        if (access(bashrc_file, F_OK) != 0) {
-            dst = fopen(bashrc_file, "w");
-            if (dst) {
-                fprintf(dst, "export PREFIX=%s\n", prefix);
-                fprintf(dst, "export PATH=%s/bin:%s/sbin:/system/bin:$PATH\n", prefix, prefix);
-                fputs("export TERM=xterm-256color\n", dst);
-                fputs("export LANG=en_US.UTF-8\n", dst);
-                fprintf(dst, "export TMPDIR=%s/tmp\n", prefix);
-                fprintf(dst, "export CLAUDE_CODE_TMPDIR=%s/tmp\n", prefix);
-                fprintf(dst, "export LD_LIBRARY_PATH=%s/lib\n", prefix);
-                fprintf(dst, "export OPENSSL_CONF=%s/etc/tls/openssl.cnf\n", prefix);
-                fputs("\n", dst);
-                fputs("if [[ $- == *i* ]]; then\n", dst);
-                fputs("  [ -t 0 ] && stty sane echo 2>/dev/null\n", dst);
-                fputs("  _vibe_prompt() {\n", dst);
-                fputs("    local d=\"${PWD/#$HOME/~}\"\n", dst);
-                fputs("    printf '\\033[0;32m%s\\033[0m \\033[0;97m%s\\033[0m ' \"$d\" \"$\"\n", dst);
-                fputs("  }\n", dst);
-                fputs("  PROMPT_COMMAND=_vibe_prompt\n", dst);
-                fputs("  PS1=\n", dst);
-                fputs("fi\n", dst);
-                fputs("\n", dst);
-                fprintf(dst, "alias ll='ls -la'\n");
-                fprintf(dst, "alias cls='clear'\n");
-                fputs("\n", dst);
-                fprintf(dst, "if [ -f %s/home/.ssh/id_ed25519 ]; then\n", prefix);
-                fprintf(dst, "  export GIT_SSH_COMMAND=\"ssh -i %s/home/.ssh/id_ed25519 -o IdentitiesOnly=yes -o UserKnownHostsFile=%s/home/.ssh/known_hosts\"\n",
-                        prefix, prefix);
-                fputs("fi\n", dst);
-                fputs("\n", dst);
-                fprintf(dst, "CLAUDE_NODE_DIR=%s/claude-node\n", agents);
-                fprintf(dst, "claude() {\n");
-                fprintf(dst, "  %s/bin/claude \"$@\"\n", prefix);
-                fprintf(dst, "  status=$?\n");
-                fprintf(dst, "  [ -t 0 ] && stty sane echo 2>/dev/null\n");
-                fprintf(dst, "  [ -t 1 ] && printf '\\r\\n'\n");
-                fprintf(dst, "  return \"$status\"\n");
-                fprintf(dst, "}\n");
-                fputs("\n", dst);
-                fputs("CODEX_PROXY_PORT=${CODEX_PROXY_PORT:-8891}\n", dst);
-                fprintf(dst, "if [ -f %s/codex/codex-proxy.js ] && \\\n", agents);
-                fputs("   ! ( exec 3<>/dev/tcp/127.0.0.1/$CODEX_PROXY_PORT ) 2>/dev/null; then\n", dst);
-                fputs("  mkdir -p /data/data/com.vibe.os/files/home/.codex\n", dst);
-                fprintf(dst, "  CODEX_PROXY_PORT=$CODEX_PROXY_PORT setsid \"%s/bin/node\" \\\n", prefix);
-                fprintf(dst, "    %s/codex/codex-proxy.js \\\n", agents);
-                fputs("    >/data/data/com.vibe.os/files/home/.codex/proxy.log 2>&1 </dev/null &\n", dst);
-                fputs("  disown 2>/dev/null || true\n", dst);
-                fputs("fi\n", dst);
-                fputs("\n", dst);
-                fputs("mkdir -p $PREFIX/tmp\n", dst);
-                fclose(dst);
-                chmod(bashrc_file, 0644);
-            }
-        }
-
-        const char* browser_launcher =
-            "#!/system/bin/sh\n"
-            "url=\"$1\"\n"
-            "if [ -z \"$url\" ]; then\n"
-            "  echo \"usage: $0 <url>\" >&2\n"
-            "  exit 1\n"
-            "fi\n"
-            "printf '\\033]9;9;open-url=%s\\a' \"$url\"\n";
-
-        dst = fopen(open_bin, "w");
-        if (dst) {
-            fputs(browser_launcher, dst);
-            fclose(dst);
-            chmod(open_bin, 0755);
-        }
-
-        dst = fopen(xdg_open_bin, "w");
-        if (dst) {
-            fputs(browser_launcher, dst);
-            fclose(dst);
-            chmod(xdg_open_bin, 0755);
-        }
-
-        dst = fopen(termux_open_bin, "w");
-        if (dst) {
-            fputs(browser_launcher, dst);
-            fclose(dst);
-            chmod(termux_open_bin, 0755);
-        }
-    }
+    /* Only the bootstrap that has to run in this child stays native. The
+       shell policy (the claude wrapper, env, prompt, claude(), codex proxy)
+       is tracked in the repo: agents/claude-node/claude and
+       agents/shell/bashrc.sh, so a git pull updates it with no native build.
+       Native keeps the $PREFIX/bin stubs (an APK update must not strand
+       Terminal without Claude or Codex), a few-line ~/.bashrc that sources
+       the tracked rc, and the open-url launchers (the client half of the
+       OSC 9;9 this terminal parses; they must work with no checkout). */
+    setenv("BERRRY_AGENTS", agents, 1);
+    pty_android_write_shell_files(prefix, home_buf, agents);
 
     if (strcmp(shell, "/system/bin/sh") == 0 || strcmp(shell, "sh") == 0) {
         execl(shell, "sh", NULL);

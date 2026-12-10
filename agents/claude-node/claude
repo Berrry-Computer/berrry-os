@@ -1,0 +1,65 @@
+#!/data/data/com.vibe.os/files/usr/bin/bash
+# `claude` on Android. Terminal writes $PREFIX/bin/claude as a one-line stub
+# that execs this file (hosts/android/jni/pty_android.c), so the policy here
+# changes with a git pull, not a native build. When this file is missing the
+# stub runs the node re-host itself, so Terminal never loses Claude.
+#
+#   1. The official musl binary (scripts/install-claude-musl.sh) when the user
+#      opted in with --default (the marker file), unless CLAUDE_NODE=1. Exit
+#      127 = claude-musl is not installed: fall through to the node re-host.
+#   2. Otherwise the JS bundle re-hosted on bionic node (launch.cjs + bun-shim).
+#
+# Cross-session messaging: Claude refuses a socket directory whose parents up
+# to /data/data are not owned by the user or root (/data/data is 1000:1000),
+# and CLAUDE_CODE_TMPDIR / XDG_RUNTIME_DIR do not move it. Only an explicit
+# --messaging-socket-path works, so a session (no subcommand: `claude mcp
+# list` must not get it) gets one under $PREFIX/tmp/claude-rt, removed after.
+# Both the node bundle and the musl builds (2.1.339+) take the flag.
+# See docs/claude-code-on-device.md.
+
+PREFIX=/data/data/com.vibe.os/files/usr
+HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+
+# One-time move after the Dec 2026 layout change (vibe/claude-node ->
+# agents/claude-node): git moved the tracked launcher files, but the
+# git-ignored unpacked bundle stayed behind. Same filesystem, so mv renames.
+OLD="${BERRRY_HOME:-$HOME}/vibe/claude-node"
+if [ ! -e "$HERE/cli.js" ] && [ ! -e "$HERE/bundle" ] && [ -d "$OLD" ] &&
+   [ "$(readlink -f "$OLD")" != "$HERE" ] &&
+   { [ -e "$OLD/cli.js" ] || [ -d "$OLD/bundle" ]; }; then
+  moved=0
+  for f in "$OLD"/bundle "$OLD"/cli.js*; do
+    [ -e "$f" ] && mv "$f" "$HERE/" && moved=1
+  done
+  [ "$moved" = 1 ] && echo "claude: moved the unpacked bundle from $OLD to $HERE" >&2
+fi
+
+sock=()
+case "$1" in
+  ""|-*)
+    case " $* " in
+      *" --messaging-socket-path"*) ;;
+      *)
+        rt="$PREFIX/tmp/claude-rt"
+        if mkdir -p "$rt" 2>/dev/null && chmod 700 "$rt"; then
+          sock=(--messaging-socket-path "$rt/cc-$$-$RANDOM.sock")
+        fi ;;
+    esac ;;
+esac
+
+run_done() {
+  [ ${#sock[@]} -gt 0 ] && rm -f "${sock[1]}"
+  [ -t 1 ] && printf '\r\n'
+  exit "$1"
+}
+
+if [ -z "$CLAUDE_NODE" ] && [ -f "$PREFIX/opt/claude-musl/default" ] &&
+   [ -x "$PREFIX/bin/claude-musl" ]; then
+  "$PREFIX/bin/claude-musl" "${sock[@]}" "$@"
+  status=$?
+  [ "$status" -ne 127 ] && run_done "$status"
+fi
+
+CLAUDE_NODE_DIR="$HERE"
+"$PREFIX/bin/node" -r "$CLAUDE_NODE_DIR/bun-shim.js" "$CLAUDE_NODE_DIR/launch.cjs" "${sock[@]}" "$@"
+run_done $?

@@ -8,6 +8,7 @@ fake key, fresh temp HOME per run.
   python3 -I tools/claude-bench/bench.py --work DIR --cli-js cli.js \
       --cli-qbc cli.qbc --cli-chunks cli.chunks --host-dir HOST \
       --jsc BIN --qjs BIN [--runs 5] [--configs a,b] [--phases load,session]
+      [--cli-qbc-rom cli-rom.qbc] [--mem]
 
 tools/claude-bench/run.sh builds the inputs and calls this. Prints one
 table (best / median over runs) and writes DIR/results.json.
@@ -18,6 +19,21 @@ session: interactive `claude` under a pty: time to the prompt, one prompt
          round trip (BENCHPING -> BENCH_PONG on screen), one Bash tool call
          through just-bash (mock tool_use `ls | wc -l`; tool_use sent ->
          tool_result request received, from the mock's clock), peak RSS.
+
+--memstats (qjs configs): CLAUDE_QJS_MEMSTATS=<file> and a SIGUSR1 heap
+snapshot (engine/claude_host/claude_host.c memstats_dump) at the prompt, after
+the round trip and after the Bash turn; "top level done" is taken by the host.
+The snapshots land in the run's result as mem.<label>; the Bash-turn one is
+also flattened to js_heap_mb (after GC), js_heap_pre_gc_mb, anon_mb (macOS
+footprint / Linux RssAnon) and file_mb (resident file-backed: macOS external,
+Linux RssFile; a mapped .qbc is here) so they get medians.
+--qbc NAME=PATH (repeatable): one more qjs config running that cli.qbc (strip
+level comparisons; a NAME ending in -mmap runs it with CLAUDE_QBC_MMAP=1).
+The prompt snapshot is flattened too: prompt_js_heap_mb, prompt_anon_mb,
+prompt_file_mb. --qjs-x BIN: a claude-qjs built with
+quickjs-exec-stats.patch for config names ending in -x.
+qjs-rom / qjs-rom-mmap: a .qbc compiled with --rom (--cli-qbc-rom), read
+         into the heap / mapped and run in place (CLAUDE_QBC_MMAP=1).
 """
 import argparse, fcntl, json, os, re, select, signal, statistics, struct, subprocess, sys, termios, time
 
@@ -29,13 +45,35 @@ FAKE_KEY = 'sk-ant-bench-not-a-real-key'
 def configs(a):
     q = [a.qjs, '--host-dir', a.host_dir]
     j = [a.jsc, '--host-dir', a.host_dir]
-    return {
+    cf = {
         'jsc-jit': (j + ['--cli', a.cli_js], {}),
         'jsc-nodfg': (j + ['--cli', a.cli_js], {'JSC_useDFGJIT': 'false'}),
         'jsc-nojit': (j + ['--cli', a.cli_js], {'JSC_useJIT': 'false'}),
         'qjs-qbc': (q + ['--cli', a.cli_qbc], {}),
         'qjs-src': (q + ['--cli', a.cli_chunks], {}),
+        'qjs-rom': (q + ['--cli', a.cli_qbc_rom or a.cli_qbc], {}),
+        'qjs-rom-mmap': (q + ['--cli', a.cli_qbc_rom or a.cli_qbc], {'CLAUDE_QBC_MMAP': '1'}),
     }
+    for x in a.qbc:
+        n, path = x.split('=', 1)
+        b = a.qjs_x if n.endswith('-x') and a.qjs_x else a.qjs
+        # a name ending in -mmap runs a --rom .qbc in place (CLAUDE_QBC_MMAP=1)
+        cf[n] = ([b, '--host-dir', a.host_dir, '--cli', path], {'CLAUDE_QBC_MMAP': '1'} if n.endswith('-mmap') else {})
+    return cf
+
+
+def mem_snap(pty, path, label, want):
+    # SIGUSR1 -> one JSON line in path; wait for it (the host takes it on its
+    # next loop turn), keep pumping the pty so the TUI never blocks on output
+    os.kill(pty.p.pid, signal.SIGUSR1)
+    end = time.monotonic() + 30
+    while time.monotonic() < end:
+        rows = events(path)
+        if len(rows) >= want:
+            rows[want - 1]['label'] = label
+            return rows[want - 1]
+        pty.pump(0.05)
+    return None
 
 
 def fresh_home(a, tag):
@@ -148,14 +186,20 @@ def events(path):
         return []
 
 
+
 def run_session(a, name, argv, extra, i):
     tag = '%s-session-%d' % (name, i)
     home = fresh_home(a, tag)
+    if a.memstats and name.startswith('qjs'):
+        extra = dict(extra, CLAUDE_QJS_MEMSTATS=os.path.join(a.work, 'logs', tag + '.mem.jsonl'))
+        open(extra['CLAUDE_QJS_MEMSTATS'], 'w').close()
     evpath = os.path.join(a.work, 'events.jsonl')
     open(evpath, 'w').close()
     t0 = time.monotonic()
     pty = Pty(argv + ['--'], env_for(a, home, extra), os.path.join(a.work, 'proj'), os.path.join(a.work, 'logs', tag + '.log'))
     res = {}
+    mem = extra.get('CLAUDE_QJS_MEMSTATS')
+    snaps = {}
     try:
         t = pty.wait_for(READY, 180)
         if t is None:
@@ -164,6 +208,8 @@ def run_session(a, name, argv, extra, i):
         res['tui_cpu_ms'] = cpu_ms(pty.p.pid)
         # let startup side work settle a little (still pumping output)
         pty.wait_for(r'$^', 2.0)
+        if mem:
+            snaps['prompt'] = mem_snap(pty, mem, 'prompt', len(events(mem)) + 1)
         mark = len(pty.buf)
         pty.write('BENCHPING')
         pty.wait_for(r'BENCHPING', 10, mark)
@@ -177,6 +223,8 @@ def run_session(a, name, argv, extra, i):
         res['roundtrip_ms'] = (t - t1) * 1000
         res['roundtrip_cpu_ms'] = cpu_ms(pty.p.pid) - c1
         pty.wait_for(r'$^', 0.5)
+        if mem:
+            snaps['roundtrip'] = mem_snap(pty, mem, 'roundtrip', len(events(mem)) + 1)
         mark = len(pty.buf)
         pty.write('BENCHBASH')
         pty.wait_for(r'BENCHBASH', 10, mark)
@@ -196,6 +244,22 @@ def run_session(a, name, argv, extra, i):
             res['tool_ms'] = got[0] - sent[0]
         m = re.search(r'BENCH_TOOL_DONE\s*(\d+)', pty.text(mark))
         res['tool_out'] = m.group(1) if m else None
+        if mem:
+            pty.wait_for(r'$^', 0.5)
+            snaps['bash'] = mem_snap(pty, mem, 'bash', len(events(mem)) + 1)
+            top = [r for r in events(mem) if r.get('label') == 'top_level_done']
+            if top:
+                snaps['top'] = top[0]
+            res['mem'] = snaps
+            b = snaps.get('bash') or {}
+            for k, src in (('js_heap_mb', 'malloc_size'), ('js_heap_pre_gc_mb', 'malloc_pre_gc'),
+                           ('anon_mb', 'rss_anon'), ('file_mb', 'rss_file')):
+                if isinstance(b.get(src), (int, float)) and b[src] >= 0:
+                    res[k] = b[src] / 1048576
+            p = snaps.get('prompt') or {}
+            for k, src in (('prompt_js_heap_mb', 'malloc_size'), ('prompt_anon_mb', 'rss_anon'), ('prompt_file_mb', 'rss_file')):
+                if isinstance(p.get(src), (int, float)) and p[src] >= 0:
+                    res[k] = p[src] / 1048576
     except RuntimeError as e:
         print('  %s: %s (log %s)' % (tag, e, pty.log.name), file=sys.stderr)
         res = None
@@ -229,11 +293,15 @@ def main():
     ap = argparse.ArgumentParser()
     for k in ('work', 'cli-js', 'cli-qbc', 'cli-chunks', 'host-dir', 'jsc', 'qjs'):
         ap.add_argument('--' + k, required=True)
+    ap.add_argument('--cli-qbc-rom')
     ap.add_argument('--runs', type=int, default=5)
     ap.add_argument('--port', type=int, default=18791)
     ap.add_argument('--configs', default='jsc-jit,jsc-nojit,qjs-qbc,qjs-src')
     ap.add_argument('--phases', default='load,session')
     ap.add_argument('--session-configs', default='jsc-jit,jsc-nojit,qjs-qbc')
+    ap.add_argument('--memstats', action='store_true')
+    ap.add_argument('--qbc', action='append', default=[])
+    ap.add_argument('--qjs-x')
     a = ap.parse_args()
     for d in ('proj', 'emptybin', 'logs', 'homes'):
         os.makedirs(os.path.join(a.work, d), exist_ok=True)
@@ -253,6 +321,8 @@ def main():
         for i in range(a.runs):
             for name in names:
                 argv, extra = cf[name]
+                if a.memstats:
+                    print('uptime  %s' % subprocess.run(['uptime'], capture_output=True, text=True).stdout.strip(), flush=True)
                 if 'load' in phases:
                     r = run_load(a, name, argv, extra, i)
                     results.setdefault(name, {}).setdefault('load', []).append(r)

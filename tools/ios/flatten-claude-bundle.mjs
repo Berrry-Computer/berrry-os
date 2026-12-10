@@ -102,10 +102,13 @@ async function post(src, outPath) {
   const side = [];
   let note = '';
   if (opts.trace) {
-    const old = 'var __esm=(fn92,res2)=>function __init(){return fn92&&(res2=(0,fn92[__getOwnPropNames(fn92)[0]])(fn92=0)),res2};';
-    if (!src.includes(old)) throw new Error('--trace: __esm helper not found');
-    src = src.replace(old, 'var __esm=(fn92,res2)=>function __init(){if(!fn92)return res2;var k=__getOwnPropNames(fn92)[0],f=fn92[k],P=globalThis.__esmProf||(globalThis.__esmProf={list:[]}),t=globalThis.__host?globalThis.__host.now():0;' +
-      'fn92=0;P.list.push([k.replace(/^.*\\//,""),t,0,0,0]);return res2=f()};');
+    // the helper's parameter names are minified per release (fn92/res2 in 2.1.310, fn129/res3 in 2.1.337)
+    const re = /var __esm=\(([\w$]+),([\w$]+)\)=>function __init\(\)\{return \1&&\(\2=\(0,\1\[__getOwnPropNames\(\1\)\[0\]\]\)\(\1=0\)\),\2\};/;
+    const m = src.match(re);
+    if (!m) throw new Error('--trace: __esm helper not found');
+    const [fn, res] = [m[1], m[2]];
+    src = src.replace(m[0], () => `var __esm=(${fn},${res})=>function __init(){if(!${fn})return ${res};var k=__getOwnPropNames(${fn})[0],f=${fn}[k],P=globalThis.__esmProf||(globalThis.__esmProf={list:[]}),t=globalThis.__host?globalThis.__host.now():0;` +
+      `${fn}=0;P.list.push([k.replace(/^.*\\//,""),t,0,0,0]);return ${res}=f()};`);
     note += ' trace';
   }
   if (opts.bunfsFile) {

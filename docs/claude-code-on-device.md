@@ -30,15 +30,27 @@ The pieces live in `agents/claude-node/`:
 
 ### How `claude()` is wired
 
-`/sdcard/berry-os/.bashrc` (sourced via `.profile`; the terminal sets `HOME=/sdcard/berry-os`) defines:
+The shell policy is tracked in the repo, so a `git pull` changes it with no
+native build:
 
-```sh
-CLAUDE_NODE_DIR=/sdcard/berry-os/agents/claude-node
-claude() {
-  node -r "$CLAUDE_NODE_DIR/bun-shim.js" "$CLAUDE_NODE_DIR/launch.cjs" "$@"
-  status=$?; [ -t 1 ] && printf '\r\n'; return "$status"
-}
-```
+- `agents/claude-node/claude` is the wrapper: `claude-musl` when opted in
+  (`docs/claude-musl-on-device.md`), else `node -r bun-shim.js launch.cjs`. It
+  passes `--messaging-socket-path $PREFIX/tmp/claude-rt/cc-<pid>-<n>.sock`
+  when there is no subcommand (Claude refuses its default socket dir because
+  `/data/data` is owned by system, and `CLAUDE_CODE_TMPDIR`/`XDG_RUNTIME_DIR`
+  do not move it) and removes the socket on exit. It also moves an unpacked
+  bundle left in `vibe/claude-node` by the December layout move, once.
+- `agents/shell/bashrc.sh` is the shell setup (env, prompt, `claude()`, the
+  codex proxy warm-start, `GIT_SSH_COMMAND`).
+
+Native (`pty_android.c`, on every shell start) keeps only the bootstrap:
+`$PREFIX/bin/claude` and `$PREFIX/bin/codex` as stubs that exec the tracked
+wrappers (the claude stub runs the plain node re-host if the wrapper is
+missing), the open-url launchers, `BERRRY_AGENTS` (the agents dir it
+resolves), a `~/.profile`/`~/.bashrc` when missing, and one line marked
+`# berrry-rc` appended to an existing `~/.bashrc` that sources
+`$BERRRY_AGENTS/shell/bashrc.sh`. Appended after the old content, so its
+`claude()` replaces a stale one.
 
 ### Updating to a new version
 
@@ -64,7 +76,7 @@ claude() {
 
 3. Add `Bun.*` polyfills to `bun-shim.js` / `bun-ant.js` only if a new release trips on one. To list what a bundle calls: `rg -oh 'Bun\.[a-zA-Z_.]+' agents/claude-node/bundle | sort | uniq -c`. Known unimplemented and so far unreached: `Bun.serve`, `Bun.connect`, `Bun.file`, `Bun.SQL`, `Bun.WebView`, `Bun.Image`.
 
-`CLAUDE_CODE_EXECPATH`: the Bash tool's shell snapshot defines `grep`/`find` functions that re-exec `$CLAUDE_CODE_EXECPATH` as the embedded ugrep/bfs. Under node that path is `node`, so every bare `grep`/`find` failed. `launch.cjs` patches the bundle to export `$VIBE_CC_EXECPATH` (unset = empty) instead, and the functions fall back to the real `grep`/`find`. 2.1.337 sets it through a helper (`function X(){let e={};return e[K]=process.execPath,e}`, `K="CLAUDE_CODE_EXECPATH"`) that `launch.cjs`'s regex does not match yet (measured on the Mac 2026-12-08: `ugrep: bad option: -G` in the Bash tool); `tools/ios/flatten-claude-bundle.mjs` has the extra pattern (`EXECPATH_FN_RE`).
+`CLAUDE_CODE_EXECPATH`: the Bash tool's shell snapshot defines `grep`/`find` functions that re-exec `$CLAUDE_CODE_EXECPATH` as the embedded ugrep/bfs. Under node that path is `node`, so every bare `grep`/`find` failed. `launch.cjs` patches the bundle to export `$VIBE_CC_EXECPATH` (unset = empty) instead, and the functions fall back to the real `grep`/`find`. 2.1.337 sets it through a helper (`function X(){let e={};return e[K]=process.execPath,e}`, `K="CLAUDE_CODE_EXECPATH"`); `launch.cjs` matches that too (`EXECPATH_FN_RE`, shared with `tools/ios/flatten-claude-bundle.mjs`): checked on MP01 2026-12-09, a Bash-tool `grep -r`/`find` under node 2.1.337 runs the real grep/find with `CLAUDE_CODE_EXECPATH` empty. Since December 2026 the phone's default `claude` is the musl binary (`docs/claude-musl-on-device.md`); this node path is the fallback (`CLAUDE_NODE=1`).
 
 ### Verifying a new version actually runs
 

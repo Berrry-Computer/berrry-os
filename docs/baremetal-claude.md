@@ -232,6 +232,145 @@ within that noise, not a speedup to rely on. What holds: 2.1.337 costs
 of heap, and fits in `--mem 2048` with 1.5 GiB to spare. Logs, serial and
 screenshots per run were kept outside the repo (bench scratch dir).
 
+## Where the memory goes (2.1.337, Mac, 2026-12-09)
+
+Goal: what to cut so `claude` fits on the Kindle (474 MB, armv7) next to
+the Berrry UI. M1 Mac, `claude-qjs` at -O2, QuickJS 2026-06-04 + the
+`hosts/kindle/quickjs-*.patch` set, the `tools/claude-bench` mock (fake key,
+fresh HOME per run, work dir outside the repo). 3 interleaved runs per
+config, median; load average 4-15 (other agents' QEMU and builds).
+
+How: `CLAUDE_QJS_MEMSTATS=1` (stderr) or `=PATH` (appended) makes
+`claude-qjs` write one JSON line of `JS_ComputeMemoryUsage` (after a
+`JS_RunGC`; `malloc_pre_gc` is the heap before it) plus RSS, peak RSS and
+CPU time at "cli.js top level done" and on every `SIGUSR1`, plus
+`rss_anon` / `rss_file` (`ClaudePlatform.mem_split`: macOS phys_footprint /
+external, Linux RssAnon / RssFile) and `qbc_mapped` (bytes of a `--rom`
+.qbc mapped with `CLAUDE_QBC_MMAP=1`, else 0); also at "bytecode_loaded"
+and "exit".
+`bench.py --memstats` sends the signal at the prompt, after the round trip
+and after the Bash turn; `--qbc NAME=PATH` adds a config per bytecode file.
+`tools/claude-bench/quickjs-exec-stats.patch` (not applied by
+`patch-quickjs.sh`; build with `-DCONFIG_EXEC_STATS`) marks each function
+bytecode when `JS_CallInternal` first enters it and adds `bc_funcs_run` /
+`bc_code_run` to the line.
+
+Heap breakdown, 2.1.337, `--strip 1` (what ships), MiB:
+
+```text
+                              top level   prompt  round trip  Bash turn
+heap (malloc_size)                195.7    219.7       222.6      231.9
+  bytecode (js_func_code_size)     30.7     29.1        29.1       30.4
+  pc2line (line tables)            14.5     14.0        14.0       14.6
+  function headers, vardefs,
+    cpool, closure vars            56.2     54.3        54.2       56.0
+  atoms                            30.2     29.8        29.8       31.5
+  strings                           4.0      6.0         6.2        6.4
+  objects                           7.2     13.6        14.0       14.8
+  properties                        8.3     13.8        14.2       15.1
+  shapes                            3.6      4.7         4.8        4.9
+  other (malloc slack, var refs,
+    array storage, maps, ...)      41.0     54.3        56.2       58.0
+QuickJS's own count (used_size)   154.8    167.6       169.0      176.6
+functions (bytecode)              263.7k   261.1k     261.1k     269.6k
+atoms                             430.2k   428.7k     428.7k     448.6k
+objects                           117.3k   223.5k     230.0k     243.2k
+functions entered so far           0.0%     6.7%        9.0%       9.9%
+bytecode bytes entered             0.1%     6.6%       10.0%      11.9%
+RSS (Mac, overstated: below)      270.0    299.5       306.4      328.9
+```
+
+2.1.310 at the prompt for comparison (`--strip 1`): heap 172.7 (bytecode
+21.6, pc2line 9.9, headers 38.6, atoms 27.5, strings 4.4, objects 12.0,
+properties 11.7, shapes 4.0, other 42.8), 192.6k functions, 342k atoms.
+The Bash turn adds 8.5k functions on 2.1.337 (just-bash's `jb.cjs.qbc` is
+loaded on first use).
+
+Strip levels (`claude-qjs --compile ... --strip N`: 0 keeps source, 1 =
+`JS_STRIP_SOURCE`, 2 = `JS_STRIP_DEBUG`, no line tables or local names; all
+three already existed). `--version` rows: 5 runs; session rows: 3 runs.
+
+```text
+                              --strip 0     --strip 1     --strip 2
+2.1.337 cli.qbc             209,107,580    98,038,886    79,686,864 B
+--version CPU                    563           489           437 ms
+--version peak RSS               489           268           232 MiB
+CPU to the prompt                990           700           760 ms (ps, 10 ms steps)
+heap at the prompt             328.4         219.7         193.4 MiB
+  QuickJS used_size            265.9         167.6         145.9 MiB
+  function headers             152.5          54.3          46.4 MiB
+  pc2line                       14.0          14.0           0.1 MiB
+session CPU                     2449          1923          1863 ms
+session peak RSS (Mac)           574           329           286 MiB
+round trip + Bash turn (7)       3/3           3/3           3/3
+stack trace                 at f (file:line:col)  same     "at O2" names only
+
+2.1.310 cli.qbc                   -     69,215,131    56,968,174 B
+heap at the prompt                -          172.7         154.6 MiB
+session peak RSS (Mac)            -            279           247 MiB
+```
+
+`--strip 2` saves 26 MiB of heap at the prompt on 2.1.337 (pc2line 14 MiB,
+the debug part of 263k function headers 8 MiB, allocator slack) and 18 MB
+of file, at no CPU cost; Claude works the same. What you lose: stack traces
+keep function names only (`ERROR cannot convert bigint to number` showed
+`- at O2 - at eMo - at q8 ...` instead of `cli.chunks:377:1526`). The
+names are minified but most are greppable in the flat bundle, which is
+enough to find a host bug (it found the one below). `--strip 0` keeps a
+copy of the source per nested function: +98 MiB of headers, never worth it.
+
+Mac RSS overstates. `vmmap -summary` at top level (`--version` held
+open with `CLAUDE_HOST_DEFER_ENTRY=stdin`): physical footprint 190 MiB
+against RSS 262-274 MiB and `malloc_size` 196 MiB. The difference is 59.7
+MiB of `MALLOC_LARGE_REUSABLE` (the freed per-chunk bytecode read buffers,
+madvised but still counted in RSS) plus shared-cache pages. Use
+`malloc_size` (or QuickJS's `used_size`, which also leaves out the
+allocator's rounding) for Kindle projections. Also not live memory:
+`binary_object_size` (98 MB) is a running total of `JS_ReadObject` input
+bytes, never decremented.
+
+Estimates for the two other ideas (not implemented here):
+
+- Bytecode used in place from an mmapped `.qbc` (`JS_READ_OBJ_ROM_DATA`):
+  29.1 MiB at the prompt, 30.4 MiB after a Bash turn, leaves the malloc
+  heap (the bytecode is the tail of each `JSFunctionBytecode` allocation,
+  and ROM data leaves it out). The line tables are copied even then (+14
+  MiB unless `--strip 2`, or a QuickJS change). With `--strip 2`: heap at
+  the prompt ~164 MiB. Caveats from the reader: it keeps the buffer only
+  while every atom index in the file equals the runtime's atom id
+  (`is_rom_data` falls back to copying otherwise), so the file must be
+  written against the exact atom table the runtime has when it reads it.
+  And it walks every function's bytecode to take atom references, so all
+  ~30 MiB of pages are touched once at load. Those pages are clean and
+  file-backed: the kernel can drop them, but RSS shows them until it does.
+- Cold code: by the end of a session (prompt, round trip, Bash turn) 90.1%
+  of the functions (242.8k of 269.6k) and 88.1% of the bytecode bytes
+  (28.1 of 31.9 MB) were never entered; 2.1.310: 88.9% / 87.1%. At the
+  prompt only 6.7% have run, and at top level 104 functions (esbuild's lazy
+  module init). Not materializing never-run functions (read them from the
+  mapped file on first call) bounds the saving at ~0.88 x (bytecode 30.4 +
+  headers 56.0 + pc2line 14.6) = ~89 MiB at `--strip 1`, ~70 MiB at
+  `--strip 2`. Atoms used only by cold code would come on top (share
+  unknown).
+
+Other findings:
+
+- Atoms are as big as the bytecode: 430k atoms, 30 MiB, and `--strip 2`
+  removes only 1.1k of them (the local names it drops are short minified
+  names that other code uses too). `split-bundle.mjs` turns the bundle's
+  146,863 top-level names into globals so that chunks can be separate
+  scripts. Each one is an atom plus a global-object property.
+- Function headers (54 MiB, ~218 B per function) outweigh the bytecode (29
+  MiB, ~117 B per function). That makes the cold-code idea worth more than
+  the mmap one.
+- Host bug found on the way, fixed in `hosts/ios/ClaudeHost/js/node.js`:
+  `Stats#isFile/isDirectory/isSymbolicLink/...` did `this.mode &
+  S_IFMT`, which throws `cannot convert bigint to number` on the stats
+  `lstatSync(p, {bigint: true})` returns. 2.1.337's TUI hit it before the
+  prompt whenever the working directory was inside a git repository with a
+  `.claude/settings.local.json` (the folder-trust check walks the path with
+  bigint lstat). It now uses `Number(this.mode)`.
+
 ## DOSBox-X (2026-12-01, `run-dosbox.sh --mem 2048`)
 
 Image: `mk-image.sh --boot 'app.terminal@full()' --rtc-local --fbdump
@@ -299,9 +438,211 @@ in `RENDER_EndUpdate` during boot.
   (`retry=0`). The earlier double was the SDK's retry after a 946 s stall
   while the Mac slept.
 
+## Bytecode in place (2026-12-09)
+
+Goal: keep Claude Code's opcodes out of the QuickJS heap, in clean
+file-backed pages the kernel can drop and re-read (the Kindle PW5 has
+474 MB and no swap, so anonymous memory is the only kind that counts
+against the OOM killer).
+
+QuickJS has `JS_READ_OBJ_ROM_DATA` (use the caller's buffer, don't copy),
+but it falls back to copying as soon as one atom of the file has a
+different index in the runtime, which is always the case once the context
+exists. quickjs-ng dropped the flag as broken (v0.4.1, "Remove broken
+JS_READ_OBJ_ROM_DATA flag", PR #216); Bellard's mquickjs relocates bytecode
+before it goes into ROM, a different engine.
+
+Options checked:
+
+- **Atom indirection at run time** (file-local atom numbers, mapped through
+  a per-module table at each atom opcode): an extra load on every
+  `get_field`/`put_field`/... in the interpreter and ~40 opcode sites to
+  change. Not built: the next option costs nothing at run time.
+- **Relocate in place in a `MAP_PRIVATE` mapping**: every page with an atom
+  operand is written, so it turns anonymous. Measured on 2.1.337 (`--strip
+  1`): 15,016 of the 4 KB pages hold an atom operand = 58.7 MB dirtied,
+  more than the 47 MB of bytecode + pc2line it would save. Rejected.
+- **Matching atom numbers (chosen)**: `hosts/kindle/quickjs-zzz-rom-atoms.patch`.
+  `claude-qjs --compile cli.chunks cli-rom.qbc --strip 1 --rom` compiles
+  every chunk, keeps them all alive, writes the compiler's atom table once
+  (`JS_WriteRomAtoms`, 22,113,768 B for 2.1.337, 430k atoms) and then the
+  chunks with `JS_WRITE_OBJ_ROM_ATOMS`: atoms as the compiler's own
+  indexes, no per-chunk table. At startup `claude_host_run` installs that
+  table right after `JS_NewRuntime`, before the context makes any atom of
+  its own (`JS_LoadRomAtoms`, each index checked), so every index in the
+  file means the same string in the runtime. With `CLAUDE_QBC_MMAP=1` the
+  host maps the file (`ClaudePlatform.map_file`, POSIX only; NULL on bare
+  metal) and reads the chunks with `JS_READ_OBJ_ROM_DATA`: opcodes and
+  pc2line stay in the map. Without the variable the same file is read and
+  copied as before. The interpreter is unchanged. A ROM-atoms chunk is
+  refused unless its table (by FNV hash) is loaded, and every atom index in
+  it is range-checked. Old `.qbc` files load exactly as before;
+  `--compile` without `--rom` writes byte-identical output with the patch.
+  The map is never unmapped (functions point into it for the life of the
+  runtime).
+
+What stays in the heap in ROM mode: function headers, vardefs, closure
+vars, constant pools, atoms (the table makes them all at startup instead of
+per chunk; ~4.5k more stay alive to the end, 0.45 MB). `--rom` file:
+95,362,169 B vs 98,038,542 B (atoms written once).
+
+Measured on the Mac (M1, 2.1.337, `--strip 1`, `tools/claude-bench`, mock
+API; 5 interleaved runs, best/median; load average 4.6-7.7 at start,
+7.2-7.7 at end). `js heap` = `JS_ComputeMemoryUsage` malloc_size at exit
+(no GC first), footprint/file = `vmmap --summary` after the Bash turn.
+Since then both come from `CLAUDE_QJS_MEMSTATS` (`bench.py --memstats`:
+`js_heap_mb` after a GC, `anon_mb`, `file_mb` at the Bash turn); one run
+after the merge: qjs-qbc 232 / 240 / 1 MiB, qjs-rom 234 / 254 / 1,
+qjs-rom-mmap 182 / 199 / 92.
+
+```text
+                                qjs-qbc     qjs-rom      qjs-rom-mmap
+                                (default)   (copy)       (CLAUDE_QBC_MMAP=1)
+--version: eval to top level    407/540     475/519      378/399 ms
+  of which atom table install   -           145-169      137-144 ms
+  heap at top level             205.2       205.2        150.7 MB
+    bytecode / pc2line          32.2 / 15.2 32.2 / 15.2  0.18 / 0.11 MB
+  peak RSS                      265/267     227/235      244/247 MB
+session (TUI, ping, Bash turn)
+  launch to prompt              646/745     732/812      626/685 ms
+  ping round trip               175/180     163/171      173/181 ms
+  Bash turn                     411/476     394/438      452/468 ms
+  session CPU                   1472/1593   1478/1656    1420/1511 ms
+  js heap at exit               234/234     245/245      186/186 MiB
+  footprint (anon dirty)        235/243     258/261      203/206 MiB
+  footprint peak                246/250     258/261      226/229 MiB
+  mapped file resident / dirty  -           -            91 / 0 MiB
+  peak RSS (anon + file)        317/327     302/307      338/339 MiB
+```
+
+The heap drop is 48-51 MiB: bytecode 30.4 + pc2line 14.5 MiB at the end
+of the session, plus ~26k fewer malloc blocks. `qjs-rom` (copy) ends 11 MiB
+higher than `qjs-qbc` only in uncollected objects/props/strings at exit
+(GC timing: same atoms, bytecode and functions); its peak RSS is lower
+because the per-chunk read buffer (up to 24.4 MB for chunk 5) and the
+per-chunk atom tables are gone. No interpreter cost: CPU and turn times are
+within the run-to-run spread. Correctness, each config: TUI to the prompt,
+`/help`, Read + Edit (mock `BENCHREAD`/`BENCHEDIT`, file changed), Bash
+tool, `-p`, `--continue -p`, `--resume <id> -p`, exit 0.
+
+On Linux (the Kindle) the same split shows as `RssAnon` (heap, what the
+OOM killer weighs) and `RssFile` (the map: clean page cache, dropped under
+pressure and read back from flash on the next touch). Loading scans every
+opcode once (to take atom references), so the whole file is resident right
+after load; the 22 MB atom table part is never read again and most of
+Claude Code's functions never run, so those pages are the first to go.
+Expected on the PW5: about 45 MiB less anonymous memory at the prompt
+(bytecode and pc2line bytes are the same on 32-bit) and no 24 MB read
+buffer at load. Not run on the device yet: the Kindle runs Claude Code on
+node today, this is for claude-qjs there. The patch builds into the armv7
+Kindle runner (`ARTIFACT_DIR=... build-berrry-js-runner.sh kindle`, static
+ELF 32-bit ARM) and into an x86 (i386 musl) compile of quickjs.c and
+claude_host.c.
+
+Use: `claude-qjs --compile cli.chunks cli-rom.qbc --strip 1 --rom`, then
+`CLAUDE_QBC_MMAP=1 claude-qjs --cli cli-rom.qbc ...`; bench with
+`tools/claude-bench/run.sh ... --configs qjs-qbc,qjs-rom-mmap --memstats`.
+Risks: the reader trusts nothing it can range-check, but a ROM-atoms file
+needs the exact table it was written with (hash-checked); truncating or
+rewriting a mapped `.qbc` while claude runs is undefined (SIGBUS), so
+install a new one under a new name and rename it over.
+
+## Hot/cold split (2026-12-09)
+
+Goal: keep the bytecode of modules a session never runs out of the heap.
+The iOS split (`flatten-claude-bundle.mjs --split`, docs/ios-berrry-os.md)
+already cuts the flat bundle at Bun's `__esm` chunks: a chunk whose init
+did not run in a traced session goes to `cli.cold.js` (init body as
+`__ccB_X=function(){...}`, its functions as `f=function f(){...}`; a cold
+function any hot code names stays hot), and the hot file keeps a stub per
+cold init that loads the cold file on its first call. claude-qjs reuses
+that pass unchanged and compiles both halves to bytecode.
+
+Trace (`tools/baremetal/claude/trace-hot.sh`): a `--trace` bundle records
+every `__esm` init; `tools/claude-bench/sessions.py` runs it against the
+mock with `CLAUDE_HOST_PROFILE` and the union becomes
+`tools/baremetal/claude/hot-2.1.337.txt` (chunk names only). Chunks that
+ran, of 4,215:
+
+```text
+--version                22     resume, then --resume <id>   2,313 / 2,341
+-p BENCHPING          2,076     Read + Edit                  2,322
+start to the prompt   2,306     /help /status /model /config
+prompt round trip     2,313       /context /cost /memory
+Bash tool             2,313       /permissions /agents /mcp  2,385
+union                 2,537 (60%); never run: 1,678 chunks
+```
+
+Never run: 1,678 init bodies + 13,462 functions = 22.08 MB of source,
+23.8 MB of bytecode at `--strip 1` (18.7 MB at `--strip 2`). 2,141
+functions owned by cold chunks stay hot because hot code names them
+(2.1.310 had 1). The hot `cli.qbc` is 67.4 MB instead of 98.0 MB.
+
+Build: `sh tools/baremetal/claude/build-split.sh [--strip N] [--rom]
+[OUT]` (default `build/claude-qjs/split`) writes `cli.qbc` (hot),
+`cli.cold.qbc`, `cli.bunfs.json` (the `/$bunfs` assets, already a side
+file on iOS) and keeps `cli.cold.js` as the fallback. Install the three
+side by side; `claude-qjs --cli OUT/cli.qbc`. `bootstrap.js`
+`__ccLoadCold` runs `<cli>.cold.qbc` through `H.compileFile` (as global
+scripts, like the hot file) when it exists; without it, it evaluates
+`cli.cold.js` as before (1,223 ms to parse on the Mac vs 92-139 ms for the
+bytecode). QuickJS does not preload the cold file after the prompt (iOS
+does): `CLAUDE_HOST_COLD_PRELOAD=N` (> 0) loads it N ms after the first
+`❯`. `--rom` compiles the hot half with ROM atoms ("Bytecode in place");
+the cold half stays a plain `.qbc` that is copied into the heap when it
+loads (a ROM file needs the one atom table the runtime installed at
+start). The plain `cli.qbc` path is unchanged.
+
+Correctness (`sessions.py`, both `split` and `--strip 2 --rom` +
+`CLAUDE_QBC_MMAP=1`): `--version`, `-p`, start to `❯`, prompt round trip,
+Bash `ls | wc -l`, Read + Edit (file changed), the ten slash commands
+above then a round trip, `--resume <id>` + round trip: all pass with no
+cold init. `claude mcp list` (not traced) runs 18 cold inits: the cold
+file loads in 92-98 ms and the command prints its answer.
+
+Measured (Mac M1, `tools/claude-bench/bench.py --memstats`, mock API, 5
+interleaved runs, median; load average 2.3 at start, 1.7 at end). Heap =
+`JS_ComputeMemoryUsage` after a GC, anon = macOS footprint, file = mapped
+`.qbc` resident; prompt = SIGUSR1 snapshot 2 s after `❯`.
+
+```text
+                          strip 1                    strip 2 + --rom, CLAUDE_QBC_MMAP=1
+                          unsplit  bunfs  split      unsplit   split
+bytes read at start (MB)  98.0     98.0   74.5       78.0      59.6
+  hot .qbc + bunfs.json   98.0     90.9+7.1 67.4+7.1 78.0      52.5+7.1
+--version CPU (ms)        397      386    307        341       252
+--version peak RSS (MB)   261      255    195        221       166
+heap at top level (MiB)   195.7    187.9  148.8      135.1     103.4
+CPU to the prompt (ms)    730      750    630        640       570
+heap at the prompt (MiB)  220      221    181        162       139
+anon at the prompt (MiB)  220      220    184        165       136
+file at the prompt (MiB)  1        1      1          76        51
+round trip CPU (ms)       160      160    150        150       150
+Bash turn CPU (ms)        600      590    580        580       570
+anon after Bash (MiB)     252      250    212        211       180
+session peak RSS (MiB)    345      349    303        330       292
+session CPU (ms)          2255     2266   2037       2083      1913
+```
+
+The split takes 39 MiB of heap off the prompt at `--strip 1` and 23 MiB
+on top of strip 2 + ROM/mmap (the bytecode there is already in the file
+map, so what the split removes is function headers, constants, atoms and
+the 25 MB of mapped file); all three together are 220 -> 136 MiB anon at
+the prompt, 730 -> 570 ms CPU to it. The bunfs side file alone saves
+nothing at the prompt: Claude Code reads a `/$bunfs` text asset during
+startup, so `cli.bunfs.json` (7.1 MB) is read and parsed every run.
+
+Risks: a session that reaches any cold init (`claude mcp list`, a provider
+or feature the trace did not run) loads all 23.8 MB at once, so its heap
+goes back to the unsplit figure (the file is one group, not per chunk).
+The hot list is per release (chunk names); a list from another version
+splits wrong but stays correct (more cold loads). A cold function becomes
+`f=function f(){}`, so code that reassigns `f` from inside it would
+differ (none found on iOS since 2.1.310).
+
 ## Not done / limits
 
-- Bash: no processes. Bash runs in-process on just-bash (`/claude/host/just-bash`); everything else that spawns gets ENOSYS. The only programs are just-bash's builtins plus the `bin/` commands (`node`, `git`) and its `curl`/`wget`.
+- Bash: no processes on bare metal (the POSIX hosts, Mac and Kindle, have real ones: `engine/claude_host/proc_posix.c`, docs/kindle-claude-code.md). Bash runs in-process on just-bash (`/claude/host/just-bash`); everything else that spawns gets ENOSYS. The only programs are just-bash's builtins plus the `bin/` commands (`node`, `git`) and its `curl`/`wget`.
 - `node` shares Claude Code's process: one cwd, one set of builtins, no `worker_threads`, no native addons; a script that spins forever freezes Claude too.
 - `git`: no merges (pull is fast-forward only), rebase, stash, submodules or ssh remotes; no editor (`commit -m` only).
 - `curl -k` is accepted and ignored: the kernel's TLS always verifies (Mozilla roots).

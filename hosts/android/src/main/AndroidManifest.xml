@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- VibeNativeActivity.moveLiveTaskToFront (a dormant duplicate, glue_guard.h) -->
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
@@ -182,19 +184,30 @@
                 <data android:scheme="tel" />
             </intent-filter>
 
-            <!-- HOME intent — claims default-launcher role. Only meaningful on
-                 the Minimal Phone (no other launcher). Registering as HOME gives
-                 the process launcher-tier oom priority, so Android's low-memory
-                 killer does not reap Vibe when it is backgrounded (screen off /
-                 another app foregrounded). This is the primary fix for the
-                 "app restarts on its own" reports. On a regular Android phone
-                 this would prompt the user to pick a default home screen. -->
+        </activity>
+
+        <!-- HOME intent: claims the default-launcher role. Registering as HOME
+             gives the process launcher-tier oom priority, so the low-memory
+             killer does not reap Berrry when it is backgrounded. The filter is
+             on this no-UI trampoline, not on VibeNativeActivity: Android 10+
+             starts HOME in the home root task and would create a second
+             VibeNativeActivity (a second engine in this process) next to one
+             living in a normal task. It forwards to VibeNativeActivity's one
+             task. docs/architecture.md, "Home button". -->
+        <activity
+            android:name="com.vibe.os.HomeActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:noHistory="true"
+            android:stateNotNeeded="true"
+            android:taskAffinity="com.vibe.os.home"
+            android:theme="@android:style/Theme.NoDisplay">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
-
         </activity>
     </application>
 

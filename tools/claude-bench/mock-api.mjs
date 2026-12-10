@@ -4,7 +4,10 @@
 // last user message:
 //   ... BENCHPING ...      -> text "BENCH_PONG" (any case: QEMU sendkey typing drops shift)
 //   ... BENCHBASH ...      -> tool_use Bash {command: "ls | wc -l"} (BASH_CMD env: another command)
-//   a tool_result          -> text "BENCH_TOOL_DONE <result>"
+//   BENCHCMD[ms]: <cmd>    -> tool_use Bash {command: <cmd>, timeout: ms (optional)}
+//   ... BENCHREAD / BENCHEDIT -> tool_use Read / Edit ("alpha" -> "BENCH_EDITED") of EDIT_FILE
+//   a tool_result          -> text "BENCH_TOOL_DONE <result>" (EVENTS gets the whole
+//                             result as {ev: "tool_result", text})
 // Side requests (titles, topic checks, quota probes) get a small JSON text.
 // Every request and the end of every reply goes to EVENTS as one JSON line
 // {t: epoch ms, ev, ...}; bench.py reads it for the tool_use -> tool_result time.
@@ -41,10 +44,19 @@ function reply(body) {
   const u = lastUser(body);
   if (main) {
     const tr = toolResult(u);
+    if (tr !== null) log({ ev: 'tool_result', text: tr.slice(0, 4000), len: tr.length });
     if (tr !== null) return { kind: 'tool_result', blocks: [{ type: 'text', text: 'BENCH_TOOL_DONE ' + tr.replace(/\s+/g, ' ').slice(0, 40) }], stop: 'end_turn' };
     const tx = textOf(u);
+    const cm = /BENCHCMD(?:\[(\d+)\])?:\s*([^\n]+)/.exec(tx);
+    if (cm)
+      return { kind: 'tool_use', blocks: [{ type: 'tool_use', id: 'toolu_bench' + ++seq, name: 'Bash', input: { command: cm[2].trim(), description: 'Run a command', ...(cm[1] ? { timeout: +cm[1] } : {}) } }], stop: 'tool_use' };
     if (/benchbash/i.test(tx))
       return { kind: 'tool_use', blocks: [{ type: 'tool_use', id: 'toolu_bench' + ++seq, name: 'Bash', input: { command: BASH_CMD, description: 'Count entries' } }], stop: 'tool_use' };
+    // EDIT_FILE (absolute): BENCHREAD reads it, BENCHEDIT then replaces "alpha"
+    if (/benchread/i.test(tx) && process.env.EDIT_FILE)
+      return { kind: 'tool_use', blocks: [{ type: 'tool_use', id: 'toolu_bench' + ++seq, name: 'Read', input: { file_path: process.env.EDIT_FILE } }], stop: 'tool_use' };
+    if (/benchedit/i.test(tx) && process.env.EDIT_FILE)
+      return { kind: 'tool_use', blocks: [{ type: 'tool_use', id: 'toolu_bench' + ++seq, name: 'Edit', input: { file_path: process.env.EDIT_FILE, old_string: 'alpha', new_string: 'BENCH_EDITED' } }], stop: 'tool_use' };
     if (/benchping/i.test(tx)) return { kind: 'ping', blocks: [{ type: 'text', text: 'BENCH_PONG' }], stop: 'end_turn' };
     return { kind: 'main_other', blocks: [{ type: 'text', text: 'ok' }], stop: 'end_turn' };
   }
@@ -87,4 +99,5 @@ http.createServer((q, r) => {
     r.end(sse('message_stop', { type: 'message_stop' }));
     log({ ev: 'sent', kind: a.kind });
   });
-}).listen(+process.env.PORT, '127.0.0.1', () => console.error('mock listening ' + process.env.PORT));
+// BIND: the address to listen on (the Kindle bench binds the Mac's USBNet address)
+}).listen(+process.env.PORT, process.env.BIND || '127.0.0.1', () => console.error('mock listening ' + process.env.PORT));

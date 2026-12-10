@@ -19,7 +19,7 @@ typedef struct ClaudeEvent {
     int nheaders;
 } ClaudeEvent;
 
-enum { EV_FETCH = 1, EV_STDIN, EV_TTY };
+enum { EV_FETCH = 1, EV_STDIN, EV_TTY, EV_CHILD };
 enum { FETCH_RESPONSE = 1, FETCH_DATA, FETCH_END, FETCH_ERROR };
 
 #define CLAUDE_MAX_FETCH 64
@@ -46,6 +46,10 @@ struct ClaudeHost {
     long interrupt_count;
     char *cwd;            /* process.cwd(): paths resolve against it */
     int next_watch;
+    /* .qbc with ROM atoms mapped by map_file (CLAUDE_QBC_MMAP=1) */
+    const uint8_t *rom_map;
+    size_t rom_len;
+    unsigned long long rom_dev, rom_ino;
 };
 
 void claude_event_push(ClaudeHost *h, ClaudeEvent *e);

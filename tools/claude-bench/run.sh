@@ -19,8 +19,9 @@ CLI_CHUNKS=${CLI_CHUNKS:-$ROOT/build/claude-qjs/cli.chunks}
 QJS=${QJS:-$ROOT/hosts/kindle/artifacts/quickjs-2026-06-04}
 H=$ROOT/engine/claude_host
 mkdir -p "$W/bin"
+sh "$ROOT/hosts/kindle/patch-quickjs.sh" "$QJS"
 clang -O2 -g -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION='"2026-06-04"' -I"$QJS" -I"$H" -w -o "$W/bin/claude-qjs" \
-  "$H/claude_host.c" "$H/claude_http.c" "$H/platform_posix.c" "$H/main_posix.c" \
+  "$H/claude_host.c" "$H/claude_http.c" "$H/platform_posix.c" "$H/proc_posix.c" "$H/main_posix.c" \
   "$QJS/quickjs.c" "$QJS/libregexp.c" "$QJS/libunicode.c" "$QJS/cutils.c" "$QJS/dtoa.c" -lm -lz -lpthread
 clang -fobjc-arc -O2 -g -w -DBERRRY_CLAUDE_HOST=1 -I "$ROOT/hosts/ios/ClaudeHost" -I "$ROOT/hosts/ios" \
   "$ROOT/tools/ios/claude-host-mac.m" "$ROOT/hosts/ios/ClaudeHost/ClaudeHost.m" \
@@ -37,5 +38,7 @@ if [ -f "$W/host/just-bash/jb.cjs" ]; then
   "$W/bin/claude-qjs" --compile-module "$W/host/just-bash/jb.cjs" "$W/host/just-bash/jb.cjs" "$W/host/just-bash/jb.cjs.qbc" --strip 1
 fi
 [ "$W/cli.qbc" -nt "$CLI_CHUNKS" ] || "$W/bin/claude-qjs" --compile "$CLI_CHUNKS" "$W/cli.qbc" --strip 1
-python3 -I "$ROOT/tools/claude-bench/bench.py" --work "$W/run" --cli-js "$CLI_JS" --cli-qbc "$W/cli.qbc" \
+# for --configs qjs-rom,qjs-rom-mmap (bytecode run in place from a mapped file)
+[ "$W/cli-rom.qbc" -nt "$CLI_CHUNKS" ] || "$W/bin/claude-qjs" --compile "$CLI_CHUNKS" "$W/cli-rom.qbc" --strip 1 --rom
+python3 -I "$ROOT/tools/claude-bench/bench.py" --work "$W/run" --cli-js "$CLI_JS" --cli-qbc "$W/cli.qbc" --cli-qbc-rom "$W/cli-rom.qbc" \
   --cli-chunks "$CLI_CHUNKS" --host-dir "$W/host" --jsc "$W/bin/claude-host-jsc" --qjs "$W/bin/claude-qjs" "$@"
