@@ -39,7 +39,7 @@ export HTTP_PROXY="${HTTP_PROXY:-http://127.0.0.1:$PROXY_PORT}"
 export ALL_PROXY="${ALL_PROXY:-http://127.0.0.1:$PROXY_PORT}"
 export NO_PROXY="${NO_PROXY:-127.0.0.1,localhost}"
 export FX_AUTO_UPGRADE=0
-# Fx v0.0.14's shell tool runs commands through the login shell; musl finds no
+# Fx's shell tool runs commands through the login shell; musl finds no
 # /etc/passwd here, so the patched build falls back to $SHELL.
 export SHELL="$PREFIX/bin/bash"
 

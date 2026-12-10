@@ -1,159 +1,73 @@
-diff --git a/src/acp/server.zig b/src/acp/server.zig
-index 4095e1d5..dbc82d21 100644
---- a/src/acp/server.zig
-+++ b/src/acp/server.zig
-@@ -1,4 +1,5 @@
- const std = @import("std");
-+const atomic_value = @import("../core/mcp/atomic_value.zig");
- const testing_allocator = @import("../core/shared/testing_allocator.zig");
- const managed_execution = @import("../core/execution/managed_execution.zig");
- const acp_runner = @import("../core/cli/acp_runner.zig");
-@@ -372,7 +373,7 @@ pub const ServerState = struct {
-     outbound_cond: std.Io.Condition = .init,
-     next_outbound_request_id: u64 = 1,
-     /// Source of fresh logical MCP request IDs for MCP over ACP.
--    next_mcp_message_id: std.atomic.Value(u64) = .init(1),
-+    next_mcp_message_id: atomic_value.Value(u64) = .init(1),
-     pending_outbound: std.AutoHashMapUnmanaged(u64, PendingOutbound) = .empty,
-     legacy_url_mutex: std.Io.Mutex = .init,
-     pending_legacy_urls: std.ArrayList(PendingLegacyUrl) = .empty,
-diff --git a/src/core/mcp/atomic_value.zig b/src/core/mcp/atomic_value.zig
-index 71b1f051..9eba9891 100644
---- a/src/core/mcp/atomic_value.zig
-+++ b/src/core/mcp/atomic_value.zig
-@@ -3,9 +3,12 @@ const host_target = @import("../hosts/target.zig");
- 
- /// wasm32 lacks 64-bit atomics, so `std.atomic.Value(u64)` fails to compile
- /// there. WASM builds run single-threaded, so a plain value with the same
--/// API is sound on that target while native builds keep real atomics.
-+/// API is sound on that target. Native 32-bit targets (ARMv7) use a small
-+/// spin lock for values wider than a machine word; other native builds keep
-+/// real atomics.
- pub fn Value(comptime T: type) type {
--    if (!host_target.is_wasm) return std.atomic.Value(T);
-+    if (!host_target.is_wasm and @sizeOf(T) <= @sizeOf(usize)) return std.atomic.Value(T);
-+    if (!host_target.is_wasm) return Locked(T);
-     return struct {
-         raw: T,
- 
-@@ -43,6 +46,99 @@ pub fn Value(comptime T: type) type {
-     };
- }
- 
-+
-+fn Locked(comptime T: type) type {
-+    return struct {
-+        raw: T,
-+        guard: std.atomic.Value(u32) = .init(0),
-+
-+        const Self = @This();
-+
-+        pub fn init(value: T) Self {
-+            return .{ .raw = value };
-+        }
-+
-+        fn lock(self: *const Self) void {
-+            const guard = @constCast(&self.guard);
-+            while (guard.cmpxchgWeak(0, 1, .acquire, .monotonic)) |_| {
-+                std.atomic.spinLoopHint();
-+            }
-+        }
-+
-+        fn unlock(self: *const Self) void {
-+            @constCast(&self.guard).store(0, .release);
-+        }
-+
-+        pub fn load(self: *const Self, comptime _: std.lang.AtomicOrder) T {
-+            self.lock();
-+            defer self.unlock();
-+            return self.raw;
-+        }
-+
-+        pub fn store(self: *Self, value: T, comptime _: std.lang.AtomicOrder) void {
-+            self.lock();
-+            defer self.unlock();
-+            self.raw = value;
-+        }
-+
-+        pub fn swap(self: *Self, value: T, comptime _: std.lang.AtomicOrder) T {
-+            self.lock();
-+            defer self.unlock();
-+            const previous = self.raw;
-+            self.raw = value;
-+            return previous;
-+        }
-+
-+        pub fn fetchAdd(self: *Self, operand: T, comptime _: std.lang.AtomicOrder) T {
-+            self.lock();
-+            defer self.unlock();
-+            const previous = self.raw;
-+            self.raw +%= operand;
-+            return previous;
-+        }
-+
-+        pub fn fetchSub(self: *Self, operand: T, comptime _: std.lang.AtomicOrder) T {
-+            self.lock();
-+            defer self.unlock();
-+            const previous = self.raw;
-+            self.raw -%= operand;
-+            return previous;
-+        }
-+
-+        pub fn fetchMax(self: *Self, operand: T, comptime _: std.lang.AtomicOrder) T {
-+            self.lock();
-+            defer self.unlock();
-+            const previous = self.raw;
-+            self.raw = @max(previous, operand);
-+            return previous;
-+        }
-+
-+        pub fn cmpxchgWeak(
-+            self: *Self,
-+            expected: T,
-+            new: T,
-+            comptime _: std.lang.AtomicOrder,
-+            comptime _: std.lang.AtomicOrder,
-+        ) ?T {
-+            self.lock();
-+            defer self.unlock();
-+            if (self.raw != expected) return self.raw;
-+            self.raw = new;
-+            return null;
-+        }
-+
-+        pub fn cmpxchgStrong(
-+            self: *Self,
-+            expected: T,
-+            new: T,
-+            comptime success: std.lang.AtomicOrder,
-+            comptime failure: std.lang.AtomicOrder,
-+        ) ?T {
-+            return self.cmpxchgWeak(expected, new, success, failure);
-+        }
-+    };
+diff --git a/src/core/agent/runtime/request_recovery.zig b/src/core/agent/runtime/request_recovery.zig
+index 990401f4c..a21472f99 100644
+--- a/src/core/agent/runtime/request_recovery.zig
++++ b/src/core/agent/runtime/request_recovery.zig
+@@ -313,7 +313,7 @@ pub const RequestRecovery = struct {
+         var written: usize = 0;
+         var node = registry.first;
+         while (node) |current| : (node = current.next) {
+-            const request: *RequestRecovery = @fieldParentPtr("registry_node", current);
++            const request: *RequestRecovery = @alignCast(@fieldParentPtr("registry_node", current));
+             if (request.close()) written += 1;
+         }
+         return written;
+diff --git a/src/core/agents/agents.zig b/src/core/agents/agents.zig
+index fc2e9f63f..19ea9b1f1 100644
+--- a/src/core/agents/agents.zig
++++ b/src/core/agents/agents.zig
+@@ -43,7 +43,15 @@ pub fn storeTotal(total: *u64, value: u64) void {
+         total.* = value;
+         return;
+     }
+-    @atomicStore(u64, total, value, .monotonic);
++    totalCell(total).store(value, .monotonic);
 +}
 +
- test "plain value matches the atomic API it replaces" {
-     var value: Value(u64) = .init(5);
-     try std.testing.expectEqual(@as(u64, 5), value.load(.acquire));
-diff --git a/src/core/mcp/mcp_auth.zig b/src/core/mcp/mcp_auth.zig
-index e1a04be2..d452d79c 100644
---- a/src/core/mcp/mcp_auth.zig
-+++ b/src/core/mcp/mcp_auth.zig
-@@ -2271,7 +2271,7 @@ fn validateJsonContentType(content_type: ?[]const u8) !void {
++/// The total as a std.atomic.Value (same layout: an extern struct of one u64).
++/// On 32-bit ARM there is no 64-bit @atomicRmw; the Berrry build's std
++/// (fx-armv7-zig-std-atomic64.patch) backs this with a lock there, and every
++/// other target compiles it to the same builtins as before.
++fn totalCell(total: *const u64) *std.atomic.Value(u64) {
++    return @ptrCast(@constCast(total));
+ }
  
- fn setSocketTimeouts(socket: std.posix.socket_t, seconds: i64) void {
-     if (comptime host_target.is_wasm) return;
--    const timeout = std.posix.timeval{ .sec = seconds, .usec = 0 };
-+    const timeout = std.posix.timeval{ .sec = @intCast(seconds), .usec = 0 };
-     const receive_rc = std.c.setsockopt(
-         socket,
-         std.c.SOL.SOCKET,
+ /// Adds to a total, saturating as `+|=` does.
+@@ -52,13 +60,14 @@ pub fn addTotal(total: *u64, value: u64) void {
+         total.* +|= value;
+         return;
+     }
+-    var current = @atomicLoad(u64, total, .monotonic);
+-    while (@cmpxchgWeak(u64, total, current, current +| value, .monotonic, .monotonic)) |seen| current = seen;
++    const cell = totalCell(total);
++    var current = cell.load(.monotonic);
++    while (cell.cmpxchgWeak(current, current +| value, .monotonic, .monotonic)) |seen| current = seen;
+ }
+ 
+ pub fn loadTotal(total: *const u64) u64 {
+     if (comptime builtin.single_threaded) return total.*;
+-    return @atomicLoad(u64, total, .monotonic);
++    return totalCell(total).load(.monotonic);
+ }
+ 
+ /// What an agent waits for, one slot for each owner: its waiting prompt's
+diff --git a/src/core/mcp_host/verbs.zig b/src/core/mcp_host/verbs.zig
+index 7a7a27e94..3ed7a4478 100644
+--- a/src/core/mcp_host/verbs.zig
++++ b/src/core/mcp_host/verbs.zig
+@@ -982,7 +982,7 @@ fn writeListJson(w: *Writer, arena: Allocator, statuses: []const Status, p: Path
+         if (i > 0) try w.writeByte(',');
+         try j.beginObj();
+         try writeStatusFields(&j, arena, s, p);
+-        try j.optUint("tools", status_words.toolCount(s));
++        try j.optUint("tools", if (status_words.toolCount(s)) |n| @as(u64, n) else null);
+         try j.endObj();
+     }
+     try w.writeAll("]}\n");
 diff --git a/src/core/session/session_adapter.zig b/src/core/session/session_adapter.zig
-index efbab7bd..0f589e24 100644
+index 12b88ff03..8d25c62a1 100644
 --- a/src/core/session/session_adapter.zig
 +++ b/src/core/session/session_adapter.zig
-@@ -3635,7 +3635,7 @@ fn summaryOf(alloc: Allocator, scratch: Allocator, item: sm.Summary) !session_st
+@@ -8711,7 +8711,7 @@ fn summaryOf(alloc: Allocator, scratch: Allocator, item: sm.Summary) !session_st
          .created_at_ms = std.math.cast(i64, item.created_ms) orelse 0,
          .updated_at_ms = std.math.cast(i64, item.updated_ms) orelse 0,
          .conversation_language = if (item.language) |raw| try decodeLanguage(scratch, raw) else types.ConversationLanguage.default(),
@@ -162,67 +76,69 @@ index efbab7bd..0f589e24 100644
      };
  }
  
-diff --git a/src/core/shared/debug_trace.zig b/src/core/shared/debug_trace.zig
-index d41d33bf..a2650a08 100644
---- a/src/core/shared/debug_trace.zig
-+++ b/src/core/shared/debug_trace.zig
-@@ -1,4 +1,5 @@
- const std = @import("std");
-+const atomic_value = @import("../mcp/atomic_value.zig");
- const io_mod = @import("io.zig");
- const profile_paths = @import("profile_paths.zig");
+diff --git a/src/core/shared/zstd_decompress.zig b/src/core/shared/zstd_decompress.zig
+index 7478d8e3a..acc0a58c8 100644
+--- a/src/core/shared/zstd_decompress.zig
++++ b/src/core/shared/zstd_decompress.zig
+@@ -1002,7 +1002,7 @@ pub const Decompress = struct {
+     }
  
-@@ -29,9 +30,9 @@ pub const TraceContext = struct {
+     fn streamImpl(r: *Reader, w: *Writer, limit: Limit) Reader.StreamError!usize {
+-        const self: *Decompress = @fieldParentPtr("reader", r);
++        const self: *Decompress = @alignCast(@fieldParentPtr("reader", r));
+         if (self.err != null) return error.ReadFailed;
  
- var state_mutex: std.Io.Mutex = .init;
- var state: State = .{};
--var next_turn_id = std.atomic.Value(u64).init(1);
--var next_step_id = std.atomic.Value(u64).init(1);
--var next_subagent_id = std.atomic.Value(u64).init(1);
-+var next_turn_id = atomic_value.Value(u64).init(1);
-+var next_step_id = atomic_value.Value(u64).init(1);
-+var next_subagent_id = atomic_value.Value(u64).init(1);
+         if (r.seek == r.end) {
+@@ -1018,7 +1018,7 @@ pub const Decompress = struct {
  
- pub fn configureFromEnv(alloc: Allocator, workspace_root: []const u8) void {
-     const options = loadOptionsFromEnv(alloc, workspace_root) catch return;
-diff --git a/src/core/shared/http_pool.zig b/src/core/shared/http_pool.zig
-index 53570f16..ca3d503a 100644
---- a/src/core/shared/http_pool.zig
-+++ b/src/core/shared/http_pool.zig
-@@ -1,4 +1,5 @@
- const std = @import("std");
-+const atomic_value = @import("../mcp/atomic_value.zig");
- const builtin = @import("builtin");
- const debug_trace = @import("debug_trace.zig");
- const io_mod = @import("io.zig");
-@@ -28,7 +29,7 @@ pub const HttpPool = struct {
-     /// connections at noteActivity-stamped completions, so when
-     /// now - last_activity > ttl every free connection is provably stale.
-     ttl_ms: i64 = default_ttl_ms,
--    last_activity_ms: std.atomic.Value(i64) = .init(0),
-+    last_activity_ms: atomic_value.Value(i64) = .init(0),
-     warm_started: std.atomic.Value(bool) = .init(false),
-     warm_done: std.atomic.Value(bool) = .init(false),
-     deinitialized: bool = false,
-diff --git a/src/core/subagent/live_metrics.zig b/src/core/subagent/live_metrics.zig
-index 9b5cb26c..e40f5aac 100644
---- a/src/core/subagent/live_metrics.zig
-+++ b/src/core/subagent/live_metrics.zig
-@@ -1,7 +1,8 @@
- const std = @import("std");
-+const atomic_value = @import("../mcp/atomic_value.zig");
+     fn readVecImpl(r: *Reader, data: [][]u8) Reader.Error!usize {
+         _ = data;
+-        const self: *Decompress = @fieldParentPtr("reader", r);
++        const self: *Decompress = @alignCast(@fieldParentPtr("reader", r));
+         if (self.err != null) return error.ReadFailed;
+         const produced = self.decodeNextBlock() catch |e| {
+             self.err = e;
+@@ -1029,7 +1029,7 @@ pub const Decompress = struct {
+     }
  
- pub const LiveMetrics = struct {
--    input_tokens: std.atomic.Value(u64) = .init(0),
-+    input_tokens: atomic_value.Value(u64) = .init(0),
- 
-     pub fn snapshot(self: *const LiveMetrics) Snapshot {
-         return .{ .input_tokens = self.input_tokens.load(.monotonic) };
+     fn rebaseImpl(r: *Reader, capacity: usize) Reader.RebaseError!void {
+-        const self: *Decompress = @fieldParentPtr("reader", r);
++        const self: *Decompress = @alignCast(@fieldParentPtr("reader", r));
+         if (capacity > r.buffer.len) return error.EndOfStream;
+         if (r.buffer.len - r.end >= capacity) return;
+         const keep_history = @min(r.seek, self.frame_window_size);
+diff --git a/src/core/shell_command/safe_git.zig b/src/core/shell_command/safe_git.zig
+index 398eeffed..5fc372012 100644
+--- a/src/core/shell_command/safe_git.zig
++++ b/src/core/shell_command/safe_git.zig
+@@ -233,6 +233,9 @@ const trusted_executables_src = switch (builtin.target.os.tag) {
+         "/opt/homebrew/bin/git",
+         "/opt/local/bin/git",
+         "/run/current-system/sw/bin/git",
++        // Berrry Android: git lives in the app's private prefix, which only
++        // the app can write (there is no /usr/bin/git).
++        "/data/data/com.vibe.os/files/usr/bin/git",
+     },
+ };
+ const trusted_executables = packed_words.pack(trusted_executables_src);
+diff --git a/src/core/terminal/client.zig b/src/core/terminal/client.zig
+index 31265e770..00daa7849 100644
+--- a/src/core/terminal/client.zig
++++ b/src/core/terminal/client.zig
+@@ -286,7 +286,7 @@ pub fn closeEveryTerminal() void {
+     var node = open_backends.list.first;
+     var closed: usize = 0;
+     while (node) |current| : (node = current.next) {
+-        const backend: *Backend = @fieldParentPtr("open_node", current);
++        const backend: *Backend = @alignCast(@fieldParentPtr("open_node", current));
+         _ = backend.registry.closeAllForExit();
+         closed += 1;
+     }
 diff --git a/src/core/terminal/shell_resolver.zig b/src/core/terminal/shell_resolver.zig
-index f45dac5a..2500d147 100644
+index e1aed9477..4a785feb2 100644
 --- a/src/core/terminal/shell_resolver.zig
 +++ b/src/core/terminal/shell_resolver.zig
-@@ -107,6 +107,17 @@ pub fn configuredLoginShellInto(buffer: []u8) ?[]const u8 {
+@@ -163,6 +163,17 @@ pub fn configuredLoginShellInto(buffer: []u8) ?[]const u8 {
      if (comptime !builtin.link_libc or builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
          return null;
      }
@@ -241,16 +157,10 @@ index f45dac5a..2500d147 100644
      var scratch: [4096]u8 = undefined;
      var found: ?*std.c.passwd = null;
 diff --git a/src/core/upgrade/upgrade_helpers.zig b/src/core/upgrade/upgrade_helpers.zig
-index c22a681e..0791a721 100644
+index 288dbd087..30360e763 100644
 --- a/src/core/upgrade/upgrade_helpers.zig
 +++ b/src/core/upgrade/upgrade_helpers.zig
-@@ -1,4 +1,5 @@
- const std = @import("std");
-+const atomic_value = @import("../mcp/atomic_value.zig");
- const builtin = @import("builtin");
- const io_mod = @import("../shared/io.zig");
- const update_target = @import("update_target.zig");
-@@ -48,7 +49,7 @@ fn isLoopbackE2eUpgradeBase(url: []const u8) bool {
+@@ -112,7 +112,7 @@ fn isLoopbackE2eUpgradeBase(url: []const u8) bool {
  }
  
  pub const platform = platformFromTarget() orelse
@@ -259,7 +169,7 @@ index c22a681e..0791a721 100644
  
  fn platformFromTarget() ?[]const u8 {
      const os: ?[]const u8 = switch (builtin.target.os.tag) {
-@@ -59,6 +60,7 @@ fn platformFromTarget() ?[]const u8 {
+@@ -123,6 +123,7 @@ fn platformFromTarget() ?[]const u8 {
      const arch: ?[]const u8 = switch (builtin.target.cpu.arch) {
          .x86_64 => "x86_64",
          .aarch64 => "aarch64",
@@ -267,33 +177,16 @@ index c22a681e..0791a721 100644
          else => null,
      };
      if (os) |o| {
-@@ -185,7 +187,7 @@ test "transfer interrupt wakes a blocked socket read" {
-     const Ctx = struct {
-         server: *std.Io.net.Server,
-         slot: *TransferInterrupt,
--        woke_ms: std.atomic.Value(i64) = std.atomic.Value(i64).init(0),
-+        woke_ms: atomic_value.Value(i64) = atomic_value.Value(i64).init(0),
-     };
-     var slot: TransferInterrupt = .{};
-     var ctx: Ctx = .{ .server = &server, .slot = &slot };
-diff --git a/src/core/upgrade/upgrade_runtime.zig b/src/core/upgrade/upgrade_runtime.zig
-index fcc478c1..bca99a5d 100644
---- a/src/core/upgrade/upgrade_runtime.zig
-+++ b/src/core/upgrade/upgrade_runtime.zig
-@@ -1,4 +1,5 @@
- const std = @import("std");
-+const atomic_value = @import("../mcp/atomic_value.zig");
- const io_mod = @import("../shared/io.zig");
- const output_contracts = @import("../output/output_contracts.zig");
- const helpers = @import("upgrade_helpers.zig");
-@@ -272,8 +273,8 @@ const ProgressSnapshot = struct {
- 
- const ProgressState = struct {
-     phase: std.atomic.Value(u8) = .init(@backingInt(ProgressPhase.checking)),
--    downloaded: std.atomic.Value(u64) = .init(0),
--    total: std.atomic.Value(u64) = .init(0),
-+    downloaded: atomic_value.Value(u64) = .init(0),
-+    total: atomic_value.Value(u64) = .init(0),
- 
-     fn markUpdateFound(self: *ProgressState) void {
-         self.phase.store(@backingInt(ProgressPhase.found), .release);
+diff --git a/src/mcp/io/process.zig b/src/mcp/io/process.zig
+index 7dac0a7f9..e671d1160 100644
+--- a/src/mcp/io/process.zig
++++ b/src/mcp/io/process.zig
+@@ -73,7 +73,7 @@ pub fn signalAllForExit(io: std.Io) void {
+     defer everyone.mutex.unlock(io);
+     var it = everyone.list.first;
+     while (it) |node| : (it = node.next) {
+-        const p: *Process = @fieldParentPtr("node", node);
++        const p: *Process = @alignCast(@fieldParentPtr("node", node));
+         p.signal(.term);
+     }
+ }

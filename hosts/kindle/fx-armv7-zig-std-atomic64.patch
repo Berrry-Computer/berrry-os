@@ -1,0 +1,187 @@
+--- a/lib/std/atomic.zig	2026-12-10 07:46:48
++++ b/lib/std/atomic.zig	2026-12-10 07:47:20
+@@ -6,6 +6,98 @@
+ const assert = std.debug.assert;
+ 
+ /// This is a thin wrapper around a primitive value to prevent accidental data races.
++// Berrry (hosts/kindle/fx-armv7-zig-std-atomic64.patch): 32-bit ARM has no
++// 64-bit @atomicRmw/@cmpxchg in Zig ("expected 32-bit integer type or
++// smaller"), and Fx keeps many std.atomic.Value(u64/i64) counters. On those
++// targets a value wider than 32 bits goes through a striped spin lock keyed
++// by its address. The layout stays `extern struct { raw: T }`, so pointers
++// cast onto mmap'd memory still line up; atomicity holds within one process.
++// Every other target and width compiles to the builtins as before.
++fn wideNeedsLock(comptime T: type) bool {
++    const arm32 = switch (builtin.cpu.arch) {
++        .arm, .armeb, .thumb, .thumbeb => true,
++        else => false,
++    };
++    return arm32 and @bitSizeOf(T) > 32;
++}
++
++var wide_locks: [64]u32 align(64) = @splat(0);
++
++fn wideLockFor(ptr: *const anyopaque) *u32 {
++    return &wide_locks[(@intFromPtr(ptr) >> 3) % wide_locks.len];
++}
++
++fn wideLock(ptr: *const anyopaque) void {
++    const l = wideLockFor(ptr);
++    while (@cmpxchgWeak(u32, l, 0, 1, .acquire, .monotonic) != null) spinLoopHint();
++}
++
++fn wideUnlock(ptr: *const anyopaque) void {
++    @atomicStore(u32, wideLockFor(ptr), 0, .release);
++}
++
++inline fn wideAtomicLoad(comptime T: type, ptr: *const T, comptime order: AtomicOrder) T {
++    if (comptime !wideNeedsLock(T)) return @atomicLoad(T, ptr, order);
++    wideLock(ptr);
++    defer wideUnlock(ptr);
++    return @as(*const volatile T, ptr).*;
++}
++
++inline fn wideAtomicStore(comptime T: type, ptr: *T, value: T, comptime order: AtomicOrder) void {
++    if (comptime !wideNeedsLock(T)) return @atomicStore(T, ptr, value, order);
++    wideLock(ptr);
++    defer wideUnlock(ptr);
++    @as(*volatile T, ptr).* = value;
++}
++
++inline fn wideAtomicRmw(
++    comptime T: type,
++    ptr: *T,
++    comptime op: std.builtin.AtomicRmwOp,
++    operand: T,
++    comptime order: AtomicOrder,
++) T {
++    if (comptime !wideNeedsLock(T)) return @atomicRmw(T, ptr, op, operand, order);
++    wideLock(ptr);
++    defer wideUnlock(ptr);
++    const v: *volatile T = ptr;
++    const previous = v.*;
++    v.* = switch (op) {
++        .Xchg => operand,
++        .Add => previous +% operand,
++        .Sub => previous -% operand,
++        .And => previous & operand,
++        .Nand => ~(previous & operand),
++        .Or => previous | operand,
++        .Xor => previous ^ operand,
++        .Max => @max(previous, operand),
++        .Min => @min(previous, operand),
++    };
++    return previous;
++}
++
++inline fn wideCmpxchg(
++    comptime T: type,
++    comptime strong: bool,
++    ptr: *T,
++    expected_value: T,
++    new_value: T,
++    comptime success_order: AtomicOrder,
++    comptime fail_order: AtomicOrder,
++) ?T {
++    if (comptime !wideNeedsLock(T)) {
++        if (strong) return @cmpxchgStrong(T, ptr, expected_value, new_value, success_order, fail_order);
++        return @cmpxchgWeak(T, ptr, expected_value, new_value, success_order, fail_order);
++    }
++    wideLock(ptr);
++    defer wideUnlock(ptr);
++    const v: *volatile T = ptr;
++    const current = v.*;
++    if (current != expected_value) return current;
++    v.* = new_value;
++    return null;
++}
++
+ pub fn Value(comptime T: type) type {
+     return extern struct {
+         /// Care must be taken to avoid data races when interacting with this field directly.
+@@ -18,15 +110,15 @@
+         }
+ 
+         pub inline fn load(self: *const Self, comptime order: AtomicOrder) T {
+-            return @atomicLoad(T, &self.raw, order);
++            return wideAtomicLoad(T, &self.raw, order);
+         }
+ 
+         pub inline fn store(self: *Self, value: T, comptime order: AtomicOrder) void {
+-            @atomicStore(T, &self.raw, value, order);
++            wideAtomicStore(T, &self.raw, value, order);
+         }
+ 
+         pub inline fn swap(self: *Self, operand: T, comptime order: AtomicOrder) T {
+-            return @atomicRmw(T, &self.raw, .Xchg, operand, order);
++            return wideAtomicRmw(T, &self.raw, .Xchg, operand, order);
+         }
+ 
+         pub inline fn cmpxchgWeak(
+@@ -36,7 +128,7 @@
+             comptime success_order: AtomicOrder,
+             comptime fail_order: AtomicOrder,
+         ) ?T {
+-            return @cmpxchgWeak(T, &self.raw, expected_value, new_value, success_order, fail_order);
++            return wideCmpxchg(T, false, &self.raw, expected_value, new_value, success_order, fail_order);
+         }
+ 
+         pub inline fn cmpxchgStrong(
+@@ -46,39 +138,39 @@
+             comptime success_order: AtomicOrder,
+             comptime fail_order: AtomicOrder,
+         ) ?T {
+-            return @cmpxchgStrong(T, &self.raw, expected_value, new_value, success_order, fail_order);
++            return wideCmpxchg(T, true, &self.raw, expected_value, new_value, success_order, fail_order);
+         }
+ 
+         pub inline fn fetchAdd(self: *Self, operand: T, comptime order: AtomicOrder) T {
+-            return @atomicRmw(T, &self.raw, .Add, operand, order);
++            return wideAtomicRmw(T, &self.raw, .Add, operand, order);
+         }
+ 
+         pub inline fn fetchSub(self: *Self, operand: T, comptime order: AtomicOrder) T {
+-            return @atomicRmw(T, &self.raw, .Sub, operand, order);
++            return wideAtomicRmw(T, &self.raw, .Sub, operand, order);
+         }
+ 
+         pub inline fn fetchMin(self: *Self, operand: T, comptime order: AtomicOrder) T {
+-            return @atomicRmw(T, &self.raw, .Min, operand, order);
++            return wideAtomicRmw(T, &self.raw, .Min, operand, order);
+         }
+ 
+         pub inline fn fetchMax(self: *Self, operand: T, comptime order: AtomicOrder) T {
+-            return @atomicRmw(T, &self.raw, .Max, operand, order);
++            return wideAtomicRmw(T, &self.raw, .Max, operand, order);
+         }
+ 
+         pub inline fn fetchAnd(self: *Self, operand: T, comptime order: AtomicOrder) T {
+-            return @atomicRmw(T, &self.raw, .And, operand, order);
++            return wideAtomicRmw(T, &self.raw, .And, operand, order);
+         }
+ 
+         pub inline fn fetchNand(self: *Self, operand: T, comptime order: AtomicOrder) T {
+-            return @atomicRmw(T, &self.raw, .Nand, operand, order);
++            return wideAtomicRmw(T, &self.raw, .Nand, operand, order);
+         }
+ 
+         pub inline fn fetchXor(self: *Self, operand: T, comptime order: AtomicOrder) T {
+-            return @atomicRmw(T, &self.raw, .Xor, operand, order);
++            return wideAtomicRmw(T, &self.raw, .Xor, operand, order);
+         }
+ 
+         pub inline fn fetchOr(self: *Self, operand: T, comptime order: AtomicOrder) T {
+-            return @atomicRmw(T, &self.raw, .Or, operand, order);
++            return wideAtomicRmw(T, &self.raw, .Or, operand, order);
+         }
+ 
+         pub inline fn rmw(
+@@ -87,7 +179,7 @@
+             operand: T,
+             comptime order: AtomicOrder,
+         ) T {
+-            return @atomicRmw(T, &self.raw, op, operand, order);
++            return wideAtomicRmw(T, &self.raw, op, operand, order);
+         }
+ 
+         const Bit = std.math.Log2Int(T);
