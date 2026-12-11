@@ -1090,6 +1090,59 @@ What blocks next:
 
 Time: about 4 agent-hours.
 
+### 7.z6 Round 8: shapes across spills, classes, p8 (measured on the corpus only)
+
+Corpus (public Bun canary, `build/bun-aot`): **45/46 pass** on node. Every program with a qjs run passes on qjs. Every program with a cq run passes on claude-qjs except p9. p8-filestats now passes on node and cq; it failed in 7.z5. p9-taskrunner still fails.
+
+This round did not re-measure the Claude sample and did not attempt `claude --version`. Claude-derived output may only live in the session scratchpad, and that scratchpad was withdrawn partway through the round, so neither the stubmatch map nor the raised Claude code could be rebuilt. The last Claude number is still 7.z5's 44.9%. Every rule below is general, but each was checked on corpus images only, so its effect on the Claude sample is unknown.
+
+What changed (`raise.mjs`, both descriptors):
+
+- **Facts across spills.** A spill to a stack slot (`stp`/`str`) and its reload now keep the shape, collection, string and compressed-pointer flags. Before, the reload was an untyped value, so a loop over an object lost the object's shape on every iteration.
+- **Compressed cell pointers.** `add xD, x25, wS, uxtw #3` (FieldData rep 2) now decodes to the value itself.
+- **Return and static summaries.**
+  - A non-async function's returned shape, met over all of its returns, now types the caller's x0.
+  - A static slot that is only ever written with values of one shape now types its loads.
+  - A structure id compared with a static structure-id word is now a known mismatch.
+- **Classes.**
+  - An Instance layout's LayoutData word 1 is its class number, and the NewClass request is `4 + 4 * class number` (descriptor `programTables.classRequest`, checked on p4, p7 and p8).
+  - Raised `$newClass` records the prototype under the class number, and `$alloc` of an instance shape uses that prototype. As a result `instanceof` and methods work on objects the raised code allocates.
+  - New rules: `GetClassPrototype` (result in x10), `InstanceOf.Constructor`, `InstanceOf.Prototype`.
+- **Inline flags assumed set** (descriptor `cell.inlineFlags.assumedSet`, bits 3..6, the Overrides* flags). With these taken as set, a host object goes down Bun's generic path.
+- **Structure walks.** This is the fast path of `Object.keys` over a structure's property table. Loads from a structure word are now `structw` facts. A branch on a `structw` value goes toward the nearest runtime operation (`towardOperation`), which is the generic path.
+- **Host objects against a compiled layout.** Duck matching (`$isShape`) now needs most of the layout's fields rather than all of them; claude-qjs's `path` lacks some of Bun's members. It is used only where a mismatch throws. A guard that has a slow path keeps the exact test.
+- **ChangedClosureHasNumber.**
+  - Where the mismatch path is a generic call, that path is taken.
+  - Where the mismatch path throws, a host function is accepted as Bun's closure; raised closures never are. Example: a destructured `require("child_process").spawn` checked against Bun's own closure.
+- **New stub rules:**
+  - `CallMethodOfAnyReceiverThatMayBeUnread.*`
+  - `StringPad` (padStart / padEnd)
+  - `ArrayJoin`
+  - `DoubleToString`
+  - `PutKnownField` (the field comes from w9 = the FieldData offset)
+  - `CopyAllDataProperties` (object spread)
+  - `GetByValAtIndexExpecting.*`
+  - the register-preserving `OwnPropertyKeys` (x10 in, x10 out)
+  - `GetLengthAtSite` now reads the register its stub copy tests.
+- **Host builtin arguments.** A builtin body can read more registers than the call passes. That no longer fails the call: the arguments stop at the first register with no JS value, unless the descriptor gives an arity.
+
+**Where p9-taskrunner stops.** It now gets through the module prologue and argv parsing. It stops in `main` at `cmds.map(cb)`, because the closure number (x9 = 6) maps to the wrong function.
+
+- Today `closureTable` takes the ids that have a GenericCallEntry or are never called directly. For p9 that gives `[2,3,4,5,7,8,9,12,13]`; the code needs `[2,3,4,5,6,7,8,9,12,13]`.
+- Id 6 is a class method (`runAll`) that is also called directly, and it still gets a closure number.
+- Ids 10 and 11 are made by `NewClosure` (not slim) and get no number. Neither does the hoisted top-level `main` (id 1).
+- So the rule has to come from the class member list (ClassData), not from direct calls. About 1 agent-hour.
+
+Next, in order:
+
+1. Fix the closure numbering above, then whatever p9 hits after it.
+2. Rebuild the stubmatch map and re-measure the 573-function sample, using the 7.z5 method. The new rules most likely to move the number are the spill facts, the return and static summaries, and host-argument truncation, which target untyped branches and compares and call:symbolic-arg.
+3. If the sample is past 50%, run `claude --version` on claude-qjs.
+
+Estimate: about 2 agent-hours for steps 1 and 2, then 2 to 4 agent-hours for the first whole-program run.
+
+Time this round: about 4 agent-hours.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
