@@ -1,0 +1,108 @@
+#!/bin/sh
+# Boot the aarch64 flavor of Berrry OS (bare metal) in QEMU.
+#
+#   tools/baremetal/run-qemu-aarch64.sh [--board virt|raspi3|raspi4] [--tcg]
+#                                       [--no-build] [--demo] [--boot SPEC]
+#                                       [--headless] [--bg] [--shot OUT.png --after SEC]
+#                                       [--net none|user] [--mem MB] [--gic 2|3] [--mouse]
+#
+# --board virt (default): QEMU `virt`, the kernel ELF by -kernel, ramfb for the
+#   screen, virtio-mmio keyboard + tablet (+ virtio-net with --net user).
+#   On an Apple Silicon Mac it runs under hvf (`-accel hvf -cpu host`);
+#   --tcg forces the emulator (`-cpu cortex-a72`).
+# --mouse: a virtio mouse (relative) instead of the tablet, for scripts:
+#   the monitor's `mouse_move dx dy` only sends relative motion, which an
+#   absolute tablet ignores. Start from mouse_move -2000 -2000 (top-left).
+# --board raspi3|raspi4: QEMU `raspi3b`/`raspi4b` with kernel8.img (the Pi
+#   firmware path: loaded at 0x80000), the mailbox framebuffer, PL011 serial.
+#   Always TCG. No input on these (USB HID is not written).
+# --bg / --shot / --after / --headless: as run-qemu.sh; the monitor socket is
+#   /tmp/berrry-qemu-a64-UID.sock (QEMU_SOCK overrides), so the i386 script's
+#   qmon.sh drives it: QEMU_SOCK=/tmp/berrry-qemu-a64-$(id -u).sock qmon.sh 'sendkey a'
+# QEMU_OUT: where serial.log and qemu.pid go (default the board's build dir).
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+BOARD=virt
+BUILD=1
+BG=0
+HEADLESS=0
+SHOT=""
+AFTER=8
+MKARGS=""
+TCG=0
+NET=none
+MEM=1024
+GIC=2
+POINTER=virtio-tablet-device
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --board) BOARD="$2"; shift ;;
+    --tcg) TCG=1 ;;
+    --demo) MKARGS="$MKARGS --demo" ;;
+    --boot) MKARGS="$MKARGS --boot $2"; shift ;;
+    --no-build) BUILD=0 ;;
+    --headless) HEADLESS=1 ;;
+    --bg) BG=1 ;;
+    --shot) SHOT="$2"; HEADLESS=1; BG=1; shift ;;
+    --after) AFTER="$2"; shift ;;
+    --net) NET="$2"; shift ;;
+    --mem) MEM="$2"; shift ;;
+    --gic) GIC="$2"; shift ;;
+    --mouse) POINTER=virtio-mouse-device ;;
+    *) echo "unknown arg $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+OUT="$ROOT/build/baremetal-aarch64-$BOARD"
+# shellcheck disable=SC2086
+[ "$BUILD" = 1 ] && sh "$ROOT/tools/baremetal/mk-image.sh" --arch aarch64 --board "$BOARD" $MKARGS
+
+SOCK="${QEMU_SOCK:-/tmp/berrry-qemu-a64-$(id -u).sock}"
+QEMU="${QEMU:-qemu-system-aarch64}"
+RUN="${QEMU_OUT:-$OUT}"
+mkdir -p "$RUN"
+DISPLAY_ARG=""
+[ "$HEADLESS" = 1 ] && DISPLAY_ARG="-display none"
+case "$BOARD" in
+  virt)
+    if [ "$TCG" = 0 ] && [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then
+      ACCEL="-accel hvf -cpu host"
+    else
+      ACCEL="-accel tcg -cpu cortex-a72"
+    fi
+    QEMU_ARGS="-M virt,gic-version=$GIC $ACCEL -m $MEM -kernel $OUT/zig-out/bin/berrry.elf"
+    # force-legacy=false: virtio 1.x (modern) register layout, the only one
+    # virtio_mmio.zig speaks.
+    QEMU_ARGS="$QEMU_ARGS -device ramfb -global virtio-mmio.force-legacy=false"
+    QEMU_ARGS="$QEMU_ARGS -device virtio-keyboard-device -device $POINTER"
+    case "$NET" in
+      none) QEMU_ARGS="$QEMU_ARGS -nic none" ;;
+      user) QEMU_ARGS="$QEMU_ARGS -netdev user,id=n0 -device virtio-net-device,netdev=n0" ;;
+      *) echo "unknown --net $NET" >&2; exit 2 ;;
+    esac ;;
+  raspi3) QEMU_ARGS="-M raspi3b -kernel $OUT/zig-out/bin/kernel8.img" ;;
+  raspi4) QEMU_ARGS="-M raspi4b -kernel $OUT/zig-out/bin/kernel8.img" ;;
+  *) echo "unknown --board $BOARD" >&2; exit 2 ;;
+esac
+QEMU_ARGS="$QEMU_ARGS -no-reboot"
+
+if [ "$BG" = 0 ]; then
+  # shellcheck disable=SC2086
+  exec "$QEMU" $QEMU_ARGS $DISPLAY_ARG -serial stdio -monitor unix:"$SOCK",server,nowait
+fi
+
+rm -f "$SOCK" "$RUN/serial.log"
+# shellcheck disable=SC2086
+"$QEMU" $QEMU_ARGS $DISPLAY_ARG -serial file:"$RUN/serial.log" \
+  -monitor unix:"$SOCK",server,nowait -daemonize -pidfile "$RUN/qemu.pid"
+echo "qemu pid $(cat "$RUN/qemu.pid"), monitor $SOCK, serial $RUN/serial.log"
+
+if [ -n "$SHOT" ]; then
+  case "$SHOT" in /*) ;; *) SHOT="$PWD/$SHOT" ;; esac  # qemu -daemonize runs in /
+  sleep "$AFTER"
+  QEMU_SOCK="$SOCK" sh "$ROOT/tools/baremetal/qmon.sh" "screendump $SHOT -f png" >/dev/null
+  sleep 1
+  QEMU_SOCK="$SOCK" sh "$ROOT/tools/baremetal/qmon.sh" quit >/dev/null 2>&1 || true
+  echo "screenshot: $SHOT"
+  cat "$RUN/serial.log"
+fi

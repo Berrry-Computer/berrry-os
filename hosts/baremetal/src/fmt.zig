@@ -1,8 +1,40 @@
 //! printf / scanf engines for the libc shims. C varargs arrive as a
-//! std.builtin.VaList (a plain pointer on i386).
+//! std.builtin.VaList (a plain pointer on i386). On the 64-bit targets
+//! Zig's own C varargs are out (aarch64: disabled for miscompilations in
+//! 0.17; x86_64's va_list decays to a pointer, which Zig's by-value VaList
+//! does not match), so the variadic entry points are C (src/libc_va.c) and
+//! hand us a pointer to their va_list, read back through its bm_va_* helpers.
 const std = @import("std");
+const builtin = @import("builtin");
 
-pub const VaList = std.builtin.VaList;
+const zig_varargs = builtin.cpu.arch == .x86;
+pub const VaList = if (zig_varargs) std.builtin.VaList else opaque {};
+
+extern fn bm_va_int(ap: *VaList) c_int;
+extern fn bm_va_uint(ap: *VaList) c_uint;
+extern fn bm_va_long(ap: *VaList) c_long;
+extern fn bm_va_ulong(ap: *VaList) c_ulong;
+extern fn bm_va_longlong(ap: *VaList) c_longlong;
+extern fn bm_va_ulonglong(ap: *VaList) c_ulonglong;
+extern fn bm_va_double(ap: *VaList) f64;
+extern fn bm_va_ldouble(ap: *VaList) f64;
+extern fn bm_va_ptr(ap: *VaList) ?*anyopaque;
+
+/// The next variadic argument as T (C's va_arg).
+inline fn vaArg(ap: *VaList, comptime T: type) T {
+    if (comptime zig_varargs) return @cVaArg(ap, T);
+    return switch (T) {
+        c_int => bm_va_int(ap),
+        c_uint => bm_va_uint(ap),
+        c_long => bm_va_long(ap),
+        c_ulong => bm_va_ulong(ap),
+        c_longlong => bm_va_longlong(ap),
+        c_ulonglong => bm_va_ulonglong(ap),
+        f64 => bm_va_double(ap),
+        c_longdouble => bm_va_ldouble(ap),
+        else => if (@typeInfo(T) == .optional) @ptrCast(@alignCast(bm_va_ptr(ap))) else @ptrCast(@alignCast(bm_va_ptr(ap).?)),
+    };
+}
 
 /// Where formatted bytes go: a bounded buffer (snprintf) and/or a callback
 /// (fprintf). `count` is what C returns: the full length, even if truncated.
@@ -240,7 +272,7 @@ pub fn vformat(s: *Sink, fmt: [*:0]const u8, ap: *VaList) void {
         }
         // width
         if (fmt[i] == '*') {
-            const w = @cVaArg(ap, c_int);
+            const w = vaArg(ap, c_int);
             if (w < 0) {
                 sp.left = true;
                 sp.width = @intCast(-w);
@@ -253,7 +285,7 @@ pub fn vformat(s: *Sink, fmt: [*:0]const u8, ap: *VaList) void {
         if (fmt[i] == '.') {
             i += 1;
             if (fmt[i] == '*') {
-                const pv = @cVaArg(ap, c_int);
+                const pv = vaArg(ap, c_int);
                 sp.prec = if (pv < 0) null else @intCast(pv);
                 i += 1;
             } else {
@@ -280,21 +312,21 @@ pub fn vformat(s: *Sink, fmt: [*:0]const u8, ap: *VaList) void {
         switch (conv) {
             'd', 'i' => {
                 const v: i64 = switch (len) {
-                    'q' => @cVaArg(ap, c_longlong),
-                    'H' => @as(i8, @truncate(@cVaArg(ap, c_int))),
-                    'h' => @as(i16, @truncate(@cVaArg(ap, c_int))),
-                    'l', 'z' => @cVaArg(ap, c_long),
-                    else => @cVaArg(ap, c_int),
+                    'q' => vaArg(ap, c_longlong),
+                    'H' => @as(i8, @truncate(vaArg(ap, c_int))),
+                    'h' => @as(i16, @truncate(vaArg(ap, c_int))),
+                    'l', 'z' => vaArg(ap, c_long),
+                    else => vaArg(ap, c_int),
                 };
                 fmtInt(s, sp, if (v < 0) @as(u64, @bitCast(-%v)) else @intCast(v), v < 0, 10, false, conv);
             },
             'u', 'x', 'X', 'o' => {
                 const v: u64 = switch (len) {
-                    'q' => @cVaArg(ap, c_ulonglong),
-                    'H' => @as(u8, @truncate(@cVaArg(ap, c_uint))),
-                    'h' => @as(u16, @truncate(@cVaArg(ap, c_uint))),
-                    'l', 'z' => @cVaArg(ap, c_ulong),
-                    else => @cVaArg(ap, c_uint),
+                    'q' => vaArg(ap, c_ulonglong),
+                    'H' => @as(u8, @truncate(vaArg(ap, c_uint))),
+                    'h' => @as(u16, @truncate(vaArg(ap, c_uint))),
+                    'l', 'z' => vaArg(ap, c_ulong),
+                    else => vaArg(ap, c_uint),
                 };
                 const base: u8 = switch (conv) {
                     'x', 'X' => 16,
@@ -304,18 +336,18 @@ pub fn vformat(s: *Sink, fmt: [*:0]const u8, ap: *VaList) void {
                 fmtInt(s, sp, v, false, base, conv == 'X', conv);
             },
             'p' => {
-                const v = @intFromPtr(@cVaArg(ap, ?*anyopaque));
+                const v = @intFromPtr(vaArg(ap, ?*anyopaque));
                 var sp2 = sp;
                 sp2.alt = true;
                 fmtInt(s, sp2, v, false, 16, false, 'x');
             },
             'c' => {
-                const ch: u8 = @truncate(@as(c_uint, @bitCast(@cVaArg(ap, c_int))));
+                const ch: u8 = @truncate(@as(c_uint, @bitCast(vaArg(ap, c_int))));
                 sp.zero = false;
                 emitPadded(s, sp, "", &[_]u8{ch}, false);
             },
             's' => {
-                const p = @cVaArg(ap, ?[*:0]const u8);
+                const p = vaArg(ap, ?[*:0]const u8);
                 var str: []const u8 = "(null)";
                 if (p) |ptr| {
                     if (sp.prec) |pr| {
@@ -328,11 +360,11 @@ pub fn vformat(s: *Sink, fmt: [*:0]const u8, ap: *VaList) void {
                 emitPadded(s, sp, "", str, false);
             },
             'f', 'F', 'e', 'E', 'g', 'G', 'a', 'A' => {
-                const v: f64 = if (len == 'L') @floatCast(@cVaArg(ap, c_longdouble)) else @cVaArg(ap, f64);
+                const v: f64 = if (len == 'L') @floatCast(vaArg(ap, c_longdouble)) else vaArg(ap, f64);
                 fmtFloat(s, sp, v, conv);
             },
             'n' => {
-                const p = @cVaArg(ap, *c_int);
+                const p = vaArg(ap, *c_int);
                 p.* = @intCast(s.count);
             },
             else => {
@@ -393,7 +425,7 @@ pub fn vscan(input: [*:0]const u8, fmt: [*:0]const u8, ap: *VaList) c_int {
                 if (input[in] == 0) return if (assigned == 0) -1 else assigned;
                 const n = if (width == 0) 1 else width;
                 var k: usize = 0;
-                const dst = if (suppress) null else @cVaArg(ap, [*]u8);
+                const dst = if (suppress) null else vaArg(ap, [*]u8);
                 while (k < n and input[in] != 0) : (k += 1) {
                     if (dst) |d| d[k] = input[in];
                     in += 1;
@@ -403,7 +435,7 @@ pub fn vscan(input: [*:0]const u8, fmt: [*:0]const u8, ap: *VaList) c_int {
             's' => {
                 while (isSpace(input[in])) in += 1;
                 if (input[in] == 0) return if (assigned == 0) -1 else assigned;
-                const dst = if (suppress) null else @cVaArg(ap, [*]u8);
+                const dst = if (suppress) null else vaArg(ap, [*]u8);
                 var k: usize = 0;
                 while (k < maxw and input[in] != 0 and !isSpace(input[in])) : (k += 1) {
                     if (dst) |d| d[k] = input[in];
@@ -458,9 +490,9 @@ pub fn vscan(input: [*:0]const u8, fmt: [*:0]const u8, ap: *VaList) c_int {
                 if (neg) v = 0 -% v;
                 if (!suppress) {
                     switch (len) {
-                        'q' => @cVaArg(ap, *u64).* = v,
-                        'h' => @cVaArg(ap, *u16).* = @truncate(v),
-                        else => @cVaArg(ap, *u32).* = @truncate(v),
+                        'q' => vaArg(ap, *u64).* = v,
+                        'h' => vaArg(ap, *u16).* = @truncate(v),
+                        else => vaArg(ap, *u32).* = @truncate(v),
                     }
                     assigned += 1;
                 }
@@ -476,7 +508,7 @@ pub fn vscan(input: [*:0]const u8, fmt: [*:0]const u8, ap: *VaList) c_int {
                 if (in == start) return assigned;
                 const v = std.fmt.parseFloat(f64, input[start..in]) catch return assigned;
                 if (!suppress) {
-                    if (len == 'l' or len == 'L') @cVaArg(ap, *f64).* = v else @cVaArg(ap, *f32).* = @floatCast(v);
+                    if (len == 'l' or len == 'L') vaArg(ap, *f64).* = v else vaArg(ap, *f32).* = @floatCast(v);
                     assigned += 1;
                 }
             },

@@ -27,6 +27,13 @@ const ERR: u8 = 0x01;
 pub const Error = error{ NoDrive, Timeout, DeviceError, OutOfRange };
 
 pub var present = false;
+/// Without port I/O (aarch64) the disk is another driver's (virtio_blk.zig)
+/// behind this same API: it sets `present`, `sectors` and these.
+pub const Backend = struct {
+    read: *const fn (lba: u32, buf: []u8) Error!void,
+    write: *const fn (lba: u32, buf: []const u8) Error!void,
+};
+pub var backend: ?Backend = null;
 /// Drive size in sectors (IDENTIFY words 60-61).
 pub var sectors: u32 = 0;
 pub var model: [40]u8 = @splat(' ');
@@ -60,6 +67,7 @@ fn waitDrq() Error!void {
 }
 
 pub fn init() void {
+    if (comptime !arch.has_port_io) return;
     arch.outb(CTRL, 0x02); // nIEN: no interrupts, we poll
     // A floating bus reads 0xff.
     if (arch.inb(STATUS) == 0xff) return;
@@ -114,6 +122,7 @@ fn setup(lba: u32, count: u8) Error!void {
 
 /// Read `buf.len / 512` sectors starting at `lba` (up to 256 per command).
 pub fn read(lba: u32, buf: []u8) Error!void {
+    if (comptime !arch.has_port_io) return (backend orelse return error.NoDrive).read(lba, buf);
     var done: usize = 0;
     const total = buf.len / 512;
     while (done < total) {
@@ -128,7 +137,12 @@ pub fn read(lba: u32, buf: []u8) Error!void {
             const k = @min(blk, n - s);
             const sec = buf[(done + s) * 512 ..][0 .. k * 512];
             // `rep insw`: the whole DRQ block straight into the buffer.
-            asm volatile ("rep insw"
+            if (comptime @import("builtin").cpu.arch == .x86_64) asm volatile ("rep insw"
+                :
+                : [d] "{rdi}" (@intFromPtr(sec.ptr)),
+                  [c] "{rcx}" (k * 256),
+                  [p] "{dx}" (DATA),
+                : .{ .rdi = true, .rcx = true, .memory = true }) else asm volatile ("rep insw"
                 :
                 : [d] "{edi}" (@intFromPtr(sec.ptr)),
                   [c] "{ecx}" (k * 256),
@@ -144,6 +158,7 @@ pub fn read(lba: u32, buf: []u8) Error!void {
 /// Write `buf.len / 512` sectors starting at `lba`, then flush the drive's
 /// write cache so the data survives a power cut.
 pub fn write(lba: u32, buf: []const u8) Error!void {
+    if (comptime !arch.has_port_io) return (backend orelse return error.NoDrive).write(lba, buf);
     var done: usize = 0;
     const total = buf.len / 512;
     while (done < total) {

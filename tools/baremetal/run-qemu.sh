@@ -6,7 +6,12 @@
 #                               [--audio OUT.wav|none|coreaudio] [--ac97]
 #                               [--net ne2k-pci|ne2k-isa|e1000|none] [--net-dump F.pcap]
 #                               [--mem MB] [--gpu std|virtio-vga|virtio|virtio-vga-gl] [--qemu-cpu MODEL]
+#                               [--arch x86_64 [--uefi]]
 #
+# --arch x86_64: the x86_64 kernel (mk-image.sh --arch x86_64, Limine's own
+#   protocol) in qemu-system-x86_64, image in build/baremetal-x86_64/.
+#   --uefi boots it through QEMU's edk2 (OVMF) firmware instead of SeaBIOS.
+#   The aarch64 flavor has its own script: run-qemu-aarch64.sh.
 # Foreground (default): QEMU window, serial on this terminal (-serial stdio).
 # --bg: run detached; serial -> build/baremetal/serial.log, pid ->
 #   build/baremetal/qemu.pid, monitor socket /tmp/berrry-qemu-UID.sock (drive it
@@ -60,6 +65,8 @@ NET_DUMP=""
 MEM=512
 GPU=std
 QCPU=pentium3
+ARCH=x86
+UEFI=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) MKARGS="$MKARGS --demo" ;;
@@ -76,17 +83,26 @@ while [ $# -gt 0 ]; do
     --mem) MEM="$2"; shift ;;
     --gpu) GPU="$2"; shift ;;
     --qemu-cpu) QCPU="$2"; shift ;;
+    --arch) ARCH="$2"; shift ;;
+    --uefi) UEFI=1 ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
 done
+if [ "$ARCH" = x86_64 ]; then
+  OUT="$ROOT/build/baremetal-x86_64"
+  MKARGS="$MKARGS --arch x86_64"
+  [ "$QCPU" = pentium3 ] && QCPU=qemu64
+elif [ "$ARCH" != x86 ]; then
+  echo "--arch: x86 or x86_64 (aarch64: run-qemu-aarch64.sh)" >&2; exit 2
+fi
 # shellcheck disable=SC2086
 [ "$BUILD" = 1 ] && sh "$ROOT/tools/baremetal/mk-image.sh" $MKARGS
 
 IMG="$OUT/disk.img"
 # unix socket paths are limited to 104 bytes: keep it short
 SOCK="${QEMU_SOCK:-/tmp/berrry-qemu-$(id -u).sock}"
-QEMU="${QEMU:-qemu-system-i386}"
+if [ "$ARCH" = x86_64 ]; then QEMU="${QEMU:-qemu-system-x86_64}"; else QEMU="${QEMU:-qemu-system-i386}"; fi
 if [ -n "${QEMU_LIB:-}" ]; then DYLD_FALLBACK_LIBRARY_PATH="$QEMU_LIB"; export DYLD_FALLBACK_LIBRARY_PATH; fi
 RUN="${QEMU_OUT:-$OUT}"
 mkdir -p "$RUN"
@@ -102,6 +118,11 @@ case "$GPU" in
   *) echo "unknown --gpu $GPU" >&2; exit 2 ;;
 esac
 QEMU_ARGS="-machine pc -cpu $QCPU -m $MEM -drive file=$IMG,format=raw,if=ide $VGA -no-reboot"
+if [ "$UEFI" = 1 ]; then
+  [ "$ARCH" = x86_64 ] || { echo "--uefi: with --arch x86_64" >&2; exit 2; }
+  FW="$(dirname "$(dirname "$(command -v "$QEMU")")")/share/qemu/edk2-x86_64-code.fd"
+  QEMU_ARGS="$QEMU_ARGS -drive if=pflash,format=raw,readonly=on,file=$FW"
+fi
 case "$AUDIO" in
   "") ;;
   none|coreaudio) QEMU_ARGS="$QEMU_ARGS -audiodev $AUDIO,id=snd -device $CARD,audiodev=snd" ;;

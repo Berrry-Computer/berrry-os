@@ -26,7 +26,10 @@ export fn symlink(_: [*:0]const u8, _: [*:0]const u8) c_int {
     return libc.fail(E.PERM);
 }
 
-const Timespec = extern struct { sec: i64, nsec: c_long, _pad: c_long = 0 };
+const Timespec = libc.Timespec;
+comptime {
+    libc.time64Export(&__utimensat_time64, "utimensat");
+}
 const UTIME_NOW: c_long = 0x3fffffff;
 const UTIME_OMIT: c_long = 0x3ffffffe;
 

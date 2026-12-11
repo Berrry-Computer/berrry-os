@@ -33,6 +33,9 @@ pub fn add(
         .stack_protector = false,
         .unwind_tables = .none,
         .sanitize_c = .off,
+        // x86_64: the higher-half kernel code model, no red zone (build.zig).
+        .code_model = if (target.result.cpu.arch == .x86_64) .kernel else .default,
+        .red_zone = if (target.result.cpu.arch == .x86_64) false else null,
     });
     for (musl_inc) |d| lmod.addSystemIncludePath(d);
     lmod.addIncludePath(port_inc);

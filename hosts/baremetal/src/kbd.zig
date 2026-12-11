@@ -39,6 +39,15 @@ fn irq() void {
     }
 }
 
+/// Queue a set-1 scancode from the main loop (virtio-input on aarch64
+/// translates evdev codes, which equal set 1 for the main block).
+pub fn pushScancode(sc: u8) void {
+    if (head +% 1 != tail) {
+        ring[head] = sc;
+        head +%= 1;
+    }
+}
+
 pub fn init() void {
     // Drain anything the loader left in the output buffer.
     var n: u32 = 0;

@@ -12,8 +12,10 @@
 const std = @import("std");
 const serial = @import("serial.zig");
 
-const ALIGN = 8;
-const HDR = 8;
+// 8 on i386; 16 on the 64-bit kernels (max_align_t: SSE/NEON spills of
+// heap structs, aarch64 128-bit long double).
+const ALIGN = if (@sizeOf(usize) == 8) 16 else 8;
+const HDR = ALIGN;
 const LARGE_FLAG: u32 = 0x8000_0000;
 const MAGIC: u32 = 0x3bee_0000; // bit 31 clear: that is LARGE_FLAG
 

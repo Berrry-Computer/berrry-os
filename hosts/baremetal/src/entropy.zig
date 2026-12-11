@@ -28,14 +28,9 @@ const Csprng = std.Random.DefaultCsprng;
 
 pub const min_secure_bits = 128;
 
+/// The cycle counter: the TSC on x86, the generic timer's count on aarch64.
 pub inline fn rdtsc() u64 {
-    var lo: u32 = undefined;
-    var hi: u32 = undefined;
-    asm volatile ("rdtsc"
-        : [lo] "={eax}" (lo),
-          [hi] "={edx}" (hi),
-    );
-    return (@as(u64, hi) << 32) | lo;
+    return arch.cycles();
 }
 
 // ---- IRQ side: single producer (interrupt gates clear IF, so IRQ handlers
@@ -97,25 +92,38 @@ pub fn harvest() void {
 pub fn init(extra: []const u8) void {
     addInt(rdtsc());
     add(extra);
-    // CMOS RTC registers 0..9 + century.
-    for ([_]u8{ 0, 2, 4, 6, 7, 8, 9, 0x32 }) |r| {
-        arch.outb(0x70, r);
-        add(&[_]u8{arch.inb(0x71)});
-    }
-    // TSC jitter: time a PIT latch + read and a port 0x61 read, 4096 times.
-    // Keep the low byte of each delta for the estimate; hash all of it.
     const n = 4096;
     var hist: [256]u16 = @splat(0);
-    var i: u32 = 0;
-    while (i < n) : (i += 1) {
-        const t0 = rdtsc();
-        arch.outb(0x43, 0x00);
-        const lo = arch.inb(0x40);
-        const hi = arch.inb(0x40);
-        const p = arch.inb(0x61);
-        const d = rdtsc() -% t0;
-        addInt(d ^ (@as(u64, lo) << 32) ^ (@as(u64, hi) << 40) ^ (@as(u64, p) << 48));
-        hist[@as(u8, @truncate(d))] += 1;
+    if (comptime arch.has_port_io) {
+        // CMOS RTC registers 0..9 + century.
+        for ([_]u8{ 0, 2, 4, 6, 7, 8, 9, 0x32 }) |r| {
+            arch.outb(0x70, r);
+            add(&[_]u8{arch.inb(0x71)});
+        }
+        // TSC jitter: time a PIT latch + read and a port 0x61 read, 4096 times.
+        // Keep the low byte of each delta for the estimate; hash all of it.
+        var i: u32 = 0;
+        while (i < n) : (i += 1) {
+            const t0 = rdtsc();
+            arch.outb(0x43, 0x00);
+            const lo = arch.inb(0x40);
+            const hi = arch.inb(0x40);
+            const p = arch.inb(0x61);
+            const d = rdtsc() -% t0;
+            addInt(d ^ (@as(u64, lo) << 32) ^ (@as(u64, hi) << 40) ^ (@as(u64, p) << 48));
+            hist[@as(u8, @truncate(d))] += 1;
+        }
+    } else {
+        // No port to time: the arch layer's jitter probe (a device register
+        // read timed by the cycle counter), same estimate.
+        var i: u32 = 0;
+        while (i < n) : (i += 1) {
+            const t0 = rdtsc();
+            const v = arch.impl.jitterProbe();
+            const d = rdtsc() -% t0;
+            addInt(d ^ (@as(u64, v) << 32));
+            hist[@as(u8, @truncate(d))] += 1;
+        }
     }
     var maxc: u32 = 0;
     for (hist) |h| maxc = @max(maxc, h);

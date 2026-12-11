@@ -41,7 +41,10 @@ pub var stats: struct { created: u32 = 0, live: u32 = 0, slices: u64 = 0 } = .{}
 
 const Mutex = extern struct { kind: u32, owner: u32, count: u32 };
 const Cond = extern struct { seq: u32, clock: u32 };
-const Timespec = extern struct { sec: i64 align(4), nsec: i32, _pad: i32 = 0 };
+const Timespec = libc.Timespec;
+comptime {
+    libc.time64Export(&__pthread_cond_timedwait_time64, "pthread_cond_timedwait");
+}
 
 fn me() u32 {
     return @intCast(fiber.currentId());
@@ -230,7 +233,7 @@ export fn pthread_attr_destroy(_: ?*anyopaque) c_int {
     return 0;
 }
 export fn pthread_attr_setstacksize(a: *u32, n: usize) c_int {
-    a.* = n;
+    a.* = @truncate(n);
     return 0;
 }
 

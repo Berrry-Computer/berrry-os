@@ -19,10 +19,10 @@ var gpos: u5 = 8;
 var bpos: u5 = 0;
 pub var ok = false;
 /// setup()'s arguments, so a driver that takes the panel over can restore it.
-pub const Mode = struct { addr: u32, pitch: u32, width: u32, height: u32, bpp: u8, rpos: u8, gpos: u8, bpos: u8 };
+pub const Mode = struct { addr: usize, pitch: u32, width: u32, height: u32, bpp: u8, rpos: u8, gpos: u8, bpos: u8 };
 pub var mode: Mode = undefined;
 
-pub fn setup(a: u32, p: u32, w: u32, h: u32, b: u8, rp: u8, gp: u8, bp: u8) void {
+pub fn setup(a: usize, p: u32, w: u32, h: u32, b: u8, rp: u8, gp: u8, bp: u8) void {
     mode = .{ .addr = a, .pitch = p, .width = w, .height = h, .bpp = b, .rpos = rp, .gpos = gp, .bpos = bp };
     addr = @ptrFromInt(a);
     pitch = p;
@@ -74,7 +74,7 @@ pub fn dumpE9(step: u32) void {
     if (!ok or bpp != 32) return;
     const out = struct {
         fn s(bytes: []const u8) void {
-            for (bytes) |ch| arch.outb(0xe9, ch);
+            for (bytes) |ch| if (comptime arch.has_port_io) arch.outb(0xe9, ch) else @import("serial.zig").putc(ch);
         }
     }.s;
     const ow = width / step;

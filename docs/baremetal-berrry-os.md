@@ -1,6 +1,9 @@
 # Berrry OS on bare x86
 
-A proof of concept: Berrry OS boots on a PC with no OS underneath. A
+A proof of concept: Berrry OS boots on a PC with no OS underneath. The
+same tree also builds for x86_64 and for aarch64 (QEMU `virt`, Raspberry
+Pi 3/4): see "Three architectures" below; the rest of this document
+describes the i386 PC kernel unless it says otherwise. A
 multiboot1 loader (Limine) drops a 32-bit kernel into protected mode, and
 that kernel holds everything else. It has its own drivers, a libc, a
 read-only ramfs holding the widget tree, and a `BerrryHost` that runs the
@@ -21,7 +24,7 @@ global/inline asm.
 QEMU / DOSBox-X / a PC BIOS
   MBR -> Limine (BIOS) -> multiboot1: berrry.elf + root.tar module, VBE 800x600x32
     kmain (main.zig)
-      arch.zig    GDT, IDT + ISR stubs, 8259 PIC remap, PIT 1 kHz, x87 init, CMOS RTC
+      arch/x86/cpu.zig  GDT, IDT + ISR stubs, 8259 PIC remap, PIT 1 kHz, x87 init, CMOS RTC
       serial.zig  COM1 115200 (all logs, panics with stack traces)
       fb.zig      linear framebuffer present + mouse cursor
       virtio_gpu.zig  virtio-gpu 2D (1af4:1050) as the panel, when present
@@ -128,6 +131,161 @@ clusters of 1 KiB) holds `/state`, `/data` and `/claude`.
 with `--no-accel` for scripted clicks. The kernel starts the pointer at
 the screen center (400,300).
 
+## Three architectures: the arch layer
+
+The same tree builds three kernels; `-Darch=` picks one (`build.zig`),
+i386 stays the default and builds what it did before:
+
+| `-Darch=` | Boot | CPU layer | Board |
+| --- | --- | --- | --- |
+| `x86` (default) | Limine (BIOS) -> multiboot1, 32-bit protected mode, no paging | `src/arch/x86/cpu.zig` + `multiboot.zig` | PC: port I/O drivers (PS/2, SB16, NE2000, ATA, ...) |
+| `x86_64` | Limine's own protocol (BIOS or UEFI) -> long mode, kernel at `0xffffffff80000000` | `src/arch/x86/cpu.zig` (64-bit branches) + `limine64.zig` | PC, the same drivers |
+| `aarch64` | `-kernel` ELF (QEMU `virt`) or `kernel8.img` (Pi firmware) at EL1 | `src/arch/aarch64/{start,cpu}.zig` | `-Dboard=virt\|raspi3\|raspi4`: `board_virt.zig`, `board_pi.zig` |
+
+`src/arch.zig` is the only file the rest of the kernel imports for CPU
+work (`arch.millis`, `irqSave`, `halt`, `physAddr`, `mark`, ...). Port I/O
+exists only on x86 (`arch.has_port_io`); host.zig brings up the PC
+drivers behind it and the board's drivers (virtio-mmio, ramfb, mailbox)
+otherwise. `src/mmio.zig` is plain `ldr`/`str` MMIO (QEMU's hvf cannot
+decode the writeback forms LLVM picks). On the 64-bit targets the C
+varargs functions (`printf`, `snprintf`, `sscanf`, `open`, `fcntl`, ...)
+are C (`src/libc_va.c`, calling the Zig engines), musl's 64-bit `stat` /
+`timespec` layouts apply, and QuickJS's `JSValue` is a struct (pcm_js.zig).
+Fibers switch with one asm function per arch (`fiber.zig`): aarch64 saves
+x18-x30 and d8-d15 (LLVM freestanding allocates x18, which std's
+`contextSwitch` does not preserve), x86_64 rbx/rbp/r12-r15 plus MXCSR and
+the x87 control word.
+
+## aarch64 / Raspberry Pi
+
+```bash
+sh tools/baremetal/mk-image.sh --arch aarch64 [--board virt|raspi3|raspi4] [--boot SPEC] [--net-test URL]
+sh tools/baremetal/run-qemu-aarch64.sh                    # build + boot QEMU virt (hvf on an Apple Silicon Mac)
+sh tools/baremetal/run-qemu-aarch64.sh --tcg              # the same under TCG (cortex-a72)
+sh tools/baremetal/run-qemu-aarch64.sh --net user         # + virtio-net-device on QEMU's user network
+sh tools/baremetal/run-qemu-aarch64.sh --mouse            # virtio-mouse (relative) instead of the tablet: for qmon.sh mouse_move
+sh tools/baremetal/run-qemu-aarch64.sh --board raspi4 --no-build --shot pi4.png --after 30
+QEMU_SOCK=/tmp/berrry-qemu-a64-$UID.sock sh tools/baremetal/qmon.sh "sendkey 4" "screendump $PWD/x.png -f png"
+```
+
+There is no disk image on aarch64: the kernel embeds the ramfs
+(`-Droot_tar=`, the same `root.tar` the PC image carries), so the output
+is one file, `build/baremetal-aarch64-<board>/zig-out/bin/berrry.elf`
+(virt, loaded by QEMU's `-kernel`) or `kernel8.img` (a Pi, a flat binary
+linked at `0x80000`, about 10 MB). `--wine` is i386-only (the guest is
+wasm2c C, so it could follow; not tried).
+
+QEMU `virt` (`board_virt.zig`): RAM at `0x40000000`, the DTB that QEMU
+passes in x0 gives the RAM size; PL011 at `0x09000000`; GICv2 (`--gic 3`
+selects GICv3 in QEMU, the kernel only drives v2 today); the generic timer
+at 1 kHz (CNTFRQ is 24 MHz under hvf, 62.5 MHz under TCG); PL031 RTC for the
+clock; the display is `ramfb` (set up through fw_cfg DMA, 800x600 XRGB8888);
+virtio-mmio slots at `0x0a000000` (`virtio_mmio.zig`, modern only:
+`-global virtio-mmio.force-legacy=false`) carry virtio-keyboard,
+virtio-tablet or virtio-mouse (`virtio_input.zig`: EV_KEY to key names,
+EV_ABS/EV_REL to the pointer = touch) and virtio-net (`virtio_net.zig`
+under the same lwIP + TLS as the PC). The MMU is on: an identity map of
+the low 4 GiB, RAM normal cacheable, everything else device memory.
+
+Raspberry Pi (`board_pi.zig`, `-Dboard=raspi3` BCM2837 / `raspi4`
+BCM2711): the firmware loads `kernel8.img` at `0x80000` on all cores; core
+0 runs, the others park in `wfe`. RAM size and the framebuffer come from
+the VideoCore mailbox (property channel 8: 800x600x32, the pixel-order tag
+decides where red goes), UART0 is the PL011 on GPIO 14/15 (set to ALT0 by
+the kernel), the clock is the generic timer, interrupts are the Pi 4's
+GIC-400 at `0xff841000` or the Pi 3's BCM2836 per-core controller at
+`0x40000000` (the virtual timer IRQ). No USB driver: the serial port is the
+keyboard (`serial.getc` in the main loop: printable bytes, Enter,
+Backspace, Escape, Tab). No RTC: the clock starts at epoch 0 until
+something sets it. No network, no SD card, no audio.
+
+### On a real Pi 4 (untested on hardware)
+
+Nothing below has run on a physical Pi; it is the standard bare-metal
+recipe the kernel is written for:
+
+1. A FAT32-formatted SD card with the Pi firmware from
+   https://github.com/raspberrypi/firmware (`boot/`): `start4.elf`,
+   `fixup4.dat`, `bcm2711-rpi-4-b.dtb` (Pi 3: `bootcode.bin`, `start.elf`,
+   `fixup.dat`). Not fetched or shipped by this repo.
+2. `kernel8.img` from `mk-image.sh --arch aarch64 --board raspi4`.
+3. `config.txt`:
+   ```
+   arm_64bit=1
+   kernel=kernel8.img
+   enable_uart=1
+   dtoverlay=disable-bt
+   core_freq_min=500
+   framebuffer_width=800
+   framebuffer_height=600
+   ```
+   (`disable-bt` puts the PL011 on GPIO 14/15; `core_freq_min` keeps the
+   UART clock steady.)
+4. A 3.3 V USB-serial adapter on GPIO 14 (TX, pin 8), 15 (RX, pin 10), GND
+   (pin 6), 115200 8N1: the log, and the keyboard.
+
+Expected gaps on hardware: the firmware may refuse or ignore the
+pixel-order tag (colours would swap: flip `bgr` in `board_pi.zig`); the
+Pi 4's firmware starts the kernel at EL2 (handled: `start.zig` drops to
+EL1) with the GIC already configured for non-secure use, which QEMU does
+not model exactly; caches/DMA coherency with the VideoCore (the
+framebuffer is mapped non-cacheable). A Pi 5 is a different machine: its
+UART, GPIO and USB sit behind the RP1 chip on PCIe, and its firmware
+passes a different memory map, so it needs its own board file (not
+started). USB HID (keyboard, touch screen), SD/EMMC storage and Ethernet
+(GENET on a Pi 4) are not written.
+
+### Verified (QEMU 10.2.2 on an M1 Mac, December 2026)
+
+| Run | Result |
+| --- | --- |
+| virt, hvf | boot to the launcher; calculator typing over virtio-keyboard (`42 × 2 = 84`); tablet and virtio-mouse taps; fiber selftests; DHCP, DNS, `https://example.com/` 200 over TLS 1.3 |
+| virt, TCG | boot to the launcher |
+| raspi4b, raspi3b (TCG) | boot to the launcher through the `kernel8.img` path, mailbox framebuffer, PL011, GIC-400 / local intc; raspi3b: calculator typing over the serial port (`36 + 6 = 42`) |
+
+Boot numbers (QEMU on an M1; "wall" = from starting QEMU to the `first
+frame` serial line; "JS bench" = the selftest's 1M double compares in
+QuickJS; frames = `frame_timing total_ms`, first / steady):
+
+| Config | Wall to first frame | App loaded | Frames (ms) | JS bench |
+| --- | --- | --- | --- | --- |
+| aarch64 virt, hvf | 1.4 s | 56 ms | 22 / 3 | 72 ms |
+| aarch64 virt, TCG | 1.8 s | 249 ms | 107 / 20 | 924 ms |
+| aarch64 raspi4b, TCG | 4.2 s | 596 ms | 297 / 52 | 2461 ms |
+| aarch64 raspi3b, TCG | 3.7 s | 667 ms | 268 / 57 | 1990 ms |
+| x86_64, TCG, UEFI (OVMF) | 20.8 s | 291 ms | 60 / 13 | 1056 ms |
+| x86_64, TCG, BIOS | 7.6 s | 252 ms | 62 / 14 | 642 ms |
+| i386 (default), TCG, BIOS | 18.2 s | 327 ms | 137 / 21 | 2001 ms |
+
+The PC rows include the firmware, Limine and loading the data partition
+(i386 here read 467 files in 13.7 s; x86_64 473 in 1.0 s), so their wall
+time is mostly not the kernel. The raspi machines are single-threaded TCG
+with no `-cpu` choice, hence slower than TCG `virt`.
+
+## x86_64
+
+```bash
+sh tools/baremetal/mk-image.sh --arch x86_64              # -> build/baremetal-x86_64/disk.img
+sh tools/baremetal/run-qemu.sh --arch x86_64              # qemu-system-x86_64, SeaBIOS
+sh tools/baremetal/run-qemu.sh --arch x86_64 --uefi       # QEMU's edk2 (OVMF) firmware
+```
+
+The disk layout is the PC one (boot + data partitions); the boot
+partition also carries `/EFI/BOOT/BOOTX64.EFI` (Limine's UEFI loader), and
+`limine.conf` says `protocol: limine`. `limine64.zig` holds the Limine
+requests (framebuffer, memory map, module, HHDM, executable address), sets
+up SSE, and replaces Limine's page tables with its own: the kernel's
+higher half copied over, plus an identity map of the low 4 GiB in 2 MiB
+pages, so drivers keep using physical addresses as pointers. The heap is
+the largest usable range below 4 GiB. DMA addresses of kernel statics go
+through `arch.physAddr` (the image runs at `0xffffffff80000000`); SB16
+checks that its buffer is below 16 MB and disables itself otherwise (it
+is, under QEMU: the image lands near 500 MB). The kernel is built with the
+`kernel` code model and no red zone (C too). `-cpu qemu64` (x86-64
+baseline: SSE2 doubles). Verified in QEMU (TCG): UEFI and BIOS boot to
+the launcher, calculator typing over PS/2 (`42 × 2 = 84`), DHCP on the
+NE2000. Not tried: AC'97/SB16 sound, virtio-gpu, a real PC.
+
 ## Drivers and the pieces under the engine
 
 - **Boot.** Multiboot1 header: video mode 800x600x32; modules are
@@ -189,7 +347,7 @@ the screen center (400,300).
   A heartbeat fiber then ticks once a second for the life of the kernel
   (`alive ... fibers=1 switches=... heartbeat=19` at 20 s), and the
   launcher/Notes drive is unchanged.
-- **x87.** `arch.zig` loads control word 0x027f (double precision, all
+- **x87.** `arch/x86/cpu.zig` loads control word 0x027f (double precision, all
   exceptions masked). Limine leaves extended precision on, which made
   JS doubles round differently from every other host (the launcher grid
   drifted). `host.zig` logs a C and a JS math selftest at boot
@@ -490,7 +648,7 @@ symbols are inert Zig stubs that keep `shape.c` linkable. Complex scripts
 
 ### Shared PCI interrupts
 
-QEMU puts AC'97 (00:03.0) and the NE2000 (00:04.0) on IRQ 11. `arch.zig`
+QEMU puts AC'97 (00:03.0) and the NE2000 (00:04.0) on IRQ 11. `arch/x86/cpu.zig`
 keeps up to 4 handlers per line: `shareIrqHandler` (PCI: AC'97, ne2k-pci)
 appends one and switches the line to level-triggered in the ELCR (ports
 0x4d0/0x4d1); `setIrqHandler` (ISA: SB16, ne2k-isa) owns the line alone.
@@ -818,6 +976,9 @@ and a `kbd:<lowercased name>` hit through `dispatch_hit_input`.
 | M7 NE2000 + lwIP DHCP/DNS/TCP, `env.http` (plain HTTP) | done | `app.nettest@full` in QEMU (ne2k-pci, ne2k-isa) and DOSBox-X: numbers under Networking |
 | M9 Windows programs: `env.wine` linked in (`mk-image.sh --wine`) | done | Solitaire deals on a click and Notepad takes typing in QEMU; Solitaire deals on a scripted click in DOSBox-X. Numbers and how to run: `docs/berrry-wine.md`, "Bare metal" |
 | M8 HTTPS: `std.crypto.tls.Client`, 118 Mozilla roots | done (QEMU) | `app.nettest@full`: TLS 1.2/1.3 against a test CA, bad host/expired refused, `https://example.com/` 200 on the embedded roots; numbers under HTTPS |
+| A1-A3 aarch64 on QEMU virt (`-Darch=aarch64`) | done (QEMU) | launcher, calculator typing, taps, DHCP + HTTPS under hvf and TCG; "aarch64 / Raspberry Pi" above. No virtio-blk (state is RAM-only), no virtio-gpu (ramfb) |
+| A4 Raspberry Pi 3/4 (`kernel8.img`) | QEMU only | raspi3b/raspi4b boot to the launcher, serial keyboard; never run on a physical Pi |
+| X1 x86_64 (`-Darch=x86_64`, Limine protocol) | done (QEMU) | UEFI (OVMF) and BIOS boot to the launcher, calculator typing; "x86_64" above |
 
 ### DOSBox-X
 
@@ -962,7 +1123,8 @@ without a window (read the screen with `--fbdump`).
   their unavailable state.
 - No HarfBuzz (see above).
 - Hot reload doesn't apply here; rebuild the image.
-- Paging is off. A stray pointer write corrupts memory silently rather
+- Paging is off on i386 (x86_64 and aarch64 identity-map the low 4 GiB,
+  with no guard pages either). A stray pointer write corrupts memory silently rather
   than faulting. Identity paging with guard pages would catch those
   writes.
 - A PS/2 wheel (IntelliMouse) could map to swipes.

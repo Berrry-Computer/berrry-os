@@ -1,8 +1,12 @@
-//! Berrry OS bare-metal kernel: i386 freestanding, multiboot1. Zig 0.17.0
-//! (pinned by tools/baremetal/zig.sh).
+//! Berrry OS bare-metal kernel. Zig 0.17.0 (pinned by tools/baremetal/zig.sh).
 //!
-//!   zig build                 kernel with the engine (zig-out/bin/berrry.elf)
+//!   zig build                 i386 kernel with the engine (zig-out/bin/berrry.elf)
 //!   zig build -Ddemo=true     driver bring-up screen only, no C linked
+//!   zig build -Darch=x86_64   x86_64 kernel, Limine protocol (BIOS or UEFI)
+//!   zig build -Darch=aarch64  aarch64 kernel for QEMU virt (-kernel ELF);
+//!     -Dboard=raspi4|raspi3   ... for a Raspberry Pi: also kernel8.img
+//!
+//! The CPU layer lives in src/arch/{x86,aarch64}/ (src/arch.zig picks it).
 //!
 //! Everything new is Zig (src/): entry, drivers, allocator, libc, ramfs and
 //! the BerrryHost. The only C is the shared engine (engine/*.c) and QuickJS,
@@ -21,20 +25,46 @@ const engine_sources = [_][]const u8{
 };
 const qjs_sources = [_][]const u8{ "quickjs.c", "libregexp.c", "libunicode.c", "cutils.c", "dtoa.c" };
 
-/// Zig's bundled musl headers for i386 (lib/libc/include/...).
-const musl_inc = [_][]const u8{
-    "libc/include/x86-linux-musl",
-    "libc/include/generic-musl",
-    "libc/include/any-linux-any",
-};
+/// Zig's bundled musl headers (lib/libc/include/...); [0] is per arch.
+fn muslInc(arch: Arch) [3][]const u8 {
+    return .{
+        switch (arch) {
+            .x86 => "libc/include/x86-linux-musl",
+            .x86_64 => "libc/include/x86_64-linux-musl",
+            .aarch64 => "libc/include/aarch64-linux-musl",
+        },
+        "libc/include/generic-musl",
+        "libc/include/any-linux-any",
+    };
+}
+
+pub const Arch = enum { x86, x86_64, aarch64 };
+pub const Board = enum { pc, virt, raspi3, raspi4 };
 
 fn zigLib(sub: []const u8) std.Build.LazyPath {
     return .{ .relative = .{ .base = .zig_lib, .sub_path = sub } };
 }
 
 pub fn build(b: *std.Build) void {
+    const arch = b.option(Arch, "arch", "x86 (i386, default), x86_64 or aarch64") orelse .x86;
+    const board = b.option(Board, "board", "aarch64: virt (default), raspi4 or raspi3") orelse (if (arch == .aarch64) Board.virt else Board.pc);
+    const musl_inc = muslInc(arch);
     const cpu_name = b.option([]const u8, "cpu", "pentium (default, i586), pentiumpro (i686: CMOV) or pentium4 (SSE2: QEMU only)") orelse "pentium";
-    const target = b.resolveTargetQuery(.{
+    const target = if (arch == .x86_64) b.resolveTargetQuery(.{
+        .cpu_arch = .x86_64,
+        .os_tag = .freestanding,
+        .abi = .none,
+        // Baseline x86-64: SSE2 doubles (no x87 control-word games). AVX
+        // and friends stay off: the ISR stubs save state with FXSAVE.
+        .cpu_model = .{ .explicit = &std.Target.x86.cpu.x86_64 },
+    }) else if (arch == .aarch64) b.resolveTargetQuery(.{
+        .cpu_arch = .aarch64,
+        .os_tag = .freestanding,
+        .abi = .none,
+        // ARMv8.0-A with FP/NEON: the Pi 3's Cortex-A53, the Pi 4's
+        // Cortex-A72, and anything QEMU (TCG -cpu cortex-a72, hvf -cpu host).
+        .cpu_model = .{ .explicit = &std.Target.aarch64.cpu.cortex_a53 },
+    }) else b.resolveTargetQuery(.{
         .cpu_arch = .x86,
         .os_tag = .freestanding,
         .abi = .none,
@@ -56,7 +86,8 @@ pub fn build(b: *std.Build) void {
 
     const opts = b.addOptions();
     opts.addOption(bool, "demo", demo);
-    opts.addOption(bool, "wine", wine and !demo);
+    opts.addOption(bool, "wine", wine and !demo and arch == .x86);
+    opts.addOption(Board, "board", board);
 
     const inc_dirs = [_][]const u8{ "../../engine", "../../engine/layers", qjs_dir, "../../hosts/android/jni", "../../engine/vendor/harfbuzz/src" };
 
@@ -84,15 +115,27 @@ pub fn build(b: *std.Build) void {
         .unwind_tables = .none, // 0.17 emits .eh_frame by default (~120 KB); we walk ebp
         .red_zone = false,
         .omit_frame_pointer = false, // panic stack traces
+        // x86_64 runs in Limine's higher half (-2 GiB): the kernel code model.
+        .code_model = if (arch == .x86_64) .kernel else .default,
     });
     kmod.addOptions("build_options", opts);
     kmod.addImport("engine_c", tc.createModule());
     // The Mozilla roots for HTTPS (src/tls.zig), pinned by
     // tools/baremetal/vendor-cacert.sh.
     kmod.addAnonymousImport("cacert.pem", .{ .root_source_file = b.path("vendor/cacert/cacert.pem") });
+    // aarch64: the widget tree is linked in (arch/aarch64/common.zig);
+    // mk-image.sh --arch aarch64 builds it first and passes -Droot_tar.
+    if (arch == .aarch64) {
+        const root_tar = b.option([]const u8, "root_tar", "aarch64: the ramfs tar to link into the kernel");
+        kmod.addAnonymousImport("root.tar", .{ .root_source_file = if (root_tar) |p| .{ .cwd_relative = p } else b.addWriteFiles().add("empty.tar", "") });
+    }
 
     const kernel = b.addExecutable(.{ .name = "berrry.elf", .root_module = kmod });
-    kernel.setLinkerScript(b.path("linker.ld"));
+    kernel.setLinkerScript(b.path(switch (board) {
+        .pc => if (arch == .x86_64) "linker-x86_64.ld" else "linker.ld",
+        .virt => "linker-aarch64-virt.ld",
+        .raspi3, .raspi4 => "linker-aarch64-pi.ld",
+    }));
     kernel.entry = .{ .symbol_name = "_start" };
 
     if (!demo) {
@@ -105,6 +148,9 @@ pub fn build(b: *std.Build) void {
             .stack_protector = false,
         .unwind_tables = .none, // 0.17 emits .eh_frame by default (~120 KB); we walk ebp
             .sanitize_c = .off,
+            .code_model = if (arch == .x86_64) .kernel else .default,
+            // x86_64: interrupts land on the current stack (no red zone).
+            .red_zone = if (arch == .x86_64) false else null,
         });
         for (musl_inc) |d| cmod.addSystemIncludePath(zigLib(d));
         for (inc_dirs) |d| cmod.addIncludePath(b.path(d));
@@ -135,16 +181,26 @@ pub fn build(b: *std.Build) void {
         // env.audio (src/player_js.c) with minimp3 (vendor/minimp3/, CC0).
         cmod.addIncludePath(b.path("vendor/minimp3"));
         cmod.addCSourceFiles(.{ .root = b.path("src"), .files = &.{"player_js.c"}, .flags = &common });
+        // The variadic libc entry points of the 64-bit kernels (fmt.zig).
+        if (arch != .x86) cmod.addCSourceFiles(.{ .root = b.path("src"), .files = &.{"libc_va.c"}, .flags = &common });
         var musl_paths: [musl_inc.len]std.Build.LazyPath = undefined;
         for (musl_inc, 0..) |d, i| musl_paths[i] = zigLib(d);
         @import("net_build.zig").add(b, target, optimize, kmod, cmod, &musl_paths, &common);
         @import("claude_build.zig").add(b, cmod, &common);
-        if (wine) @import("wine_build.zig").add(b, target, kmod, &musl_paths, qjs_dir);
+        if (wine and arch == .x86) @import("wine_build.zig").add(b, target, kmod, &musl_paths, qjs_dir);
         const clib = b.addLibrary(.{ .name = "berrry-engine", .linkage = .static, .root_module = cmod });
         kmod.linkLibrary(clib);
     }
 
     b.installArtifact(kernel);
+
+    // A Raspberry Pi boots a flat image (kernel8.img) the firmware copies to
+    // 0x80000 and jumps into.
+    if (board == .raspi3 or board == .raspi4) {
+        const img = b.addObjCopy(kernel.getEmittedBin(), .{ .format = .binary });
+        b.getInstallStep().dependOn(&b.addInstallBinFile(img.getOutput(), "kernel8.img").step);
+    }
+    if (arch == .aarch64) return;
 
     // berrry-boot.elf: the same kernel with only the loaded segments (no
     // section table, symbols or DWARF) for the disk image; berrry.elf keeps

@@ -13,6 +13,7 @@
 //!      colour and the centre the triangle's.
 //! Serial lines start with `virgl:`. Nothing here touches the 2D panel.
 const std = @import("std");
+const arch = @import("arch.zig");
 const serial = @import("serial.zig");
 const vgpu = @import("virtio_gpu.zig");
 
@@ -166,13 +167,13 @@ fn selfTest() bool {
     // Render target: 2D, B8G8R8A8, bind RENDER_TARGET | SAMPLER_VIEW.
     if (cmd(Create3d{ .hdr = .{ .type = CMD_RESOURCE_CREATE_3D }, .resource_id = RT_RES, .target = 2, .format = FMT_B8G8R8A8, .bind = 2 | 8, .width = DIM, .height = DIM, .depth = 1, .array_size = 1, .last_level = 0, .nr_samples = 0, .flags = 0 }) != RESP_OK_NODATA)
         return why("RESOURCE_CREATE_3D (target)");
-    if (cmd(AttachBacking{ .hdr = .{ .type = CMD_RESOURCE_ATTACH_BACKING }, .resource_id = RT_RES, .nr_entries = 1, .addr = @intFromPtr(&rt_px), .length = @sizeOf(@TypeOf(rt_px)) }) != RESP_OK_NODATA)
+    if (cmd(AttachBacking{ .hdr = .{ .type = CMD_RESOURCE_ATTACH_BACKING }, .resource_id = RT_RES, .nr_entries = 1, .addr = arch.physAddr(&rt_px), .length = @sizeOf(@TypeOf(rt_px)) }) != RESP_OK_NODATA)
         return why("ATTACH_BACKING (target)");
     if (cmd(CtxResource{ .hdr = .{ .type = CMD_CTX_ATTACH_RESOURCE, .ctx_id = CTX }, .resource_id = RT_RES }) != RESP_OK_NODATA) return why("CTX_ATTACH_RESOURCE (target)");
     // Vertex buffer: PIPE_BUFFER, bind VERTEX_BUFFER.
     if (cmd(Create3d{ .hdr = .{ .type = CMD_RESOURCE_CREATE_3D }, .resource_id = VB_RES, .target = 0, .format = FMT_R8_UNORM, .bind = 16, .width = @sizeOf(@TypeOf(vb)), .height = 1, .depth = 1, .array_size = 1, .last_level = 0, .nr_samples = 0, .flags = 0 }) != RESP_OK_NODATA)
         return why("RESOURCE_CREATE_3D (vertices)");
-    if (cmd(AttachBacking{ .hdr = .{ .type = CMD_RESOURCE_ATTACH_BACKING }, .resource_id = VB_RES, .nr_entries = 1, .addr = @intFromPtr(&vb), .length = @sizeOf(@TypeOf(vb)) }) != RESP_OK_NODATA)
+    if (cmd(AttachBacking{ .hdr = .{ .type = CMD_RESOURCE_ATTACH_BACKING }, .resource_id = VB_RES, .nr_entries = 1, .addr = arch.physAddr(&vb), .length = @sizeOf(@TypeOf(vb)) }) != RESP_OK_NODATA)
         return why("ATTACH_BACKING (vertices)");
     if (cmd(CtxResource{ .hdr = .{ .type = CMD_CTX_ATTACH_RESOURCE, .ctx_id = CTX }, .resource_id = VB_RES }) != RESP_OK_NODATA) return why("CTX_ATTACH_RESOURCE (vertices)");
     // A green triangle over the middle (clip space), in guest RAM -> host.

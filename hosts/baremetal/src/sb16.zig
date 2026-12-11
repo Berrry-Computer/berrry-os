@@ -256,7 +256,7 @@ fn start() bool {
     fill(0, true);
     fill(1, true);
     const bytes: u32 = if (bits16) 2 * BLOCK * 2 else 2 * BLOCK;
-    dmaProgram(@intCast(@intFromPtr(&dma_buf)), bytes);
+    dmaProgram(@intCast(arch.physAddr(&dma_buf)), bytes);
     _ = dspWrite(0xd1); // speaker on (needed before DSP 4)
     const len = BLOCK - 1;
     if (ver >= 0x400) {
@@ -279,7 +279,7 @@ fn start() bool {
     }
     running = true;
     serial.print("sb16: playing {d}-bit mono {d} Hz, DMA {d}, block {d} frames ({d} ms), buffer {d} B at {x}\n", .{
-        @as(u32, if (bits16) 16 else 8), rate, @as(u32, if (bits16) dma16 else dma8), BLOCK, BLOCK * 1000 / rate, bytes, @intFromPtr(&dma_buf),
+        @as(u32, if (bits16) 16 else 8), rate, @as(u32, if (bits16) dma16 else dma8), BLOCK, BLOCK * 1000 / rate, bytes, arch.physAddr(&dma_buf),
     });
     return true;
 }
@@ -298,7 +298,7 @@ var drv: audio.Driver = drv_template;
 /// Detect and configure the card; on success register it as the audio
 /// driver. The DMA engine starts on the first audio.open().
 pub fn init() bool {
-    const addr = @intFromPtr(&dma_buf);
+    const addr = arch.physAddr(&dma_buf);
     if (addr + dma_buf.len > 16 << 20 or addr >> 16 != (addr + dma_buf.len - 1) >> 16) {
         serial.print("sb16: DMA buffer at {x} is not ISA-reachable\n", .{addr});
         return false;

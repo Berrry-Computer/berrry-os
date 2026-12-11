@@ -91,13 +91,13 @@ fn start() bool {
     if (running) return true;
     const on = arch.irqSave();
     defer arch.irqRestore(on);
-    for (&bdl, 0..) |*d, i| d.* = .{ .addr = @intCast(@intFromPtr(&bufs[i % 2])), .samples = BLOCK * 2, .flags = 0x8000 };
+    for (&bdl, 0..) |*d, i| d.* = .{ .addr = @intCast(arch.physAddr(&bufs[i % 2])), .samples = BLOCK * 2, .flags = 0x8000 };
     fill(0, true);
     fill(1, true);
     arch.outb(nabm + PO_CR, 0x02); // reset the box
     var n: u32 = 0;
     while (arch.inb(nabm + PO_CR) & 0x02 != 0 and n < 100_000) : (n += 1) {}
-    outl(nabm + PO_BDBAR, @intCast(@intFromPtr(&bdl)));
+    outl(nabm + PO_BDBAR, @intCast(arch.physAddr(&bdl)));
     arch.outb(nabm + PO_LVI, NBD - 1);
     arch.outb(nabm + PO_CR, 0x11); // run + interrupt on completion
     running = true;

@@ -23,10 +23,13 @@ const vfs = @import("vfs.zig");
 const JSValue = c.JSValue;
 const Ctx = ?*c.JSContext;
 
-// QuickJS's NaN-boxed JSValue (32-bit): tag in the high word. Its inline
-// helpers (JS_FreeValue, JS_NewFloat64) do not survive translate-c, so
-// these are the same few lines by hand.
+// QuickJS's JSValue: NaN-boxed on i386 (tag in the high word), a
+// {union, int64 tag} struct on the 64-bit kernels. Its inline helpers
+// (JS_FreeValue, JS_NewFloat64) do not survive translate-c, so these are the
+// same few lines by hand.
+const boxed = @sizeOf(usize) == 4;
 fn mkval(tag: i32, v: u32) JSValue {
+    if (comptime !boxed) return .{ .u = .{ .uint64 = v }, .tag = tag };
     return (@as(u64, @as(u32, @bitCast(tag))) << 32) | v;
 }
 const UNDEFINED = mkval(c.JS_TAG_UNDEFINED, 0);
@@ -34,19 +37,22 @@ const TAG_EXCEPTION: i32 = c.JS_TAG_EXCEPTION;
 const TAG_FIRST: i32 = c.JS_TAG_FIRST;
 
 fn tagOf(v: JSValue) i32 {
+    if (comptime !boxed) return @truncate(v.tag);
     return @bitCast(@as(u32, @truncate(v >> 32)));
 }
 
 fn freeValue(ctx: Ctx, v: JSValue) void {
-    // refcounted tags are the negative ones
+    // refcounted tags are the negative ones; the count sits just below the pointer
     if (@as(u32, @bitCast(tagOf(v))) >= @as(u32, @bitCast(TAG_FIRST))) {
-        const rc: *i32 = @ptrFromInt(@as(u32, @truncate(v)) - 4);
+        const p: usize = if (comptime boxed) @as(u32, @truncate(v)) else @intFromPtr(v.u.ptr);
+        const rc: *i32 = @ptrFromInt(p - 4);
         rc.* -= 1;
         if (rc.* <= 0) c.__JS_FreeValue(ctx, v);
     }
 }
 
 fn newFloat(d: f64) JSValue {
+    if (comptime !boxed) return .{ .u = .{ .float64 = d }, .tag = c.JS_TAG_FLOAT64 };
     if (std.math.isNan(d)) return 0x7ff8000000000000 -% (@as(u64, 0x7ff80000 - TAG_FIRST + 1) << 32);
     return @as(u64, @bitCast(d)) -% (@as(u64, 0x7ff80000 - TAG_FIRST + 1) << 32);
 }
