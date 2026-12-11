@@ -12,7 +12,7 @@ const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest(
 const source = resolve(process.argv[2]);
 const target = resolve(process.argv[3]);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const expected = '1a770001e309f24c8c58a9fdb3c095994c454cbfa9dba9d4f1dede2f134eeac7';
+const expected = '7d783807ef7ebd04c422995c1611094d57f682c5a4ec86cf40731854dae7b4d4';
 if (sha256(join(source, 'std/Io/Threaded.zig')) !== expected)
   fail('Unexpected Zig Threaded source; refusing to patch it');
 if (sha256(join(source, 'std/crypto/tls/Client.zig')) !== 'c6fbf80138bcf5cf5e46090294e94159815e2e175df56256679ddec87cf64d2c')

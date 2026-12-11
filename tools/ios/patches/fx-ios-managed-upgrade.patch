@@ -1,14 +1,15 @@
 diff --git a/src/core/upgrade/auto_upgrade.zig b/src/core/upgrade/auto_upgrade.zig
-index 31087d2..569aa7f 100644
+index 07a6890..f2996eb 100644
 --- a/src/core/upgrade/auto_upgrade.zig
 +++ b/src/core/upgrade/auto_upgrade.zig
-@@ -1,4 +1,5 @@
+@@ -1,5 +1,6 @@
  const std = @import("std");
+ const fmt_rt = @import("../shared/fmt_rt.zig");
 +const builtin = @import("builtin");
  const io_mod = @import("../shared/io.zig");
  const debug_trace = @import("../shared/debug_trace.zig");
- const helpers = @import("upgrade_helpers.zig");
-@@ -43,6 +44,7 @@ pub const RelaunchRequest = struct {
+ const net_proxy = @import("../shared/net_proxy.zig");
+@@ -101,6 +102,7 @@ const StagedBuild = struct {
  };
  
  pub fn shouldEnableForCurrentExecutable() bool {
@@ -16,7 +17,7 @@ index 31087d2..569aa7f 100644
      var exe_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
      const n = std.process.executablePath(io_mod.getIo(), &exe_buf) catch return true;
      return !isDevelopmentBuildPath(exe_buf[0..n]);
-@@ -88,6 +90,7 @@ pub const AutoUpgrade = struct {
+@@ -181,6 +183,7 @@ pub const AutoUpgrade = struct {
          alloc: Allocator,
          current: update_target.CurrentBuild,
      ) void {
@@ -25,16 +26,17 @@ index 31087d2..569aa7f 100644
          self.thread = std.Thread.spawn(.{}, runLoop, .{ self, alloc, current }) catch return;
      }
 diff --git a/src/core/upgrade/upgrade_runtime.zig b/src/core/upgrade/upgrade_runtime.zig
-index fcc478c..ef06825 100644
+index 8f89c85..4c61b48 100644
 --- a/src/core/upgrade/upgrade_runtime.zig
 +++ b/src/core/upgrade/upgrade_runtime.zig
-@@ -1,4 +1,5 @@
+@@ -1,5 +1,6 @@
  const std = @import("std");
+ const fmt_rt = @import("../shared/fmt_rt.zig");
 +const builtin = @import("builtin");
  const io_mod = @import("../shared/io.zig");
+ const net_proxy = @import("../shared/net_proxy.zig");
  const output_contracts = @import("../output/output_contracts.zig");
- const helpers = @import("upgrade_helpers.zig");
-@@ -22,6 +23,7 @@ pub const RunResult = struct {
+@@ -24,6 +25,7 @@ pub const RunResult = struct {
  };
  
  const RunError = error{
@@ -42,7 +44,7 @@ index fcc478c..ef06825 100644
      FetchFailed,
      DownloadFailed,
      ChecksumFetchFailed,
-@@ -39,6 +41,7 @@ pub fn run(
+@@ -41,6 +43,7 @@ pub fn run(
      channel: update_target.Channel,
      format: output_contracts.OutputFormat,
  ) RunResult {
@@ -50,7 +52,7 @@ index fcc478c..ef06825 100644
      return runInner(alloc, current, channel, format) catch |err| failureResult(current, channel, err);
  }
  
-@@ -131,6 +134,7 @@ fn failureResult(
+@@ -133,6 +136,7 @@ fn failureResult(
  
  fn failureMessage(err: RunError) []const u8 {
      return switch (err) {

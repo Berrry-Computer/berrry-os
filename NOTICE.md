@@ -200,15 +200,16 @@ The local iOS execution prototype evaluates Wasm3 at commit
 directory. Upstream: https://github.com/wasm3/wasm3 . It is not yet bundled
 with the app. Fx's existing WASM surface uses the same Apache-2.0-licensed
 source already tracked above for the native Fx builds.
-The native iOS compile probe uses Fx v0.0.14 (commit
-`1a070af32cdfaf8cd0da6de3dc7f053302828b17`) from that same repository, with
+The native iOS compile probe uses Fx v0.0.20 (commit
+`1da8221cafc4df7893d5afd78ede6b93f1413837`, the same revision as the
+Kindle/Android build) from that same repository, with
 `tools/ios/patches/fx-ios-managed-upgrade.patch` disabling self-updates on iOS
 and directing explicit upgrade requests to update the containing app. The
 source and products stay in the ignored build directory. The patched Fx library
 is now embedded in the iOS app for direct headless terminal commands.
 `tools/ios/fetch-fx-dependencies.sh` fetches missing inputs only, pins the Fx
-revision above, and checks the Apple Silicon Zig 0.17.0 archive SHA-256
-`b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9e70fde41c06c536a`.
+revision above, and checks the Apple Silicon Zig 0.17.1 archive SHA-256
+`75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d`.
 `tools/ios/patches/fx-embedded-entry.patch` adds an experimental library build
 and C entry point, returns ordinary command status to the caller, and clears
 borrowed I/O references between serialized calls. The app and native probes

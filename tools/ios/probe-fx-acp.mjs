@@ -101,9 +101,12 @@ try {
     check(!status.startsWith('closed'), `Fx closed borrowed descriptor ${status.slice(7)}`);
     check(status === '0', [Number(status)]);
     check(readdirSync(hostHome).length === 0, 'Fx wrote into ambient HOME');
-    let fxDir = false;
-    try { fxDir = statSync(join(jobHome, '.fx')).isDirectory(); } catch {}
-    check(fxDir, 'Fx did not use the supplied job HOME');
+    // Fx v0.0.20 discards a pristine session, so a create/close may write
+    // nothing at all; whatever it does write belongs under the job HOME's .fx.
+    const jobEntries = readdirSync(jobHome);
+    check(jobEntries.every((name) => name === '.fx'), `Fx wrote outside the job HOME's .fx: ${jobEntries}`);
+    check(jobEntries.length === 0 || statSync(join(jobHome, '.fx')).isDirectory(), 'job HOME .fx is not a directory');
+    check(readdirSync(workspace).length === 0, 'Fx wrote into the workspace');
     await errorsEnded;
     check(errorLength <= LIMIT, 'error output exceeds 1 MiB');
     check(errorLength === 0, Buffer.concat(errorBytes).toString('utf8'));

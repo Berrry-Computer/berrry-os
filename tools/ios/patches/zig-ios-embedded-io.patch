@@ -1,5 +1,5 @@
 diff --git a/std/Io/Threaded.zig b/std/Io/Threaded.zig
-index 2c7cdbc..7a113a0 100644
+index 5df6c2f..7001d22 100644
 --- a/std/Io/Threaded.zig
 +++ b/std/Io/Threaded.zig
 @@ -5,6 +5,7 @@ const native_os = builtin.os.tag;
@@ -10,18 +10,7 @@ index 2c7cdbc..7a113a0 100644
  
  const std = @import("../std.zig");
  const Io = std.Io;
-@@ -354,7 +355,9 @@ pub const NullFile = switch (native_os) {
-             }
-         }
-     },
--    .wasi, .ios, .tvos, .visionos, .watchos => struct {
-+    // Berrry's embedded iOS library compiles the POSIX spawn path (the host
-+    // replaces it at runtime), which needs the descriptor-backed variant.
-+    .wasi, .tvos, .visionos, .watchos => struct {
-         fn deinit(this: @This()) void {
-             _ = this;
-         }
-@@ -1267,6 +1270,9 @@ const Thread = struct {
+@@ -1310,6 +1311,9 @@ const Thread = struct {
      /// `Group.waitForCancelWithSignaling`: they use exponential backoff starting at a 1us delay and
      /// doubling each call. In practice, it is rare to send more than one signal.
      fn signalCanceledSyscall(thread: *Thread, t: *Threaded, awaitable: AwaitableId) bool {
@@ -31,7 +20,7 @@ index 2c7cdbc..7a113a0 100644
          const status = thread.status.load(.monotonic);
          if (status.awaitable != awaitable) {
              // The thread has moved on and is working on something totally different.
-@@ -1653,7 +1659,7 @@ pub fn init(
+@@ -1696,7 +1700,7 @@ pub fn init(
          .disable_memory_mapping = options.disable_memory_mapping,
      };
  
@@ -40,7 +29,7 @@ index 2c7cdbc..7a113a0 100644
          // This causes sending `posix.SIG.IO` to thread to interrupt blocking
          // syscalls, returning `posix.E.INTR`.
          const act: posix.Sigaction = .{
-@@ -9897,7 +9903,103 @@ fn fileClose(userdata: ?*anyopaque, files: []const File) void {
+@@ -9999,7 +10003,103 @@ fn fileClose(userdata: ?*anyopaque, files: []const File) void {
      }
  }
  
@@ -144,7 +133,7 @@ index 2c7cdbc..7a113a0 100644
      const t: *Threaded = @ptrCast(@alignCast(userdata));
      _ = t;
      if (is_windows) return fileReadStreamingWindows(file, data);
-@@ -10973,6 +11075,7 @@ fn fileWriteStreaming(
+@@ -11078,6 +11178,7 @@ fn fileWriteStreaming(
      data: []const []const u8,
      splat: usize,
  ) File.Writer.Error!usize {
@@ -152,7 +141,7 @@ index 2c7cdbc..7a113a0 100644
      const t: *Threaded = @ptrCast(@alignCast(userdata));
      _ = t;
  
-@@ -11906,12 +12009,33 @@ fn nowWasi(clock: Io.Clock) Io.Timestamp {
+@@ -12011,12 +12112,33 @@ fn nowWasi(clock: Io.Clock) Io.Timestamp {
  
  fn sleep(userdata: ?*anyopaque, timeout: Io.Timeout) Io.Cancelable!void {
      const t: *Threaded = @ptrCast(@alignCast(userdata));
@@ -186,7 +175,7 @@ index 2c7cdbc..7a113a0 100644
  fn sleepPosix(timeout: Io.Timeout) Io.Cancelable!void {
      const clock_id: posix.clockid_t = clockToPosix(switch (timeout) {
          .none => .awake,
-@@ -12401,21 +12525,50 @@ fn socketOptionAfd(socket: net.Socket.Handle, mode: windows.AFD.SOCKOPT_INFO.Mod
+@@ -12506,21 +12628,50 @@ fn socketOptionAfd(socket: net.Socket.Handle, mode: windows.AFD.SOCKOPT_INFO.Mod
      }
  }
  
@@ -240,7 +229,7 @@ index 2c7cdbc..7a113a0 100644
      try posixGetSockName(socket_fd, &storage.any, &addr_len);
      return .{ .handle = socket_fd, .address = addressFromPosix(&storage) };
  }
-@@ -12472,7 +12625,31 @@ fn netConnectUnixPosix(
+@@ -12577,7 +12728,31 @@ fn netConnectUnixPosix(
      errdefer closeFd(socket_fd);
      var storage: UnixAddress = undefined;
      const addr_len = addressUnixToPosix(address, &storage);
@@ -273,7 +262,7 @@ index 2c7cdbc..7a113a0 100644
      return socket_fd;
  }
  
-@@ -12884,6 +13061,7 @@ fn deferAcceptAfd(t: *Threaded, listen_handle: net.Socket.Handle, info: windows.
+@@ -12989,6 +13164,7 @@ fn deferAcceptAfd(t: *Threaded, listen_handle: net.Socket.Handle, info: windows.
  }
  
  fn netRead(socket_handle: net.Socket.Handle, data: [][]u8, control: []u8) net.Stream.Reader.Error!net.Stream.ReadResult {
@@ -281,7 +270,7 @@ index 2c7cdbc..7a113a0 100644
      if (!have_networking) return error.NetworkDown;
  
      if (is_windows) return .{ .data_len = try netReadWindows(socket_handle, data) };
-@@ -13381,6 +13559,7 @@ fn netWritePosix(
+@@ -13486,6 +13662,7 @@ fn netWritePosix(
      splat: usize,
      control: []const u8,
  ) net.Stream.Writer.Error!usize {
@@ -289,7 +278,7 @@ index 2c7cdbc..7a113a0 100644
      if (!have_networking) return error.NetworkDown;
  
      var iovecs: [max_iovecs_len]posix.iovec_const = undefined;
-@@ -14063,6 +14242,48 @@ fn netLookupFallible(
+@@ -14168,6 +14345,48 @@ fn netLookupFallible(
          // TODO use dnsres_getaddrinfo
      }
  

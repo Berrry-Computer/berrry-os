@@ -1,8 +1,8 @@
 diff --git a/src/core/cli/cli_ask.zig b/src/core/cli/cli_ask.zig
-index f6c2f14..3bbca17 100644
+index 8595e4b..685663b 100644
 --- a/src/core/cli/cli_ask.zig
 +++ b/src/core/cli/cli_ask.zig
-@@ -2828,6 +2828,26 @@ fn requestCliPermission(
+@@ -3630,6 +3630,26 @@ fn requestCliPermission(
      _: ?[]const PermissionGrant,
  ) anyerror!permission_request.OwnedPermissionResponse {
      const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
@@ -29,8 +29,8 @@ index f6c2f14..3bbca17 100644
      return switch (try promptCliPermissionApproval(ctx, request.label)) {
          .approve => permission_request.OwnedPermissionResponse.init(alloc, .once, null),
          .deny => permission_request.OwnedPermissionResponse.init(alloc, .deny, null),
-@@ -4574,6 +4594,17 @@ fn discardPristineSessionDefault(
-     return ctx.store.?.discardPristineStartedSession(ctx.alloc, loaded);
+@@ -5890,6 +5910,17 @@ fn processQueuedPromptDefault(agent: *agent_runtime.Agent, deps: *const agent_ru
+     return agent_runtime.processAgentPrompt(agent, deps, semantic_presentation, lifecycle, config, job);
  }
  
 +fn embeddedPermissionPromptAvailable() bool {
@@ -47,10 +47,10 @@ index f6c2f14..3bbca17 100644
  fn promptRealPermissionApproval(
      _: ?*anyopaque,
      stderr_ctx: ?*anyopaque,
-@@ -4584,7 +4615,8 @@ fn promptRealPermissionApproval(
- ) !PermissionApprovalPromptResult {
+@@ -5901,7 +5932,8 @@ fn promptRealPermissionApproval(
      const zio = io_mod.getIo();
      const stdin_tty = io_mod.standardFile(0).isTty(zio) catch false;
+     if (terminal_hangup.terminalHungUp(io_mod.standardFile(0).handle)) return error.TerminalHungUp;
 -    if (!stdin_tty) return .unavailable;
 +    const embedded_prompt = embeddedPermissionPromptAvailable();
 +    if (!stdin_tty and !embedded_prompt) return .unavailable;

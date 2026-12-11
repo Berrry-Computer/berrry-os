@@ -73,7 +73,7 @@ int berrry_terminal_query_probe(int argc, char **argv) {
     XCTAssertTrue([output containsString:@"--yolo\\n'quotes' $HOME; echo nope\\r\\u001b[2J"], @"%@", output);
     XCTAssertFalse([output containsString:@"\x1b[2J"]);
     XCTAssertTrue(([terminal executeArguments:@[@"fx", @"--version"]]));
-    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"0.0.14"]);
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"0.0.20"]);
     [terminal stop]; close(terminal.clientFD);
 }
 
@@ -271,10 +271,10 @@ int berrry_terminal_query_probe(int argc, char **argv) {
     // cd carries into the next command; > writes relative to it.
     [self send:[NSString stringWithFormat:@"cd %@ && fx --version > v.txt && cat v.txt\r", directory] terminal:terminal];
     NSString *output = [self read:terminal until:@"\r\n$ "];
-    XCTAssertTrue([output containsString:@"0.0.14"], @"%@", output);
+    XCTAssertTrue([output containsString:@"0.0.20"], @"%@", output);
     XCTAssertFalse([output containsString:@"[exit "], @"%@", output);
     NSString *version = [NSString stringWithContentsOfFile:[directory stringByAppendingPathComponent:@"v.txt"] encoding:NSUTF8StringEncoding error:nil];
-    XCTAssertTrue([version containsString:@"0.0.14"], @"%@", version);
+    XCTAssertTrue([version containsString:@"0.0.20"], @"%@", version);
     // ... and into the terminal afterwards.
     [self send:@"pwd\r" terminal:terminal];
     output = [self read:terminal until:@"\r\n$ "];
@@ -300,7 +300,7 @@ int berrry_terminal_query_probe(int argc, char **argv) {
     NSString *(^file)(NSString *) = ^NSString *(NSString *name) {
         return [NSString stringWithContentsOfFile:[directory stringByAppendingPathComponent:name] encoding:NSUTF8StringEncoding error:nil];
     };
-    XCTAssertTrue([file(@"v.txt") containsString:@"0.0.14 berrry\n"], @"%@", file(@"v.txt"));
+    XCTAssertTrue([file(@"v.txt") containsString:@"0.0.20 berrry\n"], @"%@", file(@"v.txt"));
     XCTAssertTrue([file(@"v.txt") hasPrefix:version], @"%@", file(@"v.txt"));
     XCTAssertTrue([file(@"err.txt") containsString:@"warn"], @"%@", file(@"err.txt"));
     // Both streams land in the file; their relative order is not preserved.
@@ -333,7 +333,7 @@ int berrry_terminal_query_probe(int argc, char **argv) {
     [self read:terminal until:@"\r\n$ "];
     [self send:@"fx --version | cat | cat\r" terminal:terminal];
     NSString *output = [self read:terminal until:@"\r\n$ "];
-    XCTAssertTrue([output containsString:@"0.0.14"], @"%@", output);
+    XCTAssertTrue([output containsString:@"0.0.20"], @"%@", output);
     XCTAssertFalse([output containsString:@"[exit "], @"%@", output);
     // Native -> JS -> native, with the JS stage calling Fx itself.
     [self send:@"echo piped | js -e 'const r = exec([\"fx\",\"--version\"]); print(readStdin().trim().toUpperCase() + \" \" + r.status)' | cat\r" terminal:terminal];
@@ -345,7 +345,7 @@ int berrry_terminal_query_probe(int argc, char **argv) {
     [self send:@"js -e 'const r = execPipeline([[\"fx\",\"--version\"],[\"cat\"]]); print(r.status); print(r.stdout)'\r" terminal:terminal];
     output = [self read:terminal until:@"\r\n$ "];
     XCTAssertTrue([output containsString:@"\r\n0\r\n"], @"%@", output);
-    XCTAssertTrue([output containsString:@"0.0.14"], @"%@", output);
+    XCTAssertTrue([output containsString:@"0.0.20"], @"%@", output);
     [self send:@"fx --version | cat; echo (sub)\r" terminal:terminal];
     XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:BerrryTerminalShellUsesJustBash(nil)
         ? @"syntax error near unexpected token" : @"Subshells are not supported"]);
@@ -368,12 +368,12 @@ int berrry_terminal_query_probe(int argc, char **argv) {
     [self read:terminal until:@"\r\n$ "];
     [self send:@"fx --version\r" terminal:terminal];
     NSString *output = [self read:terminal until:@"\r\n$ "];
-    XCTAssertTrue([output containsString:@"0.0.14"], @"%@", output);
+    XCTAssertTrue([output containsString:@"0.0.20"], @"%@", output);
     XCTAssertFalse([output containsString:@"[exit "]);
     [self send:@"js -e 'const r = exec([\"fx\",\"--version\"]); print(r.status); print(r.stdout)'\r" terminal:terminal];
     output = [self read:terminal until:@"\r\n$ "];
     XCTAssertTrue([output containsString:@"\r\n0\r\n"], @"%@", output);
-    XCTAssertTrue([output containsString:@"0.0.14"], @"%@", output);
+    XCTAssertTrue([output containsString:@"0.0.20"], @"%@", output);
     [self send:@"fx ask 'unterminated\r" terminal:terminal];
     XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:BerrryTerminalShellUsesJustBash(nil)
         ? @"unexpected EOF while looking for matching" : @"Unclosed quote"]);

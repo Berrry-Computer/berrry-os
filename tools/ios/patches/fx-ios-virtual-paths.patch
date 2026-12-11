@@ -1,11 +1,11 @@
 diff --git a/build.zig b/build.zig
-index 463bf93..0924ad0 100644
+index ad1dce8..5847df9 100644
 --- a/build.zig
 +++ b/build.zig
-@@ -51,6 +51,11 @@ pub fn build(b: *std.Build) void {
-     // Whether this is a libfx artifact, which leaves out what only the fx
-     // binary uses, such as its E2E test controls.
-     build_options.addOption(bool, "libfx", false);
+@@ -84,6 +84,11 @@ pub fn build(b: *std.Build) void {
+         .target = target,
+         .optimize = optimize,
+     });
 +    // Berrry's iOS libc stand-ins for virtual paths (tools/ios/vfs), compiled
 +    // by the caller into an object for the fx-embedded image. With it, the
 +    // workspace walk maps an absolute path to the real tree first.
@@ -14,7 +14,7 @@ index 463bf93..0924ad0 100644
  
      const exe = b.addExecutable(.{
          .name = "fx",
-@@ -81,8 +86,12 @@ pub fn build(b: *std.Build) void {
+@@ -121,8 +126,12 @@ pub fn build(b: *std.Build) void {
          .root_module = exe.root_module,
      });
      if (embedded_static) {
@@ -28,7 +28,7 @@ index 463bf93..0924ad0 100644
          // Leave room after the load commands: Xcode adds LC_CODE_SIGNATURE when
          // it signs the embedded framework, which would otherwise overwrite __text.
 diff --git a/src/core/workspace/pathing.zig b/src/core/workspace/pathing.zig
-index e78f48c..60b675c 100644
+index f8bd03d..339cb5d 100644
 --- a/src/core/workspace/pathing.zig
 +++ b/src/core/workspace/pathing.zig
 @@ -4,6 +4,7 @@ const builtin_mod = @import("builtin");
@@ -39,7 +39,7 @@ index e78f48c..60b675c 100644
  
  const PathScope = enum {
      workspace_only,
-@@ -485,6 +486,11 @@ const BoundedTraversalStep = union(enum) {
+@@ -487,6 +488,11 @@ const BoundedTraversalStep = union(enum) {
      },
  };
  
@@ -51,7 +51,7 @@ index e78f48c..60b675c 100644
  fn traverseBoundedAbsoluteFileTarget(
      workspace_root: []const u8,
      pending_scratch: []u8,
-@@ -493,6 +499,113 @@ fn traverseBoundedAbsoluteFileTarget(
+@@ -495,6 +501,113 @@ fn traverseBoundedAbsoluteFileTarget(
      path_scratch: []u8,
      component_scratch: []BoundedFileTargetComponent,
      symbolic_link_expansions: *usize,
@@ -165,7 +165,7 @@ index e78f48c..60b675c 100644
  ) FileTargetResolveError!BoundedTraversalStep {
      if (pending_path_len == 0 or pending_path_len > pending_scratch.len or path_scratch.len == 0) {
          return error.InvalidPath;
-@@ -1253,6 +1366,51 @@ test "bounded resolver anchors existing workspace target at workspace root" {
+@@ -1287,6 +1400,51 @@ test "bounded resolver anchors existing workspace target at workspace root" {
      try std.testing.expectEqualStrings("file.txt", resolved.canonical_target_path[resolved.relative_components[1].start..resolved.relative_components[1].end]);
  }
  
