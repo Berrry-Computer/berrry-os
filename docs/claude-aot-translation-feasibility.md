@@ -1216,6 +1216,8 @@ Sample raisability (same 500-function sample, `--sample 500 --stats --per-fn`): 
 
 The JS path for comparison: 2.1.337's `cli.js` on this checkout's claude-qjs through `runprog.sh` stops at load with `InternalError: too many local variables` (runprog wraps the file in one function), so there is no like-for-like timing yet; under node on the Mac it exits 0 after 1.2 s without printing a version (not looked into).
 
+Follow-up (2026-12-11): running it as one global script does not help either. QuickJS 2025+ keeps a global script's top-level bindings as closure variables of the script function, with the same 16-bit index, so `claude-qjs` running the flat bundle as a program (`flatten-claude-bundle.mjs --no-hoist --program --post`, now evaluated as a global script by `H.compileFile(path, true)`) stops with `InternalError: too many closure variables`. An ES module keeps its top-level bindings as locals, so the same limit applies. 2.1.337 has 146,863 top-level names. The global-script form that works is `split-bundle.mjs`'s `cli.chunks`: 7 scripts of fewer than 60,000 names each, sharing one global scope. Its timings next to the bytecode and node are in docs/baremetal-claude.md, "Startup baseline". Under node the flat file only defines its CommonJS wrapper (a function expression) and never calls it, so it exits without output. Node runs the unpacked bundle through `agents/claude-node/launch.cjs` instead.
+
 Time this round: about 4.5 agent-hours.
 
 ### 7.z9 Round 11: builtin imports, the standalone graph, typed arrays (measured)

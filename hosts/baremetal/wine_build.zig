@@ -5,7 +5,7 @@
 //!
 //! The generated C comes from `WINE_GEN_ONLY=1 tools/wine/build-wine.sh`
 //! (tools/baremetal/mk-image.sh --wine runs it). Memory checks are explicit
-//! bounds checks, as on every 32-bit host (the Kindle): a 32-bit kernel has
+//! bounds checks, as on every 32-bit host (the Kindle), and no mmap: a 32-bit kernel has
 //! no room for wasm2c's 8 GiB guard region, and there is no paging anyway.
 //! docs/berrry-wine.md "Targets".
 const std = @import("std");
@@ -46,6 +46,9 @@ pub fn add(
         "-Dpthread_create=berrry_wine_pthread_create",
         "-Dpthread_join=berrry_wine_pthread_join",
         "-DWASM_RT_MEMCHECK_BOUNDS_CHECK=1",
+        // No mmap on bare metal: on a 64-bit target wasm2c would otherwise
+        // reserve the linear memory with mmap + mprotect; calloc it instead.
+        "-DWASM_RT_USE_MMAP=0",
         "-Wno-implicit-function-declaration",
         "-Wno-everything",
     };

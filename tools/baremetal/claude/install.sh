@@ -11,7 +11,11 @@
 #
 #   tools/baremetal/claude/install.sh --qbc CLI.qbc | --host-only [--no-just-bash]
 #       [--mock URL | --fake-key] [--autorun 'claude ...'] [--clean-test]
-#       [--entropy-seed]
+#       [--entropy-seed] [--arch x86|x86_64|aarch64]
+#
+# --arch: which image (build/baremetal/, build/baremetal-x86_64/ or
+#   build/baremetal-aarch64-virt/disk.img; the aarch64 one is a virtio-blk
+#   disk with the same data partition).
 #
 # --host-only: replace ::/claude/host (the JS layer, bin/ commands) and keep
 #   the installed ::/claude/cli.qbc.
@@ -36,7 +40,6 @@
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)"
 OUT="$ROOT/build/baremetal"
-IMG="$OUT/disk.img"
 QBC=""
 HOST_ONLY=0
 JB=1
@@ -54,10 +57,12 @@ while [ $# -gt 0 ]; do
     --autorun) AUTORUN="$2"; shift ;;
     --clean-test) CLEAN=1 ;;
     --entropy-seed) SEED=1 ;;
+    --arch) case "$2" in x86) ;; x86_64) OUT="$ROOT/build/baremetal-x86_64" ;; aarch64) OUT="$ROOT/build/baremetal-aarch64-virt" ;; *) echo "--arch: x86, x86_64 or aarch64" >&2; exit 2 ;; esac; shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
 done
+IMG="$OUT/disk.img"
 [ -f "$IMG" ] || { echo "no $IMG: run tools/baremetal/mk-image.sh first" >&2; exit 1; }
 export MTOOLS_SKIP_CHECK=1
 D="$IMG@@$((131072 * 512))"

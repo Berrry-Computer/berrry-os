@@ -32,10 +32,15 @@ level comparisons; a NAME ending in -mmap runs it with CLAUDE_QBC_MMAP=1).
 The prompt snapshot is flattened too: prompt_js_heap_mb, prompt_anon_mb,
 prompt_file_mb. --qjs-x BIN: a claude-qjs built with
 quickjs-exec-stats.patch for config names ending in -x.
+--node-dir DIR: config "node" (node + agents/claude-node launch.cjs/bun-shim.js over a
+copy of the unpacked bundle/ in DIR). --load-cmd=--help: the load phase runs --help
+(node answers --version without loading the bundle). qjs load rows also carry
+parse_ms / toplevel_run_ms (sums of the host's per-chunk --timing lines) and qjs
+session rows top_level_ms (bundle evaluated; the rest of tui_ms is the entry).
 qjs-rom / qjs-rom-mmap: a .qbc compiled with --rom (--cli-qbc-rom), read
          into the heap / mapped and run in place (CLAUDE_QBC_MMAP=1).
 """
-import argparse, fcntl, json, os, re, select, signal, statistics, struct, subprocess, sys, termios, time
+import argparse, fcntl, json, os, re, select, shutil, signal, statistics, struct, subprocess, sys, termios, time
 
 ANSI = re.compile(rb'\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[=>78DEHMc]')
 READY = re.compile(r'\u276f|for shortcuts')
@@ -54,6 +59,10 @@ def configs(a):
         'qjs-rom': (q + ['--cli', a.cli_qbc_rom or a.cli_qbc], {}),
         'qjs-rom-mmap': (q + ['--cli', a.cli_qbc_rom or a.cli_qbc], {'CLAUDE_QBC_MMAP': '1'}),
     }
+    if a.node_dir:
+        # node 24 + the Android launcher (agents/claude-node: launch.cjs, bun-shim.js) over an
+        # unpacked bundle/ in NODE_DIR (a copy: launch.cjs rewrites it in place on first run)
+        cf['node'] = ([shutil.which('node'), '-r', os.path.join(a.node_dir, 'bun-shim.js'), os.path.join(a.node_dir, 'launch.cjs')], {})
     for x in a.qbc:
         n, path = x.split('=', 1)
         b = a.qjs_x if n.endswith('-x') and a.qjs_x else a.qjs
@@ -94,7 +103,7 @@ def fresh_home(a, tag):
 
 def env_for(a, home, extra):
     e = {'HOME': home, 'PATH': os.path.join(a.work, 'emptybin'), 'TERM': 'xterm-256color', 'LANG': 'en_US.UTF-8',
-         'USER': 'bench', 'SHELL': '/bin/bash',
+         'USER': 'bench', 'SHELL': '/bin/bash', 'TMPDIR': os.path.join(a.work, 'tmp'),
          'ANTHROPIC_BASE_URL': 'http://127.0.0.1:%d' % a.port, 'ANTHROPIC_API_KEY': FAKE_KEY,
          'DISABLE_AUTOUPDATER': '1', 'DISABLE_TELEMETRY': '1', 'DISABLE_ERROR_REPORTING': '1',
          'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1'}
@@ -115,7 +124,7 @@ def reap(pid, deadline):
 
 def run_load(a, name, argv, extra, i):
     home = fresh_home(a, '%s-load-%d' % (name, i))
-    cmd = argv + ['--timing', '--', '--version']
+    cmd = argv + ([] if name == 'node' else ['--timing', '--']) + [a.load_cmd]
     t0 = time.monotonic()
     p = subprocess.Popen(cmd, env=env_for(a, home, extra), cwd=os.path.join(a.work, 'proj'),
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -124,10 +133,13 @@ def run_load(a, name, argv, extra, i):
     wall = time.monotonic() - t0
     m = re.findall(rb'top level done t=(\d+)ms', err)
     c = re.findall(rb'compiled t=(\d+)ms', err)
-    if b'Claude Code' not in out:
+    if (b'Claude Code' if a.load_cmd == '--version' else b'Usage:') not in out:
         print('  %s load %d failed: %r %r' % (name, i, out[-200:], err[-400:]), file=sys.stderr)
         return None
+    # --timing per-chunk lines: "compile N ms, run M ms" (source) or "read N ms, run M ms" (bytecode)
+    ch = [(int(x), int(y)) for x, y in re.findall(rb'(?:compile|read) (\d+) ms, run (\d+) ms', err)]
     return {'eval_ms': int(m[-1]) if m else None, 'compiled_ms': int(c[-1]) if c else None, 'wall_ms': wall * 1000,
+            'parse_ms': sum(x for x, _ in ch) if ch else None, 'toplevel_run_ms': sum(y for _, y in ch) if ch else None,
             'cpu_ms': (ru.ru_utime + ru.ru_stime) * 1000, 'rss_mb': ru.ru_maxrss / 1048576}
 
 
@@ -138,6 +150,7 @@ class Pty:
         self.p = subprocess.Popen(cmd, env=env, cwd=cwd, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
         os.close(slave)
         self.buf = b''
+        self.first = None  # monotonic time of the first output byte
         self.log = open(log, 'wb', buffering=0)
 
     def pump(self, timeout):
@@ -147,6 +160,8 @@ class Pty:
                 d = os.read(self.master, 65536)
             except OSError:
                 d = b''
+            if d and self.first is None:
+                self.first = time.monotonic()
             self.buf += d
             self.log.write(d)
             return len(d) > 0
@@ -196,7 +211,10 @@ def run_session(a, name, argv, extra, i):
     evpath = os.path.join(a.work, 'events.jsonl')
     open(evpath, 'w').close()
     t0 = time.monotonic()
-    pty = Pty(argv + ['--'], env_for(a, home, extra), os.path.join(a.work, 'proj'), os.path.join(a.work, 'logs', tag + '.log'))
+    # qjs: --timing puts the host's "[claude-host] ... t=Nms" lines on the pty
+    # before the TUI draws: top_level_ms = bundle evaluated, the rest of tui_ms is
+    # the entry (settings, git, Ink's first render)
+    pty = Pty(argv + ([] if name == 'node' else ['--timing', '--']), env_for(a, home, extra), os.path.join(a.work, 'proj'), os.path.join(a.work, 'logs', tag + '.log'))
     res = {}
     mem = extra.get('CLAUDE_QJS_MEMSTATS')
     snaps = {}
@@ -205,6 +223,11 @@ def run_session(a, name, argv, extra, i):
         if t is None:
             raise RuntimeError('no prompt')
         res['tui_ms'] = (t - t0) * 1000
+        if pty.first is not None and name == 'node':  # qjs's first bytes are the --timing lines
+            res['first_out_ms'] = (pty.first - t0) * 1000
+        m = re.search(r'top level done t=(\d+)ms', pty.text())
+        if m:
+            res['top_level_ms'] = int(m.group(1))
         res['tui_cpu_ms'] = cpu_ms(pty.p.pid)
         # let startup side work settle a little (still pumping output)
         pty.wait_for(r'$^', 2.0)
@@ -302,8 +325,10 @@ def main():
     ap.add_argument('--memstats', action='store_true')
     ap.add_argument('--qbc', action='append', default=[])
     ap.add_argument('--qjs-x')
+    ap.add_argument('--node-dir', help='config "node": node + agents/claude-node launcher over NODE_DIR/bundle')
+    ap.add_argument('--load-cmd', default='--version', help='load phase command: --version or --help')
     a = ap.parse_args()
-    for d in ('proj', 'emptybin', 'logs', 'homes'):
+    for d in ('proj', 'emptybin', 'logs', 'homes', 'tmp'):
         os.makedirs(os.path.join(a.work, d), exist_ok=True)
     for n in range(7):
         open(os.path.join(a.work, 'proj', 'file%d.txt' % n), 'w').close()

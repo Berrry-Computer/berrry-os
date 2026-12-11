@@ -1,0 +1,31 @@
+{
+  "v": 1,
+  "spec": "app.layerparent@full",
+  "about": "W4 gate: a retained child (ui.widget, retained) hung under a parent layer with a clip and a matrix; tap lands through the parent chain",
+  "state": {
+    "off": 40
+  },
+  "events": [
+    {
+      "t": 0
+    },
+    {
+      "t": 100,
+      "tap": "lp_kid"
+    },
+    {
+      "t": 400,
+      "settle": true
+    }
+  ],
+  "compare": [
+    "api",
+    "calls",
+    "zones",
+    "scene",
+    "state",
+    "errors",
+    "pixels"
+  ],
+  "frames": "each"
+}

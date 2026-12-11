@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "spec": "app.uitree@full",
+  "about": "W4 gate: a layout()-only retained tree (vstack, text, canvas, hstack of ui.widget children)",
+  "events": [
+    {"t": 0},
+    {"t": 1100},
+    {"t": 1300, "settle": true}
+  ],
+  "compare": ["api", "calls", "zones", "scene", "state", "errors", "pixels"],
+  "frames": "each"
+}
