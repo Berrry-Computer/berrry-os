@@ -35,18 +35,68 @@ function queryVariants(q) {
   return out;
 }
 
+// Where to look first: the map publishes its view centre (and GPS fix) in
+// cacheShared('_mapsearchNear') = {lat, lon, span, glat, glon} right before
+// it pushes this screen; the last one is kept in state for searches that
+// arrive from elsewhere (lib/_intents.js openPlace). null = no bias.
+function nearHint(env) {
+  var n = env.cacheShared && env.cacheShared('_mapsearchNear');
+  if (n && typeof n.lat === 'number' && typeof n.lon === 'number') {
+    env.cacheShared('_mapsearchNear', null);
+    env.state.near = n;
+  }
+  n = env.state.near;
+  return n && typeof n.lat === 'number' && typeof n.lon === 'number' ? n : null;
+}
+
+function distKm(aLat, aLon, bLat, bLon) {
+  var r = Math.PI / 180, dLat = (bLat - aLat) * r, dLon = (bLon - aLon) * r;
+  var h = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+          Math.cos(aLat * r) * Math.cos(bLat * r) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return 12742 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+// Nearest first, measured from the GPS fix when there is one (what "near me"
+// means), else from the map's centre.
+function byDistance(list, near) {
+  if (!near || !list) return list;
+  var oLat = typeof near.glat === 'number' ? near.glat : near.lat;
+  var oLon = typeof near.glon === 'number' ? near.glon : near.lon;
+  list.forEach(function(r) { r._km = distKm(oLat, oLon, parseFloat(r.lat), parseFloat(r.lon)); });
+  return list.slice().sort(function(a, b) { return a._km - b._km; });
+}
+
+function viewbox(n, half) {
+  return '&viewbox=' + (n.lon - half).toFixed(5) + ',' + (n.lat + half).toFixed(5) + ',' +
+         (n.lon + half).toFixed(5) + ',' + (n.lat - half).toFixed(5);
+}
+
 function runSearch(env, q) {
   if (!q || _searching) return;
   _searching = true; _results = null; _error = null; _gen++;
+  var near = nearHint(env);
   var variants = queryVariants(q), vi = 0, netErr = null;
+  // With a place to search around: first only inside the view (at least
+  // ~10 km across), then inside ~200 km, then the old worldwide chain with
+  // the view as a preference. "cafe" from Berkeley stays in Berkeley.
+  var local = [];
+  // A handed-over address (openPlace) names its own city: bias only.
+  if (near && !_autoPick) {
+    var half = Math.min(1, Math.max(0.06, (near.span || 0) / 2));
+    local.push(viewbox(near, half) + '&bounded=1');
+    if (half < 1) local.push(viewbox(near, 1) + '&bounded=1');
+  }
+  var li = 0;
+  var bias = near ? viewbox(near, Math.min(1, Math.max(0.06, (near.span || 0) / 2))) : '';
   function done(list, err) {
     _searching = false;
-    _results = list || [];
+    _results = byDistance(list || [], near);
     if (!_results.length) _error = err || 'No results';
     _gen++;
   }
   function photon() {
-    var url = 'https://photon.komoot.io/api/?limit=8&q=' + encodeURIComponent(q);
+    var url = 'https://photon.komoot.io/api/?limit=8&q=' + encodeURIComponent(q) +
+              (near ? '&lat=' + near.lat.toFixed(5) + '&lon=' + near.lon.toFixed(5) : '');
     env.http(url, { headers: { 'User-Agent': 'VibeOS-Map/1.0' } }, function(res) {
       var f = (res.json && res.json.features) || [];
       done(f.map(function(x) {
@@ -58,9 +108,13 @@ function runSearch(env, q) {
     });
   }
   function next() {
-    if (vi >= variants.length) { photon(); return; }
+    var extra;
+    if (li < local.length) extra = local[li++] + '&limit=20';
+    else if (vi < variants.length) extra = bias + '&limit=8';
+    else { photon(); return; }
+    var v = li > 0 && extra.indexOf('bounded=1') >= 0 ? variants[0] : variants[vi++];
     var url = 'https://nominatim.openstreetmap.org/search?q=' +
-              encodeURIComponent(variants[vi++]) + '&format=json&limit=8';
+              encodeURIComponent(v) + '&format=json' + extra;
     env.http(url, { headers: { 'User-Agent': 'VibeOS-Map/1.0' } }, function(res) {
       if (res.json && res.json.length) { done(res.json); return; }
       if (isNetError(res)) { done([], netErrorText(res, env)); return; }
@@ -223,8 +277,10 @@ function searchTree(env) {
       var nameH = ctx.measureText('Mg').height;
       ctx.fillText(truncateText(ctx, r.display_name || '', w - GAP * 3), x + GAP * 1.5, ry + GAP);
       ctx.setFont(FONT.small);
-      ctx.fillText(parseFloat(r.lat).toFixed(4) + ', ' + parseFloat(r.lon).toFixed(4),
-        x + GAP * 1.5, ry + GAP + nameH + GAP / 2);
+      var sub = typeof r._km === 'number'
+        ? (r._km < 1 ? Math.round(r._km * 1000) + ' m' : r._km.toFixed(r._km < 10 ? 1 : 0) + ' km') + ' away'
+        : parseFloat(r.lat).toFixed(4) + ', ' + parseFloat(r.lon).toFixed(4);
+      ctx.fillText(sub, x + GAP * 1.5, ry + GAP + nameH + GAP / 2);
     }
   })]);
 }
