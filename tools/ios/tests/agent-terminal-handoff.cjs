@@ -7,7 +7,7 @@ const env={fs:{read:()=>raw,write:(p,v)=>raw=v},cacheShared(k,v){if(arguments.le
 const s={activeTab:0,tabCount:3};
 function request(prompt){raw=JSON.stringify({provider:'fx',action:'resume',sessionId:'saved',prompt,ts:now});c.handleAgentHandoff(env,s,{});now+=10000;c.handleAgentHandoff(env,s,{})}
 request('first continuation');request("second\n'quoted' $HOME");
-assert.equal(calls.length,2);assert.deepEqual(calls.map(x=>x.tab),[2,2]);assert.deepEqual(calls[1].argv,['fx','ask','--resume-id','saved','--',"second\n'quoted' $HOME"]);assert.equal(s.pendingResumeCmd,null);
+assert.equal(calls.length,2);assert.deepEqual(calls.map(x=>x.tab),[2,2]);assert.deepEqual(calls[1].argv,['fx','ask','--resume','saved','--',"second\n'quoted' $HOME"]);assert.equal(s.pendingResumeCmd,null);
 console.log('PASS: repeated saved Fx continuations execute on the existing tab with literal argv');
 let accept=false;
 env.termExecute=(argv,tab)=>{calls.push({argv:Array.from(argv),tab});return accept};

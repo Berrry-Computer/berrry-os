@@ -378,24 +378,29 @@ This does not establish physical-device behavior.
 ## Saved Fx sessions
 
 The iOS runtime exposes the command process home directory as
-`env.system.homeDirectory`. The browser reads Fx's
-`$HOME/.fx/sessions/<id>/session.json` and its title. Fx v0.0.14 writes
-schema 4 with `title` in the manifest; older 0.4.x stores (schema 3/event_log_v1)
-keep the title in a bounded `display.json` (schema 1), which still wins when
-present. Other schema versions are skipped. It validates session IDs and matching
-manifest IDs, sorts by update timestamp, and falls back to an untitled label
-when display metadata is absent or damaged. Invalid/incomplete manifests are
+`env.system.homeDirectory`. Fx v0.0.20 keeps each session as one append-only
+log, `$HOME/.fx/sessions/v2/<id>/log.jsonl`: every line starts
+`{"v":1,"seq":N,"ts":ms,"kind":...}`, the first is `session_created` (its `id`
+must match the folder, `role` must be `root`), and the title is the newest
+`set` line with `key":"title"` and a JSON string value. The browser reads the
+first and last 64 KB of the log for those and takes the newest `ts` as the
+update time. The older layouts are still listed: `$HOME/.fx/sessions/<id>/session.json`
+(Fx v0.0.14 schema 4 with `title` in the manifest; 0.4.x schema 3/event_log_v1
+with the title in a bounded `display.json`, which wins when present). Other
+schema versions are skipped. It validates session IDs and matching
+IDs, sorts by update timestamp, and falls back to an untitled label
+when the title is absent or damaged. Unreadable sessions are
 skipped and retried on later renders. Reading the list never modifies Fx's
 store or replaces its validation/recovery on resume.
 
 Selecting an Fx row prepares a continuation prompt and changes New to Resume.
-Enter or Resume with nonempty text launches `fx ask --resume-id <id> -- <prompt>`
-through structured argv. Escape cancels the selected continuation. Fx's ask
+Enter or Resume with nonempty text launches `fx ask --resume <id> -- <prompt>`
+(v0.0.20 removed `--resume-id`) through structured argv. Escape cancels the selected continuation. Fx's ask
 command requires a prompt; selection alone therefore does not launch it.
 
 `build/ios-fx-saved-session-run.xcresult` runs the real embedded Fx model/tool
 loop against the local gateway fixture with persistence enabled, verifies its
-manifest/display metadata, and exports it as an attachment. The browser tests
+session log (v0.0.20: `v2/<id>/log.jsonl`), and exports `[{id, log}]` as an attachment. The browser tests
 in `tools/ios/tests/fx-sessions.cjs` pass against that generated metadata as well
 as corrupt/missing metadata, ordering, Unicode titles, path validation and
 continuation handoff cases. `build/ios-fx-resume-context.xcresult` also verifies a second model/tool loop
@@ -620,7 +625,9 @@ hardware.
 
 Two ways, both inside the app:
 
-1. Terminal: run `fx login`. Fx prints `Open https://vercel.com/oauth/device?...`
+1. Terminal: run `fx login vercel` (a bare `fx login` first asks for the
+   provider: vercel, google, codex or grok; pick with the arrows or 1-4 +
+   Enter, Ctrl-C leaves it). Fx prints `Open https://vercel.com/oauth/device?...`
    and `Code: XXXX-XXXX`, then polls. Tap the terminal's Open link action (or
    open the URL on any other device), sign in to Vercel and approve the code.
    With several teams, pick one with the arrow keys + Enter. Fx prints
@@ -4272,6 +4279,17 @@ while retaining executable behavior. `berrry_fx_cancel_ask()` atomically request
 cancellation through the same flag consumed by the headless agent runtime. It is
 for an active ask interrupt scope; scope installation resets that flag, so this
 is not yet a cancellation latch for the whole invocation startup interval.
+
+`fx-ios-detached-io.patch` (fx v0.0.20) keeps an invocation's `std.Io.Threaded`
+alive for threads that outlive it. A gateway connection open runs on a detached
+thread so a request can walk away from a stuck lookup (`OpenJob` in
+`src/gateway/client.zig`), and so does the pool warm-up. A process ends with
+them; an embedded `fx acp` that ended on EOF freed its `Threaded` under them,
+and the open's later `Select` cancel walked the joined workers' dead stacks
+(SIGSEGV in `Io.Threaded.Group.waitForCancelWithSignaling`, seen on the iPad in
+`testEmbeddedACPInIOSApp`). The patch counts those threads; the invocation's
+`Threaded` is now heap-allocated and freed at the end only when none is left
+after 2 s, otherwise it stays allocated for them (one leaked worker pool).
 
 The diagnostic `berrry_fx_interrupt_probe` exercises that production scope and
 its redelivery teardown path. The host test records six signal dispositions,

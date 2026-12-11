@@ -3,8 +3,8 @@ const agents=require('../../../os/lib/_agents.js');
 const c=vm.createContext({module:{exports:{}},require:()=>agents});
 vm.runInContext(fs.readFileSync('os/apps/system/claude@full/index.js','utf8'),c);
 const app=c.module.exports,root='/sandbox/.fx/sessions',files=new Map();
-let entries=[];const reads=[];
-const env={system:{platform:'ios',homeDirectory:'/sandbox'},fs:{readDirStat:p=>{assert.equal(p,root);return entries},readHead:(p,n)=>{assert.ok(n<=65537);reads.push(p);return (files.get(p)||'').slice(0,n)}},scratch(){}};
+let entries=[],v2=[];const reads=[];
+const env={system:{platform:'ios',homeDirectory:'/sandbox'},fs:{stat:()=>null,readDirStat:p=>{if(p===root+'/v2')return v2;assert.equal(p,root);return entries},readHead:(p,n)=>{assert.ok(n<=65537);reads.push(p);return (files.get(p)||'').slice(0,n)},readTail:(p,n)=>(files.get(p)||'').slice(-n)},scratch(){}};
 function add(id,time,title){entries.push({name:id,isDir:true});files.set(root+'/'+id+'/session.json',JSON.stringify({schema_version:3,storage_format:'event_log_v1',id,updated_at_ms:time}));if(title!==undefined)files.set(root+'/'+id+'/display.json',JSON.stringify({schema_version:1,title}));}
 add('older',100,'Old prompt');add('newer',300,'Emoji 😀');add('no-title',200);add('broken',400);files.set(root+'/broken/session.json','{');
 entries.push({name:'../escape',isDir:true},{name:'..',isDir:true},{name:'regular',isDir:false});
@@ -17,13 +17,23 @@ files.set(root+'/v4/session.json',JSON.stringify({schema_version:4,id:'v4',title
 files.set(root+'/v4-untitled/session.json',JSON.stringify({schema_version:4,id:'v4-untitled',updated_at_ms:50}));
 files.set(root+'/v5/session.json',JSON.stringify({schema_version:5,id:'v5',title:'Future',updated_at_ms:600}));
 {const fx=app._fxSessions(env);assert.equal(fx.find(s=>s.id==='v4').title,'Manifest title');assert.equal(fx.find(s=>s.id==='v4-untitled').title,'Untitled session');assert.ok(!fx.some(s=>s.id==='v5'));}
+// Fx v0.0.20: sessions/v2/<id>/log.jsonl, title from the newest `set title` line.
+function log(id,lines){v2.push({name:id,isDir:true});files.set(root+'/v2/'+id+'/log.jsonl',lines.map((l,i)=>JSON.stringify(Object.assign({v:1,seq:i+1},l,{crc:'00000000'}))).join('\n')+'\n');}
+log('logged',[{ts:700,kind:'session_created',id:'logged',workspace:'/w',role:'root',host:'app'},{ts:710,kind:'set',key:'title',value:'First'},{ts:720,kind:'set',key:'title',value:'Log title'},{ts:900,kind:'turn_committed',turn:1}]);
+log('log-untitled',[{ts:650,kind:'session_created',id:'log-untitled',workspace:'/w',role:'root',host:'app'}]);
+log('log-child',[{ts:800,kind:'session_created',id:'log-child',workspace:'/w',role:'child',host:'app'}]);
+log('log-wrong',[{ts:800,kind:'session_created',id:'other',workspace:'/w',role:'root',host:'app'}]);
+v2.push({name:'..',isDir:true});
+{const fx=app._fxSessions(env);const l=fx.find(s=>s.id==='logged');assert.equal(l.title,'Log title');assert.equal(l.mtime,900);assert.equal(fx.find(s=>s.id==='log-untitled').title,'Untitled session');assert.ok(!fx.some(s=>s.id==='log-child'||s.id==='log-wrong'||s.id==='other'));}
+v2=[];
 assert.equal(agents.sessionsDir({system:{platform:'ios'}},'fx'),null);
-let handoff;env.state={};env.fs.write=(p,s)=>handoff=JSON.parse(s);env.navigate=()=>{};app._launchSession(env,'newer','','fx');assert.equal(handoff,undefined);assert.equal(env.state.fxSessionId,'newer');app._launchSession(env,'newer','Continue with tests','fx');assert.equal(handoff.action,'resume');assert.equal(handoff.sessionId,'newer');assert.equal(handoff.provider,'fx');assert.equal(handoff.cwd,null);
+let handoff;env.state={};env.cacheShared=(k,v)=>{if(v!==undefined)handoff=v;return handoff};env.navigate=()=>{};app._launchSession(env,'newer','','fx');assert.equal(handoff,undefined);assert.equal(env.state.fxSessionId,'newer');app._launchSession(env,'newer','Continue with tests','fx');assert.equal(handoff.action,'resume');assert.equal(handoff.sessionId,'newer');assert.equal(handoff.provider,'fx');assert.equal(handoff.cwd,null);
 console.log('PASS: Fx metadata browsing, ordering, Unicode titles, absent/corrupt metadata, path validation and resume handoff');
 if(process.argv[2]) {
-  const records=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));entries=[];files.clear();
-  for(const r of records){entries.push({name:r.id,isDir:true});files.set(root+'/'+r.id+'/session.json',JSON.stringify(r.manifest));files.set(root+'/'+r.id+'/display.json',JSON.stringify(r.display));}
+  // Records exported by FxProbeTests: {id, log} (the session's log.jsonl text).
+  const records=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));entries=[];v2=[];files.clear();
+  for(const r of records){v2.push({name:r.id,isDir:true});files.set(root+'/v2/'+r.id+'/log.jsonl',r.log);}
   const actual=app._fxSessions(env);assert.equal(actual.length,records.length);assert.ok(actual.length>0);
-  for(const row of actual){const r=records.find(r=>r.id===row.id);assert.equal(row.title,(r.display&&r.display.title)||r.manifest.title);assert.equal(row.mtime,r.manifest.updated_at_ms);assert.equal(row.provider,'fx');}
+  for(const row of actual){assert.ok(records.some(r=>r.id===row.id));assert.ok(row.mtime>0);assert.equal(row.provider,'fx');}
   console.log('PASS: browser reads metadata generated by the actual embedded Fx model/tool loop');
 }

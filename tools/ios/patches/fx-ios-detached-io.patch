@@ -1,0 +1,121 @@
+diff --git a/src/core/shared/http_pool.zig b/src/core/shared/http_pool.zig
+index 50e0485..a2e998d 100644
+--- a/src/core/shared/http_pool.zig
++++ b/src/core/shared/http_pool.zig
+@@ -150,7 +150,9 @@ pub const HttpPool = struct {
+     pub fn warmAsync(self: *HttpPool, url: []const u8) void {
+         if (comptime builtin.is_test) return;
+         if (self.warm_started.swap(true, .acq_rel)) return;
++        io_mod.beginDetachedIoUse();
+         const thread = std.Thread.spawn(.{}, warmThreadMain, .{ self, url }) catch {
++            io_mod.endDetachedIoUse();
+             self.warm_started.store(false, .release);
+             return;
+         };
+@@ -158,6 +160,7 @@ pub const HttpPool = struct {
+     }
+ 
+     fn warmThreadMain(self: *HttpPool, url: []const u8) void {
++        defer io_mod.endDetachedIoUse();
+         defer self.warm_done.store(true, .release);
+         self.warm(url);
+     }
+diff --git a/src/core/shared/io.zig b/src/core/shared/io.zig
+index c9eefa5..6a39139 100644
+--- a/src/core/shared/io.zig
++++ b/src/core/shared/io.zig
+@@ -74,6 +74,38 @@ pub fn standardFile(comptime index: u2) std.Io.File {
+     };
+ }
+ 
++// Detached threads that can still use the Io of the invocation that started
++// them: a connection open a request walked away from (gateway `OpenJob`) and a
++// pool warm-up. A process ends with them; an embedded invocation may only free
++// its `Threaded` once none is left (`releaseEmbeddedThreaded`).
++var detached_io_users: std.atomic.Value(u32) = .init(0);
++
++pub fn beginDetachedIoUse() void {
++    _ = detached_io_users.fetchAdd(1, .acq_rel);
++}
++
++pub fn endDetachedIoUse() void {
++    _ = detached_io_users.fetchSub(1, .acq_rel);
++}
++
++/// Frees an embedded invocation's `Threaded` once no detached thread uses it,
++/// waiting up to `wait_ms`. A thread still inside a lookup or connect after
++/// that keeps the `Threaded` alive: it is left allocated, never deinitialized,
++/// because deinit joins its workers and leaves their list pointing at the
++/// stacks of threads that exited, which a later Group cancel would walk.
++pub fn releaseEmbeddedThreaded(gpa: std.mem.Allocator, threaded: *std.Io.Threaded, wait_ms: u32) void {
++    // A process ends with its detached threads, so only a library waits.
++    if (comptime builtin.output_mode == .Lib and builtin.link_libc) {
++        var waited_ms: u32 = 0;
++        while (detached_io_users.load(.acquire) != 0) : (waited_ms += 10) {
++            if (waited_ms >= wait_ms) return;
++            _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 10 * std.time.ns_per_ms }, null);
++        }
++    }
++    threaded.deinit();
++    gpa.destroy(threaded);
++}
++
+ // Embedded callers serialize invocations and join workers before releasing state.
+ pub fn clearBorrowedState() void {
+     standard_files = null;
+diff --git a/src/gateway/client.zig b/src/gateway/client.zig
+index 1f19a01..fd7d41e 100644
+--- a/src/gateway/client.zig
++++ b/src/gateway/client.zig
+@@ -1715,12 +1715,14 @@ const OpenJob = struct {
+     }
+ 
+     fn beginOpenJob(pool: ?*http_pool.HttpPool) void {
++        io_mod.beginDetachedIoUse();
+         if (pool) |shared| return shared.beginOpenJob();
+         _ = own_client_open_jobs.fetchAdd(1, .acq_rel);
+     }
+ 
+     /// A job's last touch of anything it shares.
+     fn endOpenJob(pool: ?*http_pool.HttpPool) void {
++        defer io_mod.endDetachedIoUse();
+         if (pool) |shared| return shared.endOpenJob();
+         _ = own_client_open_jobs.fetchSub(1, .acq_rel);
+     }
+diff --git a/src/main.zig b/src/main.zig
+index f5ee935..ecb064f 100644
+--- a/src/main.zig
++++ b/src/main.zig
+@@ -5269,6 +5269,10 @@ fn runBuiltinRunner(raw_args: []const [*:0]const u8, raw_env: RawEnviron) noretu
+     exitFast(code);
+ }
+ 
++/// How long an embedded invocation waits at its end for detached threads
++/// that still use its Io before it leaves that Io allocated for them.
++const embedded_detached_wait_ms = 2_000;
++
+ fn runNonBenchmark(raw_args: []const [*:0]const u8, raw_env: RawEnviron, cli_args: []const [:0]const u8) !u8 {
+     io_mod.setRawEnviron(raw_env);
+ 
+@@ -5284,13 +5288,17 @@ fn runNonBenchmark(raw_args: []const [*:0]const u8, raw_env: RawEnviron, cli_arg
+     else
+         localEntryConfig(auth_mode);
+ 
+-    var early_threaded: ?std.Io.Threaded = null;
+-    defer if (early_threaded) |*threaded| threaded.deinit();
++    var early_threaded: ?*std.Io.Threaded = null;
++    // An embedded invocation returns to its host instead of ending the
++    // process, and detached threads may still use this Io (`releaseEmbeddedThreaded`).
++    defer if (early_threaded) |threaded| io_mod.releaseEmbeddedThreaded(alloc, threaded, embedded_detached_wait_ms);
+     if (needsEarlyThreadedIo(cli_args)) {
+         const env_block = environBlockFromRaw(raw_env);
+         const process_args = argsFromRaw(raw_args);
+-        early_threaded = std.Io.Threaded.init(alloc, processIoOptions(process_args, env_block));
+-        if (early_threaded) |*threaded| io_mod.setIo(threaded.io());
++        const threaded = try alloc.create(std.Io.Threaded);
++        threaded.* = std.Io.Threaded.init(alloc, processIoOptions(process_args, env_block));
++        early_threaded = threaded;
++        io_mod.setIo(threaded.io());
+     }
+ 
+     app_entry_runtime.armCrashRecord(cfg, cli_args);

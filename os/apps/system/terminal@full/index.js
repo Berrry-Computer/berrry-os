@@ -410,7 +410,7 @@ function fxAgentArguments(h) {
     var args = ['fx'];
     if (!(h.prompt || '').length && !(h.action === 'resume' && h.sessionId)) return args.concat(['--help']);
     args.push('ask');
-    if (h.action === 'resume' && h.sessionId) args.push('--resume-id', h.sessionId);
+    if (h.action === 'resume' && h.sessionId) args.push('--resume', h.sessionId);
     return args.concat(['--', h.prompt || '']);
 }
 
@@ -426,7 +426,7 @@ function buildAgentCommand(h) {
     var cdArg = cwd.length > 0 ? ' --cd ' + shellQuote(cwd) : '';
 
     if (provider === 'fx') {
-        var resume = action === 'resume' && id ? ' --resume-id ' + shellQuote(id) : '';
+        var resume = action === 'resume' && id ? ' --resume ' + shellQuote(id) : '';
         if (!prompt.length && !resume) return 'fx --help';
         return 'fx ask' + resume + ' -- ' + shellQuote(prompt);
     }

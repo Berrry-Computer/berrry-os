@@ -317,6 +317,8 @@ MIT-licensed TLS client to delegate iOS server-chain trust to Security.framework
 through `CommandTLS`. The original TLS source SHA-256 is checked before patching.
 System trust and hostname policy are required; no custom anchors or network
 certificate fetching are enabled. Zig retains its handshake/key verification.
+The `fx-ios-detached-io.patch` keeps an embedded invocation's Zig I/O runtime
+alive while detached connection threads still use it.
 The `fx-ios-headless-cancellation.patch` replaces process-wide SIGINT handling
 in library-mode headless invocation scopes with an explicit atomic cancellation
 entry point. The local `fx-ios-terminal-permissions.patch` enables upstream's

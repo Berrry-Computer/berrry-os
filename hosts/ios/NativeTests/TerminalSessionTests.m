@@ -501,8 +501,16 @@ int berrry_terminal_query_probe(int argc, char **argv) {
     [self read:terminal until:@"\r\n$ "];
     [self send:[NSString stringWithFormat:@"export HOME=%@\r", home] terminal:terminal];
     [self read:terminal until:@"\r\n$ "];
+    // Fx v0.0.20: a bare `fx login` first asks which provider; Ctrl-C leaves
+    // the question without signing in to anything.
     [self send:@"fx login\r" terminal:terminal];
-    NSString *output = [self read:terminal until:@"Waiting for authentication"];
+    NSString *output = [self read:terminal until:@"grok"];
+    XCTAssertTrue([output containsString:@"Select a provider to sign in to:"], @"%@", output);
+    [terminal control:3];
+    output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"no provider selected"], @"%@", output);
+    [self send:@"fx login vercel\r" terminal:terminal];
+    output = [self read:terminal until:@"Waiting for authentication"];
     XCTAssertTrue([output containsString:@"/oauth/device?user_code="], @"%@", output);
     XCTAssertTrue([output containsString:@"Code: "], @"%@", output);
     // Polling never reads input, so this exercises the Ctrl-C burst escape.
