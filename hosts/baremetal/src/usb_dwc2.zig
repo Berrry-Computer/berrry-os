@@ -280,6 +280,10 @@ fn waitHalt(ch: u32, ms: u64) Error!u32 {
 fn classify(i: u32) Error!void {
     if (i & STALL != 0) return error.Stall;
     if (i & BBLERR != 0) return error.Babble;
+    // A bulk/control channel retries NAKs by itself and the NAK bit stays
+    // latched (QEMU's hcd-dwc2 sets it on every retry): the transfer that
+    // then completes is good.
+    if (i & XFERCOMPL != 0) return;
     if (i & (XACTERR | AHBERR | FRMOVRUN | DTGLERR) != 0) return error.XactErr;
     if (i & NAK != 0) return error.Nak;
     if (i & XFERCOMPL == 0) return error.XactErr;
@@ -417,7 +421,9 @@ pub fn pollIn(p: *Pipe, buf: []u8) ?usize {
     }
     const i = rd(chReg(p.ch, HCINT));
     if (i & CHHLTD == 0) {
-        if (now - p.last_ms > 1000) {
+        // A bulk IN waits as long as the device NAKs (the core retries);
+        // only an interrupt IN that never halts is wedged.
+        if (p.typ != .bulk and now - p.last_ms > 1000) {
             // Wedged: halt and start over.
             wr(chReg(p.ch, HCCHAR), rd(chReg(p.ch, HCCHAR)) | (1 << 30) | (1 << 31));
             p.busy = false;
