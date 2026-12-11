@@ -165,6 +165,8 @@ sh tools/baremetal/run-qemu-aarch64.sh --tcg              # the same under TCG (
 sh tools/baremetal/run-qemu-aarch64.sh --net user         # + virtio-net-device on QEMU's user network
 sh tools/baremetal/run-qemu-aarch64.sh --mouse            # virtio-mouse (relative) instead of the tablet: for qmon.sh mouse_move
 sh tools/baremetal/run-qemu-aarch64.sh --board raspi4 --no-build --shot pi4.png --after 30
+sh tools/baremetal/run-qemu-aarch64.sh --board raspi3 --net user   # sd.img + USB hub, usb-kbd, usb-tablet, usb-net
+sh tools/baremetal/mk-image.sh --arch aarch64 --board raspi4 --pi-firmware   # sd.img that boots a real Pi
 QEMU_SOCK=/tmp/berrry-qemu-a64-$UID.sock sh tools/baremetal/qmon.sh "sendkey 4" "screendump $PWD/x.png -f png"
 ```
 
@@ -208,22 +210,65 @@ the VideoCore mailbox (property channel 8: 800x600x32, the pixel-order tag
 decides where red goes), UART0 is the PL011 on GPIO 14/15 (set to ALT0 by
 the kernel), the clock is the generic timer, interrupts are the Pi 4's
 GIC-400 at `0xff841000` or the Pi 3's BCM2836 per-core controller at
-`0x40000000` (the virtual timer IRQ). No USB driver: the serial port is the
-keyboard (`serial.getc` in the main loop: printable bytes, Enter,
-Backspace, Escape, Tab). No RTC: the clock starts at epoch 0 until
-network time sets it (`sntp.zig`, "Network time" below). No network, no SD card, no audio.
+`0x40000000` (the virtual timer IRQ). No RTC: the clock starts at epoch 0
+until network time sets it (`sntp.zig`, "Network time" below). No audio.
+The serial port types too (`serial.getc` in the main loop: printable
+bytes, Enter, Backspace, Escape, Tab; `run-qemu-aarch64.sh --bg` exposes
+it as a unix socket for scripts).
 
-### On a real Pi 4 (untested on hardware)
+SD card (`sdhci.zig`, `board_pi.blockInit`): an SDHCI 3.0 driver, PIO,
+polled, 32-bit register accesses only (the Arasan block drops narrower
+writes): reset, 400 kHz, CMD0/8, ACMD41 until ready, CID/RCA/CSD (size),
+select, 4-bit bus, 25 MHz; SDSC (byte addresses) and SDHC/SDXC (block
+numbers); CMD17/18/24/25 with auto-CMD12. The base clock comes from the
+mailbox (GET_CLOCK_RATE). Pi 4: EMMC2 (`0xfe340000`, the real Pi 4 slot)
+when its card-detect says a card is there, else the Arasan EMMC; Pi 3: the
+Arasan EMMC with GPIO 48-53 switched to ALT3 (off the firmware's SDHOST).
+It sits behind `ata.zig`'s backend (`ata.init` calls the board's
+`blockInit`), so `persist.zig` and `fat32.zig` keep `/vibe/state` and
+`/vibe/data` on partition 2 exactly as on the PC. `mk-image.sh --board
+raspi3|raspi4` writes `sd.img`: partition 1 the Pi boot volume
+(`kernel8.img`, `config.txt`; the firmware with `--pi-firmware`),
+partition 2 the data partition (carried over across rebuilds, like the
+PC's), the whole card a power of two (QEMU's `-drive if=sd` insists;
+default 512 MiB). The soundfont stays off a Pi card (no audio driver).
+
+USB (`usb_dwc2.zig`): host mode on the Synopsys DWC2 (the Pi 3's only
+USB controller, the Pi 4's USB-C port), internal DMA, polled. Core reset,
+root port power/reset/speed, control transfers on channel 0, enumeration
+(address, descriptors, SET_CONFIGURATION), hubs (ports powered, reset and
+enumerated once at boot: no hot plug, 5 levels deep), and one channel per
+class pipe: a non-blocking IN (interrupt or bulk) and a blocking bulk OUT.
+The USB host block is powered through the mailbox (SET_POWER_STATE 3).
+Split transactions (a full/low-speed device behind a high-speed hub: every
+keyboard on a real Pi 3B, behind its LAN9514) are written from the
+databook, but QEMU's hub is full speed and never exercises them. Class
+drivers register a probe hook: `usb_hid.zig` (boot keyboard reports
+turned into PC set-1 scancodes for `kbd.zig`, the path virtio-input
+takes; mice, tablets and touch screens from their report descriptor:
+relative motion from the screen centre, absolute X/Y scaled to the
+framebuffer, button 1 or the tip switch = the finger) and `usb_net.zig` (CDC-ECM:
+the comm interface's Ethernet descriptor gives the MAC, the data
+interface's alternate setting 1 gives bulk IN/OUT, one frame per bulk
+transfer, under net.zig's lwIP + TLS + SNTP like virtio-net). QEMU's
+hcd-dwc2 retries bulk NAKs by itself and leaves `HCINT.NAK` latched, so a
+transfer with `XFERCOMPL` set counts as done whatever else is set (until
+that was fixed, usb-net stopped after the DHCP reply).
+
+### On a real Pi 3 / Pi 4 (untested on hardware)
 
 Nothing below has run on a physical Pi; it is the standard bare-metal
 recipe the kernel is written for:
 
-1. A FAT32-formatted SD card with the Pi firmware from
-   https://github.com/raspberrypi/firmware (`boot/`): `start4.elf`,
-   `fixup4.dat`, `bcm2711-rpi-4-b.dtb` (Pi 3: `bootcode.bin`, `start.elf`,
-   `fixup.dat`). Not fetched or shipped by this repo.
-2. `kernel8.img` from `mk-image.sh --arch aarch64 --board raspi4`.
-3. `config.txt`:
+1. Build the card image with the firmware on it:
+   ```bash
+   sh tools/baremetal/mk-image.sh --arch aarch64 --board raspi4 --pi-firmware   # or raspi3
+   ```
+   `--pi-firmware` downloads the Raspberry Pi boot firmware once
+   (raspberrypi/firmware tag `1.20250430`: `bootcode.bin`, `start*.elf`,
+   `fixup*.dat`, the Pi 3/3+/4 DTBs, the `disable-bt` and `dwc2` overlays,
+   `LICENCE.broadcom`) into `build/baremetal/pi-firmware/` and puts it on
+   partition 1 next to `kernel8.img` and this `config.txt`:
    ```
    arm_64bit=1
    kernel=kernel8.img
@@ -232,11 +277,29 @@ recipe the kernel is written for:
    core_freq_min=500
    framebuffer_width=800
    framebuffer_height=600
+   dtoverlay=dwc2,dr_mode=host     # Pi 4 only: the USB-C port as a host
    ```
    (`disable-bt` puts the PL011 on GPIO 14/15; `core_freq_min` keeps the
    UART clock steady.)
-4. A 3.3 V USB-serial adapter on GPIO 14 (TX, pin 8), 15 (RX, pin 10), GND
-   (pin 6), 115200 8N1: the log, and the keyboard.
+2. Write it to a card (all of the card is overwritten; check the disk
+   number with `diskutil list` first):
+   ```bash
+   diskutil unmountDisk /dev/diskN
+   sudo dd if=build/baremetal-aarch64-raspi4/sd.img of=/dev/rdiskN bs=4m
+   ```
+   The image is 512 MiB; the data partition does not grow to fill a
+   bigger card (`--data-mb` makes a bigger image).
+3. Optional: a 3.3 V USB-serial adapter on GPIO 14 (TX, pin 8), 15 (RX,
+   pin 10), GND (pin 6), 115200 8N1: the boot log (and a keyboard).
+4. Input and network: a Pi 3B/3B+ USB keyboard and mouse/touch screen in
+   its USB-A ports should work (DWC2 behind the on-board hub, with split
+   transactions: untested). On a Pi 4 the USB-A ports are behind the VL805
+   xHCI on PCIe, which is not written: use the USB-C port (`dwc2` overlay)
+   through a hub, which also needs power from somewhere other than that
+   port. A USB Ethernet adapter must speak CDC-ECM (many do, as do phones
+   tethering in ECM mode); RNDIS and the vendor protocols (ASIX, Realtek
+   in vendor mode, the Pi 3B's own LAN9514/LAN7515 = smsc95xx/lan78xx)
+   are not written, so the Pi 3B's Ethernet jack does not work yet.
 
 Expected gaps on hardware: the firmware may refuse or ignore the
 pixel-order tag (colours would swap: flip `bgr` in `board_pi.zig`); the
@@ -246,8 +309,21 @@ not model exactly; caches/DMA coherency with the VideoCore (the
 framebuffer is mapped non-cacheable). A Pi 5 is a different machine: its
 UART, GPIO and USB sit behind the RP1 chip on PCIe, and its firmware
 passes a different memory map, so it needs its own board file (not
-started). USB HID (keyboard, touch screen), SD/EMMC storage and Ethernet
-(GENET on a Pi 4) are not written.
+started).
+
+What QEMU 10.2.2's `raspi4b` cannot test (checked with `info qtree`): it
+models the DWC2 and two SDHCI blocks, but puts the `-drive if=sd` card on
+the Arasan EMMC and leaves EMMC2 empty, so the EMMC2 path (the real Pi 4
+slot) has never run; there is no PCIe root complex, no VL805 xHCI and no
+GENET. Plan for a Pi 4 with hardware: (1) EMMC2 first (same `sdhci.zig`;
+likely needs the 1.8/3.3 V regulator left alone and the EMMC2 clock from
+the mailbox, id 12, both already in `board_pi.zig`); (2) GENET v5
+(`0xfd580000`, the on-board Ethernet: a DMA ring driver plus the BCM54213
+PHY over MDIO, about 600 lines like `virtio_net.zig` + an MDIO helper);
+(3) the PCIe bridge (`0xfd500000`) + the VL805's xHCI (firmware loaded by
+the VideoCore via mailbox tag `0x00030058` NOTIFY_XHCI_RESET), then an
+xHCI driver that hands devices to the same `usb_hid.zig`/`usb_net.zig`
+probes. None of that can be checked in QEMU, so none of it is written.
 
 ### Verified (QEMU 10.2.2 on an M1 Mac, December 2026)
 
@@ -256,6 +332,8 @@ started). USB HID (keyboard, touch screen), SD/EMMC storage and Ethernet
 | virt, hvf | boot to the launcher; calculator typing over virtio-keyboard (`42 × 2 = 84`); tablet and virtio-mouse taps; fiber selftests; DHCP, DNS, `https://example.com/` 200 over TLS 1.3 |
 | virt, TCG | boot to the launcher |
 | raspi4b, raspi3b (TCG) | boot to the launcher through the `kernel8.img` path, mailbox framebuffer, PL011, GIC-400 / local intc; raspi3b: calculator typing over the serial port (`36 + 6 = 42`) |
+| raspi3b (TCG), `sd.img` + `-device usb-hub` with usb-kbd, usb-tablet, usb-net | SD: `SDHCI v3, SDSC card, 1048576 sectors (512 MiB)`, 484 files of `/vibe/state` + `/vibe/data` in 2.6 s; calculator history back after a reboot. USB: hub + 3 devices enumerated in 0.5 s; calculator typing over usb-kbd (`42 + 7 = 49`) and taps with usb-tablet via QMP `input-send-event` (`9 × 9 = 81`). usb-net (CDC-ECM): DHCP in 21 ms, DNS, `http://httpbin.org/delay/3` 200, SNTP sets the clock, then `https://example.com/` 200 over TLS 1.3 (AES_128_GCM_SHA256, handshake 250 ms) |
+| raspi4b (TCG), the same devices | SD (on the Arasan EMMC, see below), USB hub + kbd + tablet + usb-net enumerated, DHCP, `http://example.com/` 200 |
 
 Boot numbers (QEMU on an M1; "wall" = from starting QEMU to the `first
 frame` serial line; "JS bench" = the selftest's 1M double compares in
@@ -1017,7 +1095,7 @@ and a `kbd:<lowercased name>` hit through `dispatch_hit_input`.
 | M9 Windows programs: `env.wine` linked in (`mk-image.sh --wine`) | done | Solitaire deals on a click and Notepad takes typing in QEMU; Solitaire deals on a scripted click in DOSBox-X. Numbers and how to run: `docs/berrry-wine.md`, "Bare metal" |
 | M8 HTTPS: `std.crypto.tls.Client`, 118 Mozilla roots | done (QEMU) | `app.nettest@full`: TLS 1.2/1.3 against a test CA, bad host/expired refused, `https://example.com/` 200 on the embedded roots; numbers under HTTPS |
 | A1-A3 aarch64 on QEMU virt (`-Darch=aarch64`) | done (QEMU) | launcher, calculator typing, taps, DHCP + HTTPS under hvf and TCG; virtio-blk data disk (state, Claude Code 2.1.337: `--version`, `--help`, TUI to `❯`, docs/baremetal-claude.md "aarch64"); SNTP sets the clock with the RTC ignored; "aarch64 / Raspberry Pi" above. No virtio-gpu (ramfb) |
-| A4 Raspberry Pi 3/4 (`kernel8.img`) | QEMU only | raspi3b/raspi4b boot to the launcher, serial keyboard; never run on a physical Pi |
+| A4 Raspberry Pi 3/4 (`kernel8.img`) | QEMU only | raspi3b/raspi4b boot to the launcher, serial keyboard; SD card (`sd.img`, persistent data partition), DWC2 USB with hubs, HID keyboard + tablet/mouse, CDC-ECM USB Ethernet (DHCP, HTTPS 200 on raspi3b); never run on a physical Pi. Pi 4 EMMC2, VL805 xHCI and GENET not written (QEMU lacks them) |
 | X1 x86_64 (`-Darch=x86_64`, Limine protocol) | done (QEMU) | UEFI (OVMF) and BIOS boot to the launcher, calculator typing; "x86_64" above |
 
 ### DOSBox-X
