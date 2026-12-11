@@ -20,6 +20,13 @@ void berrry_resize(int width, int height, double scale);
  * of the Documents checkout or the bundled copy. The Mac host points it at
  * the repo's os. NULL = the default. */
 void berrry_set_widget_root(const char *path);
+/* Reload every widget from the widget root now, as an edit would (Mac
+ * Develop > Reload JS). Any thread; a no-op without a widget root. */
+void berrry_request_reload(void);
+/* Before berrry_start: the root screen, as a path under the widget root
+ * (an exported single app: "apps/time/orrery@full/index.js"). Default: the
+ * launcher. */
+void berrry_set_root_widget(const char *relative_path);
 /* The committed frame, RGBA32 rows packed (bytes R,G,B,A, alpha 0xff). Hold
  * the lock only while drawing it; 0 = nothing committed yet. */
 int berrry_frame_lock(const uint32_t **pixels, int *width, int *height);

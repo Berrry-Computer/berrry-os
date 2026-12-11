@@ -5,18 +5,26 @@
  *   BerrryWidgetRoot  the widget tree (the repo's os),
  *                     run in place with hot reload
  *   BerrryDocuments   the data root: data/ (env.fs) and state/ (env.state)
- * BERRRY_WIDGET_ROOT / BERRRY_DOCUMENTS in the environment override both. */
+ * BERRRY_WIDGET_ROOT / BERRRY_DOCUMENTS in the environment override both;
+ * Develop > Choose Widget Root... stores a widget root in the user defaults,
+ * which wins over Info.plist from the next launch. */
 #import <AppKit/AppKit.h>
 #import "BerrryMacView.h"
+#import "MacDriver.h"
 #import "../ios/Runtime.h"
 
 @interface BerrryAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property(nonatomic, strong) NSWindow *window;
+/* Resources/berrry-app.json of an exported single app
+ * (scripts/export-mac-app.sh, docs/mac-berrry-os.md section 3); nil = the OS. */
+@property(nonatomic, strong) NSDictionary *app;
 @property(nonatomic, strong) BerrryMacView *canvas;
 @end
 
 static NSString *setting(NSString *env, NSString *plistKey) {
     NSString *value = NSProcessInfo.processInfo.environment[env];
+    if (value.length) return value;
+    value = [NSUserDefaults.standardUserDefaults stringForKey:plistKey];
     if (value.length) return value;
     value = NSBundle.mainBundle.infoDictionary[plistKey];
     return [value isKindOfClass:NSString.class] && value.length ? value : nil;
@@ -39,7 +47,7 @@ static NSMenu *submenu(NSMenu *bar, NSString *title) {
 
 - (void)buildMenu {
     NSMenu *bar = [NSMenu new];
-    NSString *name = @"Berrry";
+    NSString *name = self.app[@"name"] ?: @"Berrry";
     NSMenu *app = submenu(bar, name);
     [app addItem:item([@"About " stringByAppendingString:name], @selector(orderFrontStandardAboutPanel:), nil, 0)];
     [app addItem:NSMenuItem.separatorItem];
@@ -56,6 +64,16 @@ static NSMenu *submenu(NSMenu *bar, NSString *title) {
                        NSEventModifierFlagCommand | NSEventModifierFlagControl)];
     NSMenu *go = submenu(bar, @"Go");
     [go addItem:item(@"Back", @selector(goBack:), @"[", 0)];
+    // Develop: the dev loop (docs/mac-berrry-os.md). The widget root is the
+    // repo checkout's os/ for a build-mac.sh build; edits hot-reload on their
+    // own, Reload JS forces it.
+    NSMenu *develop = self.app ? nil : submenu(bar, @"Develop");
+    [develop addItem:item(@"Reload JS", @selector(reloadJS:), @"r", 0)];
+    [develop addItem:NSMenuItem.separatorItem];
+    [develop addItem:item(@"Show Widget Root", @selector(showWidgetRoot:), nil, 0)];
+    [develop addItem:item(@"Choose Widget Root…", @selector(chooseWidgetRoot:), nil, 0)];
+    [develop addItem:item(@"Use Built-in Widget Root", @selector(resetWidgetRoot:), nil, 0)];
+    [develop addItem:item(@"Show Data Folder", @selector(showDataFolder:), nil, 0)];
     NSMenu *window = submenu(bar, @"Window");
     [window addItem:item(@"Minimize", @selector(performMiniaturize:), @"m", 0)];
     [window addItem:item(@"Zoom", @selector(performZoom:), nil, 0)];
@@ -64,17 +82,37 @@ static NSMenu *submenu(NSMenu *bar, NSString *title) {
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    [self buildMenu];
     NSString *resources = NSBundle.mainBundle.resourcePath;
+    NSData *manifest = [NSData dataWithContentsOfFile:[resources stringByAppendingPathComponent:@"berrry-app.json"]];
+    id app = manifest ? [NSJSONSerialization JSONObjectWithData:manifest options:0 error:nil] : nil;
+    self.app = [app isKindOfClass:NSDictionary.class] && [app[@"entry"] isKindOfClass:NSString.class] ? app : nil;
+    [self buildMenu];
     NSString *widgets = setting(@"BERRRY_WIDGET_ROOT", @"BerrryWidgetRoot");
     NSString *documents = setting(@"BERRRY_DOCUMENTS", @"BerrryDocuments");
+    if (self.app) {
+        // One app: its staged widgets (Resources/widgets, the runtime's
+        // bundled root), its root screen, and data of its own under
+        // ~/Library/Application Support/<bundle id>, shared with nothing.
+        widgets = nil;
+        berrry_set_root_widget([self.app[@"entry"] fileSystemRepresentation]);
+        if (!documents) {
+            NSURL *support = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask
+                                                         appropriateForURL:nil create:YES error:nil];
+            NSString *bundleId = NSBundle.mainBundle.bundleIdentifier ?: @"com.berrry.app";
+            documents = [support.path stringByAppendingPathComponent:bundleId];
+        }
+    }
     if (!documents) {
         // Not built by build-mac.sh: keep data next to the app, never in ~.
         documents = [[NSBundle.mainBundle.bundlePath stringByDeletingLastPathComponent]
                      stringByAppendingPathComponent:@"home"];
     }
     // A phone-shaped window by default; BERRRY_WINDOW=WxH (points) for tests.
-    NSSize size = NSMakeSize(600, 800);
+    NSSize size = NSMakeSize(600, 800), minimum = NSMakeSize(360, 480);
+    NSDictionary *win = [self.app[@"window"] isKindOfClass:NSDictionary.class] ? self.app[@"window"] : nil;
+    if ([win[@"w"] doubleValue] >= 200 && [win[@"h"] doubleValue] >= 200) size = NSMakeSize([win[@"w"] doubleValue], [win[@"h"] doubleValue]);
+    if ([win[@"minW"] doubleValue] >= 200 && [win[@"minH"] doubleValue] >= 200)
+        minimum = NSMakeSize([win[@"minW"] doubleValue], [win[@"minH"] doubleValue]);
     NSString *requested = NSProcessInfo.processInfo.environment[@"BERRRY_WINDOW"];
     NSArray *parts = [requested componentsSeparatedByString:@"x"];
     if (parts.count == 2 && [parts[0] doubleValue] >= 320 && [parts[1] doubleValue] >= 320)
@@ -83,8 +121,8 @@ static NSMenu *submenu(NSMenu *bar, NSString *title) {
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
                   NSWindowStyleMaskResizable
           backing:NSBackingStoreBuffered defer:NO];
-    self.window.title = @"Berrry";
-    self.window.contentMinSize = NSMakeSize(360, 480);
+    self.window.title = self.app[@"name"] ?: @"Berrry";
+    self.window.contentMinSize = minimum;
     self.window.delegate = self;
     // No saved-state files: M1 keeps everything it writes under build/mac/.
     self.window.restorable = NO;
@@ -97,9 +135,43 @@ static NSMenu *submenu(NSMenu *bar, NSString *title) {
     [self.window center];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
+    BerrryMacDriveStart(self.window, self.canvas);
 }
 
 - (void)goBack:(id)sender { [self.canvas goBack]; }
+
+- (void)reloadJS:(id)sender { berrry_request_reload(); }
+- (void)reveal:(NSString *)path {
+    if (path.length) [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]];
+}
+- (void)showWidgetRoot:(id)sender { [self reveal:self.canvas.widgetRoot]; }
+- (void)showDataFolder:(id)sender { [self reveal:self.canvas.documents]; }
+- (void)relaunchNotice:(NSString *)root {
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Widget root changed";
+    alert.informativeText = [NSString stringWithFormat:@"%@\n\nQuit and reopen Berrry to run from it.", root];
+    [alert beginSheetModalForWindow:self.window completionHandler:nil];
+}
+- (void)chooseWidgetRoot:(id)sender {
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseDirectories = YES;
+    panel.canChooseFiles = NO;
+    panel.message = @"Choose a Berrry widget tree (a checkout's os/ folder)";
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r) {
+        if (r != NSModalResponseOK) return;
+        NSString *path = panel.URL.path;
+        // A checkout root is fine too: use its os/.
+        NSString *os = [path stringByAppendingPathComponent:@"os"];
+        if ([NSFileManager.defaultManager fileExistsAtPath:[os stringByAppendingPathComponent:@"lib/_stdlib.js"]]) path = os;
+        [NSUserDefaults.standardUserDefaults setObject:path forKey:@"BerrryWidgetRoot"];
+        [self relaunchNotice:path];
+    }];
+}
+- (void)resetWidgetRoot:(id)sender {
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"BerrryWidgetRoot"];
+    NSString *root = NSBundle.mainBundle.infoDictionary[@"BerrryWidgetRoot"] ?: @"the app's own widgets";
+    [self relaunchNotice:root];
+}
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { return YES; }
 - (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)app { return YES; }

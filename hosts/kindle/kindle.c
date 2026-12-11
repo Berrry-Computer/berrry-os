@@ -22,6 +22,7 @@
 #if (defined(__linux__) || defined(__APPLE__)) && !defined(BERRRY_RUNNER_LIBRARY)
 #define BERRRY_HAVE_PTY 1
 #include "posix_run.h"   /* terminal.run's fork/exec (BerrryHost.run_command) */
+#include "../pty_posix.h" /* forkpty terminals, shared with the Mac host */
 #else
 #define BERRRY_HAVE_PTY 0
 #endif
@@ -2717,49 +2718,16 @@ static void kindle_describe(JSContext *ctx, Runner *r, JSValue system, JSValue c
     JS_SetPropertyStr(ctx, caps, "bgTimer", JS_NewBool(ctx, lipc));
 }
 
-/* ---- BerrryHost: terminals (forkpty) ---------------------------------- */
+/* ---- BerrryHost: terminals (forkpty, hosts/pty_posix.c) --------------- */
 
-static int kindle_term_alive(BerrryTerminal *t) {
-    if (!t || !t->alive || t->child_pid <= 0) return 0;
-    int status = 0;
-    pid_t got = waitpid(t->child_pid, &status, WNOHANG);
-    if (got == 0) return 1;
-    if (got == t->child_pid || (got < 0 && errno == ECHILD)) {
-        t->alive = 0;
-        if (t->master_fd >= 0) {
-            close(t->master_fd);
-            t->master_fd = -1;
-        }
-        return 0;
-    }
-    return t->alive;
-}
-
-/* SIGHUP the shell's process group, then SIGKILL if it lingers. The engine
- * closes master_fd and resets the VT state afterwards. */
-static void kindle_term_stop(BerrryTerminal *t) {
-    if (t->child_pid > 0 && t->alive) {
-        pid_t pid = t->child_pid;
-        kill(-pid, SIGHUP);
-        kill(pid, SIGHUP);
-        for (int i = 0; i < 20; i++) {
-            int status = 0;
-            pid_t got = waitpid(pid, &status, WNOHANG);
-            if (got == t->child_pid || (got < 0 && errno == ECHILD)) break;
-            usleep(10000);
-        }
-        if (kindle_term_alive(t)) {
-            kill(-pid, SIGKILL);
-            kill(pid, SIGKILL);
-            for (int i = 0; i < 50; i++) {
-                int status = 0;
-                pid_t got = waitpid(pid, &status, WNOHANG);
-                if (got == pid || (got < 0 && errno == ECHILD)) break;
-                usleep(10000);
-            }
-        }
-    }
-}
+#if BERRRY_HAVE_PTY
+static int kindle_term_alive(BerrryTerminal *t) { return berrry_pty_alive(t); }
+/* SIGHUP the shell's process group, then SIGKILL if it lingers. */
+static void kindle_term_stop(BerrryTerminal *t) { berrry_pty_stop(t); }
+#else   /* the library build (iOS vibe-testbed) never starts a shell */
+static int kindle_term_alive(BerrryTerminal *t) { (void)t; return 0; }
+static void kindle_term_stop(BerrryTerminal *t) { (void)t; }
+#endif
 
 static int term_shell_needs_sh_handoff(const char *shell) {
     const char *prefix = "/mnt/us/extensions/berrry-os/bin/";
@@ -2794,18 +2762,9 @@ static int kindle_term_start(BerrryTerminal *t, const char *requested_shell) {
     int shell_on_noexec_mntus = term_shell_needs_sh_handoff(shell);
 
 #if BERRRY_HAVE_PTY
-    struct winsize ws;
-    memset(&ws, 0, sizeof(ws));
-    ws.ws_col = (unsigned short)t->cols;
-    ws.ws_row = (unsigned short)t->rows;
-
-    pid_t pid = forkpty(&t->master_fd, NULL, NULL, &ws);
-    if (pid < 0) {
-        t->master_fd = -1;
-        return -1;
-    }
+    pid_t pid = berrry_pty_fork(t);
+    if (pid < 0) return -1;
     if (pid == 0) {
-        child_reset_signals();
         setenv("TERM", "xterm-256color", 1);
         setenv("COLORTERM", "0", 1);
         setenv("HOME", "/mnt/us", 1);
@@ -2820,13 +2779,6 @@ static int kindle_term_start(BerrryTerminal *t, const char *requested_shell) {
         }
         _exit(127);
     }
-
-    t->child_pid = pid;
-    t->alive = 1;
-    int flags = fcntl(t->master_fd, F_GETFL, 0);
-    if (flags >= 0) {
-        (void)fcntl(t->master_fd, F_SETFL, flags | O_NONBLOCK);
-    }
     return 0;
 #else
     errno = ENOSYS;
@@ -2837,37 +2789,30 @@ static int kindle_term_start(BerrryTerminal *t, const char *requested_shell) {
 #endif
 }
 
+#if BERRRY_HAVE_PTY
 static int kindle_term_write(BerrryTerminal *t, const char *data, size_t len) {
-    size_t off = 0;
-    while (off < len) {
-        ssize_t n = write(t->master_fd, data + off, len - off);
-        if (n > 0) {
-            off += (size_t)n;
-            continue;
-        }
-        if (n < 0 && errno == EINTR) continue;
-        break;
-    }
-    return off == len;
+    return berrry_pty_write(t, data, len);
 }
-
 static void kindle_term_reply(BerrryTerminal *t, const char *data, size_t len) {
     (void)write(t->master_fd, data, len);
 }
-
 static void kindle_term_resize(BerrryTerminal *t, int cols, int rows) {
     (void)cols;
     (void)rows;
-#if BERRRY_HAVE_PTY
-    struct winsize ws;
-    memset(&ws, 0, sizeof(ws));
-    ws.ws_col = (unsigned short)t->cols;
-    ws.ws_row = (unsigned short)t->rows;
-    (void)ioctl(t->master_fd, TIOCSWINSZ, &ws);
-#else
-    (void)t;
-#endif
+    berrry_pty_resize(t);
 }
+#else
+static int kindle_term_write(BerrryTerminal *t, const char *data, size_t len) {
+    (void)t; (void)data; (void)len;
+    return 0;
+}
+static void kindle_term_reply(BerrryTerminal *t, const char *data, size_t len) {
+    (void)t; (void)data; (void)len;
+}
+static void kindle_term_resize(BerrryTerminal *t, int cols, int rows) {
+    (void)t; (void)cols; (void)rows;
+}
+#endif
 
 #if BERRRY_HAVE_PTY
 /* The control protocol's terminal.run (engine/bcp.c; the Kindle is always

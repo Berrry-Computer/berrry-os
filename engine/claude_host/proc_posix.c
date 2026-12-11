@@ -27,6 +27,9 @@
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -216,9 +219,14 @@ static int start(const ClaudeSpawn *s, int fds[CLAUDE_MAX_STDIO], int *pid_out) 
         }
     }
 #endif
+#if defined(__APPLE__) && TARGET_OS_IOS
+    /* posix_spawn_file_actions_addchdir_np is unavailable on iOS (and an
+     * App Store app cannot spawn anyway): the child keeps our cwd. */
+#else
     if (!r) {
         r = posix_spawn_file_actions_addchdir_np(&fa, s->cwd);
     }
+#endif
     if (!r) {
         short flags = POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
 #ifdef __APPLE__
