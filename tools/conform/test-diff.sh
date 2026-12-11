@@ -79,6 +79,18 @@ magick "$W/p-pixels/$NAME/frame.png" -fill '#808080' -draw 'rectangle 300,700 30
 $DIFF "$W/a" "$W/p-pixels" --known /dev/null --gate-pixels >"$W/diff-pixels-small.txt" 2>&1 &&
   ok "sub-tolerance pixel change passes" || bad "sub-tolerance pixel change failed"
 
+# A timeline's "expect" gates T4 even when both sides agree.
+mkdir -p "$W/cases-expect"
+node -e 'const fs=require("fs");const t=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));t.expect={state:{state:{taps:+process.argv[3]}}};fs.writeFileSync(process.argv[2],JSON.stringify(t))' \
+  "$CASE" "$W/cases-expect/$NAME.timeline.json" "$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).state.taps)' "$W/a/$NAME/state.json")"
+$DIFF "$W/a" "$W/b" --known /dev/null --cases "$W/cases-expect" >"$W/diff-expect-ok.txt" 2>&1 &&
+  ok "met expect passes" || { bad "met expect failed"; cat "$W/diff-expect-ok.txt"; }
+node -e 'const fs=require("fs");const p=process.argv[1];const t=JSON.parse(fs.readFileSync(p,"utf8"));t.expect.state.state.taps+=1;fs.writeFileSync(p,JSON.stringify(t))' \
+  "$W/cases-expect/$NAME.timeline.json"
+$DIFF "$W/a" "$W/b" --known /dev/null --cases "$W/cases-expect" >"$W/diff-expect-bad.txt" 2>&1
+r="$?|$(grep -m1 -oE '^FAIL [^ ]+ T[0-9] [a-z]+: expect' "$W/diff-expect-bad.txt" | awk '{print $4}' | tr -d :)"
+[ "$r" = "1|state" ] && ok "missed expect fails at T4 with A == B" || bad "missed expect: got $r"
+
 echo "[{\"case\":\"layer*\",\"tier\":\"calls\",\"why\":\"test\",\"until\":\"2999-01-01\"}]" >"$W/known-ok.json"
 $DIFF "$W/a" "$W/p-calls" --known "$W/known-ok.json" >"$W/diff-known.txt" 2>&1 &&
   grep -q '^KNOWN layertest T1 calls' "$W/diff-known.txt" && ok "known diff excuses its tier" || bad "known diff"

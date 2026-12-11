@@ -1,7 +1,7 @@
 {
   "v": 1,
   "spec": "app.conform_focus@full",
-  "about": "W3 focus: unfocused key -> top; tap A, key -> A; declined key bubbles; tap B; blur on empty tap; Escape blurs before it pops",
+  "about": "W3 focus: unfocused key -> nav top ONLY (no child); tap A, key -> A; declined key bubbles; tap B; blur on empty tap; Escape blurs before it pops",
   "events": [
     {"t": 0},
     {"t": 100, "key": "a"},
@@ -17,5 +17,14 @@
     {"t": 1100, "key": "e"},
     {"t": 1300, "settle": true}
   ],
+  "expect": {
+    "state": {
+      "state": {"topKeys": "a!de"},
+      "children": {
+        "app.conform_field@full()|{\"tag\":\"A\"}": {"text": "b", "taps": 2},
+        "app.conform_field@full()|{\"tag\":\"B\"}": {"text": "c", "taps": 1}
+      }
+    }
+  },
   "frames": "each"
 }
