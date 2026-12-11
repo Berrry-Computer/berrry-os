@@ -28,6 +28,15 @@
 #                               [--boot-params JSON] [--no-soundfont]
 #                               [--gpu-size WxH|off] [--gpu-conf LINE]...
 #                               [--gps null|cpu|off|auto]
+#                               [--arch x86|x86_64|aarch64 [--board virt|raspi3|raspi4]]
+#
+# --arch x86_64: the same disk layout in build/baremetal-x86_64/, the kernel
+# booted by Limine's own protocol (long mode), from BIOS or UEFI
+# (/EFI/BOOT/BOOTX64.EFI on the boot partition).
+# --arch aarch64: no disk image. The ramfs is linked into the kernel
+# (-Droot_tar) and the result lands in build/baremetal-aarch64-<board>/
+# zig-out/bin/: berrry.elf (virt, QEMU -kernel) or kernel8.img (Pi). Disk
+# options (--data-mb, --project, --wine, soundfont) do not apply.
 #
 # --net-test URL: list URL in /vibe/nettest for app.nettest@full (dev/),
 # which fetches each with env.http once DHCP is up and logs the results.
@@ -126,6 +135,8 @@ EXTRA_CA=""
 GPU_SIZE=""
 GPU_CONF=""
 GPS=""
+ARCH=x86
+BOARD=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) DEMO=true ;;
@@ -159,6 +170,8 @@ while [ $# -gt 0 ]; do
     --gpu-conf) GPU_CONF="$GPU_CONF$2
 "; shift ;;
     --gps) GPS="$2"; shift ;;
+    --arch) ARCH="$2"; shift ;;
+    --board) BOARD="$2"; shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -168,6 +181,19 @@ case "$DATA_MB" in
 esac
 # FAT32 with 1 KiB clusters needs 65525+ of them; 4 GiB is MBR's sector-count limit here.
 if [ "$DATA_MB" -lt 80 ] || [ "$DATA_MB" -gt 4000 ]; then echo "--data-mb: 80..4000" >&2; exit 2; fi
+case "$ARCH" in
+  x86) ;;
+  x86_64)
+    OUT="$ROOT/build/baremetal-x86_64"
+    if [ "$WINE" = true ]; then echo "--wine: i386 only" >&2; exit 2; fi ;;
+  aarch64)
+    # No disk image: QEMU loads the kernel ELF (virt) or the Pi firmware
+    # kernel8.img directly, with the ramfs linked in (-Droot_tar).
+    BOARD="${BOARD:-virt}"
+    OUT="$ROOT/build/baremetal-aarch64-$BOARD"
+    if [ "$WINE" = true ]; then echo "--wine: i386 only" >&2; exit 2; fi ;;
+  *) echo "--arch: x86, x86_64 or aarch64" >&2; exit 2 ;;
+esac
 mkdir -p "$OUT"
 # --wine puts third-party Windows programs (Microsoft's Solitaire, Notepad,
 # ...) on the image. Berrry OS does not distribute them (docs/berrry-wine.md,
@@ -179,10 +205,11 @@ wine_warning() {
 if [ "$WINE" = true ]; then wine_warning; fi
 
 # ---- Limine ------------------------------------------------------------------
-if [ ! -x "$LIMINE_DIR/limine" ]; then
-  mkdir -p "$OUT/dl" "$LIMINE_DIR"
-  [ -f "$OUT/dl/limine.tar.gz" ] || curl -fsSL "$LIMINE_URL" -o "$OUT/dl/limine.tar.gz"
-  tar -xzf "$OUT/dl/limine.tar.gz" -C "$LIMINE_DIR" --strip-components=1
+LIMINE_DIR="$ROOT/build/baremetal/limine"  # shared by the x86 flavors
+if [ "$ARCH" != aarch64 ] && [ ! -x "$LIMINE_DIR/limine" ]; then
+  mkdir -p "$ROOT/build/baremetal/dl" "$LIMINE_DIR"
+  [ -f "$ROOT/build/baremetal/dl/limine.tar.gz" ] || curl -fsSL "$LIMINE_URL" -o "$ROOT/build/baremetal/dl/limine.tar.gz"
+  tar -xzf "$ROOT/build/baremetal/dl/limine.tar.gz" -C "$LIMINE_DIR" --strip-components=1
   cc -O2 -o "$LIMINE_DIR/limine" "$LIMINE_DIR/limine.c"
 fi
 
@@ -206,7 +233,10 @@ echo "zig: $ZIG ($("$ZIG" version))"
 if [ "$WINE" = true ]; then
   WINE_GEN_ONLY=1 QJS_DIR="$QJS_DIR" sh "$ROOT/tools/wine/build-wine.sh" >/dev/null
 fi
-( cd "$ROOT/hosts/baremetal" && "$ZIG" build -Ddemo="$DEMO" -Dcpu="$CPU" -Dwine="$WINE" -Dx87_nan_safe="${BM_X87_NAN_SAFE:-true}" -p "$OUT/zig-out" )
+if [ "$ARCH" = x86_64 ]; then
+  ( cd "$ROOT/hosts/baremetal" && "$ZIG" build -Darch=x86_64 -Ddemo="$DEMO" -p "$OUT/zig-out" )
+fi
+[ "$ARCH" != x86 ] || ( cd "$ROOT/hosts/baremetal" && "$ZIG" build -Ddemo="$DEMO" -Dcpu="$CPU" -Dwine="$WINE" -Dx87_nan_safe="${BM_X87_NAN_SAFE:-true}" -p "$OUT/zig-out" )
 # The image gets berrry-boot.elf (loaded segments only, build.zig): the
 # std.crypto code behind HTTPS brings ~45 MB of DWARF, which Limine would
 # read from disk on every boot. zig-out/bin/berrry.elf keeps symbols and
@@ -316,6 +346,15 @@ ROOTTAR="$OUT/root.tar"
 rm -f "$ROOTTAR"
 ( cd "$STAGE" && COPYFILE_DISABLE=1 tar --format ustar --no-xattrs --no-mac-metadata -cf "$ROOTTAR" vibe $( [ -d "$STAGE/os" ] && echo os ) )
 
+# ---- aarch64: the kernel with the ramfs inside, no disk -----------------------------
+if [ "$ARCH" = aarch64 ]; then
+  ( cd "$ROOT/hosts/baremetal" && "$ZIG" build -Darch=aarch64 -Dboard="$BOARD" -Ddemo="$DEMO" -Droot_tar="$ROOTTAR" -p "$OUT/zig-out" )
+  K="$OUT/zig-out/bin/berrry.elf"
+  [ -f "$OUT/zig-out/bin/kernel8.img" ] && K="$OUT/zig-out/bin/kernel8.img"
+  echo "kernel: $K ($(du -h "$K" | cut -f1), ramfs $(du -h "$ROOTTAR" | cut -f1) inside)"
+  exit 0
+fi
+
 # ---- disk image ----------------------------------------------------------------------
 IMG="$OUT/disk.img"
 PSTART=2048
@@ -402,13 +441,18 @@ timeout: 0
 verbose: yes
 
 /Berrry OS
-    protocol: multiboot1
+    protocol: $( [ "$ARCH" = x86_64 ] && echo limine || echo multiboot1 )
     path: boot():/boot/berrry.elf
     module_path: boot():/boot/root.tar
-    module_string: root.tar
+    $( [ "$ARCH" = x86_64 ] && echo module_cmdline || echo module_string ): root.tar
     resolution: 800x600x32
 EOF
 mcopy -i "$P" "$LIMINE_DIR/limine-bios.sys" "$OUT/limine.conf" ::/boot/limine/
+if [ "$ARCH" = x86_64 ]; then
+  # UEFI (OVMF, a PC's firmware): the removable-media path on this FAT volume.
+  mmd -i "$P" ::/EFI ::/EFI/BOOT
+  mcopy -i "$P" "$LIMINE_DIR/BOOTX64.EFI" ::/EFI/BOOT/
+fi
 mcopy -i "$P" "$KERNEL" ::/boot/berrry.elf
 mcopy -i "$P" "$ROOTTAR" ::/boot/
 "$LIMINE_DIR/limine" bios-install "$IMG" >/dev/null
