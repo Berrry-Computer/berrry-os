@@ -10,6 +10,9 @@
 //!   off            no networking
 //!   ne2k=0x300,9   an ISA NE2000 at this base/IRQ (default: probe
 //!                  0x300/0x280/0x320/0x340/0x360, IRQ from the PIC)
+//!   e1000=off      skip the Intel e1000 (use the NE2000 behind it)
+//!
+//! NIC order on a PC: Intel e1000 (e1000.zig), NE2000 PCI, NE2000 ISA.
 const std = @import("std");
 const arch = @import("arch.zig");
 const serial = @import("serial.zig");
@@ -18,12 +21,13 @@ const pci = @import("pci.zig");
 const ne2k = @import("ne2k.zig");
 const virtio_net = @import("virtio_net.zig");
 const usb_net = @import("usb_net.zig");
+const e1000 = @import("e1000.zig");
 const entropy = @import("entropy.zig");
 const berrry_io = @import("io.zig");
 pub const lw = @import("lwip_c");
 const sntp = @import("sntp.zig");
 
-pub const Nic = enum { none, ne2k_isa, ne2k_pci, virtio_mmio, usb_ecm };
+pub const Nic = enum { none, ne2k_isa, ne2k_pci, e1000, virtio_mmio, usb_ecm };
 pub var nic: Nic = .none;
 
 var netif: lw.struct_netif = undefined;
@@ -71,6 +75,7 @@ fn linkOutput(_: [*c]lw.struct_netif, p: [*c]lw.struct_pbuf) callconv(.c) lw.err
     const len = lw.pbuf_copy_partial(p, &tx_buf, @intCast(tx_buf.len), 0);
     const ok = switch (nic) {
         .ne2k_isa, .ne2k_pci => if (comptime arch.has_port_io) ne2k.send(tx_buf[0..len]) else false,
+        .e1000 => if (comptime arch.has_port_io) e1000.send(tx_buf[0..len]) else false,
         .virtio_mmio => virtio_net.send(tx_buf[0..len]),
         .usb_ecm => usb_net.send(tx_buf[0..len]),
         .none => false,
@@ -92,6 +97,7 @@ fn netifInit(n: [*c]lw.struct_netif) callconv(.c) lw.err_t {
     @memcpy(ni.hwaddr[0..6], switch (nic) {
         .virtio_mmio => &virtio_net.mac,
         .usb_ecm => &usb_net.mac,
+        .e1000 => &e1000.mac,
         else => &ne2k.mac,
     });
     ni.mtu = 1500;
@@ -153,6 +159,7 @@ pub fn init() void {
     arch.mark("net: pci.scan", .{});
     var isa_io: ?u16 = null;
     var isa_irq: ?u4 = null;
+    var no_e1000 = false;
     if (vfs.lookup("/vibe/net.conf")) |f| {
         var it = std.mem.tokenizeAny(u8, f.data, "\r\n");
         while (it.next()) |line| {
@@ -160,6 +167,7 @@ pub fn init() void {
                 serial.write("net: off (/vibe/net.conf)\n");
                 return;
             }
+            if (std.mem.eql(u8, std.mem.trim(u8, line, " "), "e1000=off")) no_e1000 = true;
             if (std.mem.startsWith(u8, line, "ne2k=")) {
                 var parts = std.mem.tokenizeScalar(u8, line[5..], ',');
                 if (parts.next()) |p| isa_io = if (parseNum(p)) |v| @intCast(v) else null;
@@ -168,22 +176,27 @@ pub fn init() void {
         }
     }
     const t0 = arch.millis();
-    if (pci.find(0x10ec, 0x8029)) |d| {
+    if (!no_e1000) {
+        if (e1000.find()) |d| {
+            if (e1000.init(d)) nic = .e1000;
+        }
+    }
+    if (nic == .none) if (pci.find(0x10ec, 0x8029)) |d| {
         d.enable();
         if (d.ioBar(0)) |io| {
             if (ne2k.init(io, if (d.irq_line > 0 and d.irq_line < 16) @intCast(d.irq_line) else null, true)) nic = .ne2k_pci;
         }
-    }
+    };
     if (nic == .none) {
         const found = if (isa_io) |io| ne2k.init(io, isa_irq, false) else ne2k.probeIsa(isa_irq);
         if (found) nic = .ne2k_isa;
     }
     if (nic == .none) {
-        serial.write("net: no supported network card (NE2000 ISA/PCI)\n");
+        serial.write("net: no supported network card (e1000, NE2000 ISA/PCI)\n");
         return;
     }
     serial.print("net: {s} up in {d} ms\n", .{ @tagName(nic), arch.millis() - t0 });
-    arch.mark("net: ne2k.init", .{});
+    arch.mark("net: nic init", .{});
     startLwip();
 }
 
@@ -211,7 +224,9 @@ fn startLwip() void {
     lw.netif_set_default(&netif);
     lw.netif_set_status_callback(&netif, statusCallback);
     lw.netif_set_up(&netif);
-    if (comptime arch.has_port_io) ne2k.enableIrq();
+    if (comptime arch.has_port_io) {
+        if (nic == .e1000) e1000.enableIrq() else ne2k.enableIrq();
+    }
     t_dhcp_start = arch.millis();
     up_state = .dhcp;
     const e = lw.dhcp_start(&netif);
@@ -222,7 +237,9 @@ fn startLwip() void {
 /// port read for the card's ISR, one compare per timer).
 pub fn poll() void {
     if (nic == .none) return;
-    if (nic == .usb_ecm) usb_net.poll(rxSink) else if (nic == .virtio_mmio) virtio_net.poll(rxSink) else if (comptime arch.has_port_io) ne2k.poll(rxSink, &rx_buf);
+    if (nic == .usb_ecm) usb_net.poll(rxSink) else if (nic == .virtio_mmio) virtio_net.poll(rxSink) else if (comptime arch.has_port_io) {
+        if (nic == .e1000) e1000.poll(rxSink) else ne2k.poll(rxSink, &rx_buf);
+    }
     lw.sys_check_timeouts();
     sntp.tick();
 }
@@ -231,5 +248,8 @@ pub fn logStats() void {
     if (nic == .none) return;
     if (nic == .usb_ecm) return serial.print("net: rx {d} pkts {d} KB, tx {d} pkts {d} KB (usb)\n", .{ usb_net.rx_packets, usb_net.rx_bytes / 1024, usb_net.tx_packets, usb_net.tx_bytes / 1024 });
     if (nic == .virtio_mmio) return serial.print("net: rx {d} pkts {d} KB, tx {d} pkts {d} KB\n", .{ virtio_net.rx_packets, virtio_net.rx_bytes / 1024, virtio_net.tx_packets, virtio_net.tx_bytes / 1024 });
+    if (comptime arch.has_port_io) {
+        if (nic == .e1000) return serial.print("net: e1000 rx {d} pkts {d} KB, tx {d} pkts {d} KB, tx full {d}, irqs {d}\n", .{ e1000.rx_packets, e1000.rx_bytes / 1024, e1000.tx_packets, e1000.tx_bytes / 1024, e1000.tx_full, e1000.irqs });
+    }
     serial.print("net: rx {d} pkts {d} KB, tx {d} pkts {d} KB, overruns {d}, irqs {d}\n", .{ ne2k.rx_packets, ne2k.rx_bytes / 1024, ne2k.tx_packets, ne2k.tx_bytes / 1024, ne2k.overruns, ne2k.irqs });
 }

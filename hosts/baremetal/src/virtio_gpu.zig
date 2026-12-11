@@ -413,7 +413,7 @@ pub fn init() void {
         height = 768;
     }
     const bytes = width * height * 4;
-    backing = heap.alloc(bytes) orelse return fail("no memory for the backing");
+    backing = heap.allocPinned(bytes) orelse return fail("no memory for the backing");
     // White, like the raster before the first frame.
     @memset(backing[0..bytes], 0xff);
 

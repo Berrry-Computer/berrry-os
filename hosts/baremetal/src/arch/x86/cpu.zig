@@ -85,7 +85,98 @@ const GdtEntry = packed struct(u64) {
 fn gdtEntry(access: u8, flags: u4) GdtEntry {
     return .{ .limit_lo = 0xffff, .base_lo = 0, .access = access, .limit_hi = 0xf, .flags = flags, .base_hi = 0 };
 }
-var gdt: [3]GdtEntry align(8) = undefined;
+// 0 null, 1 code, 2 data, 3-4: x86_64 the TSS (a 16-byte descriptor, for
+// the double-fault IST stack); i386 the boot task's TSS (3) and the
+// double-fault task's (4), reached through a task gate.
+var gdt: [5]GdtEntry align(8) = undefined;
+
+/// Where a double fault runs: a stack overflow into a guard page faults
+/// again pushing the page-fault frame, so #DF needs a stack of its own.
+var df_stack: [16384]u8 align(16) = undefined;
+const Tss64 = extern struct { rsv0: u32 align(1) = 0, rsp: [3]u64 align(1) = @splat(0), rsv1: u64 align(1) = 0, ist: [7]u64 align(1) = @splat(0), rsv2: u64 align(1) = 0, rsv3: u16 align(1) = 0, iomap: u16 align(1) = 104 };
+const Tss32 = extern struct {
+    link: u32 = 0,
+    esp0: u32 = 0,
+    ss0: u32 = 0,
+    esp1: u32 = 0,
+    ss1: u32 = 0,
+    esp2: u32 = 0,
+    ss2: u32 = 0,
+    cr3: u32 = 0,
+    eip: u32 = 0,
+    eflags: u32 = 0,
+    eax: u32 = 0,
+    ecx: u32 = 0,
+    edx: u32 = 0,
+    ebx: u32 = 0,
+    esp: u32 = 0,
+    ebp: u32 = 0,
+    esi: u32 = 0,
+    edi: u32 = 0,
+    es: u32 = 0,
+    cs: u32 = 0,
+    ss: u32 = 0,
+    ds: u32 = 0,
+    fs: u32 = 0,
+    gs: u32 = 0,
+    ldt: u32 = 0,
+    trap: u16 = 0,
+    iomap: u16 = 104,
+};
+var tss64: Tss64 = .{};
+var tss_main: Tss32 align(16) = .{};
+var tss_df: Tss32 align(16) = .{};
+
+fn tssDesc(base: usize, limit: u32) GdtEntry {
+    return .{ .limit_lo = @truncate(limit), .base_lo = @truncate(base), .access = 0x89, .limit_hi = @truncate(limit >> 16), .flags = 0, .base_hi = @truncate(base >> 24) };
+}
+
+fn tssInit() void {
+    if (x64) {
+        const b = @intFromPtr(&tss64);
+        tss64.ist[0] = (@intFromPtr(&df_stack) + df_stack.len) & ~@as(usize, 15);
+        gdt[3] = tssDesc(b, @sizeOf(Tss64) - 1);
+        gdt[4] = @bitCast(@as(u64, b >> 32));
+    } else {
+        gdt[3] = tssDesc(@intFromPtr(&tss_main), @sizeOf(Tss32) - 1);
+        tss_df = .{
+            .eip = @intFromPtr(&dfTask),
+            .esp = (@intFromPtr(&df_stack) + df_stack.len) & ~@as(usize, 15),
+            .eflags = 0x2,
+            .cs = 0x08,
+            .ss = 0x10,
+            .ds = 0x10,
+            .es = 0x10,
+            .fs = 0x10,
+            .gs = 0x10,
+        };
+        gdt[4] = tssDesc(@intFromPtr(&tss_df), @sizeOf(Tss32) - 1);
+    }
+    asm volatile ("ltr %[s]"
+        :
+        : [s] "r" (@as(u16, 0x18)),
+    );
+}
+
+/// The double-fault task (i386): the faulting context is in tss_main.
+fn dfTask() callconv(.c) noreturn {
+    serial.mirror_e9 = true;
+    const cr2v = readCr2();
+    serial.print("\n*** DOUBLE FAULT eip={x} esp={x} ebp={x} cr2={x}\n", .{ tss_main.eip, tss_main.esp, tss_main.ebp, cr2v });
+    vm_report(cr2v, tss_main.esp, tss_main.eip);
+    halt();
+}
+
+/// i386 only: the CR3 the double-fault task loads (vm.zig turns paging on
+/// after the TSS exists).
+pub fn setDfCr3(cr3: usize) void {
+    if (!x64) tss_df.cr3 = @intCast(cr3);
+}
+
+const vm = @import("../../vm.zig");
+fn vm_report(addr: usize, sp: usize, ip: usize) void {
+    vm.report(addr, sp, ip);
+}
 const DescPtr = if (x64) extern struct { limit: u16 align(1), base: u64 align(1) } else packed struct(u48) { limit: u16, base: u32 };
 var gdt_ptr: DescPtr = undefined;
 
@@ -94,6 +185,7 @@ fn gdtInit() void {
     if (x64) {
         gdt[1] = gdtEntry(0x9a, 0xa); // ring-0 code, long mode (L)
         gdt[2] = gdtEntry(0x92, 0xc); // ring-0 data
+        tssInit0();
         gdt_ptr = .{ .limit = @sizeOf(@TypeOf(gdt)) - 1, .base = @intFromPtr(&gdt) };
         asm volatile (
             \\lgdt (%[p])
@@ -111,10 +203,12 @@ fn gdtInit() void {
             :
             : [p] "r" (&gdt_ptr),
             : .{ .rax = true, .memory = true });
+        tssInit();
         return;
     }
     gdt[1] = gdtEntry(0x9a, 0xc); // ring-0 code, 4 GiB, 32-bit
     gdt[2] = gdtEntry(0x92, 0xc); // ring-0 data
+    tssInit0();
     gdt_ptr = .{ .limit = @sizeOf(@TypeOf(gdt)) - 1, .base = @intFromPtr(&gdt) };
     asm volatile (
         \\lgdt (%[p])
@@ -130,6 +224,13 @@ fn gdtInit() void {
         : [p] "r" (&gdt_ptr),
         : .{ .eax = true, .memory = true }
     );
+    tssInit();
+}
+
+/// The TSS descriptors before lgdt (ltr comes after the reload).
+fn tssInit0() void {
+    gdt[3] = @bitCast(@as(u64, 0));
+    gdt[4] = @bitCast(@as(u64, 0));
 }
 
 // ---- IDT + stubs ----------------------------------------------------------
@@ -357,6 +458,7 @@ const exc_names = [_][]const u8{
 };
 
 export fn isr_dispatch(f: *Frame) callconv(.c) void {
+    if (f.vec == 14 and vm.handleFault(readCr2(), f.err)) return;
     if (f.vec < 32) {
         const name = if (f.vec < exc_names.len) exc_names[f.vec] else "exception";
         serial.mirror_e9 = true;
@@ -378,6 +480,7 @@ export fn isr_dispatch(f: *Frame) callconv(.c) void {
             }
         } else serial.print("    eax={x} ebx={x} ecx={x} edx={x} esi={x} edi={x} ebp={x} esp={x}\n", .{ f.eax, f.ebx, f.ecx, f.edx, f.esi, f.edi, f.ebp, f.esp0 });
         if (f.vec == 14) serial.print("    cr2={x}\n", .{readCr2()});
+        vm.report(if (f.vec == 14) readCr2() else 0, if (x64) f.rsp else f.esp0, f.eip);
         halt();
     }
     const irq: u8 = @intCast(f.vec - 32);
@@ -408,6 +511,7 @@ fn idtInit() void {
         else
             .{ .off_lo = @truncate(a), .sel = 0x08, .zero = 0, .type_attr = 0x8e, .off_hi = @truncate(a >> 16) };
     }
+    if (x64) idt[8].ist = 1 else idt[8] = .{ .off_lo = 0, .sel = 0x20, .zero = 0, .type_attr = 0x85, .off_hi = 0 };
     idt_ptr = .{ .limit = @sizeOf(@TypeOf(idt)) - 1, .base = @intFromPtr(&idt) };
     asm volatile ("lidt (%[p])"
         :

@@ -646,6 +646,36 @@ pub fn readFile(path: []const u8) Error!struct { buf: []u8, size: usize } {
     return .{ .buf = buf, .size = e.size };
 }
 
+/// The longest run of consecutive clusters in the file at `path`, as a
+/// sector range (vm.zig's swap file: written page by page with no FAT
+/// walk, so it wants one stretch of disk).
+pub fn longestRun(path: []const u8) Error!struct { lba: u32, sectors: u32 } {
+    if (!mounted) return error.NotMounted;
+    const sp = split(path);
+    var d = try Dir.load(try dirCluster(sp.dir, false));
+    defer d.deinit();
+    var e: Entry = .{};
+    if (!d.find(sp.base, &e)) return error.NotFound;
+    if (e.isDir()) return error.IsDir;
+    var best_c: u32 = 0;
+    var best_n: u32 = 0;
+    var c = e.cluster;
+    var guard: u32 = 0;
+    while (!isEnd(c)) {
+        var run: u32 = 1;
+        while (next(c + run - 1) == c + run) run += 1;
+        if (run > best_n) {
+            best_n = run;
+            best_c = c;
+        }
+        guard += run;
+        if (guard > max_clus) return error.BadVolume;
+        c = next(c + run - 1);
+    }
+    if (best_n == 0) return error.NotFound;
+    return .{ .lba = clusterLba(best_c), .sectors = best_n * spc };
+}
+
 /// Visit every file and directory under `path`, depth first. `visit` gets
 /// the path relative to the volume root, the entry, and the file bytes
 /// (null for a directory; freed after the call).

@@ -184,7 +184,7 @@ time in later runs). Claude Code 2.1.310, bytecode 69,214,796 B (`--strip 1`).
 | | |
 | --- | --- |
 | Bytecode compiled on 64-bit macOS, loaded on 32-bit i386 QuickJS (NaN boxing) | works unchanged |
-| Load from FAT32 (75,083 KB: bytecode + 7.5 MB JS layer) | 16.4-18.3 s, 4.1-4.6 MB/s (PIO, `inw` per word); once per boot |
+| Load from FAT32 (80,447 KB: bytecode + JS layer), once per boot | was 16.4-18.3 s (PIO, `inw` per word); now i386: PIO 9.8 s (8.2 MB/s), IDE bus-master DMA 1.5 s (52 MB/s), AHCI 1.2 s (66 MB/s); x86_64: PIO 9.8 s, IDE DMA 1.4 s (58 MB/s), AHCI 1.5 s (54 MB/s). QEMU TCG on a loaded Mac, December 2026; baremetal-berrry-os.md "Disk" |
 | Bytecode read + run, 5 chunks | 2.10-2.43 s to "top level done" |
 | `claude --version` | `2.1.310 (Claude Code)`, 2.1 s after load, exit 0 |
 | TUI, launch to the `❯` prompt | 5.9-6.2 s after load; 21.6-23.1 s with the load |
@@ -785,5 +785,5 @@ external API key`.
 - `git`: no merges (pull is fast-forward only), rebase, stash, submodules or ssh remotes; no editor (`commit -m` only).
 - `curl -k` is accepted and ignored: the kernel's TLS always verifies (Mozilla roots).
 - One `claude` at a time (a second terminal tab is refused).
-- Disk reads are 4 MB/s; the ATA READ MULTIPLE + `rep insw` prototype measured 15.9 MB/s and would cut the 17 s load to about 5 s.
+- Disk reads: done. IDE bus-master DMA and AHCI load the 80 MB in 1.2-1.5 s (was 16-18 s over PIO).
 - `c to copy` (clipboard) does nothing.
