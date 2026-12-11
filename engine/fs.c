@@ -1,6 +1,7 @@
 /* engine/fs.c -- env.fs: sandboxed path resolution, atomic writes, state sidecar paths, env.cache/cacheShared/scratch stores.
  * Part of the Berrry widget engine; see docs/architecture.md. */
 #include "engine.h"
+#include <sys/time.h>
 
 static int path_has_parent_ref(const char *path);
 static char *resolve_env_fs_write_path(Runner *r, const char *arg);
@@ -9,6 +10,49 @@ static char *resolve_env_fs_write_path_impl(Runner *r, const char *arg);
 static void ensure_parent_dir(const char *path);
 static int fsync_parent_dir(const char *path);
 static size_t utf8_trim_end(const unsigned char *buf, size_t len);
+
+/* BERRRY_CONFORM (engine/trace.c): env.fs answers only what a browser host
+ * can answer too. A file's mtime is the run's virtual clock when it was
+ * written, a directory is size 0 / mtime 0, and listings come in name order
+ * (readdir order differs per filesystem anyway). */
+static void conform_stamp(const char *path) {
+    if (!berrry_conform_on() || !path) return;
+    long long ms = berrry_conform_now_ms();
+    struct timeval tv[2];
+    tv[0].tv_sec = tv[1].tv_sec = (time_t)(ms / 1000);
+    tv[0].tv_usec = tv[1].tv_usec = 0;
+    utimes(path, tv);
+}
+
+static void conform_stat_fields(const struct stat *st, double *size, double *mtime) {
+    *size = (double)st->st_size;
+    *mtime = (double)st->st_mtime * 1000.0;
+    if (berrry_conform_on() && S_ISDIR(st->st_mode)) *size = *mtime = 0.0;
+}
+
+static int cmp_names(const void *a, const void *b) {
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* The entries of an open directory minus . and .., sorted under conform.
+ * Caller frees each name and the array. */
+static char **list_dir_names(DIR *d, uint32_t *count) {
+    uint32_t n = 0, cap = 16;
+    char **names = malloc(cap * sizeof(char *));
+    struct dirent *ent;
+    while (names && (ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        if (n == cap) {
+            char **grown = realloc(names, (cap *= 2) * sizeof(char *));
+            if (!grown) break;
+            names = grown;
+        }
+        names[n++] = xstrdup(ent->d_name);
+    }
+    if (names && berrry_conform_on()) qsort(names, n, sizeof(char *), cmp_names);
+    *count = names ? n : 0;
+    return names;
+}
 
 int str_starts_with(const char *s, const char *prefix) {
     size_t n = strlen(prefix);
@@ -140,7 +184,7 @@ static char *resolve_env_fs_write_path_impl(Runner *r, const char *arg) {
     const char *android_vibe_data = "/sdcard/berry-os/vibe/data";
     char *data_root = join_path(root, "data");
     /* A read-only module root (the iOS app bundle): the host owns writable storage. */
-    if (berrry_engine_host()->data_root_for_writes && r && r->data_root) {
+    if ((berrry_engine_host()->data_root_for_writes || berrry_conform_on()) && r && r->data_root) {
         free(data_root);
         data_root = xstrdup(r->data_root);
     }
@@ -484,8 +528,10 @@ JSValue js_env_fs_stat(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
     free(path);
 
     JSValue obj = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, obj, "size", JS_NewFloat64(ctx, (double)st.st_size));
-    JS_SetPropertyStr(ctx, obj, "mtime", JS_NewFloat64(ctx, (double)st.st_mtime * 1000.0));
+    double size, mtime;
+    conform_stat_fields(&st, &size, &mtime);
+    JS_SetPropertyStr(ctx, obj, "size", JS_NewFloat64(ctx, size));
+    JS_SetPropertyStr(ctx, obj, "mtime", JS_NewFloat64(ctx, mtime));
     JS_SetPropertyStr(ctx, obj, "isDir", JS_NewBool(ctx, S_ISDIR(st.st_mode)));
     JS_SetPropertyStr(ctx, obj, "isFile", JS_NewBool(ctx, S_ISREG(st.st_mode)));
     return obj;
@@ -514,15 +560,14 @@ JSValue js_env_fs_read_dir(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     }
 
     JSValue arr = JS_NewArray(ctx);
-    uint32_t count = 0;
-    struct dirent *ent;
-    while ((ent = readdir(d)) != NULL) {
-        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
-            continue;
-        }
-        JS_SetPropertyUint32(ctx, arr, count++, JS_NewString(ctx, ent->d_name));
-    }
+    uint32_t n = 0;
+    char **names = list_dir_names(d, &n);
     closedir(d);
+    for (uint32_t i = 0; i < n; i++) {
+        JS_SetPropertyUint32(ctx, arr, i, JS_NewString(ctx, names[i]));
+        free(names[i]);
+    }
+    free(names);
     return arr;
 }
 
@@ -549,27 +594,27 @@ JSValue js_env_fs_read_dir_stat(JSContext *ctx, JSValueConst this_val, int argc,
     }
 
     JSValue arr = JS_NewArray(ctx);
-    uint32_t count = 0;
-    struct dirent *ent;
-    while ((ent = readdir(d)) != NULL) {
-        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
-            continue;
-        }
-
-        char *full = join_path(dirpath, ent->d_name);
+    uint32_t n = 0, count = 0;
+    char **names = list_dir_names(d, &n);
+    for (uint32_t i = 0; i < n; i++) {
+        char *full = join_path(dirpath, names[i]);
         struct stat st;
         memset(&st, 0, sizeof(st));
         int ok = stat(full, &st) == 0;
         free(full);
+        double size = 0.0, mtime = 0.0;
+        if (ok) conform_stat_fields(&st, &size, &mtime);
 
         JSValue obj = JS_NewObject(ctx);
-        JS_SetPropertyStr(ctx, obj, "name", JS_NewString(ctx, ent->d_name));
-        JS_SetPropertyStr(ctx, obj, "size", JS_NewFloat64(ctx, ok ? (double)st.st_size : 0.0));
-        JS_SetPropertyStr(ctx, obj, "mtime", JS_NewFloat64(ctx, ok ? (double)st.st_mtime * 1000.0 : 0.0));
+        JS_SetPropertyStr(ctx, obj, "name", JS_NewString(ctx, names[i]));
+        free(names[i]);
+        JS_SetPropertyStr(ctx, obj, "size", JS_NewFloat64(ctx, size));
+        JS_SetPropertyStr(ctx, obj, "mtime", JS_NewFloat64(ctx, mtime));
         JS_SetPropertyStr(ctx, obj, "isDir", JS_NewBool(ctx, ok && S_ISDIR(st.st_mode)));
         JS_SetPropertyStr(ctx, obj, "isFile", JS_NewBool(ctx, ok && S_ISREG(st.st_mode)));
         JS_SetPropertyUint32(ctx, arr, count++, obj);
     }
+    free(names);
     closedir(d);
     free(dirpath);
     return arr;
@@ -604,6 +649,7 @@ JSValue js_env_fs_write(JSContext *ctx, JSValueConst this_val, int argc, JSValue
         ok = fwrite(data, 1, len, f) == len;
         ok = fclose(f) == 0 && ok;
     }
+    if (ok) conform_stamp(path);
     JS_FreeCString(ctx, data);
     free(path);
     return JS_NewBool(ctx, ok);
@@ -654,6 +700,7 @@ JSValue js_env_fs_write_bytes(JSContext *ctx, JSValueConst this_val, int argc, J
             wrote = (int)n;
         }
     }
+    if (wrote >= 0) conform_stamp(path);
     JS_FreeValue(ctx, array_buffer);
     free(path);
     return JS_NewInt32(ctx, wrote);

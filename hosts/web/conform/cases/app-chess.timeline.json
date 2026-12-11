@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.chess@full",
+  "about": "layout()-only app: with the web profile (no env.layers) both sides draw only the header; meaningful from W4",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "sq52"}, {"t": 200, "tap": "sq36"}, {"t": 2200, "settle": true, "settleMax": 8000}
+  ],
+  "frames": "each"
+}

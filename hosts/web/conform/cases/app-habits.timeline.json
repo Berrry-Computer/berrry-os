@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.habits@full",
+  "about": "W2 gate: check days, add a habit",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "chk_0_0"}, {"t": 200, "tap": "chk_1_3"}, {"t": 300, "tap": "chk_0_0"}, {"t": 400, "tap": "input_field"}, {"t": 500, "key": "r"}, {"t": 600, "key": "Enter"}, {"t": 900, "settle": true}
+  ],
+  "frames": "each"
+}

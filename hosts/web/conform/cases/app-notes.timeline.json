@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.notes@full",
+  "about": "W2 gate: starter note, open it, type, Back, search",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "note:1"}, {"t": 300, "key": "H"}, {"t": 400, "key": "i"}, {"t": 500, "key": "Enter"}, {"t": 700, "key": "Escape"}, {"t": 900, "tap": "search"}, {"t": 1000, "key": "h"}, {"t": 1300, "settle": true}
+  ],
+  "frames": "each"
+}

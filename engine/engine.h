@@ -1447,6 +1447,11 @@ void berrry_trace_close(void);
 /* BERRRY_CONFORM: the determinism prelude; BERRRY_TRACE_CALLS: the trace
  * line formatter. Called before the stdlib is evaluated. */
 int berrry_conform_install(JSContext *ctx);
+/* BERRRY_CONFORM is on: env.fs reports what a browser host can know too
+ * (sorted listings, a directory as size 0 / mtime 0, file mtimes from the
+ * virtual clock) and writes land under --data-root. */
+int berrry_conform_on(void);
+long long berrry_conform_now_ms(void);
 /* BERRRY_TRACE_CALLS: wrap the functions of ctx and env (after make_env). */
 void berrry_trace_wrap(JSContext *ctx, JSValueConst ctx_obj, JSValueConst env_obj);
 void berrry_trace_frame_begin(Runner *r);

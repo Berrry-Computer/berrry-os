@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.sysinfo@full",
+  "about": "extra: static screen",
+  "events": [
+    {"t": 0}, {"t": 300, "settle": true}
+  ],
+  "frames": "each"
+}

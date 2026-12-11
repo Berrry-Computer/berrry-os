@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.conform_core@full",
+  "about": "W2 env.timeout, env.timer, env.cancelTimers on a virtual clock",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "tmo"}, {"t": 600}, {"t": 700, "tap": "tmr"}, {"t": 1500, "tap": "stop"}, {"t": 2200, "settle": true}
+  ],
+  "frames": "each"
+}

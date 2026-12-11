@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.minesweeper@full",
+  "about": "W2 gate: pick easy, open cells (seeded board)",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "diff_easy"}, {"t": 300, "tapAt": [300, 400]}, {"t": 500, "tapAt": [100, 300]}, {"t": 700, "tapAt": [500, 600]}, {"t": 1000, "settle": true}
+  ],
+  "frames": "each"
+}

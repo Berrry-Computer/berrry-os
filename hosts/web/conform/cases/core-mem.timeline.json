@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.conform_core@full",
+  "about": "W2 env.cache/scratch/cacheShared/state, child instances keyed by params, env.close",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "mem"}, {"t": 200, "tapAt": [500, 200]}, {"t": 300, "tapAt": [500, 250]}, {"t": 400, "tapAt": [500, 250]}, {"t": 500, "tap": "closeB"}, {"t": 600, "tap": "kids"}, {"t": 700, "tap": "kids"}, {"t": 900, "settle": true}
+  ],
+  "frames": "each"
+}

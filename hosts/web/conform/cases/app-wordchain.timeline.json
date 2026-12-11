@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.wordchain@full",
+  "about": "extra: type a guess",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "guess_row"}, {"t": 200, "key": "c"}, {"t": 300, "key": "a"}, {"t": 400, "key": "t"}, {"t": 500, "key": "Enter"}, {"t": 800, "settle": true}
+  ],
+  "frames": "each"
+}

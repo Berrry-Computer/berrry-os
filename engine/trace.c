@@ -148,6 +148,18 @@ static void write_changed(FILE *f, char **last, Buf *body, int frame) {
 
 /* ---- BERRRY_CONFORM ------------------------------------------------------ */
 
+int berrry_conform_on(void) {
+    berrry_trace_init();
+    return g_conform;
+}
+
+/* Epoch ms of the run's virtual clock (what Date.now() returns to JS). */
+long long berrry_conform_now_ms(void) {
+    const char *start = getenv("BERRRY_CONFORM_START");
+    long long base = start && *start ? atoll(start) : 1780000000000LL;
+    return base + (monotonic_ms() - g_clock_origin);
+}
+
 static JSValue js_conform_clock(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val; (void)argc; (void)argv;
     return JS_NewInt64(ctx, monotonic_ms() - g_clock_origin);

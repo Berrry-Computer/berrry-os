@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.navtest@full",
+  "about": "W2 nav policy fixture: push, pushsame, back, timers survive cover",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "push"}, {"t": 300, "tap": "push"}, {"t": 500, "tap": "pushsame"}, {"t": 700, "tap": "back"}, {"t": 900, "tap": "back"}, {"t": 1100, "tap": "back"}, {"t": 1300, "settle": true}
+  ],
+  "frames": "each"
+}

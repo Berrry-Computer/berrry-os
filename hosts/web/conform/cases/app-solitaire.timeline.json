@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.solitaire@full",
+  "about": "layout()-only app: with the web profile (no env.layers) both sides draw only the header; meaningful from W4",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "stock"}, {"t": 300, "tap": "stock"}, {"t": 500, "tap": "t6_6"}, {"t": 700, "tap": "t3_3"}, {"t": 1000, "settle": true}
+  ],
+  "frames": "each"
+}

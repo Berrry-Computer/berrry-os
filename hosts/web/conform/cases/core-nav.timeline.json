@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.conform_core@full",
+  "about": "W2 route stack: push parameterized instances, Back key, back zone, instance lifetime",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "push"}, {"t": 300, "tap": "push"}, {"t": 500, "key": "Escape"}, {"t": 700, "tap": "back"}, {"t": 900, "tap": "push"}, {"t": 1100, "tap": "back_btn"}, {"t": 1300, "settle": true}
+  ],
+  "frames": "each"
+}

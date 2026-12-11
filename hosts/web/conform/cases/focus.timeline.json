@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "spec": "app.conform_focus@full",
+  "about": "W3 focus: unfocused key -> top; tap A, key -> A; declined key bubbles; tap B; blur on empty tap; Escape blurs before it pops",
+  "events": [
+    {"t": 0},
+    {"t": 100, "key": "a"},
+    {"t": 200, "tapAt": [300, 150]},
+    {"t": 300, "key": "b"},
+    {"t": 400, "key": "!"},
+    {"t": 500, "tapAt": [300, 250]},
+    {"t": 600, "key": "c"},
+    {"t": 700, "tapAt": [300, 600]},
+    {"t": 800, "key": "d"},
+    {"t": 900, "tapAt": [300, 150]},
+    {"t": 1000, "key": "Escape"},
+    {"t": 1100, "key": "e"},
+    {"t": 1300, "settle": true}
+  ],
+  "frames": "each"
+}

@@ -1,7 +1,7 @@
 {
   "web": true,
   "fsRead": true, "fsWrite": true, "timers": true, "childRender": true, "routeStack": true,
-  "layers": true, "touch": true, "overlayKeyboard": true,
+  "layers": false, "touch": true, "overlayKeyboard": true,
   "hardwareKeyboard": false, "eink": false, "framebuffer": false, "opengl": false, "appGl": false,
   "network": false, "openUrl": false, "share": false, "appLaunch": false, "appList": false, "deepLink": false,
   "android": false, "kindle": false, "ios": false, "androidJni": false, "contentProvider": false,

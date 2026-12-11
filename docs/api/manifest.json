@@ -7,6 +7,7 @@
   "ctx.bezierCurveTo": "fn/6",
   "ctx.blitLuma": "fn/8",
   "ctx.clear": "fn/1",
+  "ctx.clearRect": "fn/4",
   "ctx.clip": "fn/4",
   "ctx.closePath": "fn/0",
   "ctx.drawCircle": "fn/3",
@@ -115,12 +116,18 @@
   "env.layers.slot": "fn/1",
   "env.layers.stats": "fn/0",
   "env.layers.swipe": "fn/6",
+  "env.layers.swipeArm": "fn/4",
+  "env.layers.swipeBand": "fn/4",
   "env.layers.swipeEnd": "fn/1",
   "env.layers.swipeHeader": "fn/4",
   "env.layers.swipeMove": "fn/9",
+  "env.layers.swipeResult": "fn/0",
   "env.layers.swipeReveal": "fn/1",
   "env.layers.texture": "fn/3",
   "env.layers.to": "fn/2",
+  "env.layers.track": "fn/1",
+  "env.layers.trackRebase": "fn/3",
+  "env.layers.trackState": "fn/0",
   "env.layers.upload": "fn/1",
   "env.layers.useTexture": "fn/2",
   "env.layers.whenIdle": "fn/0",
@@ -144,6 +151,7 @@
   "env.midi.reset": "fn/1",
   "env.midi.send": "fn/4",
   "env.midi.sysex": "fn/2",
+  "env.midi.voices": "fn/4",
   "env.navigate": "fn/2",
   "env.params": "object",
   "env.render": "fn/2",
@@ -179,9 +187,16 @@
   "env.state": "object",
   "env.system": "object",
   "env.system.battery": "number",
+  "env.system.build": "object",
+  "env.system.build.js": "string",
+  "env.system.build.mode": "string",
+  "env.system.build.native": "string",
+  "env.system.build.platform": "string",
+  "env.system.devMode": "boolean",
   "env.system.keyboardInset": "number",
   "env.system.platform": "string",
   "env.system.time": "object",
+  "env.system.verboseLogs": "boolean",
   "env.system.version": "object",
   "env.system.version.code": "number",
   "env.system.version.name": "string",
@@ -246,7 +261,7 @@
    {
     "arity": 3,
     "fn": "js_env_keepalive",
-    "at": "engine/env.c:549",
+    "at": "engine/env.c:635",
     "host": null
    }
   ],
@@ -254,7 +269,7 @@
    {
     "arity": 2,
     "fn": "js_env_term_execute",
-    "at": "engine/env.c:502",
+    "at": "engine/env.c:587",
     "host": null
    }
   ],
@@ -262,7 +277,23 @@
    {
     "arity": 0,
     "fn": "js_env_touches",
-    "at": "engine/env.c:494",
+    "at": "engine/env.c:579",
+    "host": null
+   }
+  ],
+  "info.act": [
+   {
+    "arity": 2,
+    "fn": "js_rescue_act",
+    "at": "engine/boot.c:693",
+    "host": null
+   }
+  ],
+  "motion.shake": [
+   {
+    "arity": 1,
+    "fn": "js_env_motion_shake",
+    "at": "engine/env.c:638",
     "host": null
    }
   ],
@@ -290,11 +321,19 @@
     "host": "android"
    }
   ],
+  "system.rescue": [
+   {
+    "arity": 1,
+    "fn": "js_system_rescue",
+    "at": "engine/boot.c:702",
+    "host": null
+   }
+  ],
   "text.boundary": [
    {
     "arity": 3,
     "fn": "text_boundary",
-    "at": "hosts/ios/Runtime.m:1194",
+    "at": "hosts/ios/Runtime.m:1385",
     "host": "ios"
    }
   ],
@@ -302,7 +341,7 @@
    {
     "arity": 1,
     "fn": "text_repeat_drag",
-    "at": "hosts/ios/Runtime.m:1195",
+    "at": "hosts/ios/Runtime.m:1386",
     "host": "ios"
    }
   ],
@@ -310,7 +349,7 @@
    {
     "arity": 2,
     "fn": "text_word_range",
-    "at": "hosts/ios/Runtime.m:1196",
+    "at": "hosts/ios/Runtime.m:1387",
     "host": "ios"
    }
   ]
@@ -525,6 +564,7 @@
   "terminal": true,
   "opengl": false,
   "layers": true,
+  "viewTrack": false,
   "appGl": false,
   "haptics": false,
   "midiSynth": true,

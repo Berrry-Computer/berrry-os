@@ -19,6 +19,11 @@ bad() { echo "FAIL $*"; fail=$((fail+1)); }
 
 [ -d "$W" ] && rm -rf "${W:?}"
 mkdir -p "$W"
+# The host's own caps: the web profile withholds env.layers (no layer engine
+# on the web before W4), and the scene tier needs a run that has layers.
+node -e 'const fs=require("fs");const t=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));t.caps="host";fs.writeFileSync(process.argv[2],JSON.stringify(t))' \
+  "$CASE" "$W/$NAME.timeline.json"
+CASE="$W/$NAME.timeline.json"
 "$ROOT/tools/conform/run-c.sh" "$CASE" --out "$W/a" >"$W/run-a.txt" 2>&1 || { cat "$W/run-a.txt"; exit 1; }
 "$ROOT/tools/conform/run-c.sh" "$CASE" --out "$W/b" >"$W/run-b.txt" 2>&1 || { cat "$W/run-b.txt"; exit 1; }
 

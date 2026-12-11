@@ -336,6 +336,7 @@ static JSValue js_env_http(JSContext *ctx, JSValueConst this_val, int argc, JSVa
 
 JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     const BerrryHost *host = berrry_engine_host();
+    int caps_no_layers = 0;
     JSValue env = JS_NewObject(ctx);
     update_env_geometry(ctx, r, env);
 
@@ -417,7 +418,12 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JSValue now = JS_Eval(ctx, "new Date()", strlen("new Date()"), "<date>", JS_EVAL_TYPE_GLOBAL);
     JS_SetPropertyStr(ctx, system, "time", now);
     JS_SetPropertyStr(ctx, system, "battery", JS_NewInt32(ctx, host->battery_percent ? host->battery_percent() : -1));
-    JS_SetPropertyStr(ctx, system, "platform", JS_NewString(ctx, host->name ? host->name : "unknown"));
+    /* BERRRY_CONFORM_PLATFORM: a conformance run's env.system.platform, so
+     * the oracle and the web host branch alike (docs/web-conformance.md). */
+    const char *conform_platform = getenv("BERRRY_CONFORM_PLATFORM");
+    JS_SetPropertyStr(ctx, system, "platform",
+                      JS_NewString(ctx, conform_platform && *conform_platform ? conform_platform
+                                        : host->name ? host->name : "unknown"));
     const char *terminal_profile = getenv("BERRRY_TERMINAL_PROFILE");
     if (terminal_profile && *terminal_profile) {
         JS_SetPropertyStr(ctx, system, "terminalProfile", JS_NewString(ctx, terminal_profile));
@@ -499,6 +505,12 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
         if (JS_IsObject(forced)) {
             JS_FreeValue(ctx, caps);
             caps = forced;
+            /* An honest profile: "layers": false withholds env.layers too, so
+             * the oracle takes the same immediate-mode path as a host
+             * without a layer engine (the web host before W4). */
+            JSValue lv = JS_GetPropertyStr(ctx, caps, "layers");
+            if (JS_IsBool(lv) && !JS_ToBool(ctx, lv)) caps_no_layers = 1;
+            JS_FreeValue(ctx, lv);
         } else {
             if (JS_IsException(forced)) { JSValue ex = JS_GetException(ctx); JS_FreeValue(ctx, ex); }
             JS_FreeValue(ctx, forced);
@@ -590,7 +602,7 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
 
     // Retained layers (layers_env.c). A host without them leaves env.layers
     // absent so widgets draw their static fallback.
-    if (host->env_layers) install_env_layers(ctx, r, env);
+    if (host->env_layers && !caps_no_layers) install_env_layers(ctx, r, env);
     // env.layer: cached page rasters, on every host (plain drawing underneath).
     install_env_layer(ctx, r, env);
     // env.midi: the General MIDI synth (midi.c), on every host.

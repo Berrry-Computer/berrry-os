@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.converter@full",
+  "about": "W2 gate: category, units, typed value",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "cat_1"}, {"t": 200, "tap": "from_2"}, {"t": 300, "tap": "to_3"}, {"t": 400, "tap": "value_input"}, {"t": 500, "key": "4"}, {"t": 600, "key": "2"}, {"t": 700, "key": "Backspace"}, {"t": 900, "settle": true}
+  ],
+  "frames": "each"
+}

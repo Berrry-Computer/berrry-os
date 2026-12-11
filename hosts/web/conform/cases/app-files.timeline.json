@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.files@full",
+  "about": "extra: file browser root",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "top_btn"}, {"t": 400, "settle": true}
+  ],
+  "frames": "each"
+}

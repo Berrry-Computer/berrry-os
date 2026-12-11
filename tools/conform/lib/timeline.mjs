@@ -6,7 +6,7 @@
 //     prints NUL-separated: ENV k=v ... then ARG a ... (shell reads it)
 //   node timeline.mjs name <case.timeline.json>
 //   node timeline.mjs resolve <spec>          widget index.js path
-import { readFileSync, existsSync, readdirSync, statSync, writeFileSync, copyFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, statSync, writeFileSync, copyFileSync, mkdirSync, rmSync, cpSync } from 'node:fs';
 import { dirname, join, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -96,6 +96,13 @@ export function runnerArgs(file, work) {
     BERRRY_LAYER_CADENCE: t.cadence || DEFAULTS.cadence,
     BERRRY_KINDLE_FONTS_DIR: join(ROOT, 'testbed/fonts'),
   };
+  // "panel": "eink" (the Kindle host's own, default) | "lcd". The layer
+  // cadence above does not change the panel.
+  // env.system.platform: "web" under the web profile (apps that ask
+  // isKindle(env) take the web's branch on both sides), else the host's own.
+  const platform = t.platform || ((t.caps === undefined ? DEFAULTS.caps : t.caps) === 'web' ? 'web' : null);
+  if (platform) env.BERRRY_CONFORM_PLATFORM = platform;
+  if (t.panel) env.BERRRY_PANEL_EINK = t.panel === 'lcd' ? '0' : '1';
   const args = [];
   const widget = t.widget ? join(JS_ROOT, t.widget, 'index.js') : resolveSpec(t.spec);
   args.push('--w', String(g.w), '--h', String(g.h), '--dpi', String(g.dpi));
@@ -111,12 +118,18 @@ export function runnerArgs(file, work) {
     else writeFileSync(statePath, JSON.stringify(t.state));
   }
   args.push('--state', statePath);
+  // VIBE_DATA is always a fresh copy under work/ (the fixture's data/, or
+  // empty): writes never reach the repo, and no run sees another's files.
+  const data = join(work, 'data');
+  rmSync(data, { recursive: true, force: true });
+  mkdirSync(data, { recursive: true });
   if (t.fixture) {
     const fx = resolve(caseDir, 'fixtures', t.fixture);
-    const data = existsSync(join(fx, 'data')) ? join(fx, 'data') : fx;
-    args.push('--data-root', data);
+    const src = existsSync(join(fx, 'data')) ? join(fx, 'data') : fx;
+    cpSync(src, data, { recursive: true });
     if (existsSync(join(fx, 'fakes.json'))) args.push('--fakes', join(fx, 'fakes.json'));
   }
+  args.push('--data-root', data);
   if (t.fakes) args.push('--fakes', resolve(caseDir, t.fakes));
   args.push('--timeline', resolve(file));
   return { env, args, widget, frames: t.frames || DEFAULTS.frames };

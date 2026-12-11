@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.todo@full",
+  "about": "W2 gate: toggle, delete, add an item",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "toggle:1"}, {"t": 200, "tap": "del:2"}, {"t": 300, "tap": "todo_input"}, {"t": 400, "key": "m"}, {"t": 500, "key": "k"}, {"t": 600, "key": "Enter"}, {"t": 900, "settle": true}
+  ],
+  "frames": "each"
+}

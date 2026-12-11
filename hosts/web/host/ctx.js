@@ -16,6 +16,11 @@ const CTX_SAVE_MAX = 32, CTX_DASH_MAX = 16;
 const CAP = { butt: 0, round: 1, square: 2 }, JOIN = { miter: 0, round: 1, bevel: 2 };
 const ALIGN_LEFT = 0, ALIGN_CENTER = 1, ALIGN_RIGHT = 2;
 const BASE_TOP = 0, BASE_MIDDLE = 1, BASE_ALPHA = 2, BASE_BOTTOM = 3;
+// Chrome shapes word by word (a per-word cache) unless text-rendering asks
+// for legibility; HarfBuzz in engine/shape.c shapes the whole run, so a
+// contextual alternate across a space (Inter: "6 x 8" -> multiplication x)
+// only matches with this on.
+const SHAPE_WHOLE_LINE = 'optimizeLegibility';
 
 // ---- numbers as QuickJS hands them to C ---------------------------------
 const toNum = (v) => { const n = +v; return n; };            // JS_ToFloat64 (NaN stays NaN)
@@ -424,8 +429,15 @@ export class Raster {
     const key = m.css + '\0' + s;
     let w = this.measures.get(key);
     if (w === undefined) {
-      this.mctx.font = m.css;
-      w = Math.trunc(this.mctx.measureText(s).width + 0.5);
+      if (m.unitCss) {
+        this.mctx.font = m.unitCss;
+        this.mctx.textRendering = SHAPE_WHOLE_LINE;
+        w = Math.trunc(Math.fround(Math.fround(this.mctx.measureText(s).width) * Math.fround(m.scale)) + 0.5);
+      } else {
+        this.mctx.font = m.css;
+        this.mctx.textRendering = SHAPE_WHOLE_LINE;
+        w = Math.trunc(this.mctx.measureText(s).width + 0.5);
+      }
       if (this.measures.size > 20000) this.measures.clear();
       this.measures.set(key, w);
     }
@@ -453,6 +465,7 @@ export class Raster {
     const g = this.mctx;
     g.clearRect(0, 0, mw, mh);
     g.font = m.css;
+    g.textRendering = SHAPE_WHOLE_LINE;   // a resize resets it: set every time
     g.textBaseline = 'alphabetic';
     g.textAlign = 'left';
     g.fillStyle = '#000';
@@ -812,6 +825,13 @@ export function makeCtx(R) {
     },
     setColor(s) { if (arguments.length > 0) R.color = paperColor(R.paper, R.colorParse(s)); },
     setAlpha(a) { if (arguments.length > 0) { const v = toNum(a); R.alpha = v < 0 ? 0 : v > 1 ? 1 : (v === v ? v : R.alpha); } },
+    // canvas.c js_ctx_clear_rect: transparent pixels whatever alpha and color.
+    clearRect(x, y, w, h) {
+      if (arguments.length < 4) return;
+      const r = R.tfRect(toNum(x), toNum(y), toNum(w), toNum(h));
+      const a = R.alpha; R.alpha = 1;
+      try { R.fillRect(r[0], r[1], r[2], r[3], 0); } finally { R.alpha = a; }
+    },
     fillRect(x, y, w, h) { if (arguments.length < 4) return; const r = R.tfRect(toNum(x), toNum(y), toNum(w), toNum(h)); R.fillRect(r[0], r[1], r[2], r[3], R.color); },
     fillRoundRect(x, y, w, h, rad) {
       if (arguments.length < 5) return;
@@ -1025,10 +1045,51 @@ export function makeCtx(R) {
       }
       R.fillContours(c.pts, c.starts, false, R.color);
     },
-    strokePolyline(points, closed) {
-      if (arguments.length < 1) return;
-      const pts = readPoints(points); if (!pts) return;
-      R.strokePolylineAbs(pts, arguments.length > 1 && !!closed, R.color);
+    // canvas_ext.c js_stroke_polyline, with the map's (scale, dx, dy, tol,
+    // cut) form. The C capsule rasterizer for round joins is not ported: the
+    // generic stroker draws the same outline.
+    strokePolyline(points, closed, scale, dx, dy, tol, cut) {
+      const argc = arguments.length;
+      if (argc < 1) return;
+      let pts;
+      const saved = R.tf;
+      let s = 1, ox = 0, oy = 0, tl = 0, ct = 0;
+      if (argc > 2) {
+        s = toNum(scale); if (argc > 3) ox = toNum(dx); if (argc > 4) oy = toNum(dy);
+        if (argc > 5) tl = toNum(tol); if (argc > 6) ct = toNum(cut);
+        R.tf = { sx: saved.sx * s, sy: saved.sy * s, tx: saved.tx + saved.sx * ox, ty: saved.ty + saved.sy * oy };
+      }
+      try { pts = readPoints(points); } finally { R.tf = saved; }
+      if (!pts) return;
+      const isClosed = argc > 1 && !!closed;
+      const n = pts.length >> 1;
+      if (ct > 0 && n > 1) {
+        const sx = saved.sx * s, sy = saved.sy * s;
+        const tx = R.offX + saved.tx + saved.sx * ox, ty = R.offY + saved.ty + saved.sy * oy;
+        let start = 0;
+        for (let i = 0; i + 1 < n; i++) {
+          const ax = (pts[i * 2] - tx) / sx, ay = (pts[i * 2 + 1] - ty) / sy;
+          const bx = (pts[i * 2 + 2] - tx) / sx, by = (pts[i * 2 + 3] - ty) / sy;
+          const off = (ax <= 0.5 && bx <= 0.5) || (ax >= ct - 0.5 && bx >= ct - 0.5) ||
+                      (ay <= 0.5 && by <= 0.5) || (ay >= ct - 0.5 && by >= ct - 0.5);
+          if (off) {
+            if (i > start) R.strokePolylineAbs(pts.slice(start * 2, (i + 1) * 2), false, R.color);
+            start = i + 1;
+          }
+        }
+        if (n - 1 > start) R.strokePolylineAbs(pts.slice(start * 2), false, R.color);
+        return;
+      }
+      if (tl > 0 && n > 2) {
+        const out = [pts[0], pts[1]];
+        for (let i = 1; i < n; i++) {
+          const x = pts[i * 2], y = pts[i * 2 + 1];
+          if (i + 1 < n && Math.abs(x - out[out.length - 2]) + Math.abs(y - out[out.length - 1]) < tl) continue;
+          out.push(x, y);
+        }
+        pts = out;
+      }
+      R.strokePolylineAbs(pts, isClosed, R.color);
     },
     setLineCap(v) { const i = arguments.length > 0 ? choice(v, ['butt', 'round', 'square']) : -1; if (i >= 0) S().lineCap = i; },
     setLineJoin(v) { const i = arguments.length > 0 ? choice(v, ['miter', 'round', 'bevel']) : -1; if (i >= 0) S().lineJoin = i; },
@@ -1160,7 +1221,7 @@ export function makeCtx(R) {
     measureText: 1, fillText: 3, fillTextRotated: 4, blitLuma: 8, clip: 4, unclip: 0, save: 0, restore: 0,
     translate: 2, scale: 2, setTransform: 6, resetTransform: 0, getTransform: 0,
     beginPath: 0, moveTo: 2, lineTo: 2, quadraticCurveTo: 4, bezierCurveTo: 6, arc: 5, ellipse: 7, rect: 4,
-    roundRect: 5, closePath: 0, fill: 0, stroke: 0, strokePolyline: 2, setLineCap: 1, setLineJoin: 1,
+    roundRect: 5, closePath: 0, fill: 0, stroke: 0, strokePolyline: 7, clearRect: 4, setLineCap: 1, setLineJoin: 1,
     setMiterLimit: 1, setLineDash: 1, getLineDash: 0, setLineDashOffset: 1, setTextAlign: 1, setTextBaseline: 1,
     setImageSmoothing: 1, drawImage: 3, getImageData: 4, putImageData: 3 };
   for (const k of Object.keys(ctx)) {

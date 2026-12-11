@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "interactive.calculator@full+history+scientific",
+  "about": "W2 gate: 12 * 3 = , sqrt, keys and taps",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "1"}, {"t": 200, "tap": "2"}, {"t": 300, "tap": "*"}, {"t": 400, "key": "3"}, {"t": 500, "tap": "="}, {"t": 600, "tap": "sqrt"}, {"t": 700, "key": "Backspace"}, {"t": 800, "tap": "C"}, {"t": 1000, "settle": true}
+  ],
+  "frames": "each"
+}

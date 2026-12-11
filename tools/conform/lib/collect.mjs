@@ -46,7 +46,7 @@ function collect(dir) {
     ? JSON.parse(readFileSync(join(work, 'timeline-state.json'), 'utf8'))
     : { state: null, children: {}, cacheShared: {}, route: null };
   const written = new Set();
-  for (const r of readJsonl(join(work, 'files.jsonl'))) if (r.op === 'write') written.add(r.arg);
+  for (const r of readJsonl(join(work, 'files.jsonl'))) if (r.op === 'write' && r.path) written.add(r.arg);   // a refused path wrote nothing
   st.files = { written: [...written].sort() };
   writeFileSync(join(dir, 'state.json'), JSON.stringify(st, null, 1) + '\n');
 

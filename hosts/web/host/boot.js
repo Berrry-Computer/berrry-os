@@ -54,7 +54,7 @@ async function main() {
 
   const conform = tl ? { seed: tl.seed === undefined ? 1 : tl.seed, start: (tl.clock && tl.clock.start) || 1780000000000 } : null;
   const host = B.host = new Host({ modules, fonts, w: W, h: H, dpi: tl ? g.dpi : num('dpi', 0), scale: tl ? g.scale : num('scale', 0),
-    cadence, color, caps, conform, trace: !!tl, interactive: !tl, virtualClock: !!tl, canvas,
+    cadence, color, caps, panel: tl ? tl.panel || 'eink' : q.get('panel'), platform: tl ? tl.platform : null, conform, trace: !!tl, interactive: !tl, virtualClock: !!tl, canvas,
     log: (l) => { B.logs.push(l); if (!tl) console.log('[berrry]', l); }, quietConsole: !!tl });
   const ok = host.boot(spec, { params: tl ? tl.params : json(q.get('params'), undefined), state,
                                cacheShared: tl ? tl.cacheShared : json(q.get('cacheShared'), undefined) });

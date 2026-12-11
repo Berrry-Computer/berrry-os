@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.stopwatch@full",
+  "about": "W2 gate: start, run on the timer, stop, reset",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "startstop"}, {"t": 2300}, {"t": 2400, "tap": "startstop"}, {"t": 2600, "tap": "reset"}, {"t": 2800, "settle": true}
+  ],
+  "frames": "each"
+}

@@ -73,6 +73,12 @@ export class Fonts {
       ascent: Math.trunc(f.asc * scale),
       height: Math.trunc((f.asc - f.desc) * scale + 0.5) || size,
       css: `${em}px ${f.css}`,
+      // Widths are measured at an em of unitsPerEm px, where an advance in
+      // px is its value in font units, then scaled like shape.c does. At the
+      // drawing em Chrome quantizes each advance (43.499 where HarfBuzz's
+      // float sum is 43.504), which flips the half-up rounding.
+      unitCss: `${f.upem}px ${f.css}`,
+      scale,
     };
   }
 }

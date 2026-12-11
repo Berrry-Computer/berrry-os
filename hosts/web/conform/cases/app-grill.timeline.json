@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.grill@full",
+  "about": "extra: tab, start, timer, flip",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "tab:pork"}, {"t": 200, "tap": "startstop"}, {"t": 1300}, {"t": 1400, "tap": "flip+"}, {"t": 1600, "tap": "reset"}, {"t": 1800, "settle": true}
+  ],
+  "frames": "each"
+}

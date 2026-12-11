@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.bubble_host@full",
+  "about": "W2 child chain host>mid>leaf: tap bubbling and declined keys",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "target"}, {"t": 300, "key": "x"}, {"t": 500, "settle": true}
+  ],
+  "frames": "each"
+}

@@ -52,6 +52,10 @@ are reported and gate only with `--gate-pixels`. Other flags: `--case glob`,
   "params": {},                              env.params of the route top
   "geometry": {"w": 600, "h": 800, "dpi": 160, "scale": 1.0},   scale optional
   "cadence": "ink",                          "ink" | "vsync" (layer cadence)
+  "platform": "web",                         env.system.platform (default "web" under
+                                             the web caps profile, else the host's)
+  "panel": "eink",                           "eink" (default: the Kindle host's
+                                             panel, whatever the cadence) | "lcd"
   "caps": "web",                             profile name under caps/, an inline
                                              object, or "host" (the host's own)
   "seed": 1,                                 Math.random seed
@@ -128,7 +132,12 @@ with `globalThis.__berrryConform = {seed, start}` and
 C switches (env vars, host-neutral, off by default; engine/trace.c):
 `BERRRY_CONFORM=1` (+ `BERRRY_CONFORM_SEED`, `BERRRY_CONFORM_START`),
 `BERRRY_TRACE_CALLS=path`, `BERRRY_DUMP_ZONES=path`,
-`BERRRY_DUMP_SCENE=path`, `BERRRY_TRACE_FILES=1|path`. Host runner flags:
+`BERRRY_DUMP_SCENE=path`, `BERRRY_TRACE_FILES=1|path`. Under `BERRRY_CONFORM`
+env.fs answers only what a browser host can answer too (engine/fs.c): listings
+in name order, a directory as `size 0, mtime 0`, a written file's mtime from
+the virtual clock, and writes land under `--data-root` (the timeline runner
+always passes a fresh `work/data`, so a run never writes into the repo).
+`BERRRY_CONFORM_PLATFORM` sets `env.system.platform` (timeline `platform`). Host runner flags:
 `--timeline file.json`, `--caps file.json`; `BERRRY_TIMELINE_FRAMES=dir`
 (PNG per event when `frames` is `each`) and `BERRRY_TIMELINE_STATE=path`.
 

@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "spec": "app.gesturetest@full",
+  "about": "W3 one finger = one page change (scripts/test-gestures.sh): a fling drag pages once, two swipes on new fingers page once each, the pager arrow wraps",
+  "events": [
+    {"t": 0},
+    {"t": 100, "drag": [480, 400, 80, 400], "steps": 5, "dragEnd": true},
+    {"t": 400, "swipe": "left"},
+    {"t": 700, "swipe": "left"},
+    {"t": 1000, "tap": "_page_next"},
+    {"t": 1300, "settle": true}
+  ],
+  "frames": "each"
+}

@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.alarm@full",
+  "about": "W2 gate: add an alarm",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "add_alarm"}, {"t": 400, "settle": true}, {"t": 600, "key": "Enter"}, {"t": 900, "settle": true}
+  ],
+  "frames": "each"
+}

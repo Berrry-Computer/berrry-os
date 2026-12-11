@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.home.launcher@full+scroll",
+  "about": "extra: launcher pages, open an app, Back",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "_page_next"}, {"t": 300, "tap": "_page_prev"}, {"t": 500, "swipe": "left"}, {"t": 800, "settle": true}
+  ],
+  "frames": "each"
+}

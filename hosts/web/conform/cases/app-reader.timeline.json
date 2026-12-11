@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.reader@full",
+  "about": "extra: reader shelf",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "refresh_btn"}, {"t": 400, "settle": true}
+  ],
+  "frames": "each"
+}

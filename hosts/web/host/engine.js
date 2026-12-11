@@ -10,6 +10,7 @@ import { VFS } from './vfs.js';
 import { fetchTextSync } from './modules.js';
 
 const ROUTE = 'route';                  // ROUTE_STATE_ID
+const ROOT_STATE_FILE = 'root';         // the runner's --state file (the first route)
 const MAX_HIT_ZONES = 512, HIT_ID_LEN = 128, MAX_WIDGET_DEPTH = 8, MAX_ROUTE_STACK = 16;
 const ROLE_TOP = 0, ROLE_CHILD = 1, ROLE_BUBBLE = 2, ROLE_TOP_BUBBLE = 3;
 const LAYER_PAGES = 6;
@@ -22,7 +23,7 @@ const clampI = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
 
 // owner_token: FNV-1a 64 of the UTF-8 state key, prefix up to '|' (48 max).
 function ownerToken(full) {
-  let h = 0xcbf29ce484222325n;
+  let h = 1469598103934665603n;   // input.c owner_token's basis (a digit short of FNV's, kept as is)
   for (const b of enc.encode(full)) { h ^= BigInt(b); h = (h * 0x100000001b3n) & 0xffffffffffffffffn; }
   let plen = 0;
   while (plen < full.length && full[plen] !== '|' && plen < 48) plen++;
@@ -70,7 +71,9 @@ export class Host {
     this.fonts = o.fonts;
     this.vfs = new VFS(o.modules);
     this.W = o.w; this.H = o.h;
-    this.eink = o.cadence ? o.cadence === 'ink' : (o.w === 600 && o.h === 800);   // runner_panel_eink
+    // runner_panel_eink: an explicit panel (timelines: the oracle's Kindle
+    // host is e-ink whatever the layer cadence), else from the cadence.
+    this.eink = o.panel ? o.panel !== 'lcd' : o.cadence ? o.cadence === 'ink' : (o.w === 600 && o.h === 800);
     this.keepsColor = o.color !== false;
     this.paperDefault = !this.eink && this.keepsColor;                           // runner_paper
     this.R = new Raster(o.w, o.h, o.fonts, { color: this.keepsColor, paper: this.paperDefault, antialias: false });
@@ -88,7 +91,7 @@ export class Host {
     this.pendingRender = false;
     this.routeStack = [];       // [{spec, path, paramsJson}]
     this.parked = new Map();    // route id -> timer ms
-    this.stateStore = new Map();// route id -> {state, children} (JSON strings): the state "files"
+    this.stateStore = new Map();// state file -> {state, children} (JSON strings): the state "files"
     this.instStore = new Map(); // state key -> child state JSON (load_instance_state)
     this.pages = [];            // env.layer cache
     this.pendingKbd = null;     // runner_capture_pending_keyboard_input
@@ -193,6 +196,7 @@ export class Host {
     this.activeParams = paramsJson;
     this.env.spec = this.activeSpec;
     this.env._routeId = routeId(this.activeSpec, paramsJson);
+    this.env._stateFile = ROOT_STATE_FILE;
     this.K.instance(this.env._routeId, false, this.now());
     if (this.callOptional(mod, 'init', this.env) === 0) this.K.instInited(this.env._routeId);
     this.K.stateDirty(ROUTE, this.now());
@@ -244,7 +248,12 @@ export class Host {
       altLatched: false, symLatched: false, ctrlLatched: false, commandLatched: false,
       swipe: { active: false, dir: undefined },
       drag: { startX: 0, startY: 0, x: 0, y: 0, active: false, ended: false } };
-    env.system = { time: new Date(), battery: -1, platform: 'web' };
+    // env.c: system.version (berrry_set_version), devMode/verboseLogs
+    // (boot.c berrry_mode_install), build (berrry_build_info). The web is a
+    // Dev host (docs/security-modes.md: Kindle, iOS and the web always are).
+    env.system = { time: new Date(), battery: -1, platform: this.o.platform || 'web', devMode: true, verboseLogs: false,
+      version: { name: 'web', code: 0 },
+      build: { native: 'web', js: String(this.o.build || 'unknown'), mode: 'dev', platform: 'web' } };
     env.capabilities = this.o.caps;
     env._cache = {};
     env._cacheShared = isObj(opts.cacheShared) ? opts.cacheShared : {};
@@ -332,6 +341,7 @@ export class Host {
     env.termGetLines = function () { return null; };
     env.termConsumeOpenUrl = function () { return null; };
     env.termConsumeBell = function () { return false; };
+    env.termConsumeNotify = function () { return null; };
     env.termResize = function () { return false; };
     env.termAlive = function () { return false; };
     env.termKill = function () { return false; };
@@ -345,7 +355,7 @@ export class Host {
     const LEN = { cache: 2, cacheShared: 2, scratch: 2, http: 3, image: 6, imageInfo: 1, imageLuma: 1, inkTune: 1,
       imagePixels: 2, timer: 1, timeout: 1, cancelTimers: 0, showKeyboard: 1, hideKeyboard: 0, fileExists: 1,
       hitZone: 5, hasFocus: 0, back: 0, navigate: 2, close: 2, render: 2, renderIcon: 2, termStart: 2, termWrite: 2,
-      termPaste: 2, termKey: 2, termCtrl: 2, termGetLines: 1, termConsumeOpenUrl: 1, termConsumeBell: 1,
+      termPaste: 2, termKey: 2, termCtrl: 2, termGetLines: 1, termConsumeOpenUrl: 1, termConsumeBell: 1, termConsumeNotify: 1,
       termResize: 3, termAlive: 1, termKill: 1, termScroll: 2, log: 1, layer: 5 };
     for (const k in LEN) Object.defineProperty(env[k], 'length', { value: LEN[k] });
     const FSL = { read: 1, readAbs: 1, readHead: 2, readTail: 2, stat: 1, readDir: 1, readDirStat: 1, write: 2,
@@ -485,6 +495,7 @@ export class Host {
       }
     }
     if (rc === 0) {
+      this.backFallback();
       K.frameEnd();
       this.traceSuspend++;
       try { this.renderKeyboardOverlay(); } finally { this.traceSuspend--; }
@@ -494,6 +505,15 @@ export class Host {
     K.stateDirty(ROUTE, this.now());
     this.present();
     return rc;
+  }
+  // runtime.c render_back_fallback: a screen with no back zone this frame
+  // gets the stdlib's floating Back key.
+  backFallback() {
+    const fn = globalThis.__berrryBackFallback;
+    if (typeof fn !== 'function') return;
+    const hasBack = this.zones.some(z => z.id === 'back_btn' || z.id === '_nav_back');
+    try { fn(this.ctx, this.env, hasBack, this.mod); }
+    catch (e) { this.log('back fallback: ' + String(e)); }
   }
   present() { if (this.g2d) this.R.present(this.g2d); }
   // render_persist_frame_to_state_report
@@ -507,7 +527,7 @@ export class Host {
     const children = {};
     for (const k of Object.keys(env._embeddedState || {})) children[k] = env._embeddedState[k];
     try {
-      this.stateStore.set(env._routeId, { state: JSON.stringify(env.state === undefined ? {} : env.state),
+      this.stateStore.set(env._stateFile, { state: JSON.stringify(env.state === undefined ? {} : env.state),
                                           children: JSON.stringify(children) });
     } catch (e) { this.dumpException(e); }
     this.routeSession = { version: 1, active: { spec: this.activeSpec, params: JSON.parse(this.activeParams || '{}') },
@@ -697,9 +717,16 @@ export class Host {
         if (p) {
           let child; try { child = this.modules.load(p); } catch { child = null; }
           if (child && typeof child.destroy === 'function') {
-            const sv = env.state; env.state = isObj(store) && isObj(store[key]) ? store[key] : {};
+            // call_child_destroy: the env the child was rendered with.
+            const cp = isObj(params) ? params : {};
+            const sv = { state: env.state, params: env.params, embedded: env.embedded, spec: env.spec, instanceId: env.instanceId };
+            env.spec = String(spec);
+            env.instanceId = Object.keys(cp).length ? pj : undefined;
+            env.params = cp;
+            env.state = isObj(store) && isObj(store[key]) ? store[key] : {};
+            env.embedded = true;
             this.callOptional(child, 'destroy', env);
-            env.state = sv;
+            Object.assign(env, sv);
           }
         }
         this.K.instGone(id, false);
@@ -921,13 +948,14 @@ export class Host {
       if (n.op === 'pop') {
         if (!n.ok || !this.routeStack.length) continue;
         const prev = this.routeStack.pop();
-        if (this.switchRoute(prev.path, prev.spec, prev.paramsJson, 'pop')) changed++;
+        if (this.switchRoute(prev.path, prev.spec, prev.paramsJson, 'pop', prev.stateFile)) changed++;
       } else if (n.op === 'push') {
         if (!n.ok) { if (n.why) this.log('nav_refused=' + n.why + ' spec=' + (n.spec || '')); continue; }
         if (this.routeStack.length >= MAX_ROUTE_STACK) continue;
         let spec = n.spec, path = this.resolveChild(spec);
         if (!path) { this.log('route_missing=' + spec); spec = FALLBACK_SPEC; path = this.resolveChild(spec); if (!path) continue; }
-        const prev = { spec: this.activeSpec, path: this.activePath, paramsJson: this.activeParams };
+        const prev = { spec: this.activeSpec, path: this.activePath, paramsJson: this.activeParams,
+                       stateFile: this.env._stateFile };
         if (this.switchRoute(path, spec, n.params || '{}', 'cover')) {
           this.routeStack.push(prev);
           this.renderFrame();
@@ -938,7 +966,7 @@ export class Host {
     return changed;
   }
   // widgets.c switch_route
-  switchRoute(path, spec, paramsJson, how) {
+  switchRoute(path, spec, paramsJson, how, stateFile) {
     const env = this.env, K = this.K;
     K.navigated();
     let mod;
@@ -953,12 +981,17 @@ export class Host {
       this.parked.set(cur, this.timerOnce ? 0 : this.timerMs);
     }
     const next = routeId(spec, paramsJson);
-    const st = this.stateStore.get(next);
+    // state.c state_path_for_route with no host state_file hook (Kindle, iOS):
+    // the first route keeps --state, every pushed route one file per spec,
+    // so two parameterized pushes of one spec share their saved state.
+    const file = stateFile || 'spec:' + (spec || '');
+    const st = this.stateStore.get(file);
     env.spec = spec || '';
     env.state = st ? JSON.parse(st.state) : {};
     env._embeddedState = st ? JSON.parse(st.children) : {};
     env.params = (() => { try { const p = JSON.parse(paramsJson || '{}'); return isObj(p) ? p : {}; } catch { return {}; } })();
     env._routeId = next;
+    env._stateFile = file;
     this.mod = mod; this.activeSpec = spec; this.activePath = path; this.activeParams = paramsJson || '{}';
     this.setInput(null, 0, 0, 0);
     this.timerMs = 0; this.timerOnce = false;

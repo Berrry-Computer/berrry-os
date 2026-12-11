@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "spec": "app.conform_core@full",
+  "about": "W2 env.fs: write/read/head/tail/stat/readDir(Stat)/bytes/unlink/sandbox escape",
+  "events": [
+    {"t": 0}, {"t": 100, "tap": "fs"}, {"t": 300, "settle": true}
+  ],
+  "frames": "each"
+}

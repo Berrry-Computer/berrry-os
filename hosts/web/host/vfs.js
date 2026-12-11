@@ -26,7 +26,8 @@ export class VFS {
       this.put(normPath(k), typeof v === 'string' ? enc.encode(v) : new Uint8Array(v));
     }
   }
-  put(rel, bytes) { this.files.set(rel, { bytes, mtime: Date.now() }); this.gone.delete(rel); }
+  // mtime in whole seconds, as the engine reports st_mtime * 1000.
+  put(rel, bytes) { this.files.set(rel, { bytes, mtime: Math.floor(Date.now() / 1000) * 1000 }); this.gone.delete(rel); }
 
   // resolve_env_fs_path: a module-root-relative path, or null for a path
   // outside the tree (the web host has no other filesystem).
@@ -76,6 +77,8 @@ export class VFS {
     for (const k of this.files.keys()) if (k.startsWith(pre)) return { size: 0, mtime: 0, isDir: true };
     if (this.gone.has(rel)) return null;
     const st = this.serverStat(rel);
+    // VIBE_DATA exists on every host, served tree or not.
+    if (!st && rel === 'data') return { size: 0, mtime: 0, isDir: true };
     if (st && st.size === -1) {
       const full = JSON.parse(fetchTextSync('/__stat?p=' + encodeURIComponent(rel)) || 'null');
       this.statCache.set(rel, full);
@@ -120,7 +123,9 @@ export class VFS {
       if (slash < 0) out.set(name, { name, size: f.bytes.length, mtime: f.mtime, isDir: false });
       else if (!out.has(name)) out.set(name, { name, size: 0, mtime: 0, isDir: true });
     }
-    return [...out.values()];
+    // Name order: the engine's under BERRRY_CONFORM (readdir order is the
+    // filesystem's own on a device, so any fixed order is a valid one).
+    return [...out.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   }
 
   write(rel, bytes) { if (rel == null) return false; this.put(rel, bytes); return true; }
@@ -162,14 +167,24 @@ export class VFS {
         while (start < b.length && (b[start] & 0xc0) === 0x80) start++;
         return dec.decode(b.subarray(start));
       },
-      stat(p) { const s = self.stat(self.resolve(p, 1)); return s ? { size: s.size, mtime: s.mtime, isDir: s.isDir } : null; },
+      stat(p) {
+        const s = self.stat(self.resolve(p, 1));
+        if (!s) return null;
+        return s.isDir ? { size: 0, mtime: 0, isDir: true, isFile: false }
+          : { size: s.size, mtime: s.mtime, isDir: false, isFile: true };
+      },
       readDir(p) { const l = self.list(self.resolve(p, 1)); return l ? l.map(e => e.name) : null; },
-      readDirStat(p) { return self.list(self.resolve(p, 1)); },
+      readDirStat(p) {
+        const l = self.list(self.resolve(p, 1));
+        return l ? l.map(e => ({ name: e.name, size: e.isDir ? 0 : e.size, mtime: e.isDir ? 0 : e.mtime, isDir: !!e.isDir, isFile: !e.isDir })) : null;
+      },
       write(p, data) { return self.write(self.resolveWrite(p), enc.encode(String(data))); },
+      // -> bytes written, or -1 (fs.c js_env_fs_write_bytes).
       writeBytes(p, bytes) {
-        if (!bytes) return false;
-        const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes.buffer || bytes);
-        return self.write(self.resolveWrite(p), new Uint8Array(b));
+        if (!bytes || !ArrayBuffer.isView(bytes) && !(bytes instanceof ArrayBuffer)) return -1;
+        const b = bytes instanceof ArrayBuffer ? new Uint8Array(bytes)
+          : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        return self.write(self.resolveWrite(p), new Uint8Array(b)) ? b.length : -1;
       },
       readBytes(p) {
         const b = self.bytes(self.resolve(p, 1));
