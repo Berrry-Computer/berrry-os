@@ -40,6 +40,9 @@ QEMU / DOSBox-X / a PC BIOS
       libc.zig    the libc the C engine links against (musl ABI)
       pci.zig     PCI config mechanism #1, bus scan
       ne2k.zig    NE2000 (ISA + PCI 10ec:8029): remote DMA, RX ring
+      e1000.zig   Intel 8254x e1000 (PCI 8086:100e ...): descriptor rings, polled
+      ata.zig     disk: IDE bus-master DMA, else PIO; ahci.zig SATA when present
+      vm.zig      paging (arch/x86/paging.zig): guard pages, demand-paged heap + swap
       net.zig     lwIP glue: netif, DHCP, sys_now, rand
       http.zig    HTTP/1.1 client on lwIP raw TCP (env.http)
       host.zig    BerrryHost table + main loop (touch, keys, timers, nav, layers)
@@ -63,6 +66,8 @@ sh tools/baremetal/run-qemu.sh --bg --headless       # detached; serial -> build
 sh tools/baremetal/run-qemu.sh --shot out.png --after 15   # boot, wait, screendump, quit
 sh tools/baremetal/run-qemu.sh --net ne2k-isa        # NIC: ne2k-pci (default), ne2k-isa, e1000, none
 sh tools/baremetal/run-qemu.sh --net-dump net.pcap   # also write every frame to a pcap
+sh tools/baremetal/run-qemu.sh --disk ahci           # disk: ide (default, bus-master DMA), ahci (-device ahci), q35
+sh tools/baremetal/mk-swap.sh --mb 256               # ::/swap.bin on the data partition (vm.zig swap; --off removes)
 sh tools/baremetal/run-qemu.sh --gpu virtio-vga      # display: std (default), virtio-vga, virtio (virtio-gpu-pci, no VGA)
 QEMU=build/qemu-gl/v/bin/qemu-system-i386 QEMU_LIB=build/qemu-gl/v/lib \
   sh tools/baremetal/run-qemu.sh --gpu virtio-vga-gl  # virgl: capsets + 3D self-test on serial (virgl.zig)
@@ -109,7 +114,8 @@ ELF). That is 2.5 MB instead of 50 MB with DWARF (46.8 MB of it
 | `--audiotest 'MODE HZ MS'` | at boot play a sine at half scale (`/vibe/audiotest`): `tone` from the kernel into the mixer, `js` through `env.pcm` in 4 chunks, `stream` through `env.pcm` in 50 ms chunks, 4 in flight |
 | `--blaster 'A220 I5 D1 H5'` | `/vibe/sb16.conf`: a BLASTER string for the SB16 driver, plus `bits=8` (8-bit DMA on an SB16) and `rate=22050` |
 | `--net-test URL` | repeatable; writes `/vibe/nettest`, the URL list `app.nettest@full` fetches (a line `POST URL BODY` posts) |
-| `--net-conf LINE` | writes `/vibe/net.conf`: `off`, or `ne2k=0x300,9` to skip the probe |
+| `--net-conf LINE` | writes `/vibe/net.conf`: `off`, `e1000=off` (use the NE2000 behind it), or `ne2k=0x300,9` to skip the probe |
+| `--disk-conf LINE` | writes `/vibe/disk.conf`: `pio` (IDE on PIO, no DMA, no AHCI: the A/B baseline), `swap=on` / `swap=off` (force the demand-paged heap on or off), `vm=off` (paging off: no guard pages either), `faulttest=fiber\|null\|heap` (crash on purpose at boot to check the fault reports). See "Disk" and "Virtual memory" |
 | `--gpu-size WxH\|off` | `/vibe/gpu.conf`: on virtio-gpu (`run-qemu.sh --gpu virtio-vga`) the panel is WxH (e.g. 600x800, 1236x1648) instead of the VBE size; `off` stays on VBE. See "Display: virtio-gpu" |
 | `--wine` | link the Windows guest in and put the `--wine-apps` programs plus the Win98 fonts on the data partition; prints a WARNING: the image then holds third-party Windows programs and is for local testing only, never published (`docs/berrry-wine.md`, "Windows content") |
 | `--gps null\|cpu\|off\|auto` | `/vibe/gps.conf`: the executor of wine's GPU stream (Glide, D3DIM, OpenGL), what `getenv("BERRRY_GPS")` answers (`src/gps_bm.zig`). `null` counts and draws nothing (the guest alone), `cpu` is the software executor `engine/wine/gps/gps_soft.c`, `off` none (Glide then stops at `grSstWinOpen`), `auto` (default) = `cpu`. Results: `docs/berrry-wine.md`, "Glide on bare metal" |
@@ -424,13 +430,78 @@ NE2000. Not tried: AC'97/SB16 sound, virtio-gpu, a real PC.
 - **Heap.** About 30 size classes from 16 B to 64 KiB, each with its own
   free list, plus a page-rounded first-fit list for large blocks. Every
   block has an 8-byte header, so `free` and `malloc_usable_size` need no
-  lookup. A bad free panics.
+  lookup. A bad free panics. Two instances: `main` for everything, and
+  `pinned` (`heap.allocPinned`) for what must stay resident at a fixed
+  physical address: fiber stacks, the virtio-gpu backing, audio rings.
+  Without the demand-paged heap both are one region.
+- **Virtual memory (vm.zig, arch/x86/paging.zig).** x86 only (i386 and
+  x86_64; aarch64 keeps its own map and none of this). i386 turns paging
+  on with an identity map of 4 GiB in 4 MiB PSE pages (a CPU without PSE
+  keeps paging off), split into 4 KiB tables where needed; x86_64 reuses
+  limine64's identity map. Guard pages (unmapped): page 0 (null
+  pointers), the boot stack's lowest page, one below every fiber stack,
+  the end of each heap region. A page fault prints the address, what it
+  is and which fiber's stack holds esp; a stack overflow faults again
+  pushing the frame, so the double fault runs on its own stack (i386: a
+  task gate to a second TSS, x86_64: IST1) and reports the same:
+
+  ```
+  *** DOUBLE FAULT eip=262bda esp=16cb000 ebp=16cb004 cr2=16caffc
+      fiber #1 of 2 (running): stack 16cb000-16cf000 (16 KiB), entry 262bc0, STACK OVERFLOW into its guard page
+  *** CPU EXCEPTION 14 (page fault) err=2 ... cr2=10
+      10: null page
+      in the main context (sp c0ca0c)
+  ```
+
+  (`mk-image.sh --disk-conf faulttest=fiber|null|heap`.) With less than
+  1536 MiB of RAM (or `swap=on`) `main` becomes a demand-paged virtual
+  window bigger than RAM (i386: from just above RAM to 2 GiB; x86_64:
+  4-8 GiB) and `pinned` is the first 40-64 MiB of RAM. A page is
+  zero-filled on first touch from the frame pool; when the pool is empty
+  a clock (second chance on the accessed bit) evicts a page to the swap
+  file, `/swap.bin` on the data partition (`tools/baremetal/mk-swap.sh
+  --mb N`; the kernel uses the file's longest contiguous cluster run),
+  and leaves the slot number in the not-present entry. Swap I/O is DMA
+  straight to the frame (AHCI or IDE bus master), so it needs no paged
+  memory. Checked in QEMU, i386 `-m 320` on AHCI with a 256 MiB swap
+  file: Claude Code (peak 331 MiB heap) runs `--version` and exits 0;
+  `vm: faults 88329 (zero 86848, in 1481 108 ms, out 22293 2878 ms),
+  frames 66122/66122 used, swap 22293/65536 slots`. Frame cost of
+  paging, `app.canvas` paged with the arrow keys under `--perf` (i386,
+  `-m 512`, so the window is on): median frame 16.8 ms with paging, 21.3
+  ms with `vm=off`, i.e. within the noise of a loaded Mac. Limits: no
+  swap before the data partition is mounted, a swap slot is never
+  reused (the file is a log), no write-protect or NX.
 - **ramfs.** The tar module is served in place: no copy, read-only bytes.
   A write copies the file into the heap. `mkdir`, `rename` (for the
   engine's atomic state writes), `unlink` and `opendir`/`readdir` work.
-- **Disk (ata.zig, fat32.zig, persist.zig).** ATA PIO on the primary
-  master, polled (nIEN), LBA28, up to 256 sectors per command, FLUSH
-  CACHE after every write. FAT32 with long file names: 8.3 aliases with
+- **Disk (ata.zig, ahci.zig, fat32.zig, persist.zig).** Polled (no disk
+  IRQ), FLUSH CACHE after every write. Three paths, picked at boot and
+  logged (`ata: ... ide_dma, lba48` or `ahci: 8086:2922 abar ... polled
+  DMA`):
+  - AHCI (PCI class 01:06:01: QEMU `-device ahci`, q35's ICH9, any PC
+    since ~2008): the first port with an ATA signature, one command slot,
+    READ/WRITE DMA EXT, a 512 KiB static bounce buffer per command.
+    `ahci.zig` plugs into `ata.zig` as its `backend`, so fat32/persist
+    do not know which controller they talk to.
+  - IDE bus-master DMA (PIIX/ICH BAR4, i440FX in QEMU): PRD table + a
+    512 KiB static bounce, 48-bit LBA when the drive has it, the fastest
+    UDMA mode the drive offers set first.
+  - PIO with READ MULTIPLE: no PCI IDE function (DOSBox-X, ISA), or
+    `/vibe/disk.conf` `pio`.
+
+  Claude Code's 80,447 KB load (QEMU TCG, loaded Mac; `claude-term:
+  loaded ... from FAT32 in`), and persist's boot load of 478 files:
+
+  | | PIO | IDE DMA | AHCI |
+  | --- | --- | --- | --- |
+  | i386, Claude | 9807 ms, 8.2 MB/s | 1547 ms, 52 MB/s | 1219 ms, 66 MB/s |
+  | i386, persist load | 8274 ms | 3210 ms | 2819 ms |
+  | x86_64, Claude | 9819 ms, 8.2 MB/s | 1389 ms, 58 MB/s | 1500 ms, 54 MB/s |
+  | x86_64, persist load | 10105 ms | 3341 ms | 1540 ms |
+
+  (The older PIO baseline, one `inw` per word, was 13-18 s.) Not tried: a
+  real SATA disk, NCQ, more than one command in flight. FAT32 with long file names: 8.3 aliases with
   `~N` tails, LFN checksums, directories that grow, all FAT copies
   written. The whole FAT is cached (2 MiB for the 512 MiB partition)
   with a dirty bit per FAT sector. `persist.zig` mounts partition 2 of
@@ -662,7 +733,7 @@ had one 322-sample dropout at 0.62 s (1 underrun).
 A binary body read as text comes back shorter (787,146 characters for
 1 MiB of random bytes); `binary: true` is still unverified.
 
-## Networking (pci.zig, ne2k.zig, net.zig, http.zig, tls.zig)
+## Networking (pci.zig, e1000.zig, ne2k.zig, net.zig, http.zig, tls.zig)
 
 - **PCI.** Configuration mechanism #1 (0xCF8/0xCFC), every bus/slot/
   function, one serial line per device
@@ -680,6 +751,28 @@ A binary body read as text comes back shorter (787,146 characters for
   main loop drains the ring (two-part copy across the wrap, ring reset on
   a bad header, overflow recovery per the datasheet). `/vibe/net.conf`
   `off` disables it, `ne2k=IO,IRQ` pins an ISA card.
+- **Intel e1000 (e1000.zig).** Tried first: PCI 8086:100e (82540EM,
+  QEMU's `-nic e1000`, VirtualBox and VMware's default) and the other
+  8254x ids, plus 82574L (10d3, legacy descriptors). BAR0 MMIO; reset,
+  link up (SLU + ASDE), MAC from RAL0/RAH0 (else the EEPROM through
+  EERD, both register layouts), 32 RX descriptors of 2 KiB and 8 TX in
+  static kernel memory (so never paged), CRC stripped. Polled from the
+  main loop like the NE2000; the shared PCI IRQ only reads ICR (acks)
+  and wakes `hlt`. `/vibe/net.conf` `e1000=off` skips it. Checked in
+  QEMU (`run-qemu.sh --net e1000`, user-mode networking), i386 and
+  x86_64:
+
+  | | i386 | x86_64 |
+  | --- | --- | --- |
+  | NIC up | 6 ms | 4 ms |
+  | DHCP bound (10.0.2.15) | 601 ms | 545 ms |
+  | `GET https://example.com/` (TLS 1.3, DNS 35-38 ms) | 200, 577 B, 693 ms | 200, 577 B, 185 ms |
+  | `GET https://www.google.com/` | 200, 89,978 B, 328 ms | |
+  | GET 1 MiB from the Mac (10.0.2.2) | 16,786 KB/s | 19,320 KB/s |
+
+  x86_64 after the run: `net: e1000 rx 749 pkts 1071 KB, tx 384 pkts 22
+  KB, tx full 0, irqs 115`. Not tried: real hardware, e1000e
+  (82574L in QEMU), interrupt moderation, checksum offload.
 - **lwIP 2.2.1**, vendored in `vendor/lwip/` (92 files, 41,731 lines:
   core, IPv4, DHCP, DNS, ARP, Ethernet, headers; unmodified, checked by
   `tools/baremetal/vendor-lwip.sh`). Configuration in
@@ -1117,16 +1210,16 @@ without a window (read the screen with `--fbdump`).
   ramfs is read-only from the image, and a write outside `/vibe/state`
   and `/vibe/data` is lost at power-off. No fsck: a power cut during a
   flush can leave lost clusters (FSInfo free counts are marked unknown).
-- No e1000, no IPv6, no PTY or threads. HTTPS limits: see HTTPS
+- No IPv6, no PTY or threads. HTTPS limits: see HTTPS
   (no TLS 1.2 + ECDSA, no resumption, no revocation).
   Network RX is polled from the main loop; a busy render delays it. Capability-gated apps hide or show
   their unavailable state.
 - No HarfBuzz (see above).
 - Hot reload doesn't apply here; rebuild the image.
-- Paging is off on i386 (x86_64 and aarch64 identity-map the low 4 GiB,
-  with no guard pages either). A stray pointer write corrupts memory silently rather
-  than faulting. Identity paging with guard pages would catch those
-  writes.
+- Paging catches null pointers, stack overflows and heap-end overruns on
+  x86 (see "Virtual memory"), but the rest of the identity map is
+  read-write, so a stray write into another live object still corrupts
+  memory silently. aarch64 has no guard pages.
 - A PS/2 wheel (IntelliMouse) could map to swipes.
 - Voodoo: 16-bit colour only (the SST-1 has no 32-bit mode); with 2 MB
   TMUs a full-screen layer scene (the welcome pages, a launcher swipe)
@@ -1145,7 +1238,7 @@ behavior (unsupported, network down, no entropy). Order:
 | Step | Slots | Backed by | State |
 | --- | --- | --- | --- |
 | 1 | `now` | CMOS RTC + PIT; `realtime` also feeds TLS certificate dates | done |
-| 2 | (engine fs) | ATA PIO + our FAT32/LFN (`persist.zig`); `dir*`/`file*` adapters next, AHCI later | done for `env.state`/`env.fs` |
+| 2 | (engine fs) | ATA (IDE bus-master DMA, PIO fallback) or AHCI + our FAT32/LFN (`persist.zig`); `dir*`/`file*` adapters next | done for `env.state`/`env.fs` |
 | 3 | `random`, `randomSecure` | entropy pool -> ChaCha (above) | done |
 | 4 | `async`, `concurrent`, `await`, `cancel` | cooperative fibers driven by the main loop (`fiber.zig`, i386 context switch). We stay i386 because DOSBox-X has no 64-bit CPU. Audio and NIC RX stay IRQ-driven. | done |
 | 5 | (audio) | SB16 (DOSBox-X and QEMU) and a mixer fed by `env.midi` (TinySoundFont) and the tone/player libs; AC97 later | done: SB16 + AC'97, `env.pcm` + `BerrryHost.pcm_*`, `env.audio` for WAV + MP3 files (see Audio); no live streams |
@@ -1154,7 +1247,7 @@ behavior (unsupported, network down, no entropy). Order:
 | 5 | (audio) | SB16 (DOSBox-X and QEMU) and a mixer fed by `env.midi` (TinySoundFont) and the tone/player libs; AC97 later | |
 | 6 | `net*` | lwIP 2.2.1 (C, BSD-3, `NO_SYS=1`), vendored (92 files, 41,731 lines, checked against the signed release by `vendor-lwip.sh`); NE2000 ISA + PCI | done for `env.http` over NE2000 (raw lwIP API); the `net*` slots and e1000 are next |
 | 7 | (HTTPS) | `std.crypto.tls.Client` (TLS 1.2 and 1.3) over http.zig's lwIP connection, one fiber per connection, with the 118 Mozilla roots embedded and loaded through `Certificate.Bundle.parseCert`. No BearSSL or mbedTLS. | done (`tls.zig`; `std.http.Client` waits for the `net*` slots) |
-| 8 | | e1000, AC97 | AC97 done (step 5) |
+| 8 | | e1000, AC97 | done: e1000 (e1000.zig), AC97 (step 5) |
 
 Other std pieces worth using: `std.compress` (flate, zstd), `std.tar` for
 `root.tar`, `heap.DebugAllocator` in debug builds, and `std.debug.Dwarf`
