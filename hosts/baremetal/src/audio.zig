@@ -83,7 +83,7 @@ var last_irq_ms: u64 = 0;
 pub fn alloc(id: usize, frames: u32) bool {
     const s = &sources[id];
     if (s.ring.len != 0) return true;
-    const p = heap.alloc(frames * 2) orelse return false;
+    const p = heap.allocPinned(frames * 2) orelse return false; // IRQ-read
     const r: [*]i16 = @ptrCast(@alignCast(p));
     s.ring = r[0..frames];
     return true;

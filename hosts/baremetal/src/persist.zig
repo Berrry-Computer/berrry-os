@@ -113,6 +113,7 @@ pub fn init() void {
         serial.print("persist: mount failed: {s}\n", .{@errorName(err)});
         return;
     };
+    @import("vm.zig").attachSwap();
     const t0 = arch.millis();
     for (TREES) |t| fat32.walk(t, {}, load) catch |err| serial.print("persist: load {s}: {s}\n", .{ t, @errorName(err) });
     serial.print("persist: loaded {d} files in {d} ms\n", .{ loaded, arch.millis() - t0 });

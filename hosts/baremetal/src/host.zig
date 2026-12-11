@@ -82,7 +82,7 @@ fn vfsNow() i64 {
 }
 
 pub fn initSystem() void {
-    heap.init(boot.heap_start, boot.heap_end);
+    @import("vm.zig").initHeap(boot.heap_start, boot.heap_end);
     arch.mark("heap.init", .{});
     libc.epoch_at_boot = arch.rtcEpochSeconds() - @as(i64, @intCast(arch.millis() / 1000));
     vfs.init(libc.epoch_at_boot);
@@ -107,6 +107,7 @@ pub fn initSystem() void {
     arch.mark("randomSelftest (64 KiB chi2)", .{});
     fiber_selftest.run(berrry_io.io);
     arch.mark("fiber_selftest", .{});
+    @import("vm.zig").faultTest();
     fat32.now_fn = vfsNow;
     persist.init();
     arch.mark("persist.init (ATA + FAT32 load)", .{});
@@ -1026,6 +1027,7 @@ pub fn run() void {
             const st = heap.stats();
             serial.print("alive ms={d} frames={d} heap live={d}K peak={d}K fibers={d} switches={d} fiber-ms={d} heartbeat={d}\n", .{ ms, frames, st.live / 1024, st.peak / 1024, fiber.stats.live, fiber.stats.switches, fiber.stats.fiber_ms, fiber_selftest.heartbeats });
             net.logStats();
+            @import("vm.zig").logStats();
         }
         if (r.pending_render == 0) arch.stiHlt();
     }

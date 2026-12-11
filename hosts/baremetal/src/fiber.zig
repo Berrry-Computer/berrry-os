@@ -22,6 +22,7 @@ const std = @import("std");
 const Io = std.Io;
 const arch = @import("arch.zig");
 const heap = @import("heap.zig");
+const vm = @import("vm.zig");
 
 pub const stack_size = 64 * 1024;
 
@@ -142,6 +143,10 @@ const State = enum { ready, waiting, done };
 pub const Fiber = struct {
     ctx: Context = zero_ctx,
     stack: []u8,
+    // The pinned block the stack was carved from, and its guard page below
+    // the stack (0: no paging, no guard).
+    stack_mem: [*]u8 = undefined,
+    guard_page: usize = 0,
     state: State = .ready,
     start: ?*const fn (*const anyopaque, *anyopaque) void = null,
     group_start: ?*const fn (*const anyopaque) void = null,
@@ -183,25 +188,28 @@ fn create(arg: []const u8, arg_align: std.mem.Alignment, result_len: usize, resu
 
 fn createSized(stack_bytes: usize, arg: []const u8, arg_align: std.mem.Alignment, result_len: usize, result_align: std.mem.Alignment) ?*Fiber {
     const f = gpa.create(Fiber) catch return null;
-    // The heap aligns to 8; the stack top is rounded down to 16 below.
-    const stack = gpa.alloc(u8, stack_bytes) catch {
+    // Pinned (a page fault runs on this stack, so it never pages out),
+    // with an unmapped guard page below it when paging is on (vm.zig).
+    // The stack top is rounded down to 16 below.
+    const st = allocStack(stack_bytes) orelse {
         gpa.destroy(f);
         return null;
     };
+    const stack = st.stack;
     const a = gpa.rawAlloc(@max(arg.len, 1), arg_align, @returnAddress()) orelse {
-        gpa.free(stack);
+        freeStack(st.mem, st.guard);
         gpa.destroy(f);
         return null;
     };
     const r = gpa.rawAlloc(@max(result_len, 1), result_align, @returnAddress()) orelse {
         gpa.rawFree(a[0..@max(arg.len, 1)], arg_align, @returnAddress());
-        gpa.free(stack);
+        freeStack(st.mem, st.guard);
         gpa.destroy(f);
         return null;
     };
     @memcpy(a[0..arg.len], arg);
     @memset(stack, stack_fill); // for stackUsed()
-    f.* = .{ .stack = stack, .arg = a[0..arg.len], .result = r[0..result_len], .arg_align = arg_align, .result_align = result_align };
+    f.* = .{ .stack = stack, .stack_mem = st.mem, .guard_page = st.guard, .arg = a[0..arg.len], .result = r[0..result_len], .arg_align = arg_align, .result_align = result_align };
     // First switch "returns" into entry with esp at the stack top (16-aligned)
     // and ebp 0 (ends frame-pointer walks).
     const top = (@intFromPtr(stack.ptr) + stack_bytes - 16) & ~@as(usize, 15);
@@ -222,13 +230,51 @@ fn createSized(stack_bytes: usize, arg: []const u8, arg_align: std.mem.Alignment
 fn destroy(f: *Fiber) void {
     gpa.rawFree(f.arg.ptr[0..@max(f.arg.len, 1)], f.arg_align, @returnAddress());
     gpa.rawFree(f.result.ptr[0..@max(f.result.len, 1)], f.result_align, @returnAddress());
-    gpa.free(f.stack);
+    freeStack(f.stack_mem, f.guard_page);
     for (fibers.items, 0..) |g, i| if (g == f) {
         _ = fibers.swapRemove(i);
         break;
     };
     gpa.destroy(f);
     stats.live -= 1;
+}
+
+const PAGE = 4096;
+
+fn allocStack(n: usize) ?struct { stack: []u8, mem: [*]u8, guard: usize } {
+    if (!vm.ok) {
+        const p = heap.allocPinned(n) orelse return null;
+        return .{ .stack = p[0..n], .mem = p, .guard = 0 };
+    }
+    const p = heap.allocPinned(n + 2 * PAGE) orelse return null;
+    const g = std.mem.alignForward(usize, @intFromPtr(p), PAGE);
+    _ = vm.guard(g, true);
+    const s: [*]u8 = @ptrFromInt(g + PAGE);
+    return .{ .stack = s[0..n], .mem = p, .guard = g };
+}
+
+fn freeStack(mem: [*]u8, guard: usize) void {
+    if (guard != 0) _ = vm.guard(guard, false);
+    heap.free(mem);
+}
+
+/// The fault reporter (vm.report): which fiber's stack holds `sp` or
+/// `addr`, and whether `addr` is its guard page.
+pub fn reportFault(addr: usize, sp: usize) void {
+    for (fibers.items, 0..) |f, i| {
+        const lo = @intFromPtr(f.stack.ptr);
+        const hi = lo + f.stack.len;
+        const in_guard = f.guard_page != 0 and addr >= f.guard_page and addr < f.guard_page + PAGE;
+        const in_stack = sp >= lo - PAGE and sp < hi;
+        if (!in_guard and !in_stack) continue;
+        const entry_fn: usize = if (f.start) |x| @intFromPtr(x) else if (f.group_start) |x| @intFromPtr(x) else 0;
+        @import("serial.zig").print("    fiber #{d} of {d}{s}: stack {x}-{x} ({d} KiB), entry {x}{s}\n", .{
+            i,                         fibers.items.len, if (current == f) " (running)" else "", lo, hi, f.stack.len / 1024, entry_fn,
+            if (in_guard) ", STACK OVERFLOW into its guard page" else "",
+        });
+        return;
+    }
+    @import("serial.zig").print("    in the {s} (sp {x})\n", .{ if (current == null) "main context" else "running fiber (stack not found)", sp });
 }
 
 fn entry() callconv(.naked) noreturn {
