@@ -17,6 +17,7 @@
   "capabilities": ["pty", "terminal"],
   "fonts": ["mono", "symbols"],
   "runtime": "diy",
+  "projects": true,
   "category": "public.app-category.developer-tools",
   "window": { "w": 900, "h": 1000, "minW": 480, "minH": 600 }
 }

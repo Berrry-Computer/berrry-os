@@ -11,6 +11,7 @@
 #import <AppKit/AppKit.h>
 #import "BerrryMacView.h"
 #import "MacDriver.h"
+#import "MacAgents.h"
 #import "../ios/Runtime.h"
 
 @interface BerrryAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
@@ -19,7 +20,18 @@
  * (scripts/export-mac-app.sh, docs/mac-berrry-os.md section 3); nil = the OS. */
 @property(nonatomic, strong) NSDictionary *app;
 @property(nonatomic, strong) BerrryMacView *canvas;
+/* A folder handed over before launch finished (Dock drop, open -a). */
+@property(nonatomic, copy) NSString *pendingProject;
+@property(nonatomic) BOOL launched;
 @end
+
+/* --project PATH: the folder this window works in (Berrry Agent: one
+ * process per project, docs/mac-berrry-os.md section 6). */
+static NSString *project_argument(void) {
+    NSArray *args = NSProcessInfo.processInfo.arguments;
+    NSUInteger i = [args indexOfObject:@"--project"];
+    return i != NSNotFound && i + 1 < args.count ? args[i + 1] : nil;
+}
 
 static NSString *setting(NSString *env, NSString *plistKey) {
     NSString *value = NSProcessInfo.processInfo.environment[env];
@@ -58,6 +70,10 @@ static NSMenu *submenu(NSMenu *bar, NSString *title) {
     [app addItem:NSMenuItem.separatorItem];
     [app addItem:item([@"Quit " stringByAppendingString:name], @selector(terminate:), @"q", 0)];
     NSMenu *file = submenu(bar, @"File");
+    if ([self.app[@"projects"] boolValue]) {
+        [file addItem:item(@"Open Folder…", @selector(openProject:), @"o", 0)];
+        [file addItem:NSMenuItem.separatorItem];
+    }
     [file addItem:item(@"Close Window", @selector(performClose:), @"w", 0)];
     NSMenu *view = submenu(bar, @"View");
     [view addItem:item(@"Enter Full Screen", @selector(toggleFullScreen:), @"f",
@@ -89,18 +105,34 @@ static NSMenu *submenu(NSMenu *bar, NSString *title) {
     [self buildMenu];
     NSString *widgets = setting(@"BERRRY_WIDGET_ROOT", @"BerrryWidgetRoot");
     NSString *documents = setting(@"BERRRY_DOCUMENTS", @"BerrryDocuments");
+    NSString *project = project_argument() ?: self.pendingProject;
     if (self.app) {
         // One app: its staged widgets (Resources/widgets, the runtime's
         // bundled root), its root screen, and data of its own under
         // ~/Library/Application Support/<bundle id>, shared with nothing.
         widgets = nil;
         berrry_set_root_widget([self.app[@"entry"] fileSystemRepresentation]);
-        if (!documents) {
-            NSURL *support = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask
-                                                         appropriateForURL:nil create:YES error:nil];
-            NSString *bundleId = NSBundle.mainBundle.bundleIdentifier ?: @"com.berrry.app";
-            documents = [support.path stringByAppendingPathComponent:bundleId];
+        NSURL *support = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask
+                                                     appropriateForURL:nil create:YES error:nil];
+        NSString *base = [support.path stringByAppendingPathComponent:NSBundle.mainBundle.bundleIdentifier ?: @"com.berrry.app"];
+        if ([self.app[@"projects"] boolValue]) {
+            // One window = one project = one process, each with its own
+            // data and state (two processes never write one env.state file).
+            // Without --project: the last one, unless another window has it.
+            BOOL explicit = project != nil;
+            if (!project) project = [[NSUserDefaults.standardUserDefaults arrayForKey:@"BerrryAgentRecentProjects"] firstObject];
+            NSString *locks = [base stringByAppendingPathComponent:@"projects"];
+            if (project && !BerrryMacClaimProject(project, locks)) {
+                if (explicit) { [NSApp terminate:nil]; return; }   // that window was activated instead
+                project = nil;
+            }
+            project = BerrryMacProject();
+            if (project && !documents)
+                documents = [locks stringByAppendingPathComponent:BerrryMacProjectSlug(project)];
         }
+        if (!documents) documents = base;
+    } else if (project) {
+        BerrryMacClaimProject(project, nil);   // the OS app: terminals start there, no lock
     }
     if (!documents) {
         // Not built by build-mac.sh: keep data next to the app, never in ~.
@@ -122,6 +154,10 @@ static NSMenu *submenu(NSMenu *bar, NSString *title) {
                   NSWindowStyleMaskResizable
           backing:NSBackingStoreBuffered defer:NO];
     self.window.title = self.app[@"name"] ?: @"Berrry";
+    if (BerrryMacProject()) {
+        self.window.title = [NSString stringWithFormat:@"%@ — %@", BerrryMacProject().lastPathComponent, self.window.title];
+        self.window.representedURL = [NSURL fileURLWithPath:BerrryMacProject() isDirectory:YES];
+    }
     self.window.contentMinSize = minimum;
     self.window.delegate = self;
     // No saved-state files: M1 keeps everything it writes under build/mac/.
@@ -136,7 +172,21 @@ static NSMenu *submenu(NSMenu *bar, NSString *title) {
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     BerrryMacDriveStart(self.window, self.canvas);
+    self.launched = YES;
 }
+
+/* A folder dropped on the Dock icon, `open -a "Berrry Agent" ~/code/x`, or
+ * the Dock's recent items: that project's window (this one before launch). */
+- (void)application:(NSApplication *)application openURLs:(NSArray<NSURL *> *)urls {
+    for (NSURL *url in urls) {
+        BOOL dir = NO;
+        if (!url.isFileURL || ![NSFileManager.defaultManager fileExistsAtPath:url.path isDirectory:&dir] || !dir) continue;
+        if (!self.launched) self.pendingProject = url.path;
+        else BerrryMacOpenProject(url.path);
+        return;
+    }
+}
+- (void)openProject:(id)sender { BerrryMacAgentsPerform(@"projects.pick", @[]); }
 
 - (void)goBack:(id)sender { [self.canvas goBack]; }
 

@@ -1,7 +1,7 @@
 # Berrry OS on macOS (design)
 
-Status: M0, M1 (2026-11-29), M2 and M3 `--dev` (2026-12-11) built. M4
-onward is design. Written 2026-11-29.
+Status: M0, M1 (2026-11-29), M2, M3 `--dev` and M4a unsigned (2026-12-11)
+built. M4 (Developer ID) and M5 onward are design. Written 2026-11-29.
 
 **Built so far:**
 
@@ -78,9 +78,10 @@ onward is design. Written 2026-11-29.
     Kindle host runner still builds and renders with the shared
     `pty_posix.c`; the app drawer lists `/Applications`.
   - **Not yet:** app icons in the drawer (it lists the apps as lettered
-    tiles; `apps.open` was not exercised by the tests), hover cursor, `term_paste`/`term_control`/`term_execute`
-    (the engine falls back to plain writes; agent hand-off into a new tab is
-    untested), AV and location services, app GL (ANGLE, M5), WKWebView.
+    tiles; `apps.open` was not exercised by the tests), hover cursor,
+    AV and location services, app GL (ANGLE, M5), WKWebView.
+    `term_paste`/`term_control`/`term_execute` and the agent hand-off into a
+    new tab came with M4a (below).
 - **M3 `--dev` (2026-12-11).** `scripts/export-mac-app.sh <spec> --dev`
   makes one app a Mac app: the `build-mac.sh` binary, renamed, plus
   `Resources/{widgets,fonts}` from `tools/export/app-closure.mjs --strict`,
@@ -94,6 +95,35 @@ onward is design. Written 2026-11-29.
   straight into Orrery (no ANGLE: Orrery sees `appGl` false and uses its
   software path). Still open from section 3: the Back chevron at the root
   (`env.system.standalone` + nav depth), a universal binary, `Assets.car`.
+- **M4a unsigned (2026-12-11).** `scripts/export-mac-app.sh
+  'app.claude@full()'` gives `Berrry Agent.app` (`export.json` has
+  `"projects": true`, copied into `berrry-app.json`). `hosts/mac/MacAgents.m`:
+  the login-shell probe (`$SHELL -l -i -c`, sentinel, `env -0`,
+  `command -v claude codex`, 5 s cap, known paths as fallback; about 1 s
+  here), whose environment every PTY and `terminal.run` child gets;
+  `term_paste` (3 s write budget), `term_control` (a signal to the
+  foreground group when the byte cannot get in), `term_execute` (`$SHELL -l
+  -i -c '<argv>; exec $SHELL -l'` in the project); the project of the window
+  (`--project`, Dock drop, `open -a`, File > Open Folder, recents in
+  NSUserDefaults + NSDocumentController), one process per project with a
+  `flock` in `Application Support/com.berrry.agent/projects/<slug>.lock`
+  (a second launch on the same folder activates the first and exits) and
+  per-project data under `projects/<slug>/`; Codex threads from
+  `state_5.sqlite` (read only, `immutable=1` without a WAL); login state from
+  `claude auth status --json` / `codex login status` (one boolean each).
+  JS: `env.agentHost` / `env.projects` (Mac only), the `mac` descriptor in
+  `lib/_agents.js` (`~/.claude/projects/<slug>`, `$CODEX_HOME`),
+  `agentArgv` (`--append-system-prompt` / `-c developer_instructions=` with
+  the box contract; `"inlineWidgets": false` in settings turns it off), and
+  in `app.claude` the project header, the projects panel, the missing-CLI
+  screen and a not-signed-in line. Verified on this Mac: the browser lists
+  this repo's Claude and Codex sessions; New Claude runs the user's own
+  `claude --session-id ... --append-system-prompt ...` in a new tab in the
+  project, and Claude answers with a berrry box that renders inline; an
+  `app.ask` box printed in a shell tab, tapped, writes `yes` into the PTY
+  (`read -r R; echo GOT=$R` printed `GOT=yes`); a second launch on an open
+  project exits and activates the first. Not done: signing (M4), the Back chevron
+  at the root, real drawer icons, a "Set path" field per provider.
 - **M4/M6 need the owner's accounts** (not done): a Developer ID
   Application certificate in the keychain and `APPLE_TEAM`; notarytool
   credentials (`xcrun notarytool store-credentials`, an app-specific

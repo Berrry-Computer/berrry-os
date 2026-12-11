@@ -64,12 +64,49 @@ var PROVIDERS = {
       cwd: '/workspace',
       bin: ALPINE_MNT + '/usr/local/bin/fx'
     }
-  }
+  },
+  // The Mac (docs/mac-berrry-os.md section 6): the user's own claude/codex,
+  // their real ~/.claude and CODEX_HOME, the window's project as cwd. Paths
+  // come from the host (macDescriptor), not from this table.
+  mac: { claude: {}, codex: {} }
 };
 
 function platformOf(env) {
   var p = env && env.system && env.system.platform;
-  return p === 'ios' || p === 'kindle' || p === 'baremetal' ? p : 'android';
+  return p === 'ios' || p === 'kindle' || p === 'baremetal' || p === 'mac' ? p : 'android';
+}
+
+// ---- the Mac host (hosts/mac/MacAgents.m) ----------------------------------
+// env.agentHost.info() -> {home, shell, probed, probing, bins: {claude, codex},
+// env: {CODEX_HOME, CLAUDE_CONFIG_DIR}, login: {claude: 'in'|'out'|'checking'|
+// 'unknown'}, project, projectName}. Read at most once a second.
+var _mac = null, _macAt = 0;
+function macInfo(env) {
+  if (!env || !env.agentHost || !env.agentHost.info) return null;
+  var now = Date.now();
+  if (!_mac || now - _macAt > 1000) { _mac = env.agentHost.info() || null; _macAt = now; }
+  return _mac;
+}
+function macRefresh() { _mac = null; }
+
+// Claude Code's project dir name: the cwd, every non-alphanumeric as '-'.
+function projectSlug(path) { return String(path).replace(/[^A-Za-z0-9]/g, '-'); }
+
+function codexHome(env) {
+  var i = macInfo(env);
+  if (!i) return null;
+  return (i.env && i.env.CODEX_HOME) || (i.home + '/.codex');
+}
+
+function macDescriptor(env, provider) {
+  var i = macInfo(env);
+  if (!i || !PROVIDERS.mac[provider]) return null;
+  var bin = (i.bins && i.bins[provider]) || null, project = i.project || null;
+  if (provider === 'claude') {
+    var base = (i.env && i.env.CLAUDE_CONFIG_DIR) || (i.home + '/.claude');
+    return { sessionsDir: project ? base + '/projects/' + projectSlug(project) : null, cwd: project, bin: bin };
+  }
+  return { sessionsDir: codexHome(env) + '/sessions', codexHome: codexHome(env), cwd: project, bin: bin };
 }
 
 // descriptor(env, 'claude') -> { sessionsDir, cwd }
@@ -108,6 +145,7 @@ function iosClaudeBin(env) {
 }
 
 function descriptor(env, provider) {
+  if (platformOf(env) === 'mac') return macDescriptor(env, provider);
   if (platformOf(env) === 'ios' && provider === 'claude') return { sessionsDir: iosClaudeDir(env), cwd: null };
   if (platformOf(env) === 'ios' && IOS_SESSIONS[provider]) {
     var home = iosHome(env);
@@ -153,6 +191,11 @@ var SHORT = { antigravity: 'Agy' };
 // (installed by hand) show only when their launcher exists.
 function launchable(env) {
   var all = PROVIDERS[platformOf(env)] || {}, out = [];
+  if (platformOf(env) === 'mac') {
+    var mi = macInfo(env);
+    for (var mk in all) if (mi && mi.bins && mi.bins[mk]) out.push(mk);
+    return out;
+  }
   for (var k in all) {
     var b = all[k].bin;
     if (k === 'claude' && platformOf(env) === 'ios') b = iosClaudeBin(env) || '/nonexistent';
@@ -304,6 +347,66 @@ function defaultProvider(env) {
   return hostDefault(env);
 }
 
+// ---- running an agent on a host with a real login shell (the Mac) ----------
+// The terminal runs argv through env.termExecute: a fresh login shell with
+// the person's rc applied, no typing race, a normal shell when it exits.
+
+// What the agent is told about berrry boxes (docs/inline-widgets.md): a
+// random project has no berrry widget skill, so it goes on the command line
+// (Claude --append-system-prompt, Codex -c developer_instructions). Settings:
+// data/settings.json "inlineWidgets": false turns it off. Writes no file.
+var BOX_PROMPT = [
+  'You are running inside Berrry Agent, a terminal that turns "berrry boxes" in your replies into live widgets the user can tap.',
+  'To ask the user to choose or type something, print a box in your reply as plain text (not in a code fence), with a blank line between every row and every row the same width:',
+  '+- berrry ------------+',
+  '| @ app.ask@full      |',
+  '| ? q=Deploy now?     |',
+  '| ? a=Yes             |',
+  '| ? b=No              |',
+  '+---------------------+',
+  'app.ask@full params: q (the question), a..f (up to 6 choices), multi=1 (several answers), free=0 (no free-text field), placeholder.',
+  'app.pick@full shows rendered options one per page: q, o1..o8 (widget specs), l1..l8 (labels).',
+  'Keep rows under 30 columns; a row with no @/? tag continues the previous value.',
+  'The answer arrives as the user\'s next message. Only app.ask@full, app.pick@full and app.citypick@full exist here; use a box only when a choice really helps.'
+].join('\n');
+
+function inlineWidgetsOn(env) {
+  var st = typeof readSharedSettings === 'function' ? readSharedSettings(env) : {};
+  return !st || st.inlineWidgets !== false;
+}
+
+// argv for a claude/codex hand-off, or null when the host cannot run one.
+function agentArgv(env, h) {
+  var p = h.provider || 'claude', d = descriptor(env, p);
+  if (p !== 'claude' && p !== 'codex') return null;
+  var a = [(d && d.bin) || p], id = h.sessionId || '', resume = h.action !== 'new' && id;
+  var boxes = inlineWidgetsOn(env);
+  if (p === 'claude') {
+    a.push(resume ? '--resume' : '--session-id', id);
+    if (boxes) a.push('--append-system-prompt', BOX_PROMPT);
+  } else {
+    // A TOML basic string: JSON's escapes are TOML's.
+    if (boxes) a.push('-c', 'developer_instructions=' + JSON.stringify(BOX_PROMPT));
+    if (resume) a.push('resume', id);
+  }
+  if (h.prompt) a.push(h.prompt);
+  return a;
+}
+
+// Getting a missing CLI (the user installs it; the app never runs these).
+var INSTALL = {
+  claude: { name: 'Claude Code', cmd: 'curl -fsSL https://claude.ai/install.sh | bash',
+            url: 'https://docs.claude.com/en/docs/claude-code/setup', login: 'auth login' },
+  codex: { name: 'Codex', cmd: 'npm install -g @openai/codex',
+           url: 'https://github.com/openai/codex', login: 'login' }
+};
+
+// 'in' | 'out' | 'checking' | 'unknown' | null (not installed / not the Mac).
+function loginState(env, provider) {
+  var i = macInfo(env);
+  return i && i.login ? i.login[provider] || null : null;
+}
+
 module.exports = {
   handoff: handoff,
   takeHandoff: takeHandoff,
@@ -318,6 +421,14 @@ module.exports = {
   label: function(p) { return LABELS[p] || p; },
   shortLabel: function(p) { return SHORT[p] || LABELS[p] || p; },
   descriptor: descriptor,
+  macInfo: macInfo,
+  macRefresh: macRefresh,
+  codexHome: codexHome,
+  projectSlug: projectSlug,
+  agentArgv: agentArgv,
+  loginState: loginState,
+  INSTALL: INSTALL,
+  BOX_PROMPT: BOX_PROMPT,
   sessionsDir: sessionsDir,
   agentCwd: agentCwd,
   bindTab: bindTab,

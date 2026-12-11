@@ -30,7 +30,7 @@ const FONT_GROUPS = {
 };
 
 export const MANIFEST_KEYS = ['name', 'bundleId', 'version', 'root', 'nav', 'inline', 'exclude', 'files',
-  'capabilities', 'fonts', 'data', 'window', 'category', 'services', 'runtime', 'description'];
+  'capabilities', 'fonts', 'data', 'window', 'category', 'services', 'runtime', 'description', 'projects'];
 
 const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };

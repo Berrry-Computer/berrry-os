@@ -79,6 +79,7 @@ const c = require(process.argv[1]);
 const w = (c.manifest && c.manifest.window) || {};
 const out = { root: c.spec, entry: c.entry, standalone: true, name: process.argv[2],
               window: { w: w.w || 600, h: w.h || 800, minW: w.minW || 360, minH: w.minH || 480 } };
+if (c.manifest && c.manifest.projects) out.projects = true;   // Berrry Agent: one window per project folder
 require("fs").writeFileSync(process.argv[3], JSON.stringify(out, null, 2) + "\n");
 ' "$closure" "$name" "$app/Contents/Resources/berrry-app.json"
 
