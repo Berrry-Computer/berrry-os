@@ -430,11 +430,51 @@ function watchGps(env, on) {
 var _locMsg = '', _locMsgUntil = 0, _gpsErr = '';
 function locMsg(text, ms) { _locMsg = text; _locMsgUntil = text ? Date.now() + ms : 0; }
 
-function requestLocation(env) {
+// Android location grant: asked when the user taps Locate (and once ever on
+// first open), re-checked on the next frames until the dialog is answered.
+// _permWaitUntil > now = a dialog may be up; a grant then locates at once.
+var _permWaitUntil = 0, _permCheckAt = 0, _permChecking = false;
+function askLocationPermission(env, prov) {
+  if (!prov.askPermission) return;
+  prov.askPermission(env);
+  _permWaitUntil = Date.now() + 60000;
+}
+function pollLocationPermission(env) {
+  if (!_permWaitUntil || _permChecking) return;
+  var now = Date.now();
+  if (now > _permWaitUntil) { _permWaitUntil = 0; return; }
+  if (now < _permCheckAt) return;
+  _permCheckAt = now + 500;
+  var prov;
+  try { prov = require('location'); } catch (e) { return; }
+  _permChecking = true;
+  prov.permission(env).then(function(ok) {
+    _permChecking = false;
+    if (!ok) return;
+    _permWaitUntil = 0;
+    _gpsErr = '';
+    var s = env.state;
+    s._locateRequested = true;
+    locMsg('Locating...', 60000);
+    requestLocation(env);
+  }, function() { _permChecking = false; });
+}
+
+function requestLocation(env, userAsked) {
   if (_gpsFetching) return;
   var prov;
   try { prov = require('location'); } catch (e) { return; }
   if (!prov || !prov.get) return;
+  if (prov.permission && !(env.location && env.location.get)) {
+    prov.permission(env).then(function(ok) {
+      if (ok) return;
+      var s = env.state;
+      if (userAsked || !s.locPermAsked) {
+        s.locPermAsked = true;
+        askLocationPermission(env, prov);
+      }
+    });
+  }
   _gpsFetching = true;
   var revision = _gpsLiveRevision;
   Promise.resolve().then(function() { return prov.get(env); }).then(function(r) {
@@ -885,7 +925,7 @@ function handleMapInput(env, ev) {
 
   // Handle locate me (request GPS, center when the fix arrives)
   if (inp.hit === 'locate_btn' || inp.key === 'l') {
-    requestLocation(env);
+    requestLocation(env, true);
     s._locateRequested = true;
     if (!_gps.valid) locMsg('Locating...', 60000);
     // Also use a cached fix immediately if we already have one
@@ -975,6 +1015,7 @@ module.exports = {
 
   render(ctx, env) {
     var W = env.w, s = env.state;
+    pollLocationPermission(env);
     ctx.clear(THEME.bg);
     if (uiTreeMode(env)) return;
     _labelLayer = false;

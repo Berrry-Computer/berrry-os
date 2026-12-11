@@ -9,6 +9,8 @@
 //   watch(env, onFix)      → {stop()} | null: a listener kept on until stop()
 //   providers(env)         → Promise<[provider names]>
 //   available(env)         → bool: this host has a location backend
+//   permission(env)        → Promise<bool>: Android location grant held
+//   askPermission(env)     → Promise: show the system grant dialog
 //
 // Returns null in .data and an error string when no fix is available.
 
@@ -427,8 +429,49 @@ function nativeLocation(env, opts, fresh) {
   });
 }
 
+// Android runtime grant. permission(env) -> Promise<bool> (true on hosts with
+// no runtime grant: iOS asks inside env.location itself). askPermission(env)
+// shows the system dialog; Android reports the answer through
+// onRequestPermissionsResult, which we don't observe, so callers re-check
+// permission() afterwards (the dialog closing repaints the app).
+var LOC_PERMS = ['android.permission.ACCESS_FINE_LOCATION',
+                 'android.permission.ACCESS_COARSE_LOCATION'];
+function permission(env) {
+  if (env.location && env.location.get) return Promise.resolve(true);
+  if (!env.jni || !env.jni.getActivity) return Promise.resolve(false);
+  return new Promise(function(resolve) {
+    env.jni.call(env.jni.getActivity(), 'checkSelfPermission',
+      '(Ljava/lang/String;)I', [LOC_PERMS[0]], function(err, r) {
+        if (!err && r === 0) { resolve(true); return; }
+        env.jni.call(env.jni.getActivity(), 'checkSelfPermission',
+          '(Ljava/lang/String;)I', [LOC_PERMS[1]], function(err2, r2) {
+            resolve(!err2 && r2 === 0);
+          });
+      });
+  });
+}
+function askPermission(env) {
+  if (!env.jni || !env.jni.newArray || !env.jni.getActivity) return Promise.resolve(false);
+  return new Promise(function(resolve) {
+    env.jni.newArray('java/lang/String', 2, function(err, perms) {
+      if (err) { resolve(false); return; }
+      env.jni.setElement(perms, 0, LOC_PERMS[0], function() {
+        env.jni.setElement(perms, 1, LOC_PERMS[1], function() {
+          env.jni.call(env.jni.getActivity(), 'requestPermissions', '([Ljava/lang/String;I)V',
+            [perms, 1], function(err2) {
+              env.jni.release(perms);
+              resolve(!err2);
+            });
+        });
+      });
+    });
+  });
+}
+
 module.exports = {
   available: available,
+  permission: permission,
+  askPermission: askPermission,
   get: get,
   getFresh: getFresh,
   watch: watch,
