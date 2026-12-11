@@ -732,6 +732,18 @@ function _uiPrewarmFlat(env, flat, textures) {
 // (a swipe already slid it away; on e-ink a fade is an extra refresh).
 var _UI_CUT={ duration: 0, ease: 'linear', enterScale: 1, exitScale: 1 };
 
+// Does the ui hold a texture for the canvas at tree path `key` ('root/...')
+// painted with these deps? Such a canvas (still in the tree, or back from
+// the spare pool) is bound again without its draw being called, so a widget
+// that learns "painted" from inside draw() asks here as well.
+function uiCanvasPainted(env, key, deps) {
+  if (!env || !env.cache) return false;
+  var t = _uiTexturesNow(env)[key];
+  if (!t || !t.id || typeof t.deps !== 'string') return false;
+  var d = deps == null ? '__once' : JSON.stringify(deps);
+  return t.deps === d || t.deps.indexOf(d + '|p:') === 0;
+}
+
 // The texture signature a canvas is repainted on: its deps; for a canvas that
 // captures its zones (opts.zones), also the zone under a finger that is down
 // (not dragging), so press feedback drawn with pressing() repaints exactly

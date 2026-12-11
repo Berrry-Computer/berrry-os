@@ -1244,8 +1244,11 @@ module.exports = {
     return nodes;
   },
 
-  // Grid page p (1..N): a bold caps section label with the grid page number
-  // on the right, then the tiles.
+  // Grid page p (1..N): a bold caps section label with the page number on
+  // the right, then the tiles. The number counts every launcher page (search
+  // and dashboard too), the same scale as the pager dots below, so "3/6"
+  // matches the third of six dots (it used to count grid pages only: "1/4"
+  // over a pager showing dot 3 of 6).
   _gridNodes(env, ctx, m, p, pressed) {
     var W = m.W;
     var s = env.state;
@@ -1256,7 +1259,8 @@ module.exports = {
     var y = m.contentY;
     var nodes = [];
     var label = page ? page.label : 'Apps';
-    var right = m.gridPages > 1 ? p + '/' + m.gridPages : null;
+    var navTotal = m.maxPage - m.minPage + 1;
+    var right = navTotal > 1 ? (p - m.minPage + 1) + '/' + navTotal : null;
     var headH = FONT.label + GAP * 3;
     nodes.push({
       key: 'sec:' + p, x: 0, y: y, w: W, h: headH, z: 10, deps: [W, label, right],
