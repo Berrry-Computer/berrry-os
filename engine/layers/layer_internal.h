@@ -72,6 +72,11 @@ typedef struct LayerTexture {
     uint32_t* pixels;
     unsigned int gpu_texture;
     int gpu_dirty;
+    /* What the GPU copy holds (its size), and while rows_partial, the only
+     * rows a repaint changed: the upload sends rows [up_y0, up_y1), not the
+     * whole texture (a full-screen overlay whose scale bar moved). */
+    int gpu_w, gpu_h;
+    int rows_partial, up_y0, up_y1;
     int want_upload;
     int refs;
     int gl_surface_handle;
@@ -439,6 +444,9 @@ struct LayerEngine {
     int64_t probe_upload_us;  /* layer texture uploads this frame */
     int probe_uploads;        /* how many, and their pixels */
     int64_t probe_upload_px;
+    int64_t probe_base_us;    /* upload_base (the JS frame's rows) this frame */
+    int64_t probe_base_rows;
+    int64_t probe_capture_us; /* swipe/nav snapshot copied this frame */
     int gpu_present_base_pending;
     int gpu_capture_swipe_pending;
     uint32_t gpu_capture_serial;

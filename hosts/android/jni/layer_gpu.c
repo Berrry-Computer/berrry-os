@@ -175,6 +175,8 @@ static void gpu_detach_current(LayerEngine* e) {
                 if (texture->gpu_texture) glDeleteTextures(1, &texture->gpu_texture);
                 texture->gpu_texture = 0;
                 texture->gpu_dirty = 1;
+                texture->rows_partial = 0;
+                texture->gpu_w = texture->gpu_h = 0;
             }
             for (int i = 0; i < e->gl_surface_count; i++) {
                 if (e->gl_surfaces[i].framebuffer)
@@ -290,8 +292,11 @@ static int gpu_attach_current(LayerEngine* e, ANativeWindow* window) {
     e->gpu_window = window;
     e->gpu_ready = 1;
     eglSwapInterval(e->egl_display, 1);
-    for (LayerTexture* texture = e->textures; texture; texture = texture->next)
+    for (LayerTexture* texture = e->textures; texture; texture = texture->next) {
         texture->gpu_dirty = 1;
+        texture->rows_partial = 0;
+        texture->gpu_w = texture->gpu_h = 0;
+    }
     LOGI("GPU compositor ready: GLES %s, instancing=%d",
          glGetString(GL_VERSION), e->gpu_instancing);
     return 1;
@@ -342,31 +347,92 @@ static int64_t probe_us(void);
 static int frame_probe_enabled(void);
 
 static int upload_texture_now(LayerTexture* texture);
+static int64_t upload_px(const LayerTexture* t);
 /* Every layer texture upload goes through here: the probe counts them, so a
  * slow frame says whether pixels moved to the GPU on it. */
 static int upload_texture_e(LayerEngine* e, LayerTexture* texture) {
     if (!e || !frame_probe_enabled() || !texture || !texture->pixels)
         return upload_texture_now(texture);
     int64_t t0 = probe_us();
+    int64_t px = upload_px(texture);
     int ok = upload_texture_now(texture);
     e->probe_upload_us += probe_us() - t0;
     e->probe_uploads++;
-    e->probe_upload_px += (int64_t)texture->w * texture->h;
+    e->probe_upload_px += px;
     return ok;
+}
+
+/* Upload budget (VSYNC only). One full page of layer textures is ~2 MPx and
+ * 13 ms of glTexImage2D on a Nexus 5X: paid in the frame a page arrives, it
+ * drops two. Uploads that nothing on screen needs yet (the incoming page
+ * while the outgoing snapshot still covers it, a layer wholly off screen) are
+ * spread at UPLOAD_BUDGET_PX a frame; what is visible always uploads, so the
+ * screen never shows a hole. `setprop debug.vibe.upload_kpx N` (0 = off). */
+#define UPLOAD_BUDGET_PX_DEFAULT (640 * 1024)
+static int upload_budget_px(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        char value[PROP_VALUE_MAX] = {0};
+        cached = UPLOAD_BUDGET_PX_DEFAULT;
+        if (__system_property_get("debug.vibe.upload_kpx", value) > 0 && value[0])
+            cached = (int)strtol(value, NULL, 10) * 1024;
+    }
+    return cached;
+}
+static int64_t g_upload_spent_px;   /* this frame (render thread only) */
+static int g_upload_deferred;       /* an upload waits for a later frame */
+
+/* Pixels the next upload of t sends. */
+static int64_t upload_px(const LayerTexture* t) {
+    if (t->gpu_texture && t->rows_partial && t->gpu_w == t->w && t->gpu_h == t->h)
+        return (int64_t)t->w * (t->up_y1 - t->up_y0);
+    return (int64_t)t->w * t->h;
+}
+static int upload_counted(LayerEngine* e, LayerTexture* t) {
+    g_upload_spent_px += upload_px(t);
+    return upload_texture_e(e, t);
+}
+/* May this not-yet-needed upload run in this frame? */
+static int upload_fits(const LayerTexture* t) {
+    int budget = upload_budget_px();
+    if (budget <= 0) return 1;
+    if (g_upload_spent_px > 0 &&
+        g_upload_spent_px + upload_px(t) > budget) {
+        g_upload_deferred = 1;
+        return 0;
+    }
+    return 1;
 }
 
 static int upload_texture_now(LayerTexture* texture) {
     if (!texture) return 0;
     if (!texture->pixels) return texture->gpu_texture != 0;
-    if (!texture->gpu_texture) glGenTextures(1, &texture->gpu_texture);
+    if (!texture->gpu_texture) {
+        glGenTextures(1, &texture->gpu_texture);
+        texture->gpu_w = texture->gpu_h = 0;
+    }
     glBindTexture(GL_TEXTURE_2D, texture->gpu_texture);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texture->w, texture->h, 0,
-                 GL_RGBA, GL_UNSIGNED_BYTE, texture->pixels);
+    /* Same size as the GPU copy: overwrite in place (no reallocation, and
+     * only the changed rows when the repaint said which). */
+    if (texture->gpu_w == texture->w && texture->gpu_h == texture->h) {
+        int y0 = 0, y1 = texture->h;
+        if (texture->rows_partial && texture->up_y0 >= 0 && texture->up_y1 <= texture->h &&
+            texture->up_y0 < texture->up_y1) {
+            y0 = texture->up_y0; y1 = texture->up_y1;
+        }
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y0, texture->w, y1 - y0,
+                        GL_RGBA, GL_UNSIGNED_BYTE, texture->pixels + (size_t)y0 * texture->w);
+    } else {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texture->w, texture->h, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, texture->pixels);
+        texture->gpu_w = texture->w; texture->gpu_h = texture->h;
+    }
     texture->gpu_dirty = 0;
+    texture->rows_partial = 0;
     return glGetError() == GL_NO_ERROR;
 }
 
@@ -522,7 +588,7 @@ static int draw_instanced_group(LayerEngine* e, int first, int end,
     LayerTexture* texture = source->content;
     if (!texture) return 0;
     if ((texture->gpu_dirty || !texture->gpu_texture) &&
-        !upload_texture_e(e, texture)) return 0;
+        !upload_counted(e, texture)) return 0;
     int count = 0;
     for (int oi = first; oi < end; oi++) {
         Layer* l = &e->layers[e->order[oi]];
@@ -620,10 +686,20 @@ static void gpu_draw_scene(LayerEngine* e, float offset_x, int include_layers,
                 if (opacity <= .001f) continue;
                 LayerTexture* texture = l->content;
                 if (!texture) continue;
-                if ((texture->gpu_dirty || !texture->gpu_texture) &&
-                    !upload_texture_e(e, texture)) continue;
                 GLfloat pos[8];
                 layer_vertices(e, l, offset_x, pos);
+                if (texture->gpu_dirty || !texture->gpu_texture) {
+                    /* Wholly off screen (the incoming page before it slides
+                     * in): draws nothing, so its upload can wait its turn. */
+                    float minx = pos[0], maxx = pos[0], miny = pos[1], maxy = pos[1];
+                    for (int k = 1; k < 4; k++) {
+                        minx = fminf(minx, pos[k*2]); maxx = fmaxf(maxx, pos[k*2]);
+                        miny = fminf(miny, pos[k*2+1]); maxy = fmaxf(maxy, pos[k*2+1]);
+                    }
+                    int off = minx >= 1.0f || maxx <= -1.0f || miny >= 1.0f || maxy <= -1.0f;
+                    if (off && !layer_ink(e) && !upload_fits(texture)) continue;
+                    if (!upload_counted(e, texture)) continue;
+                }
                 static const GLfloat layer_uv[8] = { 0,0, 0,1, 1,0, 1,1 };
                 static const GLfloat fbo_uv[8] = { 0,1, 0,0, 1,1, 1,0 };
                 int prior_scissor;
@@ -716,6 +792,8 @@ static int gpu_draw(LayerEngine* e, int include_layers) {
     int probe0 = frame_probe_enabled();
     int64_t t_p0 = probe0 ? probe_us() : 0;
     e->probe_upload_us = 0; e->probe_uploads = 0; e->probe_upload_px = 0;
+    g_upload_spent_px = 0;
+    g_upload_deferred = 0;
     if (!gpu_prepare_draw(e)) return 0;
     /* A texture reaches the GPU the first time a layer draws it, which puts the
      * whole upload cost on the frame a page arrives. A widget that painted
@@ -730,6 +808,29 @@ static int gpu_draw(LayerEngine* e, int include_layers) {
         e->pending_uploads = 0;
     }
     if (probe0) e->probe_prepare_us = probe_us() - t_p0;
+    /* A nav push/pop between its reveal and the incoming page's first
+     * presented frame: JS is still declaring that page, so the live scene is
+     * half old, half new. Hold the outgoing snapshot (what was on screen) and
+     * move the new page's textures to the GPU under the budget meanwhile, so
+     * the slide's first frames do not pay for them. */
+    if (include_layers && e->swipe_commit_pending && !e->swipe_dragging &&
+        !e->swipe_transition_active && e->swipe_snapshot_valid && e->gpu_swipe_texture &&
+        fabsf(e->swipe_x) < 0.5f && !layer_ink(e)) {
+        gpu_clear_background(e);
+        GLfloat snap_pos[8];
+        full_scene_vertices(e, 0, snap_pos);
+        static const GLfloat snap_uv[8] = { 0,1, 0,0, 1,1, 1,0 };
+        draw_texture_uv(e, e->gpu_swipe_texture, snap_pos, snap_uv, 1.0f, 0,
+                        LAYER_FILTER_NONE, 0, 0);
+        int n = layer_order(e);
+        for (int oi = 0; oi < n; oi++) {
+            LayerTexture* t = e->layers[e->order[oi]].content;
+            if (!t || !t->pixels || !(t->gpu_dirty || !t->gpu_texture)) continue;
+            if (!upload_fits(t)) break;
+            upload_counted(e, t);
+        }
+        goto finish;
+    }
     int swipe_visible = e->swipe_dragging || e->swipe_anim.active ||
                         e->swipe_commit_pending || e->swipe_transition_active;
     if (swipe_visible) {
@@ -763,6 +864,7 @@ static int gpu_draw(LayerEngine* e, int include_layers) {
         gpu_draw_scene(e, e->swipe_x, include_layers, 1);
     }
     if (swipe_visible) gpu_set_scissor(e, 0, 0, 0, 0, 0);
+finish:;
     int probe = frame_probe_enabled();
     int64_t t_gl = probe ? probe_us() : 0;
     gpu_finish_draw(e);
@@ -806,15 +908,18 @@ static int64_t probe_us(void) {
     return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
 }
 
-static int frame_probe_enabled(void) {
+/* 1 = frames over 12 ms, 2 = every drawn frame (a transition's timeline). */
+static int frame_probe_level(void) {
     static int cached = -1;
     if (cached < 0) {
         char value[PROP_VALUE_MAX] = {0};
         cached = __system_property_get("debug.vibe.frameprobe", value) > 0 &&
-                 value[0] && value[0] != '0';
+                 value[0] && value[0] != '0' ? (value[0] == '2' ? 2 : 1) : 0;
     }
     return cached;
 }
+
+static int frame_probe_enabled(void) { return frame_probe_level() > 0; }
 
 /* Parking (2026-12-03): a frame callback every vsync cost the A142 ~100
  * wakeups and ~4% of a core with nothing changing. render_frame posts the
@@ -860,8 +965,11 @@ static void render_frame(long frame_time_nanos, void* data) {
                e->ink_min_frame_ms > 0 &&
                now_ms - e->ink_last_present_ms < e->ink_min_frame_ms;
 
+    e->probe_base_us = e->probe_base_rows = e->probe_capture_us = 0;
     if (e->gpu_capture_swipe_pending) {
+        int64_t t_c0 = probe ? probe_us() : 0;
         gpu_capture_swipe_snapshot(e);
+        if (probe) e->probe_capture_us = probe_us() - t_c0;
         e->gpu_capture_swipe_pending = 0;
         e->gpu_capture_done = e->gpu_capture_serial;
         pthread_cond_broadcast(&e->render_cond);
@@ -886,7 +994,12 @@ static void render_frame(long frame_time_nanos, void* data) {
     if (!skip) layer_engine_view_poll(e, now_ms);
     int fresh_base = !skip && e->gpu_base_pending;
     if (fresh_base) {
-        if (!upload_base(e)) {
+        int64_t t_b0 = probe ? probe_us() : 0;
+        if (probe) e->probe_base_rows = e->gpu_base_dirty_y1 > e->gpu_base_dirty_y0
+                                      ? e->gpu_base_dirty_y1 - e->gpu_base_dirty_y0 : 0;
+        int based = upload_base(e);
+        if (probe) e->probe_base_us = probe_us() - t_b0;
+        if (!based) {
             e->gpu_ready = 0;
             e->render_thread_running = 0;
         }
@@ -955,15 +1068,19 @@ static void render_frame(long frame_time_nanos, void* data) {
         }
         if (probe) {
             int64_t t_end = probe_us();
-            if (t_end - t_enter > 12000)
-                LOGI("frameprobe total=%lldus lock=%lldus patch=%lldus adv=%lldus draw=%lldus (prep=%lldus swap=%lldus up=%lldus/%d/%lldkpx calls=%d) layers=%d swipe=%d",
-                     (long long)(t_end - t_enter), (long long)(t_locked - t_enter),
+            if (t_end - t_enter > 12000 || frame_probe_level() > 1)
+                LOGI("frameprobe total=%lldus late=%lldus base=%lldus/%lldrows cap=%lldus lock=%lldus patch=%lldus adv=%lldus draw=%lldus (prep=%lldus swap=%lldus up=%lldus/%d/%lldkpx calls=%d) layers=%d swipe=%d x=%.0f",
+                     (long long)(t_end - t_enter),
+                     (long long)(t_enter - frame_time_nanos / 1000),
+                     (long long)e->probe_base_us, (long long)e->probe_base_rows,
+                     (long long)e->probe_capture_us,
+                     (long long)(t_locked - t_enter),
                      (long long)(t_patches - t_locked), (long long)(t_advance - t_patches),
                      (long long)(t_end - t_advance), (long long)e->probe_prepare_us,
                      (long long)e->probe_swap_us, (long long)e->probe_upload_us,
                      e->probe_uploads, (long long)(e->probe_upload_px / 1000),
                      e->gpu_draw_calls, e->count,
-                     e->swipe_dragging || e->swipe_transition_active);
+                     e->swipe_dragging || e->swipe_transition_active, e->swipe_x);
         }
     }
     int running = e->render_thread_running;
@@ -1003,6 +1120,15 @@ static void* render_thread_main(void* data) {
         ALooper_pollOnce(-1, NULL, NULL, NULL);
         layer_engine_app_lock(e);
         running = e->render_thread_running;
+        /* A nav push/pop waits for this snapshot with JS stopped: take it
+         * now, not at the next vsync (up to a frame later). It draws into
+         * the back buffer, which the next frame clears before it swaps. */
+        if (running && e->gpu_capture_swipe_pending && e->gpu_ready) {
+            gpu_capture_swipe_snapshot(e);
+            e->gpu_capture_swipe_pending = 0;
+            e->gpu_capture_done = e->gpu_capture_serial;
+            pthread_cond_broadcast(&e->render_cond);
+        }
         int post = running && e->frame_parked &&
                    (layer_engine_wants_frames(e) || __atomic_load_n(&e->touch_kicked, __ATOMIC_ACQUIRE));
         if (post) e->frame_parked = 0;

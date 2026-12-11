@@ -2951,6 +2951,18 @@ static int js_idle_wait_ms(void) {
     return can_draw ? 0 : 16;
 }
 
+/* `setprop debug.vibe.frameprobe 2`: one line per JS-thread pass that did
+ * work, so a transition's timeline shows JS (input, tick, render) next to
+ * the GL thread's frameprobe lines. */
+static int js_probe_on(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        char v[8] = {0};
+        cached = prop_get("debug.vibe.frameprobe", v, sizeof(v)) && v[0] == '2';
+    }
+    return cached;
+}
+
 static void *js_thread_main(void *arg) {
     (void)arg;
     name_this_thread("berrry.js");
@@ -3003,6 +3015,8 @@ static void *js_thread_main(void *arg) {
         if ((cmds & Q_PAUSE) && !pause_first) { emit_event("app_pause", NULL); js_save_all(); }
         if (cmds & Q_SAVE) js_save_all();
         if (cmds & Q_SHAKE) shake_emit();
+        int probe = js_probe_on();
+        long long p0 = probe ? monotonic_us() : 0;
         for (int i = 0; i < n; i++) {
             /* Hit zones commit on UP; a hide during the DOWN feedback frame
              * must not suppress the destination's keyboard. */
@@ -3015,9 +3029,17 @@ static void *js_thread_main(void *arg) {
             if (touches[i].phase >= 2) berrry_layers_touch_handled(touches[i].gesture);
         }
         process_keys();
+        long long p1 = probe ? monotonic_us() : 0;
+        unsigned nav0 = engine.nav_gen;
         want = js_tick();
+        long long p2 = probe ? monotonic_us() : 0;
         if (n || cmds) js_mark_active();
         if (want) js_render();
+        if (probe && (want || n || nav0 != engine.nav_gen || p2 - p1 > 4000)) {
+            long long p3 = monotonic_us();
+            LOGI("jsprobe in=%lldus tick=%lldus render=%lldus touches=%d nav=%u",
+                 p1 - p0, p2 - p1, want ? p3 - p2 : 0, n, engine.nav_gen);
+        }
         /* Poll again at once only for a render JS still owes. A software
          * layer animation (no JS) waits out its 60Hz slot like idle does:
          * looping straight back here spun the thread at 100% until it
