@@ -436,6 +436,9 @@ struct LayerEngine {
     int64_t probe_prepare_us; /* gpu_prepare_draw: context + base upload */
     int64_t probe_gl_us;      /* issue time for the frame's GL commands */
     int64_t probe_swap_us;    /* time blocked in eglSwapBuffers */
+    int64_t probe_upload_us;  /* layer texture uploads this frame */
+    int probe_uploads;        /* how many, and their pixels */
+    int64_t probe_upload_px;
     int gpu_present_base_pending;
     int gpu_capture_swipe_pending;
     uint32_t gpu_capture_serial;

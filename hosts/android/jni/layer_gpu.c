@@ -338,7 +338,24 @@ static int upload_base(LayerEngine* e) {
     return glGetError() == GL_NO_ERROR;
 }
 
-static int upload_texture(LayerTexture* texture) {
+static int64_t probe_us(void);
+static int frame_probe_enabled(void);
+
+static int upload_texture_now(LayerTexture* texture);
+/* Every layer texture upload goes through here: the probe counts them, so a
+ * slow frame says whether pixels moved to the GPU on it. */
+static int upload_texture_e(LayerEngine* e, LayerTexture* texture) {
+    if (!e || !frame_probe_enabled() || !texture || !texture->pixels)
+        return upload_texture_now(texture);
+    int64_t t0 = probe_us();
+    int ok = upload_texture_now(texture);
+    e->probe_upload_us += probe_us() - t0;
+    e->probe_uploads++;
+    e->probe_upload_px += (int64_t)texture->w * texture->h;
+    return ok;
+}
+
+static int upload_texture_now(LayerTexture* texture) {
     if (!texture) return 0;
     if (!texture->pixels) return texture->gpu_texture != 0;
     if (!texture->gpu_texture) glGenTextures(1, &texture->gpu_texture);
@@ -505,7 +522,7 @@ static int draw_instanced_group(LayerEngine* e, int first, int end,
     LayerTexture* texture = source->content;
     if (!texture) return 0;
     if ((texture->gpu_dirty || !texture->gpu_texture) &&
-        !upload_texture(texture)) return 0;
+        !upload_texture_e(e, texture)) return 0;
     int count = 0;
     for (int oi = first; oi < end; oi++) {
         Layer* l = &e->layers[e->order[oi]];
@@ -604,7 +621,7 @@ static void gpu_draw_scene(LayerEngine* e, float offset_x, int include_layers,
                 LayerTexture* texture = l->content;
                 if (!texture) continue;
                 if ((texture->gpu_dirty || !texture->gpu_texture) &&
-                    !upload_texture(texture)) continue;
+                    !upload_texture_e(e, texture)) continue;
                 GLfloat pos[8];
                 layer_vertices(e, l, offset_x, pos);
                 static const GLfloat layer_uv[8] = { 0,0, 0,1, 1,0, 1,1 };
@@ -682,9 +699,6 @@ static int gpu_capture_swipe_snapshot(LayerEngine* e) {
     return e->swipe_snapshot_valid;
 }
 
-static int64_t probe_us(void);
-static int frame_probe_enabled(void);
-
 /* A/B switch for the fix below: `setprop debug.vibe.glquery 1` restores the
  * old per-layer glIsEnabled/glGetIntegerv, so the two paths can be measured on
  * the same scene instead of across builds. */
@@ -701,6 +715,7 @@ static int gl_query_scissor_enabled(void) {
 static int gpu_draw(LayerEngine* e, int include_layers) {
     int probe0 = frame_probe_enabled();
     int64_t t_p0 = probe0 ? probe_us() : 0;
+    e->probe_upload_us = 0; e->probe_uploads = 0; e->probe_upload_px = 0;
     if (!gpu_prepare_draw(e)) return 0;
     /* A texture reaches the GPU the first time a layer draws it, which puts the
      * whole upload cost on the frame a page arrives. A widget that painted
@@ -710,7 +725,7 @@ static int gpu_draw(LayerEngine* e, int include_layers) {
         for (LayerTexture* t = e->textures; t; t = t->next) {
             if (!t->want_upload) continue;
             t->want_upload = 0;
-            if (t->pixels && (t->gpu_dirty || !t->gpu_texture)) upload_texture(t);
+            if (t->pixels && (t->gpu_dirty || !t->gpu_texture)) upload_texture_e(e, t);
         }
         e->pending_uploads = 0;
     }
@@ -941,11 +956,13 @@ static void render_frame(long frame_time_nanos, void* data) {
         if (probe) {
             int64_t t_end = probe_us();
             if (t_end - t_enter > 12000)
-                LOGI("frameprobe total=%lldus lock=%lldus patch=%lldus adv=%lldus draw=%lldus (prep=%lldus swap=%lldus) layers=%d swipe=%d",
+                LOGI("frameprobe total=%lldus lock=%lldus patch=%lldus adv=%lldus draw=%lldus (prep=%lldus swap=%lldus up=%lldus/%d/%lldkpx calls=%d) layers=%d swipe=%d",
                      (long long)(t_end - t_enter), (long long)(t_locked - t_enter),
                      (long long)(t_patches - t_locked), (long long)(t_advance - t_patches),
                      (long long)(t_end - t_advance), (long long)e->probe_prepare_us,
-                     (long long)e->probe_swap_us, e->count,
+                     (long long)e->probe_swap_us, (long long)e->probe_upload_us,
+                     e->probe_uploads, (long long)(e->probe_upload_px / 1000),
+                     e->gpu_draw_calls, e->count,
                      e->swipe_dragging || e->swipe_transition_active);
         }
     }

@@ -11,12 +11,18 @@
 //
 //   touch.mjs pinch CX CY FROM TO [--ms 450] [--vertical]
 //       two fingers FROM px apart -> TO px apart about (CX, CY);
-//       TO > FROM spreads (zoom in), TO < FROM pinches (zoom out)
+//       TO > FROM spreads (zoom in), TO < FROM pinches (zoom out);
+//       --pause-ms N holds the fingers still halfway for N ms, then goes on
+//       (the app redraws on the pause, so the second half runs on a busy app)
 //   touch.mjs drag X0 Y0 X1 Y1 [--ms 300] [--hold-ms 0]
 //       one finger; --hold-ms keeps it down at (X1, Y1) before lifting
 //   touch.mjs two X0 Y0 X1 Y1 X2 Y2 [--ms 300] [--hold-ms 0]
 //       finger 1 drags (X0, Y0) -> (X1, Y1) and stays; finger 2 then lands
 //       at (X2, Y2); both stay --hold-ms and lift (steer + fire on a pad)
+//   touch.mjs tap X Y [--count 2] [--gap-ms 120] [--ms 60]
+//       COUNT taps (2 = a double tap), each held MS, GAP-MS apart
+//   touch.mjs tap2 X0 Y0 X1 Y1 [--ms 80]
+//       two fingers land and lift together (a two-finger tap)
 //   touch.mjs ... --shot out.png [--shot-at MS]
 //       screenshot while the gesture runs: MS after the fingers land
 //       (default: the moment the motion stops, i.e. mid-hold)
@@ -56,20 +62,25 @@ function usage() {
 }
 
 var USAGE = `usage:
-  touch.mjs [-s SERIAL] pinch CX CY FROM TO [--vertical] [--ms N] [--hold-ms N] [--shot F] [--shot-at MS] [--dump]
+  touch.mjs [-s SERIAL] pinch CX CY FROM TO [--vertical] [--ms N] [--pause-ms N] [--hold-ms N] [--shot F] [--shot-at MS] [--dump]
   touch.mjs [-s SERIAL] drag X0 Y0 X1 Y1 [--ms N] [--hold-ms N] [--shot F] [--shot-at MS] [--dump]
   touch.mjs [-s SERIAL] two X0 Y0 X1 Y1 X2 Y2 [--ms N] [--hold-ms N] [--shot F] [--shot-at MS] [--dump]
+  touch.mjs [-s SERIAL] tap X Y [--count N] [--gap-ms N] [--ms N] [--dump]
+  touch.mjs [-s SERIAL] tap2 X0 Y0 X1 Y1 [--ms N] [--dump]
 `;
 
 function parseArgs(argv) {
   const a = { serial: process.env.ANDROID_SERIAL || null, holdMs: 0, vertical: false, dump: false,
-              shot: null, shotAt: null, ms: null, pos: [] };
+              shot: null, shotAt: null, ms: null, count: 1, gapMs: 120, pauseMs: 0, pos: [] };
   for (let i = 0; i < argv.length; i++) {
     const v = argv[i];
     const next = () => (i + 1 < argv.length ? argv[++i] : die('missing value for ' + v));
     if (v === '-s') a.serial = next();
     else if (v === '--ms') a.ms = Number(next());
     else if (v === '--hold-ms') a.holdMs = Number(next());
+    else if (v === '--count') a.count = Number(next());
+    else if (v === '--pause-ms') a.pauseMs = Number(next());
+    else if (v === '--gap-ms') a.gapMs = Number(next());
     else if (v === '--shot') a.shot = next();
     else if (v === '--shot-at') a.shotAt = Number(next());
     else if (v === '--vertical') a.vertical = true;
@@ -79,13 +90,13 @@ function parseArgs(argv) {
     else a.pos.push(v);
   }
   a.cmd = a.pos.shift();
-  if (a.cmd !== 'pinch' && a.cmd !== 'drag' && a.cmd !== 'two') usage();
-  if (a.pos.length !== (a.cmd === 'two' ? 6 : 4)) usage();
+  const nargs = { pinch: 4, drag: 4, two: 6, tap: 2, tap2: 4 }[a.cmd];
+  if (!nargs || a.pos.length !== nargs) usage();
   const n = a.pos.map(Number);
   if (n.some(Number.isNaN)) die('coordinates must be numbers');
   if (a.cmd === 'pinch') [a.cx, a.cy, a.from, a.to] = n;
   else [a.x0, a.y0, a.x1, a.y1, a.x2, a.y2] = n;
-  if (a.ms == null) a.ms = a.cmd === 'pinch' ? 450 : 300;
+  if (a.ms == null) a.ms = { pinch: 450, tap: 60, tap2: 80 }[a.cmd] || 300;
   return a;
 }
 
@@ -167,6 +178,19 @@ class Script {
 
 function build(a, w, h) {
   const s = new Script(w, h);
+  if (a.cmd === 'tap' || a.cmd === 'tap2') {
+    const pts = a.cmd === 'tap' ? new Map([[0, [a.x0, a.y0]]])
+                                : new Map([[0, [a.x0, a.y0]], [1, [a.x1, a.y1]]]);
+    for (let i = 0; i < Math.max(1, a.count); i++) {
+      if (i) s.delay(a.gapMs);
+      s.frame(pts);
+      s.delay(a.ms);
+      s.frame(new Map());
+    }
+    const movedAt = s.t;
+    s.delay(300);
+    return { script: s, movedAt };
+  }
   const at = a.cmd === 'pinch'
     ? f => {
         const d = (a.from + (a.to - a.from) * f) / 2;
@@ -175,7 +199,11 @@ function build(a, w, h) {
           : new Map([[0, [a.cx - d, a.cy]], [1, [a.cx + d, a.cy]]]);
       }
     : f => new Map([[0, [a.x0 + (a.x1 - a.x0) * f, a.y0 + (a.y1 - a.y0) * f]]]);
-  s.path(at, a.ms);
+  if (a.cmd === 'pinch' && a.pauseMs > 0) {
+    s.path(f => at(f / 2), a.ms / 2);
+    s.delay(a.pauseMs);
+    s.path(f => at(0.5 + f / 2), a.ms / 2);
+  } else s.path(at, a.ms);
   if (a.cmd === 'two') {
     s.delay(100);
     s.frame(new Map([[0, [a.x1, a.y1]], [1, [a.x2, a.y2]]]));
@@ -214,7 +242,14 @@ function evplayBinary() {
 // uinput JSONL -> evplay script for a real node: drop the register, add the
 // pressure/size a panel reports with each new finger.
 function evplayScript(lines) {
+  // Lift anything an interrupted run left down first. The kernel drops an
+  // event that repeats a value it holds, so on a clean node this is one empty
+  // SYN; on a stuck one (BTN_TOUCH still 1, a slot still tracked) the next
+  // gesture's BTN_TOUCH 1 was swallowed and the app never saw the finger.
   const out = [];
+  for (let slot = 9; slot >= 0; slot--)
+    out.push('e 3 ' + ABS_MT_SLOT + ' ' + slot, 'e 3 ' + ABS_MT_TRACKING_ID + ' -1');
+  out.push('e 1 ' + BTN_TOUCH + ' 0', 'e 0 0 0');
   for (const l of lines) {
     const o = JSON.parse(l);
     if (o.command === 'delay') out.push('d ' + o.duration);
