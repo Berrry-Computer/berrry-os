@@ -68,7 +68,7 @@ target. A host is a thin layer for display, input and platform services
 | **Android touch phones** (LCD) | Same APK. Soft keyboard, pinch, 60 Hz animation, color. Tested on a Nothing A142 (1084x2412) | same APK | [`docs/input-event-system.md`](docs/input-event-system.md) |
 | **iPad / iPhone** (iOS 16+) | Native app, JS off the main thread, terminal with in-app git, Claude Code re-hosted, rescue mode. Developer builds, not in the App Store | [build](#build-for-ipad--iphone) | [`docs/ios-berrry-os.md`](docs/ios-berrry-os.md) |
 | **Kindle** (PW5/KT5/KT4/PW4, jailbroken) | Daily use: launcher, touch, PTY terminal, Alpine userland for Codex and Claude Code. ~34 apps; no telephony, camera, audio or browser | [build](#build-for-the-kindle) | [`docs/kindle-berrry-os.md`](docs/kindle-berrry-os.md) |
-| **Bare-metal PC** (x86, no OS) | Boots in QEMU, DOSBox-X or on a PC BIOS: Zig kernel, own drivers, FAT32, SB16/AC'97, NE2000 + TLS 1.3. Launcher, apps, Windows programs, Claude Code | [build](#boot-on-a-pc-with-no-os) | [`docs/baremetal-berrry-os.md`](docs/baremetal-berrry-os.md) |
+| **Bare-metal PC** (x86, no OS; also x86_64, aarch64) | Boots in QEMU, DOSBox-X or on a PC BIOS: Zig kernel, own drivers, FAT32, SB16/AC'97, NE2000 + TLS 1.3. Launcher, apps, Windows programs, Claude Code. Same tree builds x86_64 (UEFI/BIOS) and aarch64 (QEMU `virt` under hvf, Raspberry Pi 3/4 `kernel8.img`, QEMU-verified only) | [build](#boot-on-a-pc-with-no-os) | [`docs/baremetal-berrry-os.md`](docs/baremetal-berrry-os.md) |
 | **Mac** | `Berrry.app`, widgets run in place from the repo with hot reload, resizable window. No terminal yet | [build](#run-on-the-mac) | [`docs/mac-berrry-os.md`](docs/mac-berrry-os.md) |
 | **Web** | Early: the widget contract in browser JS, checked pixel-for-pixel against the C engine. Clock, canvas, notes, calculator, launcher. No layers, HTTP or PTY yet | [serve](#in-the-browser) | [`docs/web-berrry-os.md`](docs/web-berrry-os.md) |
 
@@ -252,9 +252,12 @@ downloaded and checked on first use.
 ```sh
 sh tools/baremetal/run-qemu.sh                          # build + boot in a window
 sh tools/baremetal/mk-image.sh --boot 'app.clock@full()' # a disk image that boots into one app
+sh tools/baremetal/run-qemu.sh --arch x86_64 --uefi     # x86_64, QEMU's UEFI firmware
+sh tools/baremetal/run-qemu-aarch64.sh                  # aarch64 on QEMU virt (hvf on Apple Silicon)
+sh tools/baremetal/run-qemu-aarch64.sh --board raspi4   # Raspberry Pi 4 kernel8.img on QEMU raspi4b
 ```
 
-DOSBox-X, real hardware, audio and networking:
+DOSBox-X, x86_64, aarch64 / Raspberry Pi, real hardware, audio and networking:
 [`docs/baremetal-berrry-os.md`](docs/baremetal-berrry-os.md).
 
 ## In the browser
@@ -475,7 +478,7 @@ hosts/                one host per target, each a BerrryHost over engine/
   ios/                iPad / iPhone (Runtime.m) and its native tests
   mac/                Mac app shell around the iOS runtime
   kindle/             Kindle: QuickJS runner, installers, host smokes
-  baremetal/          x86 kernel (Zig) with its own drivers
+  baremetal/          bare-metal kernel (Zig, i386/x86_64/aarch64) with its own drivers
   web/                the widget contract in browser JS
 os/                   the widget tree every host runs
   apps/               ~100 apps by category (games under apps/games/)
