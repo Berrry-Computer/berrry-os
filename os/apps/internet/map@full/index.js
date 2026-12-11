@@ -914,6 +914,13 @@ function handleMapInput(env, ev) {
   // a {lat, lon} we recenter on (consumed via takeResult above). F = find; '/'
   // is unreachable on the QWERTY keyboard.
   if (inp.key === 'f' || inp.key === 'F' || inp.key === '/' || inp.hit === 'search_btn') {
+    // Search around what is on screen (nearest first from the GPS fix).
+    if (env.cacheShared) {
+      var hw = env.w / 2, sLat = y2lat(s.cy, s.zoom), sLon = x2lon(s.cx, s.zoom);
+      env.cacheShared('_mapsearchNear', { lat: sLat, lon: sLon,
+        span: Math.abs(x2lon(s.cx + hw, s.zoom) - x2lon(s.cx - hw, s.zoom)),
+        glat: _gps.valid ? _gps.lat : null, glon: _gps.valid ? _gps.lon : null });
+    }
     navigateForResult(env, 'app.mapsearch@full', null, 'mapGoto');
     return true;
   }
@@ -1770,7 +1777,7 @@ function mapTree(env) {
   // Floating controls over the map, transparent elsewhere.
   nodes.push(ui.canvas({
     key: 'ui', x: 0, y: 0, w: W, h: env.h, z: 1, origin: 'widget', zones: true,
-    deps: [s.zoom, s.cx, s.cy, _lastMissing ? 1 : 0, tileStatus.error || '', tileStatus.attribution,
+    deps: [uiViewDeps(env, s), _lastMissing ? 1 : 0, tileStatus.error || '', tileStatus.attribution,
            _gps.valid, !!(_pins && _pins.length), W, env.h, L.mapTop, L.controlY, L.btnSz, L.locateW, L.touch,
            directions.uiDeps(env), _card ? _card.name : 0, riskUiDeps(env),
            Date.now() < _locMsgUntil ? _locMsg : ''],
@@ -1851,6 +1858,16 @@ function scaleBarSpec(s, maxPx) {
     }
   }
   return best || { px: SCALE_M[0] / mpp, label: SCALE_M[0] + ' m' };
+}
+// What of the view the floating controls show: the scale bar and whether
+// the risk toggle applies. Not the raw zoom and centre: this canvas is the
+// whole screen, so repainting it on every pan and pinch put a 2 MPx texture
+// upload (13-26 ms on a Nexus 5X) on the frame a zoom lands. Directions draw
+// from the view itself, so they keep it.
+function uiViewDeps(env, s) {
+  if (directions.uiDeps(env)) return [s.zoom, s.cx, s.cy];
+  var sb = scaleBarSpec(s, scaleBarMax(env));
+  return [sb.label, Math.round(sb.px), risk.covers(env, y2lat(s.cy, s.zoom), x2lon(s.cx, s.zoom)) ? 1 : 0];
 }
 function scaleBarMax(env) { return Math.round(Math.min(env.w * 0.3, uiPx(env, 120))); }
 function scaleBarH(env) { return mapLineH(FONT.small) + uiPx(env, 8) + Math.floor(GAP / 2); }
