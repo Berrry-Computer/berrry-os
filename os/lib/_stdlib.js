@@ -3972,6 +3972,9 @@ function layersAnimate(env) {
 // 16% (the e-ink release rule, uiPagerInput) a peek at the next page that
 // stopped and lifted turned it. A flick turns from any distance (the
 // kernel's swipe, the engine's quick/flung rules).
+// The page offset for finger travel dx with the drag's start slop taken out:
+// 0 within slop of the down point, then 1:1 with the finger.
+function _swipeSlopOff(dx, slop) { return dx > slop ? dx - slop : dx < -slop ? dx + slop : 0; }
 function _swipeFar(env) { return Math.max(72, Math.round((env.w || 600) * 0.5)); }
 
 // Tell the engine where the live page band is, so a finger moving sideways
@@ -4030,7 +4033,7 @@ function pageSwipeInput(env, opts) {
     if (sameFinger && drag.active && !drag.ended && !sw.active && !cancel) {
       g.dx = (drag.x || 0) - (drag.startX || 0);
       env.cache(gkey, g);
-      L.swipe(g.dx, g.y, g.h);
+      L.swipe(_swipeSlopOff(g.dx, g.slop || 0), g.y, g.h);
       return { page: s[key], changed: false, repaint: false, handled: true };
     }
     // Release (a dragend or the fling), a cancel, or a new finger whose
@@ -4072,15 +4075,19 @@ function pageSwipeInput(env, opts) {
   var to = from + step;
   if (opts.wrap) to = ((to - lo) % span + span) % span + lo;
   else if (to < lo || to > hi) return null;   // at an end: the plain swipe says no
-  if (!L.swipe(dx, y, h)) return null;
+  // The kernel calls it a drag only once the finger is dragStart px out (48
+  // on an iPad): the page starts from rest there and trails the finger by
+  // that much, instead of jumping to it on the first frame.
+  var slop = Math.abs(dx);
+  if (!L.swipe(0, y, h)) return null;
   var revealed = L.swipeReveal(step, opts.layerKey ? opts.layerKey(to) : undefined);
   if (!revealed) { L.swipeEnd(0); return null; }
   // From here the engine moves the page from the finger's own samples and
   // settles it on the UP, so a busy JS thread freezes neither (an engine
   // without swipeArm, or a finger already lifted, keeps the JS path below).
-  if (typeof L.swipeArm === 'function') L.swipeArm(step, drag.startX || 0, drag.startY || 0, _swipeFar(env));
+  if (typeof L.swipeArm === 'function') L.swipeArm(step, drag.startX || 0, drag.startY || 0, _swipeFar(env), slop);
   env.cache(gkey, { gid: touch.gestureId || 0, from: from, to: to, dir: step,
-                    dx: dx, y: y, h: h });
+                    dx: dx, slop: slop, y: y, h: h });
   s[key] = to;
   // 2: the neighbor came from its cached page; the engine renders once after
   // the settle. Otherwise render it now, while the finger is down; the

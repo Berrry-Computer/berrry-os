@@ -51,6 +51,32 @@ void berrry_stall_log(const char *what, double ms, const char *detail) {
     fprintf(stall_file, "%.0f %s %.1fms%s%s\n", stall_now(), what, ms, detail ? " " : "", detail ? detail : "");
     pthread_mutex_unlock(&stall_lock);
 }
+/* BERRRY_SWIPE_TRACE=1: one line per touch, JS job, publish, presented
+ * scene and drawRect to Documents/swipe-trace.log, on monotonic ms, to line
+ * up a page drag frame by frame (what offset each vsync showed, which frame
+ * the view drew under it). Off: one branch per call site. */
+static int swipe_trace = -1;
+static FILE *swipe_trace_file;
+static int swipe_trace_on(void) {
+    if (swipe_trace < 0) {
+        const char *v = getenv("BERRRY_SWIPE_TRACE");
+        swipe_trace = v && *v && strcmp(v, "0") ? 1 : 0;
+        if (swipe_trace) {
+            NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/swipe-trace.log"];
+            swipe_trace_file = fopen(path.fileSystemRepresentation, "w");
+            if (swipe_trace_file) setvbuf(swipe_trace_file, NULL, _IOLBF, 0); else swipe_trace = 0;
+        }
+    }
+    return swipe_trace;
+}
+#define SWIPE_TRACE(...) do { if (swipe_trace_on()) { pthread_mutex_lock(&stall_lock); \
+    fprintf(swipe_trace_file, "%.1f ", stall_now()); fprintf(swipe_trace_file, __VA_ARGS__); \
+    fputc('\n', swipe_trace_file); pthread_mutex_unlock(&stall_lock); } } while (0)
+/* For Main.m: the same log, when on. */
+void berrry_swipe_trace(const char *what, double ms) {
+    if (swipe_trace_on()) SWIPE_TRACE("%s %.1fms", what, ms);
+}
+int berrry_swipe_trace_on(void) { return swipe_trace_on(); }
 #define STALL_T0() double _st0 = berrry_stall_ms() ? stall_now() : 0
 #define STALL_END(what, detail) do { if (_st0) { double _d = stall_now() - _st0; \
     if (_d >= stall_ms) berrry_stall_log(what, _d, detail); } } while (0)
@@ -984,6 +1010,7 @@ static void publish(int pixels_changed) {
         frame_serial++;
         frame_base_version = base_version;
     }
+    if (pixels_changed) SWIPE_TRACE("publish serial=%u basev=%u", frame_serial, base_version);
     snprintf(snap_route, sizeof(snap_route), "%s", spec ? spec : "");
     snprintf(snap_owner, sizeof(snap_owner), "%s", owner);
     snprintf(snap_keyboard_mode, sizeof(snap_keyboard_mode), "%s", native_keyboard_mode);
@@ -1047,7 +1074,9 @@ static void run_tick(int watchdog, double posted) {
         if (watchdog) berrry_stall_log("js.watchdog-tick", 0, NULL);
         stall_last_tick = start;
     }
+    double tt0 = swipe_trace_on() ? stall_now() : 0;
     int changed = tick_impl();
+    if (tt0 && (changed || stall_now() - tt0 >= 4)) SWIPE_TRACE("js.tick run=%.1fms changed=%d", stall_now() - tt0, changed);
     if (start && stall_now() - start >= stall_ms) berrry_stall_log("js.tick-run", stall_now() - start, NULL);
     publish(changed);
 }
@@ -1101,6 +1130,7 @@ void berrry_touch(int phase, int x, int y) {
     /* Main, before JS hears of it: an armed page swipe follows these samples
      * on the display link and settles on the UP without waiting for JS. */
     int gesture = berrry_layers_touch(phase, x, y);
+    SWIPE_TRACE("touch phase=%d x=%d y=%d", phase, x, y);
     berrry_host_lock(&move_lock);
     if (phase == 1 && move_waiting) {
         move_waiting->x = x;
@@ -1124,7 +1154,10 @@ void berrry_touch(int phase, int x, int y) {
             berrry_host_unlock(&move_lock);
             free(move);
         }
-        publish(touch_impl(phase, mx, my));
+        double jt0 = swipe_trace_on() ? stall_now() : 0;
+        int touched = touch_impl(phase, mx, my);
+        if (jt0) SWIPE_TRACE("js.touch phase=%d x=%d run=%.1fms repaint=%d", phase, mx, stall_now() - jt0, touched);
+        publish(touched);
         if (phase >= 2) berrry_layers_touch_handled(gesture);
     });
 }
@@ -1168,8 +1201,17 @@ static int present_threaded(const LayerSceneItem *items, int count) {
         copy[i].pixels = frame_pixels + (size_t)y * frame_w;
         copy[i].texture_version = frame_serial;
     }
+    if (swipe_trace_on()) {
+        char buf[512]; int n = 0;
+        for (int i = 0; i < count && n < (int)sizeof(buf) - 64; i++)
+            if (items[i].slot < 0)
+                n += snprintf(buf + n, sizeof(buf) - n, " s%d:tx=%.0f,v=%u", items[i].slot, items[i].tx, items[i].texture_version);
+        SWIPE_TRACE("present ok=%d n=%d framev=%u serial=%u%s", ok, count, frame_base_version, frame_serial, buf);
+    }
     STALL_T0();
+    double pt0 = swipe_trace_on() ? stall_now() : 0;
     if (ok) ok = berrry_layer_presenter_present(copy, count);
+    if (pt0) SWIPE_TRACE("present.run %.1fms", stall_now() - pt0);
     STALL_END("main.present-holding-lock", NULL);
     berrry_host_unlock(&frame_lock);
     return ok;
@@ -1179,16 +1221,25 @@ int berrry_host_frame(int *wants_frames) {
     if (engine_ready && js_threaded)
         shown = berrry_layers_host_frame(&engine, present_threaded, &animating);
     if (shown < 0) berrry_tick();   /* the JS thread composites it in software */
+    if (shown <= 0 && animating) SWIPE_TRACE("hostframe shown=%d (%s)", shown, shown < 0 ? "software" : "skipped");
+    else if (!animating) SWIPE_TRACE("link idle");
     if (wants_frames) *wants_frames = animating || atomic_load(&js_wants_frames);
     return shown;
 }
 
+static double draw_t0;
 int berrry_frame_lock(const uint32_t **pixels, int *width, int *height) {
     berrry_host_lock(&frame_lock);
+    SWIPE_TRACE("draw serial=%u", frame_serial);
+    draw_t0 = swipe_trace_on() ? stall_now() : 0;
     *pixels = frame_pixels; *width = frame_w; *height = frame_h;
     return frame_pixels != NULL;
 }
-void berrry_frame_unlock(void) { berrry_host_unlock(&frame_lock); }
+void berrry_frame_unlock(void) {
+    if (draw_t0) SWIPE_TRACE("draw.run %.1fms", stall_now() - draw_t0);
+    draw_t0 = 0;
+    berrry_host_unlock(&frame_lock);
+}
 int berrry_pixel_gray(int x, int y) {
     berrry_host_lock(&frame_lock);
     int gray = frame_pixels && x >= 0 && y >= 0 && x < frame_w && y < frame_h

@@ -1736,7 +1736,11 @@ static void swipe_native_step(LayerEngine* e, int64_t now_ms) {
     float dx = (float)(t.x - t.down_x), dy = (float)(t.y - t.down_y);
     if (!lost && t.ms != e->swipe_native_ms) {
         e->swipe_native_ms = t.ms;
-        layer_engine_swipe(e, dx, e->swipe_y, e->swipe_h, t.ms, dx, t.ms);
+        /* The page trails the finger by the slop; the release below still
+         * judges the finger's own travel. */
+        float slop = (float)e->swipe_native_slop;
+        float px = dx > slop ? dx - slop : dx < -slop ? dx + slop : 0.0f;
+        layer_engine_swipe(e, px, e->swipe_y, e->swipe_h, t.ms, px, t.ms);
     }
     if (!lost && !t.up) return;
     e->swipe_native = 0;
@@ -1779,6 +1783,9 @@ int layer_engine_swipe_arm(LayerEngine* e, int direction, int start_x, int start
      * thread that got here after the UP keeps the release itself. */
     if (!t.gesture || t.up || abs(t.down_x - start_x) > 4 || abs(t.down_y - start_y) > 4)
         return 0;
+    e->swipe_native_joined = e->swipe_native && e->swipe_native_pre &&
+                             e->swipe_native_gesture == t.gesture;
+    if (!e->swipe_native_joined) e->swipe_native_slop = 0;
     e->swipe_native = 1;
     e->swipe_native_gesture = t.gesture;
     e->swipe_native_dir = direction < 0 ? -1 : 1;
@@ -1800,6 +1807,11 @@ int layer_engine_swipe_tracking(LayerEngine* e) {
     if (e->swipe_native) return 1;
     if (touch_snapshot().gesture != e->swipe_native_gesture) return 0;
     return e->swipe_native_result || e->swipe_orphan_ms || e->swipe_native_dropped;
+}
+
+void layer_engine_swipe_slop(LayerEngine* e, int slop_px) {
+    if (!e || !e->swipe_native || e->swipe_native_joined) return;
+    e->swipe_native_slop = slop_px > 0 ? slop_px : 0;
 }
 
 void layer_engine_swipe_band(LayerEngine* e, int y, int h, int dirs, int far_px) {
@@ -1848,6 +1860,7 @@ static void swipe_native_start(LayerEngine* e) {
     if (!layer_engine_swipe(e, dx, e->swipe_band_y, e->swipe_band_h, t.ms, dx, t.ms)) return;
     e->swipe_native = 1;
     e->swipe_native_pre = 1;
+    e->swipe_native_slop = 0;
     e->swipe_native_dropped = 0;
     e->swipe_orphan_ms = 0;
     e->swipe_native_gesture = t.gesture;

@@ -303,6 +303,8 @@ static void trace_step(int kind, double ms) {
     NSString *testSpec = NSProcessInfo.processInfo.environment[@"BERRRY_TEST_SPEC"];
     if (testSpec.length && NSProcessInfo.processInfo.environment[@"BERRRY_TEST_RUN"])
         berrry_open_spec_for_test(testSpec.UTF8String);
+    NSString *drags = NSProcessInfo.processInfo.environment[@"BERRRY_TEST_DRAGS"];
+    if (drags.length) [self playDrags:drags];
 #endif
     self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
     self.displayLink.preferredFramesPerSecond = 30;
@@ -311,6 +313,60 @@ static void trace_step(int kind, double ms) {
     // The engine may have committed a size from before the last layout pass.
     [self setNeedsLayout];
 }
+void berrry_swipe_trace(const char *what, double ms);
+int berrry_swipe_trace_on(void);
+#if DEBUG
+// BERRRY_TEST_DRAGS="x0,y0,x1,y1,moveMs,holdMs,gapMs;..." (fractions of the
+// view): page drags played through the same berrry_touch path as UIKit's, one
+// sample every 1/120 s, starting 6 s after boot. For a device that cannot run
+// XCUITest (UI automation needs the passcode on the device), and for drags
+// whose timing must repeat exactly. Pair it with BERRRY_SWIPE_TRACE=1.
+- (void)playDrags:(NSString *)script {
+    NSMutableArray<NSArray<NSNumber *> *> *steps = [NSMutableArray array];
+    for (NSString *part in [script componentsSeparatedByString:@";"]) {
+        NSArray *f = [part componentsSeparatedByString:@","];
+        if (f.count < 7) continue;
+        NSMutableArray *nums = [NSMutableArray array];
+        for (NSString *v in f) [nums addObject:@(v.doubleValue)];
+        [steps addObject:nums];
+    }
+    __weak typeof(self) weak = self;
+    __block NSUInteger index = 0;
+    __block double t0 = 0;
+    __block int phase = -1;   // -1 waiting, 0 down sent, 2 up sent
+    [NSTimer scheduledTimerWithTimeInterval:6.0 repeats:NO block:^(NSTimer *boot) {
+        (void)boot;
+        NSTimer *timer = [NSTimer timerWithTimeInterval:1.0 / 120 repeats:YES block:^(NSTimer *t) {
+            typeof(self) me = weak;
+            if (!me || index >= steps.count) { [t invalidate]; return; }
+            NSArray<NSNumber *> *st = steps[index];
+            double now = CACurrentMediaTime() * 1000;
+            double W = me.pixelWidth, H = me.pixelHeight;
+            double x0 = st[0].doubleValue * W, y0 = st[1].doubleValue * H;
+            double x1 = st[2].doubleValue * W, y1 = st[3].doubleValue * H;
+            double move = st[4].doubleValue, hold = st[5].doubleValue, gap = st[6].doubleValue;
+            if (phase < 0) {
+                t0 = now; phase = 0;
+                me.fingerDown = YES;
+                berrry_touch(0, (int)x0, (int)y0);
+                return;
+            }
+            double e = now - t0;
+            if (phase == 0 && e <= move + hold) {
+                double k = move > 0 ? fmin(1, e / move) : 1;
+                berrry_touch(1, (int)lround(x0 + (x1 - x0) * k), (int)lround(y0 + (y1 - y0) * k));
+            } else if (phase == 0) {
+                phase = 2;
+                me.fingerDown = NO;
+                berrry_touch(2, (int)x1, (int)y1);
+            } else if (e > move + hold + gap) {
+                phase = -1; index++;
+            }
+        }];
+        [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+    }];
+}
+#endif
 - (void)tick:(CADisplayLink *)link {
     double t0 = trace_on() ? CACurrentMediaTime() : 0;
     // BERRRY_STALL_PROBE (Runtime.m): main not reaching the display link in
