@@ -3489,9 +3489,9 @@ function fieldInput(env, state, key, opts) {
 
 // Soft-keyboard mode a text field asks the host for: opts.keyboard (or the
 // older opts.mode) wins; opts.prose: true is 'prose', the natural-language
-// mode (Android: dictation, suggestions, sentence caps; issue #2); anything
-// else is 'text', the strict mode that never rewrites what is typed (the
-// terminal, paths, commands, search terms).
+// mode (Android: dictation, suggestions, sentence caps; issue #2); 'terminal'
+// is strict raw input (no suggestions or rewrites); anything else is 'text'
+// (dictation and suggestions enabled without forced auto-correct/caps).
 function fieldKeyboard(opts) {
   if (opts && (opts.keyboard || opts.mode)) return opts.keyboard || opts.mode;
   return opts && opts.prose ? 'prose' : 'text';

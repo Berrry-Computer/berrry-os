@@ -1397,11 +1397,15 @@ public class VibeNativeActivity extends NativeActivity {
         InputView(Context ctx) { super(ctx); }
 
         /* "number", "prose" (natural language: dictation, suggestions,
-         * sentence caps) or "text" (anything else, the strict default the
-         * terminal and code-like fields need). */
+         * sentence caps), "terminal" (strict raw input: no suggestions, no
+         * rewrites), or "text" (general fields: dictation & suggestions
+         * enabled without forced auto-correct/caps). */
         void setInputMode(String mode) {
-            if ("number".equals(mode) || "prose".equals(mode)) inputMode = mode;
-            else inputMode = "text";
+            if ("number".equals(mode) || "prose".equals(mode) || "terminal".equals(mode)) {
+                inputMode = mode;
+            } else {
+                inputMode = "text";
+            }
         }
 
         boolean isProse() { return "prose".equals(inputMode); }
@@ -1506,14 +1510,20 @@ public class VibeNativeActivity extends NativeActivity {
                     | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                     | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                     | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT;
-            } else {
-                /* Terminal and code-like fields: an IME must not rewrite
-                 * what is typed, so it gets a password-style field. */
+            } else if ("terminal".equals(inputMode)) {
+                /* Terminal fields: keep suggestions/autocorrect off so commands
+                 * aren't rewritten, but omit VISIBLE_PASSWORD so Gboard still
+                 * allows voice dictation (e.g. talking to agents in terminal). */
                 outAttrs.inputType = InputType.TYPE_CLASS_TEXT
-                    | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
                     | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                     | InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE;
-                ime |= EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
+            } else {
+                /* General text fields (search, URLs, labels, single-line
+                 * inputs): keep VISIBLE_PASSWORD and NO_SUGGESTIONS off so
+                 * Gboard enables voice typing, without forcing auto-correct
+                 * or sentence caps. */
+                outAttrs.inputType = InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE;
             }
             outAttrs.imeOptions = ime;
             return new VibeInputConnection(this, true);
