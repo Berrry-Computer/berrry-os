@@ -731,7 +731,6 @@ comptime {
     time64Export(&__stat_time64, "stat");
     time64Export(&__lstat_time64, "lstat");
     time64Export(&__fstat_time64, "fstat");
-    time64Export(&__utimes_time64, "utimes");
 }
 const Tm = extern struct {
     sec: c_int,
@@ -766,12 +765,6 @@ export fn __clock_gettime64(clk: c_int, ts: *Timespec) c_int {
 export fn __gettimeofday_time64(tv: ?*Timeval, _: ?*anyopaque) c_int {
     const ms = realtimeMs();
     if (tv) |t| t.* = .{ .sec = @divFloor(ms, 1000), .usec = @mod(ms, 1000) * 1000 };
-    return 0;
-}
-/// utimes (engine/fs.c's conform mode): the ramfs keeps the mtime only.
-export fn __utimes_time64(path: [*:0]const u8, tv: ?*const [2]Timeval) c_int {
-    const n = vfs.lookup(std.mem.span(path)) orelse return fail(E.NOENT);
-    n.mtime = if (tv) |t| t[1].sec else @divFloor(realtimeMs(), 1000);
     return 0;
 }
 export fn __time64(t: ?*i64) i64 {
