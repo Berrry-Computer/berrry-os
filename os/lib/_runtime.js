@@ -53,6 +53,11 @@ var __runtime = (function () {
     holdMs: 500,     // a press held this long is a hold
     holdSlop: 20,    // px a hold may wander
     holdOnMove: true,// report a hold while the finger is still down
+    doubleTapMs: 300,// a tap whose DOWN comes this soon after the last tap's
+                     // UP, near it on the same zone, completes a double tap
+    doubleTapSlop: 0,// px between the two taps' downs (0 = 4 x tapSlop)
+    twoTapMs: 350,   // two fingers down and up within this, barely moved
+                     // and not spread, are a two-finger tap
     broadcast: false,// --broadcast-input: every child sees every event
     navMax: 8,       // screens on the nav stack, the root included
     navSlide: true,  // slide screens on push (from the right) and pop (from
@@ -419,13 +424,52 @@ var __runtime = (function () {
     var kind = dt >= cfg.holdMs ? 2 : 1;
     if (kbd && !joy && adx < cfg.keySlop && ady < cfg.keySlop) return kind;
     if (adx < cfg.tapSlop && ady < cfg.tapSlop) {
-      if (G.held) return 5;
+      if (G.held) { T.upT = -1e9; return 5; }
+      if (kind === 1) noteTap(t); else T.upT = -1e9;
       return kind | 256;
     }
     // Moved past tapSlop: the end of a drag, whether or not the host saw it
     // start. The joystick key never gets keySlop's leeway: moving it is the
     // point, so past tapSlop it is a drag (terminal reads drag.ended).
+    T.upT = -1e9;
     return 3;
+  }
+
+  // ------------------------------------------------- double and two-finger tap
+  // Recognised here, delivered nowhere by default: no host waits to see
+  // whether a second tap follows, so a tap is never late. The first tap of a
+  // double tap is an ordinary tap; the second is an ordinary tap too, and
+  // doubleTap() names its gestureId. A widget opts in by asking (stdlib
+  // tapGesture(env, ev)), so only it pays for the meaning.
+  //   doubleTap()                 -> gestureId of the last tap that completed
+  //                                  a double tap (0 = none yet)
+  //   pinchTap(phase, scale, x, y, t)  a pinch's phases (0 began, 1 moved,
+  //                                  2 ended, 3 cancelled) -> 1 at the end of
+  //                                  one that was a two-finger tap: over
+  //                                  within twoTapMs, scale within 15%, the
+  //                                  midpoint within 4 x tapSlop
+  var T = { upT: -1e9, x: 0, y: 0, hit: '', dbl: 0 };
+  function noteTap(t) {
+    var slop = cfg.doubleTapSlop || cfg.tapSlop * 4;
+    if (G.t0 - T.upT <= cfg.doubleTapMs && Math.abs(G.x0 - T.x) <= slop &&
+        Math.abs(G.y0 - T.y) <= slop && G.hit === T.hit) {
+      T.dbl = G.id;
+      T.upT = -1e9;   // a third tap starts a new pair
+      return;
+    }
+    T.upT = t; T.x = G.x0; T.y = G.y0; T.hit = G.hit;
+  }
+  var P = null;
+  function pinchTap(phase, scale, x, y, t) {
+    if (phase === 0) { P = { t0: t, x0: x, y0: y, out: false }; return 0; }
+    if (!P) return 0;
+    var slop = cfg.tapSlop * 4;
+    if (Math.abs(Math.log(scale > 0 ? scale : 1)) > 0.15 ||
+        Math.abs(x - P.x0) > slop || Math.abs(y - P.y0) > slop || t - P.t0 > cfg.twoTapMs) P.out = true;
+    if (phase === 1) return 0;
+    var ok = phase === 2 && !P.out;
+    P = null;
+    return ok ? 1 : 0;
   }
 
   // ------------------------------------------------------------- navigation
@@ -634,6 +678,8 @@ var __runtime = (function () {
       return G.down ? { hit: G.hit, x: G.x, y: G.y, x0: G.x0, y0: G.y0, t0: G.t0, id: G.id, drag: G.drag } : null;
     },
     swipeDirName: function (i) { return DIRS[i] || ''; },
+    doubleTap: function () { return T.dbl; },
+    pinchTap: pinchTap,
     configure: configure,
     begin: begin,
     event: event,

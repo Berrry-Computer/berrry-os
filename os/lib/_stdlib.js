@@ -1934,6 +1934,27 @@ function fingerDown(env) {
            t0: 0, id: t.gestureId | 0 };
 }
 
+// Opt-in tap gestures (the input kernel recognises them; nothing is delayed
+// for them). Feed it every onInput event, pinches included; it returns
+//   {kind: 'doubletap', x, y}  on the second of two quick taps on one spot
+//                              (both also arrive as ordinary taps: the
+//                              first one is NOT held back), or
+//   {kind: 'twotap', x, y}     on the end event of a pinch that was two
+//                              fingers tapping together (no spread, no move),
+// else null. x, y are where the event says (touch, or the pinch midpoint).
+function tapGesture(env, ev) {
+  var rt = typeof __runtime !== 'undefined' ? __runtime : null;
+  if (!ev || !rt) return null;
+  if (ev.kind === 'pinch' && ev.pinch && rt.pinchTap) {
+    var p = ev.pinch, ph = p.began ? 0 : p.cancelled ? 3 : p.ended ? 2 : 1;
+    return rt.pinchTap(ph, +p.scale || 1, p.x | 0, p.y | 0, Date.now()) ? { kind: 'twotap', x: p.x | 0, y: p.y | 0 } : null;
+  }
+  var t = ev.touch;
+  if (ev.kind === 'tap' && t && rt.doubleTap && t.gestureId && rt.doubleTap() === t.gestureId)
+    return { kind: 'doubletap', x: t.x | 0, y: t.y | 0 };
+  return null;
+}
+
 // True only where the Android JNI bridge really exists. Guard every env.jni.*
 // call site with this -- on the Kindle env.jni is undefined and touching it
 // throws inside init/render/timers, which reads as "the app crashed".

@@ -1579,6 +1579,38 @@ meanings. It is the hosts' API:
   hasFocus(me, isChild)  focusOwner()  focusSource()  overlay(on)  isBack()
 ```
 
+**Double tap and two-finger tap (opt-in, no latency).** The kernel recognises
+both but no host waits for them: a tap is delivered the moment it lifts, as
+always, so no app pays a double-tap delay. A widget that wants the meaning
+asks for it from `onInput` with the stdlib's `tapGesture(env, ev)`, fed every
+event (pinches included):
+
+```
+  tapGesture(env, ev) -> {kind:'doubletap', x, y}  the second of two taps:
+                                                   its DOWN within doubleTapMs
+                                                   (300) of the first's UP,
+                                                   within doubleTapSlop (0 =
+                                                   4 x tapSlop) and on the
+                                                   same zone. Both taps also
+                                                   arrive as plain taps; a
+                                                   third tap starts a new pair
+                      -> {kind:'twotap', x, y}     on a pinch's end event: two
+                                                   fingers down and up within
+                                                   twoTapMs (350), scale within
+                                                   15%, midpoint within 4 x
+                                                   tapSlop
+                      -> null                      anything else
+  kernel side:  doubleTap() -> gestureId of the last tap that completed a
+                double tap; pinchTap(phase, scale, x, y, t) -> 1 at the end
+                of a pinch that was a two-finger tap
+```
+
+The first tap of a double tap therefore does whatever a tap does there:
+pick a gesture for bare space where a single tap is harmless (the map zooms
+in on a double tap over the map, never over a pin or a key). `app.map@full`
+is the reference: double tap = zoom in one level about the tap, two-finger
+tap = zoom out about the fingers.
+
 Per event a host makes a handful of these calls (touch + begin + event, then
 enter/leave per rendered child); per frame one frameBegin/frameEnd pair.
 Nothing runs per pixel or per draw call.
