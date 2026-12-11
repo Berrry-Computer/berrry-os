@@ -575,6 +575,53 @@ function _mergeAgentTrackState(boxSt, localSt) {
   };
 }
 
+// Append user-installed apps from VIBE_DATA/user_apps.json and VIBE_CODE/apps/user/
+// so custom apps survive make push and APK upgrades without editing home_launcher.
+function _appendUserApps(env, apps) {
+  if (!env || !env.fs) return;
+  var seen = {};
+  for (var i = 0; i < apps.length; i++) seen[apps[i].spec] = true;
+  function add(entry) {
+    if (!entry || !entry.spec || seen[entry.spec]) return;
+    seen[entry.spec] = true;
+    apps.push({
+      spec: entry.spec,
+      label: entry.label || entry.spec.replace(/^app\.|@.*$/g, ''),
+      section: entry.section || 'More'
+    });
+  }
+  if (env.fs.read) {
+    try {
+      var raw = env.fs.read('user_apps.json');
+      if (raw) {
+        var list = JSON.parse(raw);
+        if (Array.isArray(list)) for (var j = 0; j < list.length; j++) add(list[j]);
+      }
+    } catch (_) {}
+  }
+  if (env.fs.readDirStat && typeof VIBE_CODE === 'string') {
+    var dir = VIBE_CODE + '/apps/user';
+    var ents = env.fs.readDirStat(dir) || [];
+    for (var k = 0; k < ents.length; k++) {
+      var e = ents[k];
+      if (!e.isDir || e.name.charAt(0) === '.' || e.name.indexOf('@') <= 0) continue;
+      var base = e.name.split('@')[0].replace(/_/g, '.');
+      var meta = null;
+      if (env.fs.read) {
+        try {
+          var mraw = env.fs.read(dir + '/' + e.name + '/app.json');
+          if (mraw) meta = JSON.parse(mraw);
+        } catch (_) {}
+      }
+      add({
+        spec: 'app.' + base + '@full()',
+        label: (meta && meta.label) || base.charAt(0).toUpperCase() + base.slice(1),
+        section: (meta && meta.section) || 'More'
+      });
+    }
+  }
+}
+
 module.exports = {
   name: 'app.home.launcher',
   params: { columns: 4 },
@@ -695,6 +742,7 @@ module.exports = {
       { spec: 'tool.fonttest@full()', label: 'FontTest', section: 'Lab', dev: true },
       { spec: 'test.egl-service@full()', label: 'EGL Test', section: 'Lab', dev: true, requires: ['opengl'] }
     ];
+    _appendUserApps(env, s.apps);
     _androidHomeReady = false;
     _pruneRecent(s, s.apps);
     _maybeShowWelcome(env);
