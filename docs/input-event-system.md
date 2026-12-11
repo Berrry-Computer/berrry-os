@@ -1329,8 +1329,10 @@ The runtime owns it now. One owner string, the same identity zones are tagged
 with:
 
 ```
-  nothing focused   keys -> nav top                (unchanged for every
-                                                    full-screen widget)
+  nothing focused   keys -> nav top ONLY           (unchanged for every
+                                                    full-screen widget; a
+                                                    child it renders sees
+                                                    none of them)
   tap               focus = owner of the zone under the finger
                     no zone / a nav-top zone -> blur
                     a "kbd:x" zone            -> unchanged (see below)
@@ -1380,6 +1382,20 @@ What JS sees is one call, and it is about drawing, not routing:
 
 A widget handed a key event may assume the key was meant for it. Hosts hand out
 default focus with `env.render(spec, {focus: true})` and do nothing else.
+
+**Unfocused children get no keys.** With nothing focused a key is addressed to
+the nav top alone; a child sees a key only when it holds focus or when one
+bubbles up to it from a focused descendant that declined. Until December 2026
+an unfocused key was left unaddressed, so the nav top AND every child it
+rendered typed it (found by the web conformance `focus` case: both fields of
+`dev/conform_focus@full` collected every unfocused key). Composites that
+relied on that now seed focus, so the Minimal Phone (keys, often no tap) keeps
+working: notes (the editor; it declines Escape / Back / `kbd:hide` so they
+bubble back to the list), structure, architecture, mermaid, showdemo (the
+embedded `app.pager`, for arrow-key paging), and the home launcher's
+type-anywhere jump, which hands its first character to the agent panel
+through `cacheShared('agentPanelType')` (the panel's `{focus:true}` seed lands
+in the render after the key was already addressed to the launcher).
 
 Gate: `hosts/kindle/focus-test.sh` (plus the modal half in
 `modal-host-test.sh` and the composed path in `inline-widget-test.sh`).

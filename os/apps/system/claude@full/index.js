@@ -420,6 +420,20 @@ function agentTree(self, env) {
     forwarded.forwarded = true;
     self.onInput(forwarded, env);
   }
+  // Type anywhere: the launcher jumped to this page on a printable key. That
+  // key was the nav top's (nothing was focused yet; our {focus:true} seed
+  // lands in this very render), so it hands it over to be typed here.
+  var typed = compact && fs === s ? env.cacheShared('agentPanelType') : null;
+  if (typed) env.cacheShared('agentPanelType', null);
+  // Only this frame's key: one left over (the jump was overtaken by a
+  // navigation before we rendered) must not type itself later.
+  if (typed && !(Date.now() - (typed.ts || 0) < 2000)) typed = null;
+  if (typed) {
+    var fwdKey = [{ kind: 'key', key: typed.key, text: typed.text,
+                    keyCode: typed.keyCode, rawKeyCode: typed.rawKeyCode }];
+    fwdKey.forwarded = true;
+    self.onInput(fwdKey, env);
+  }
 
   var mc = env._ctx;
   mc.save();

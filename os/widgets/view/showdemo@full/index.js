@@ -288,6 +288,7 @@ module.exports = {
       w: env.w,
       h: env.h,
       embedded: true,
+      focus: true,  // arrow keys page with no tap first (no onInput here)
       params: {
         demoVersion: 'scale-stable-13',
         pages: p.pages || DEMO_PAGES

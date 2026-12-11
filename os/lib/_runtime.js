@@ -77,8 +77,9 @@ var __runtime = (function () {
   // ------------------------------------------------------------ dispatch
   // One "dispatch" is one user-visible input event (or one batch of them,
   // drained together). Everything below is reset at begin().
-  var target = null;      // owner the event is addressed to; '' = nav top only,
-                          // null = unaddressed (every child may see it)
+  var target = null;      // owner the event is addressed to; '' = nav top only
+                          // (an unfocused key), null = unaddressed (every
+                          // child may see it: an injected hit with no owner)
   var skipTop = false;    // the nav top must not see it first (focused child)
   var sawBack = false;    // a Back/Escape is in this dispatch
   var backTapped = false; // ...and it was a tap on a Back zone, not a key
@@ -166,13 +167,16 @@ var __runtime = (function () {
       }
       return;
     }
-    // A key follows focus. With nothing focused it goes to the nav top and,
-    // unaddressed, to every child -- exactly as before focus existed.
+    // A key follows focus. With nothing focused it goes to the nav top ONLY
+    // (target ''): a child the nav top renders sees a key when it holds focus
+    // (a tap, or a {focus:true} seed from its parent) or when the key bubbles
+    // up to it from a focused descendant that declined. It used to stay
+    // unaddressed here, so every unfocused child typed the key too.
     if (focus) {
       target = focus;
       skipTop = true;
     } else {
-      target = null;
+      target = '';
       skipTop = false;
     }
   }

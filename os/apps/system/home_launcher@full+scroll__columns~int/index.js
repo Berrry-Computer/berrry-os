@@ -821,13 +821,17 @@ module.exports = {
     }
 
     // Type anywhere: a printable key on the dashboard or an app grid jumps to
-    // the search page (-1). The panel renders in this same frame and, with
-    // nothing focused, the kernel hands it this key too, so it types the
-    // character itself (seeding it here as well typed it twice). Legacy hosts
-    // keep the query here. Clearing the query returns to s.searchFrom.
+    // the search page (-1). With nothing focused the key is ours alone (the
+    // kernel hands an unfocused key to the nav top only), so pass it to the
+    // panel, which types it when it renders this frame and takes focus from
+    // then on (it is rendered with focus: true). Legacy hosts keep the query
+    // here. Clearing the query returns to s.searchFrom.
     if ((s.page || 0) !== -1 && _searchChar(input)) {
       s.searchFrom = s.page || 0;
       if (!env.hasFocus) s.agentQuery = (s.agentQuery || '') + input.text;
+      else env.cacheShared('agentPanelType', { key: input.key, text: input.text,
+                                               keyCode: input.keyCode, rawKeyCode: input.rawKeyCode,
+                                               ts: Date.now() });
       env.cacheShared('agentQueryCleared', null);
       s.page = -1;
       return true;
