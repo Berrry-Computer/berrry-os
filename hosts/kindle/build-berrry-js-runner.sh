@@ -11,6 +11,7 @@ QJS_URL="https://bellard.org/quickjs/quickjs-$QJS_VERSION.tar.xz"
 ENGINE_DIR="$ROOT/engine"
 SRC="
 $ROOT/hosts/kindle/kindle.c
+$ROOT/hosts/pty_posix.c
 $ENGINE_DIR/util.c
 $ENGINE_DIR/modules.c
 $ENGINE_DIR/raster.c
