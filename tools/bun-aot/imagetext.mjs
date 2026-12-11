@@ -83,6 +83,27 @@ export class ImageText {
     return this.view((F_HAS_TEXT | (1 << 25) | F_HAS_ID | n) >>> 0);
   }
 
+  /** a non-Text identifier's text (a symbol's description, a private name): ImageText::textOfListedIdentifier,
+   *  the (number, textPlusOne) pairs sorted by number that follow the kind bytes (4-aligned) in Identifiers */
+  listedText(n) {
+    const [so, sz] = this.img.sections.Identifiers, E = this.numbers.endOfIdentifiers;
+    const at = this.img.off + so + ((E + 3) & ~3); let lo = 0, hi = Math.floor((sz - ((E + 3) & ~3)) / 8);
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (this.img.u32(at + 8 * mid) < n) lo = mid + 1; else hi = mid; }
+    if (this.img.u32(at + 8 * lo) !== n) return null;
+    const tp = this.img.u32(at + 8 * lo + 4);
+    return tp ? this.string(tp - 1) : null;
+  }
+
+  /** identifier number -> its property key: {kind, text} for Text (0), WellKnownSymbol (3, wks = enum number),
+   *  CreatedSymbol (4, `Symbol(text)`), RegisteredSymbol (6, `Symbol.for(text)`); other kinds (private names) with text */
+  propertyKey(n) {
+    if (!n || n >= this.numbers.endOfIdentifiers) return null;
+    const b = this.img.data[this.img.off + this.img.sections.Identifiers[0] + n], kind = b & 7;
+    if (kind === 0) return { kind, text: this.identifier(n) };
+    if (kind === 3) return { kind, wks: b >> 3 };
+    return { kind, text: this.listedText(n) };
+  }
+
   /** string number (StringID) -> text: identifiers first, then the Strings words (ImageText::wordOf); coded -> null */
   string(id) {
     const E = this.numbers.endOfIdentifiers;

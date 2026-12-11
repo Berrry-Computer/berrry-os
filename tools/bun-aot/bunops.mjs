@@ -447,13 +447,16 @@ export function stubKind(img, t) {
   }
   else if (st) r = { kind: 'keyed', family: st.family };
   else {
-    let a = t, slot = null;
-    for (let n = 0; n < 16 && a >= 0 && a + 4 <= img.codeSize; n++) {   // targets outside the image: runtime code
+    // a register-preserving trampoline (v5: saves x0-x15, passes x10, x11, x13, x14 as x1-x4, returns the result
+    // in x10) is 18 instructions before its blr; it is told apart by its `mov x1, x10`
+    let a = t, slot = null, preserving = false;
+    for (let n = 0; n < 24 && a >= 0 && a + 4 <= img.codeSize; n++) {   // targets outside the image: runtime code
       const i = decode(img.word(a), a), m = i.mnemonic;
       if ((m === 'mov' || m === 'movz') && i.ops[0].i === 9 && i.ops[1].t === 'imm') slot = Number(i.ops[1].v);
+      if (m === 'mov' && i.ops[0].r === 'x1' && i.ops[1].r === 'x10') preserving = true;
       const br = i.sem.br;
       if (br && br.kind === 'jump') { a = br.target; continue; }
-      if (br && (br.kind === 'icall' || br.kind === 'ijump')) { if (slot !== null) r = { kind: 'slot', slot: slot >> 3 }; break; }
+      if (br && (br.kind === 'icall' || br.kind === 'ijump')) { if (slot !== null) r = preserving ? { kind: 'slot', slot: slot >> 3, preserving } : { kind: 'slot', slot: slot >> 3 }; break; }
       if (br) break;
       a += 4;
     }
