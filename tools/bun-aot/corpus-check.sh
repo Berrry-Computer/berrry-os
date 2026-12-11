@@ -6,7 +6,7 @@
 #   -b   rebuild even when the binary is newer than the source
 #   -m   hosts to run on (node, qjs = qjs --std, cq = claude-qjs via runprog.sh); default node,qjs,cq
 # A program with a P.args file (shell words) gets those arguments; it runs in its own directory (fixtures next to it).
-# Programs that need require (P.js uses require / process.argv) are n/a on plain qjs.
+# Programs that need require (P.js uses require / process.argv / imports a Node builtin) are n/a on plain qjs.
 # The whole image is run: the program's own functions raised, every Bun JS builtin and Node-compat module
 # function it carries mapped to the host (runtime/bunhost.js + node's / claude-qjs's Node layer); the
 # summary counts both ("host B+M") and the raised functions reachable from the entry ("reach ok/all").
@@ -35,7 +35,7 @@ for P in "$@"; do
   st=$(node "$HERE/raise.mjs" "$B/out/$P" --builtins "$B/builtins.json" --out "$R/$P.raised.js" --stats $RAISE_ARGS 2>&1 >/dev/null | tail -1)
   line="$P"
   for m in ${modes//,/ }; do
-    if [ $m = qjs ] && grep -q 'require(\|process\.argv' "$src"; then line="$line $m=n/a"; continue; fi
+    if [ $m = qjs ] && grep -q 'require(\|process\.argv\|from "[a-z]' "$src"; then line="$line $m=n/a"; continue; fi
     got=$(cd "$dir" && timeout 20 "$HERE/runprog.sh" $m "$R/$P.raised.js" "${args[@]}" 2>&1)
     if [ "$got" = "$exp" ]; then line="$line $m=ok"; else line="$line $m=FAIL"; rc=1; [ -n "$VERB" ] && line="$line [$(echo "$got" | head -3 | tr '\n' '|')]"; fi
   done

@@ -4,6 +4,7 @@
 //
 // --lib emits `function () { ...; return main; }` (a factory, for benchmarks);
 // --sample K raises every K-th function for --stats only (no output);
+// --start-module N  start the program with module N (v5 module programs) instead of the one header.entry names
 // --reach [N,...] raises only what the entry (and functions N) reach through direct calls and closures,
 //   breadth-first, up to --reach-max K functions or --budget SEC seconds; every other function referenced is a
 //   body that throws "raise fallback: unraised fN" (add N with --reach N). --progress prints one line per function.
@@ -29,6 +30,7 @@
 // (imagetext.mjs) and builtin cells (ProgramTables), and Bun's builtin table
 // (builtintable.mjs, from the profile build of the same Bun version).
 import fs from 'fs';
+import { createRequire, builtinModules } from 'module';
 import { Image } from './aotimage.mjs';
 import { ImageText } from './imagetext.mjs';
 import { decode } from './arm64-decode.mjs';
@@ -60,6 +62,89 @@ export function programTable(img, index) {
   if (img.u32(base) !== pt.magic) return null;
   const r = base + pt.ranges + 8 * index;
   return { at: base + img.u32(r), n: img.u32(r + 4) };
+}
+
+/** Named imports from Node builtin modules (`import { isAbsolute } from "node:path"`): the loader fills one static
+ *  word per binding before any code runs. Descriptor programTables.builtinImports: range `bindings` = 8-byte
+ *  elements (flags << 24 | identifier, static offset), range `statics` = 12-byte rows (owner, static offset, size)
+ *  that split them into one run per imported module; the runs come in Bun's builtin-module order (its
+ *  src/js/node file names, `/` -> `.`: fs.promises before fs, path.posix before path). The image does not name
+ *  the module of a run, so each run gets the module, in that order, whose host exports hold its names
+ *  (best total fit, ties to the earliest: a lone `readFile` run before an fs run is fs/promises). Static offsets
+ *  count from x26 - base; base is fitted from the code (fitStaticBase). Returns Map(x26 offset -> {module, name}) or null. */
+export function builtinImportStatics(img, text, hostExports) {
+  const bi = img.desc.programTables && img.desc.programTables.builtinImports;
+  const B = bi && programTable(img, bi.bindings), R = bi && programTable(img, bi.statics);
+  if (!B || !R || !B.n || !text) return null;
+  const binds = [];
+  for (let k = 0; k < B.n; k++) { const w = img.u32(B.at + 8 * k), nm = text.identifier(w & 0xffffff); if (nm === null) return null; binds.push({ name: nm, s: img.u32(B.at + 8 * k + 4) }); }
+  const lo = Math.min(...binds.map((x) => x.s)), hi = Math.max(...binds.map((x) => x.s)) + 8;
+  const runs = [];
+  for (let k = 0; k < R.n; k++) {
+    const s = img.u32(R.at + 12 * k + 4), z = img.u32(R.at + 12 * k + 8);
+    if (s >= lo && s < hi) runs.push(binds.filter((x) => x.s >= s && x.s < s + z));
+  }
+  if (!runs.length) return null;
+  // module per run: increasing key, best fit
+  const mods = Object.keys(hostExports).map((m) => ({ m, key: m.replace(/\//g, '.') + '.ts', ex: hostExports[m] })).sort((x, y) => (x.key < y.key ? -1 : 1));
+  // a subpath module (path/posix, fs/promises) only where the order needs it: a lone path run is node:path
+  const score = (r, md) => r.filter((x) => md.ex.has(x.name)).length / r.length - (md.m.includes('/') ? 1e-3 : 0);
+  const G = runs.length, M = mods.length, NEG = -1e9;
+  const best = Array.from({ length: G + 1 }, () => new Float64Array(M + 1).fill(NEG));   // best[g][m]: runs g.. with modules m..
+  for (let m = 0; m <= M; m++) best[G][m] = 0;
+  for (let g = G - 1; g >= 0; g--) for (let m = M - 1; m >= 0; m--) {
+    const sc = score(runs[g], mods[m]), take = sc >= 0.5 && best[g + 1][m + 1] > NEG ? sc + best[g + 1][m + 1] : NEG;
+    best[g][m] = Math.max(take, best[g][m + 1]);
+  }
+  if (best[0][0] <= NEG) return null;
+  const out = new Map(), base = fitStaticBase(img, binds.map((x) => x.s));
+  if (base === null) return null;
+  for (let g = 0, m = 0; g < G; g++) {
+    while (!(score(runs[g], mods[m]) >= 0.5 && best[g + 1][m + 1] > NEG && Math.abs(score(runs[g], mods[m]) + best[g + 1][m + 1] - best[g][m]) < 1e-12)) m++;
+    for (const x of runs[g]) out.set(x.s - base, { module: mods[m].m, name: x.name });
+    m++;
+  }
+  // bindings no static row covers (2.1.339: buffer, string_decoder, util/types, process): one at a time, staying
+  // in the current module while it exports the name in sorted order, else the next module in order that exports
+  // it, else the first one (process is no file module: it sorts last)
+  let cur = -1, prev = null;
+  for (const x of binds) {
+    if (out.has(x.s - base)) continue;
+    let m = cur >= 0 && mods[cur].ex.has(x.name) && prev !== null && x.name > prev ? cur : -1;
+    for (let k = cur + 1; m < 0 && k < M; k++) if (mods[k].ex.has(x.name)) m = k;
+    for (let k = 0; m < 0 && k < M; k++) if (mods[k].ex.has(x.name)) m = k;
+    if (m < 0) continue;
+    out.set(x.s - base, { module: mods[m].m, name: x.name }); cur = m; prev = x.name;
+  }
+  return out;
+}
+
+/** x26-relative static words the code loads / stores (`sub xN, x26, #P, lsl #12` then `ldr|str xM, [xN, #d]`),
+ *  and the page-aligned base that, with `offs` counted from x26 - base, puts no binding on a stored word and the
+ *  most on words loaded into x10 (the callee register of the call stubs: imports are mostly functions), then the
+ *  most on loaded words (statics are dense: plain loads alone fit many bases; 2.1.339: 181 vs at most 4) */
+function fitStaticBase(img, offs) {
+  const ld = new Set(), ld10 = new Set(), stw = new Set();
+  for (let a = 0; a + 12 <= img.codeSize; a += 4) {
+    const w = img.word(a);
+    if ((w & 0xffc003e0) >>> 0 !== (0xd1400000 | (26 << 5)) >>> 0) continue;
+    const rd = w & 31, P = ((w >>> 10) & 0xfff) * 4096;
+    for (let j = 1; j <= 2; j++) {
+      const u = img.word(a + 4 * j), rn = (u >>> 5) & 31, o = ((u >>> 10) & 0xfff) * 8 - P, op = (u & 0xffc00000) >>> 0;
+      if (rn !== rd) continue;
+      if (op === 0xf9400000) { ld.add(o); if ((u & 31) === 10) ld10.add(o); }
+      else if (op === 0xf9000000) stw.add(o);
+      break;
+    }
+  }
+  let best = null, bc = -1, bl = -1;
+  const span = Math.max(...offs) + 8;
+  for (let base = Math.ceil(span / 4096) * 4096; base <= 0x1000000; base += 4096) {
+    let c = 0, l = 0, bad = false;
+    for (const o of offs) { if (stw.has(o - base)) { bad = true; break; } if (ld10.has(o - base)) c++; if (ld.has(o - base)) l++; }
+    if (!bad && (c > bc || (c === bc && l > bl))) { bc = c; bl = l; best = base; }
+  }
+  return bc > 0 ? best : null;
 }
 
 /** unsigned 32-bit remainder by a constant, as the compiler emits it (magic-number quotient, then
@@ -143,7 +228,7 @@ const isS = (o) => o && o.t === 'reg' && o.k === 's';
 const RT = (t) => ({ k: 'rt', t });
 // a register's fact kept in a frame slot it is spilled to: the value kind and what is known of the object
 // (its shape, a collection, a string), not the facts that name another register or a local's expression
-const spillFact = (f) => { if (!f) return RT('?'); const r = RT(f.t); for (const k of ['shape', 'coll', 'isStr', 'str', 'callee', 'cptr']) if (f[k] !== undefined) r[k] = f[k]; return r; };
+const spillFact = (f) => { if (!f) return RT('?'); const r = RT(f.t); for (const k of ['shape', 'coll', 'isStr', 'str', 'callee', 'cptr', 'ta']) if (f[k] !== undefined) r[k] = f[k]; return r; };
 const spSlot = (off) => `s${off < 0 ? 'm' + -off : off}`;
 
 /** argument registers a stub rule reads that the caller may never write itself (it passes them through) */
@@ -276,7 +361,7 @@ export class Raiser {
         const i = decode(this.img.word(a), a);
         if (!(i.mnemonic === 'mov' || i.mnemonic === 'movz' || i.mnemonic === 'movk')) break;
         const mt = this.map.target(a + 4);
-        if (mt) return mt.name + (mt.operation ? '->' + mt.operation : '');
+        if (mt) return stubKind(this.img, a + 4).family;
       }
     }
     const k = stubKind(this.img, t);
@@ -589,7 +674,7 @@ export class Raiser {
         const a = A[k], b = B[k];
         if (a && b && same(a, b)) R[k] = a;
         else if ((a && a.k !== 'rt' && a.k !== 'c') || (b && b.k !== 'rt' && b.k !== 'c')) R[k] = { k: 'conflict' };
-        else { R[k] = RT((a && a.k === 'rt' ? a.t : null) || (b && b.k === 'rt' ? b.t : null) || '?'); if (a && b && a.coll && b.coll) R[k].coll = true;
+        else { R[k] = RT((a && a.k === 'rt' ? a.t : null) || (b && b.k === 'rt' ? b.t : null) || '?'); if (a && b && a.coll && b.coll) R[k].coll = true; if (a && b && a.ta && b.ta) R[k].ta = true;
           // one object of either path's shape (a merge after a shape guard): the union of the shapes
           else if (a && b && a.k === 'rt' && b.k === 'rt' && a.t === b.t && a.shape != null && b.shape != null) { const u = [...new Set([a.shape, b.shape].flat())]; R[k].shape = u.length === 1 ? u[0] : u; }
           else if (process.env.RAISE_MEETDBG && k === process.env.RAISE_MEETDBG) console.error('  meet', k, JSON.stringify([a, b], (q, v) => typeof v === 'bigint' ? v.toString(16) : v)); }
@@ -634,6 +719,10 @@ export class Raiser {
               if (postImm !== null && i.writeback) F[rk(mem.base)] = { k: 'sp', off: base.off + postImm };
               continue;
             }
+            { const tad = this.desc.cell.typedArray, bb = F[rk(mem.base)];
+              if (m === 'ldp' && tad && bb && bb.k === 'rt' && bb.ta && (mem.disp || 0) === tad.vector && tad.length === tad.vector + 8 && !isW(o[0]) && !isW(o[1]) && !i.writeback) {
+                const ob = usedLocal(rk(mem.base)); setRt(rk(o[0]), 'tav', ob); setRt(rk(o[1]), 'w', `${ob}.length`); continue;
+              } }
             if (this.fieldAccess(m === 'ldp', [rk(o[0]), rk(o[1])], [isW(o[0]), isW(o[1])], rk(mem.base), F, mem.disp || 0, isW(o[0]) ? 4 : 8, setRt, st, usedLocal, i.writeback)) continue;
             if (this.heap.memPair({ m, o, F, i, mem, setRt, st, usedLocal })) continue;
             fail('mem:pair-heap'); if (process.env.RAISE_DEBUG && emitting) console.error('  pair base', rk(mem.base), JSON.stringify(F[rk(mem.base)])); continue;
@@ -774,6 +863,17 @@ export class Raiser {
                   if (!sf || sf.k === 'rt') { usedLocal(slot); st(`${slot} = ${usedLocal(src)};`); }
                 }
               }
+              continue;
+            }
+            // a typed array's mode byte (descriptor cell.typedArray): 0 for a host typed array (fast, not detached), else 7
+            // (the compiled code's slow path); its base is then read as a typed array (vector / length words)
+            const tad = this.desc.cell.typedArray;
+            if (isLoad && (m === 'ldurb' || m === 'ldrb') && tad && mem.disp === tad.mode && !mem.index && base && base.k === 'rt' && (base.t === 'v' || base.t === '?')) {
+              const ob = usedLocal(br), fb = { ...base, ta: true }; setRt(d, 'w', `$taMode(${ob})`); if (rk(o[0]) !== br) F[br] = fb; continue;
+            }
+            if (isLoad && (m === 'ldur' || m === 'ldr') && tad && base && base.k === 'rt' && base.ta && !mem.index && !d.startsWith('d') && (mem.disp === tad.vector || mem.disp === tad.length)) {
+              const ob = usedLocal(br);
+              if (mem.disp === tad.vector) setRt(d, 'tav', ob); else setRt(d, 'w', `${ob}.length`);
               continue;
             }
             if (isLoad && (m === 'ldurb' || m === 'ldrb') && mem.disp === this.desc.cell.typeByte && base && base.k === 'rt') { F[d] = { k: 'jt', of: br }; continue; }
@@ -1234,7 +1334,9 @@ export class Raiser {
         }
         const exp = [...S.exp].filter((r) => locals.has(r) || F[r]);
         for (const r of exp) if (F[r] && F[r].k === 'opaque') fall(F[r].why, B.b);
-        const sets = exp.map((r) => { const fe = F[r]; if (fe && fe.k === 'c') return `G.${r} = ${r.startsWith('d') ? numText(f64bits(fe.v)) : this.constAs(fe.v, '?', r)};`; if (fe && fe.k === 'rt') return `G.${usedLocal(r)} = ${r};`; return ''; }).filter(Boolean);
+        const NTr = BigInt(this.desc.jsvalue.numberTag);
+        // a returned x0 word with the number tag is a JS number (a boxed int32 -1 is 0xfffe0000ffffffff, not a raw word)
+        const sets = exp.map((r) => { const fe = F[r]; if (fe && fe.k === 'c') return `G.${r} = ${r.startsWith('d') ? numText(f64bits(fe.v)) : this.constAs(fe.v, r === 'x0' && (fe.v & NTr) ? 'v' : '?', r)};`; if (fe && fe.k === 'rt') return `G.${usedLocal(r)} = ${r};`; return ''; }).filter(Boolean);
         emit(B.b, `${sets.join(' ')} return${S.async ? ' $ret' : ''};`); opsOut++;
       } else if (B.noreturn) {
         /* the stub call already emitted a throw */
@@ -1522,6 +1624,11 @@ export class Raiser {
       // a native promise (the await fast path): any host promise
       if (ty.promise !== undefined && flags.c === ty.promise && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? `${t} instanceof Promise` : `!(${t} instanceof Promise)`;
       if (ty.array !== undefined && flags.c === ty.array && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? `Array.isArray(${t})` : `!Array.isArray(${t})`;
+      // one typed-array JSType: a host typed array of that kind (a Buffer is a Uint8Array)
+      if (ty.typedArrays && flags.c >= ty.typedArrays[0] && flags.c < ty.typedArrays[0] + ty.typedArrays[1].length && (cc === 'eq' || cc === 'ne')) {
+        const e = `(ArrayBuffer.isView(${t}) && ${t}[Symbol.toStringTag] === "${ty.typedArrays[1][flags.c - ty.typedArrays[0]]}")`;
+        return cc === 'eq' ? e : `!${e}`;
+      }
       if (flags.c === ty.firstObject && (cc === 'lo' || cc === 'hs')) return cc === 'hs' ? isObj : `!(${isObj})`;
       return null;
     }
@@ -1616,6 +1723,18 @@ export class Raiser {
   }
 
   /** the immediate a stub thunk moves into register r before its jump */
+  /** Map(x26 offset -> {module, name}) of the named imports of Node builtins (builtinImportStatics), the
+   *  modules' exports read from the raising node's own builtins */
+  builtinImports() {
+    if (this._bimp !== undefined) return this._bimp;
+    let ex = null;
+    try {
+      const req = createRequire(import.meta.url); ex = {};
+      for (const m of builtinModules) if (!m.startsWith('_') && !m.includes(':') && !['wasi', 'sys', 'punycode', 'test', 'sqlite', 'sea'].includes(m)) { try { ex[m] = new Set(Object.keys(req(m))); } catch (e) { /* not loadable here */ } }
+    } catch (e) { ex = null; }
+    return (this._bimp = ex && this.text ? builtinImportStatics(this.img, this.text, ex) : null);
+  }
+
   thunkImmOf(t, r) {
     for (let a = t, n = 0; n < 4; n++, a += 4) {
       const i = decode(this.img.word(a), a);
@@ -2503,6 +2622,23 @@ export class Raiser {
     }
     // ---- a copy-on-write array literal: x11 = its storage, a static slot the loader fills from a
     // ProgramTables.requests entry (data node, slot offset from the statics base) -> a fresh array
+    // v5 *InImage: x11 = byte offset in ProgramTables.data of the storage, a butterfly (u32 length at -8) of
+    // 8-byte elements: Int32 = int32 JSValues (low word), Double = raw doubles, Contiguous = JSValues (numbers only here)
+    if ((m = /^NewCopyOnWriteArray\.(Int32|Double|Contiguous)InImage(\.|$)/.exec(name)) && F.x11 && F.x11.k === 'c') {
+      const d = programTable(this.img, this.desc.programTables && this.desc.programTables.dataIndex), off = Number(F.x11.v);
+      const [pa, plen] = this.img.sections.ProgramTables, end = this.img.off + pa + plen;   // range n counts nodes, not bytes
+      const n = d && off >= 8 && off % 8 === 0 && d.at + off <= end ? this.img.u32(d.at + off - 8) : null;
+      if (n === null || n > 65536 || d.at + off + 8 * n > end) return fail('stub:NewCopyOnWriteArray-image');
+      const els = [];
+      for (let k = 0; k < n; k++) {
+        const lo = this.img.u32(d.at + off + 8 * k), hi = this.img.u32(d.at + off + 8 * k + 4);
+        if (m[1] === 'Int32' || (m[1] === 'Contiguous' && hi === 0xfffe0000)) els.push(String(lo | 0));
+        else if (m[1] === 'Double') els.push(numText(this.img.dv.getFloat64(d.at + off + 8 * k, true)));
+        else if (m[1] === 'Contiguous' && hi >= 0x20000 && hi < 0xfffe0000) els.push(numText(f64bits((BigInt(hi) << 32n | BigInt(lo)) - (1n << 49n))));
+        else return fail('stub:NewCopyOnWriteArray-image-cell');
+      }
+      return set('x0', 'v', `[${els.join(', ')}]`);
+    }
     if (/^NewCopyOnWriteArray\./.test(name)) {
       const els = F.x11 && F.x11.k === 'rt' && typeof F.x11.staticOff === 'number' ? this.staticData(F.x11.staticOff) : null;
       if (!els) return fail('stub:NewCopyOnWriteArray-storage');
@@ -2602,6 +2738,25 @@ export class Raiser {
       if (!mod) return fail('stub:RequireModule-unit' + (src ? ':' + src : ''));
       return set('x10', 'v', `$mod(${JSON.stringify(mod)})`);
     }
+    // a builtin cell seen from a module (operationAOTModuleBuiltinCell -> Modules::builtinCell(BuiltinID x10,
+    // ModuleID x11)): %ImportMeta% is that module's import.meta, any other builtin the host's
+    if (/->ModuleBuiltinCell$/.test(name)) {
+      const imm = (r) => { const v = this.thunkImmOf(target, r); return v !== null ? v : F[r] && F[r].k === 'c' ? Number(F[r].v) : null; };
+      const id = imm('x10'), mod = imm('x11'), nm = id !== null && this.builtins ? this.builtins[id] : null;
+      if (!nm || mod === null) return fail('stub:ModuleBuiltinCell-args');
+      return set('x10', 'v', nm === '%ImportMeta%' ? `$importMeta(${mod})` : `$B(${JSON.stringify(nm)})`);
+    }
+    // `new Uint8Array([...])` (operationAOTTypedArrayOfPlainArray): x1 = the plain array, w2 = JSC TypedArrayType
+    // (1 Int8, 2 Uint8, 3 Uint8Clamped, 4 Int16, 5 Uint16, 6 Int32, 7 Uint32, 8 Float16, 9 Float32, 10 Float64,
+    // 11 BigInt64, 12 BigUint64); x0 = the typed array (0 = threw)
+    if (/->TypedArrayOfPlainArray$/.test(name)) {
+      const T = [null, 'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float16Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array'];
+      const k = F.x2 && F.x2.k === 'c' ? T[Number(F.x2.v & 0xffffffffn)] : null, a = val('x1');
+      if (!k || a === null) return fail('stub:TypedArrayOfPlainArray-args');
+      set('x0', 'v', `new ${k}(${a})`); F0.x0.typedArray = k; return;
+    }
+    // a typed array's length (operationAOTTypedArrayLength, the slow path of an inline .length): x0 = the view
+    if (/->TypedArrayLength$/.test(name)) { const v = val('x0'); if (v === null) return fail('stub:TypedArrayLength-args'); return set('x0', 'v', `${v}.length`); }
     if (/->FillBuiltinValue$/.test(name)) {
       const key = F.x10 && F.x10.k === 'c' ? Number(F.x10.v & 0xffffffn) : null, nm = key !== null && this.builtins ? this.builtins[key] : null;
       if (!nm) return fail('stub:FillBuiltinValue-key');
@@ -2716,6 +2871,12 @@ export class Raiser {
     }
     // ---- typeof (AOTStubsValues.cpp): x0 -> the type string in x0
     if (name === 'TypeOf') { const v = val('x0'); if (v === null) return fail('stub:TypeOf-args'); return set('x0', 'v', `typeof ${v}`); }
+    // ---- a new array the caller fills itself (v5 NewArrayWithLength: x9 = capacity << 8 | length, zeroed words
+    // = holes, x0 = the array or 0 when the inline allocation fails; the caller then stores through its butterfly)
+    if (name === 'NewArrayWithLength' && F.x9 && F.x9.k === 'c' && this.desc.newArrayWithLength) {
+      const len = Number(F.x9.v & ((1n << BigInt(this.desc.newArrayWithLength.lengthBits)) - 1n));
+      return set('x0', 'v', `new Array(${len})`);
+    }
     // ---- array literal: elements x1..xN -> x0
     if ((m = /^ArrayLiteral\.n(\d+)(?:\.\w+)?$/.exec(name))) {
       const els = Array.from({ length: +m[1] }, (_, k) => val('x' + (k + 1)));
@@ -2760,9 +2921,11 @@ export class Raiser {
       if (o && f !== undefined) {
         // a v5 image with module programs: the program starts the module whose program calls the entry
         // function; the roots are the bodies of the modules it starts (statically: every dependency)
-        const mods = this.modulePrograms();
+        const mods = this.modulePrograms(), sm = this.opts.startModule;
         if (mods) {
-          for (let n = 0; n < mods.n; n++) if (mods.prog(n).some(([op, arg]) => op === 2 && arg === f)) {
+          // --start-module N: the runtime starts the module of the standalone graph's entry point ([x26+0x25a0] - 1,
+          // filled at run time; header.entry can be another entry point's body: 2.1.339 names a preloaded script's)
+          for (let n = 0; n < mods.n; n++) if (sm !== undefined && sm !== null ? n === sm : mods.prog(n).some(([op, arg]) => op === 2 && arg === f)) {
             this.startModule = n;
             const seen = new Set(), fns = [], walk = (m) => { if (seen.has(m)) return; seen.add(m); for (const [op, arg] of mods.prog(m)) { if (op === 1) walk(arg); else if (op === 2) fns.push(arg); } };
             walk(n); this.modulesUsed = seen;
@@ -2894,7 +3057,10 @@ export class Raiser {
       for (const g of want) if (!srcOf.has(g)) { const src = `  function f${g}() { $fb("unraised f${g}"); }\n`; srcOf.set(g, src); fns.push(src); }
     }
     const closures = [...this.closureEntry].filter(([, g]) => !O.reach || srcOf.has(g)).map(([n, g]) => `${n}: f${g}`).join(', ');
-    const statics = [...this.statics].map((s) => `${s} = 0`);
+    // named imports of Node builtins: statics the loader fills (builtinImportStatics)
+    const bis = this.statics.size ? this.builtinImports() : null;
+    const statics = [...this.statics].map((s) => { const m = /^Sm([0-9a-f]+)$/.exec(s), b = m && bis ? bis.get(-parseInt(m[1], 16)) : null;
+      return b ? `${s} = $imp(${JSON.stringify('node:' + b.module)}, ${JSON.stringify(b.name)})` : `${s} = 0`; });
     return `"use strict";
 // raised by tools/bun-aot/raise.mjs
 ${this.opts.lib ? '' : '('}function () {
@@ -2917,6 +3083,22 @@ ${this.heap.prelude()}  const G = {};
     "%AsyncFunction%": () => Object.getPrototypeOf(async function () {}).constructor, "%TypedArray%": () => Object.getPrototypeOf(Uint8Array) };
   // @module.name: an export of the host's Node layer (claude-qjs: hosts/ios/ClaudeHost/js/node.js; node: its own modules)
   const $mod = (m) => { const r = typeof require === "function" ? require : $glob.require; if (!r) $fb("host module " + m + " (no require on this host)"); return r(m); };
+  // a typed array's mode byte as the compiled code tests it: 0 = a fast, attached typed array
+  const $taMode = (o) => (ArrayBuffer.isView(o) && !(o instanceof DataView) ? 0 : 7);
+  // a named import of a Node builtin module (the loader fills its static before any code runs)
+  // A standalone executable's embedded files sit under /$bunfs/: node:fs / node:fs/promises functions see such paths
+  // under BUNAOT_BUNFS (tools/bun-aot/bunfs.mjs extracts them) when the host names that directory
+  const $bunfs = (typeof process === "object" && process.env && process.env.BUNAOT_BUNFS) || $glob.__bunAotBunfs || null;
+  const $bfp = (p) => (typeof p === "string" && p.startsWith("/$bunfs/") ? $bunfs + p.slice(7) : p);
+  const $imp = (m, n) => { let v; try { v = $mod(m)[n]; } catch (e) { return undefined; }
+    return $bunfs && typeof v === "function" && (m === "node:fs" || m === "node:fs/promises") ? function (...a) { return v.apply(this, a.map($bfp)); } : v; };
+  // import.meta of module n (ModuleBuiltinCell %ImportMeta%): a compiled program's modules live under /$bunfs/root;
+  // a v5 image names no module files, so the file is module-n.js unless the host supplies __bunAotImportMeta(n)
+  const $metas = new Map(), $importMeta = (n) => { if ($metas.has(n)) return $metas.get(n);
+    const hm = typeof $glob.__bunAotImportMeta === "function" ? $glob.__bunAotImportMeta(n) : null, dir = "/$bunfs/root", file = "module-" + n + ".js";
+    const m = hm || { dir, dirname: dir, file, filename: dir + "/" + file, path: dir + "/" + file, url: "file://" + dir + "/" + file,
+      main: n === ${this.startModule !== undefined ? this.startModule : 0}, env: typeof process === "object" ? process.env : {}, resolve: (s) => s };
+    $metas.set(n, m); return m; };
   // with a host runtime loaded (tools/bun-aot/runtime/bunhost.js) every builtin-table name goes through it
   const $H = $glob.__bunAotHost;
   const $B = (path) => { const ps = path.split("."); if ($H && !(ps[0] in $intr)) return $H.resolve(path); let v = ps[0][0] === "%" ? $intr[ps.shift()]() : ps[0][0] === "@" ? $mod(ps.shift().slice(1)) : $glob; for (const p of ps) v = v[p]; return v; };
@@ -3022,7 +3204,7 @@ export function raise(binPath, builtinsPath, opts = {}) {
 if (process.argv[1] && process.argv[1].endsWith('raise.mjs')) {
   const args = process.argv.slice(2);
   const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
-  const { code, stats } = raise(args[0], opt('--builtins', null), { count: args.includes('--count'), lib: args.includes('--lib'), sample: +opt('--sample', 0), map: opt('--map', null), structure: !args.includes('--no-structure'), reach: args.includes('--reach') ? (opt('--reach', '') || '').split(',').filter((x) => /^\d+$/.test(x)).map(Number) : null, reachMax: +opt('--reach-max', 0), budget: +opt('--budget', 0), progress: args.includes('--progress'), noRecords: args.includes('--no-records'), letLocals: args.includes('--let'), alias: !args.includes('--no-alias'), ssa: args.includes('--ssa') });
+  const { code, stats } = raise(args[0], opt('--builtins', null), { count: args.includes('--count'), lib: args.includes('--lib'), sample: +opt('--sample', 0), map: opt('--map', null), structure: !args.includes('--no-structure'), reach: args.includes('--reach') ? (opt('--reach', '') || '').split(',').filter((x) => /^\d+$/.test(x)).map(Number) : null, reachMax: +opt('--reach-max', 0), startModule: opt('--start-module', null) === null ? null : +opt('--start-module', 0), budget: +opt('--budget', 0), progress: args.includes('--progress'), noRecords: args.includes('--no-records'), letLocals: args.includes('--let'), alias: !args.includes('--no-alias'), ssa: args.includes('--ssa') });
   if (opt('--out', null)) fs.writeFileSync(opt('--out'), code); else process.stdout.write(code);
   if (args.includes('--stats')) {
     const s = { ...stats }; delete s.perFn;

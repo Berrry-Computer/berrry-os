@@ -61,6 +61,14 @@ export class HeapRules {
       F[r1] = { k: 'c', v: 0x7fffffffn };
       return this.hit('heap:bf-length-pair');
     }
+    // two elements stored through a butterfly (`stp x2, x3, [bf, #16]`, an array the caller fills): obj[2], obj[3]
+    if (m === 'stp' && bb && bb.k === 'rt' && bb.t === 'bf' && !bb.str && (mem.disp || 0) >= 0 && (mem.disp || 0) % 8 === 0 && !isW(o[0]) && !isW(o[1]) && !this.off('bf-store-pair')) {
+      const es = [rk(o[0]), rk(o[1])].map((r) => { const sf = F[r]; return r === 'zr' || r.startsWith('d') ? null : sf && sf.k === 'c' ? this.R.constAs(sf.v, 'v', r) : sf && sf.k === 'rt' ? usedLocal(r) : null; });
+      if (es.includes(null)) return false;
+      const obj = usedLocal(rk(mem.base)), k0 = (mem.disp || 0) / 8;
+      st(`${obj}[${k0}] = ${es[0]}; ${obj}[${k0 + 1}] = ${es[1]};`);
+      return this.hit('heap:bf-store-pair');
+    }
     return this.fieldWords(m === 'ldp', [rk(o[0]), rk(o[1])], [isW(o[0]), isW(o[1])], rk(mem.base), F, mem.disp || 0, setRt, st, usedLocal);
   }
   fieldWords(isLoad, regs, ws, br, F, disp, setRt, st, usedLocal) {
@@ -261,6 +269,13 @@ export class HeapRules {
   /** an indexed butterfly element with a 32-bit index (`ldr x10, [bf, w1, uxtw #3]`): obj[i] */
   memIndexed(c) {
     const { m, o, F, d, mem, base, setRt, st, usedLocal, R } = c;
+    // an element of a typed array's vector (the local holds the typed array, type 'tav'): obj[i], the index scaled by the element size
+    if (base && base.k === 'rt' && base.t === 'tav' && !mem.disp && /^ldr(s?b|s?h|sw)?$/.test(m) && !this.off('ta-index')) {
+      const ie = R.intExpr({ ...mem.index, shift: undefined, amt: undefined }, F, usedLocal, false);
+      if (!ie) return false;
+      setRt(d, d.startsWith('d') || d.startsWith('s') ? 'f' : 'w', `${usedLocal(rk(mem.base))}[${ie.e}]`);
+      return this.hit('heap:ta-index');
+    }
     if (!base || base.k !== 'rt' || base.t !== 'bf' || mem.disp || mem.amt !== 3 || !['uxtw', 'sxtw'].includes(mem.ext) || this.off('bf-index32')) return false;
     const ie = R.intExpr({ ...mem.index, ext: mem.ext, shift: undefined, amt: undefined }, F, usedLocal, false);
     if (!ie) return false;

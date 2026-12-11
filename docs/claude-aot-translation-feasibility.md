@@ -1218,6 +1218,62 @@ The JS path for comparison: 2.1.337's `cli.js` on this checkout's claude-qjs thr
 
 Time this round: about 4.5 agent-hours.
 
+### 7.z9 Round 11: builtin imports, the standalone graph, typed arrays (measured)
+
+**Correction to 7.z8.** The thunk the round-10 run stopped at is not RequireModule. It ends in runtime slot 268, ModuleBuiltinCell (x10 = BuiltinID, x11 = ModuleID), and the call that stopped the run was BuiltinID 67, `%ImportMeta%`. The real RequireModule (slot 283, `mov x10,#unit-1; mov x11,...; bl`) is not on the `--version` path. The stub matcher had named the slot-268 thunk after a look-alike. `stubKind` now takes the operation name from the slot a CallOperation thunk ends in, up to `runtimeSlotsCheckedBelow` (300 in the v5 descriptor). Past that bound the v5 slot list is off by four: 2.1.339's slot 451 is NewArrayWithIndexingType by its arguments, and the list has it at 447. New rules: ModuleBuiltinCell gives `$importMeta(mod)` or `$B(name)`, and NewArrayWithLength gives `new Array(n)`.
+
+**Named imports of built-in modules.** A v5 image without function records still says which built-in module each import binding comes from. The bindings are not reached through RequireModule. Each imported name is a static the loader fills in.
+- ProgramTables range 76 holds one 8-byte element per binding: (flags << 24 | identifier, static offset).
+- Range 99 rows (owner, static offset, size) over that span split the bindings into one run per imported module.
+- The runs come in Bun's built-in module order: the file key is the name with `/` replaced by `.`, plus `.ts`. So `fs.promises` comes before `fs`, and `path.posix` before `path` before `path.win32`. Names are sorted within a run.
+
+`builtinImportStatics` assigns modules to the runs:
+- It runs a DP over the host's built-in modules in key order. The score is the fraction of the run's names the module exports, minus 1e-3 for a subpath module.
+- Bindings no row covers fall to a greedy rule: stay in the current module if it exports the name in sorted order, else take the next module. In 2.1.339 that is 30 bindings: Buffer and friends, StringDecoder, the 24 `util/types` predicates and `process.cwd`.
+
+The static offsets count from a base that the tables do not store, so it is fitted:
+- The fit picks the page-aligned base that puts no binding on a stored word and the most bindings on words loaded into x10, the callee register of the call stubs.
+- The x10 test is what makes the fit work: statics are dense, so a plain load count fits many bases.
+- The base is 0x110000 for the canary program m2 and 0x2bc000 for 2.1.339, which gets 181 x10 hits there against at most 4 at any other base.
+
+Each binding's static becomes `$imp("node:<module>", "<name>")`.
+- Both descriptors carry `programTables.builtinImports`.
+- Range 98 (builtin cell, flag << 30 | unit) maps built-in module names to units. In 2.1.339, units 4869..4930 are the built-in module stubs, whose programs are empty.
+- New program `programs/m2-namedimports`: path, fs, fs/promises and os named imports plus `import.meta.dirname`. It passes on node and claude-qjs.
+
+**The standalone module graph.** `bunfs.mjs BIN OUTDIR` reads Bun's standalone graph:
+- the `\n---- Bun! ----\n` trailer;
+- a 32-byte offsets struct;
+- 52-byte records.
+
+It writes every file with contents under `OUTDIR/root/` and the record list to `names.json`. In 2.1.339 that is 155 records and 150 files (3.4 MB), entry record 0, flags 16767.
+
+Raised code sees `/$bunfs/...` paths through `BUNAOT_BUNFS=OUTDIR`: the `node:fs` functions `$imp` returns map `/$bunfs/` to that directory. The extracted files describe the binary, so they stay in the private folder.
+
+**Copy-on-write arrays and typed arrays** (program `programs/m3-magicbytes`: int32 and double array literals, `new Uint8Array([...])`, a byte-signature check in a loop):
+- `NewCopyOnWriteArray.{Int32,Double,Contiguous}InImage`: x11 is the byte offset of the storage in ProgramTables.data (range 57). A u32 length sits at -8, followed by 8-byte elements. The range's n counts nodes, so the bound check uses the section end.
+- `TypedArrayOfPlainArray`: x1 = the array, w2 = the JSC TypedArrayType. It gives `new Uint8Array(x1)` and so on.
+- `TypedArrayLength` gives `.length`.
+- JSType compares against the typed-array types (descriptor `cell.types.typedArrays`, Int8Array = 51) become `ArrayBuffer.isView` plus a `Symbol.toStringTag` test.
+- The view's fields (`cell.typedArray`: mode byte +0x28, vector +0x10, length +0x18) become `$taMode(o)`, `o.length` and `o[i]`. The typed-array fact survives spills and merges.
+- A constant x0 that is returned with the number tag is a JS number. A boxed -1 is returned as -1 now, not as the raw word.
+- The host's `zlib.zstdDecompressSync` (hosts/ios/ClaudeHost/js/node.js) now runs a `zstd` program when one is on PATH; before, it always threw.
+
+**`claude --version` still does not print.**
+- The module that header word +76 starts is not the CLI. It is a script the graph preloads: it reads a zstd asset from `/$bunfs/`, decompresses it, checks its magic bytes and sets two globals.
+- That module now runs to the end on claude-qjs: raise 2.0 s, run 0.45 s, exit 0, no output.
+- The runtime starts the graph's entry module from a static it fills at run time, so the raise cannot read it yet.
+- New flag `--start-module N` starts another module. Module 2 is a guess, not confirmed as the CLI: it is the root module with the most dependencies (116).
+- Raising from module 2 under `--budget 240` raised 4,067 functions in 276 s, 2,689 of them clean. The program runs 3.8 s on claude-qjs, through its dependency modules, and stops in a dependency's body at `NewSetFromData`.
+
+The v5 request format differs from v6. In 2.1.339 the requests range holds (byte offset, 0) pairs whose data nodes do not start at that offset; the array header (0x48 << 32 | count) lands 1 to 4 words later. Not solved this round.
+
+Corpus: **50/50** (28 ladder, speed and program entries plus 22 heap and stub entries; node, qjs where it applies, claude-qjs; whole and reach). Sample raisability: **297/573 = 51.8%**, unchanged from round 10. The new rules fire on paths the sample does not hit, and the slot-name bound keeps the one function the unbounded override had lost (f2000).
+
+Time this round: about 6.5 agent-hours.
+
+The JS path: 2.1.337's `cli.js` stops on claude-qjs with `InternalError: too many local variables` because runprog wraps the whole bundle in one function, and QuickJS caps a function at `JS_MAX_LOCAL_VARS` = 65534 locals. The bundle's top-level declarations become that function's locals. Running the file as a global script or as a module would avoid the cap.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
@@ -1235,3 +1291,4 @@ Time this round: about 4.5 agent-hours.
   7. v5 stub names (7.y): `node stubmatch.mjs refs REFS.json REF...` over canary builds with maps; `node stubmatch.mjs check REF REFS.json` (held-out mapped image) and `check BIN REFS.json KEYREF` (keyed stubs); then `node stubmatch.mjs match BIN REFS.json OUT.map --min high` and `node --max-old-space-size=9000 raise.mjs BIN --map OUT.map --sample 500 --stats --per-fn`. OUT.map describes the binary: keep it in a scratch directory.
   8. Host runtime (7.z): `node builtintable.mjs --from BIN CANARY_PROFILE_ELF LINKER_MAP T.json` (the image's own builtin table, located through the canary's), `node hostinventory.mjs BIN --builtins T.json [--map M] --out inv.json`, `BUNHOST=0 ./runprog.sh cq runtime/hostcheck.js inv.json --host $PWD/runtime/bunhost.js [--names]` (coverage inside claude-qjs; HOST_JS= points at another Node layer for a before run), `./corpus-check.sh [-m node,qjs,cq] [P ...]` (build, raise the whole image, run on all three hosts). inv.json and T.json describe the binary: keep them in a scratch directory.
   9. Reach-limited raise (7.z8): `node --max-old-space-size=12000 raise.mjs BIN --map M --builtins T.json --out OUT --stats --reach [FN,...] [--reach-max K] [--budget SEC] [--progress] [--no-records]`; `RAISE_SUMM_CACHE=FILE` keeps the use/def summaries between runs (90 MB for 2.1.339). Run the output with `TMPDIR=<scratch> ./runprog.sh cq OUT --version` (runprog copies the program to `$TMPDIR`). OUT, the cache and the logs describe the binary: keep them in a scratch directory.
+  10. Standalone graph and other modules (7.z9): `node bunfs.mjs BIN DIR` extracts the `/$bunfs/` files, and `BUNAOT_BUNFS=DIR` makes raised code read them. Add `--start-module N` to step 9 to start module N instead of the one the header names. `zstd` on PATH lets the host decompress zstd assets. DIR describes the binary: keep it in a scratch directory.

@@ -2060,7 +2060,16 @@ define('zlib', function () {
     };
     z[Cls] = z['create' + Cls];
   });
-  z.zstdDecompressSync = z.zstdCompressSync = function () { throw new Error('zstd is not supported by the Berrry iOS host'); };
+  // zstd: no codec in the host; a `zstd` program on PATH does it where there is one (Mac, a bootstrap with zstd),
+  // else it throws as before (a Bun standalone build's embedded assets are zstd frames: Bun.zstdDecompressSync)
+  function zstdCli(args, what) {
+    return function (data) {
+      var r; try { r = need('child_process').spawnSync('zstd', args, { input: Buffer.from(data), maxBuffer: 1 << 30 }); } catch (e) { r = null; }
+      if (!r || r.error || r.status !== 0) throw new Error('zstd ' + what + ' is not supported by this host' + (r && r.stderr && r.stderr.length ? ': ' + String(r.stderr).trim() : ''));
+      return r.stdout;
+    };
+  }
+  z.zstdDecompressSync = zstdCli(['-dcq'], 'decompression'); z.zstdCompressSync = zstdCli(['-cq'], 'compression');
   z.crc32 = function (d, init) { var c = (init ^ -1) >>> 0; d = typeof d === 'string' ? Buffer.from(d) : d; for (var i = 0; i < d.length; i++) { c ^= d[i]; for (var j = 0; j < 8; j++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1)); } return (c ^ -1) >>> 0; };
   return z;
 });

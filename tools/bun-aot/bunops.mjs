@@ -436,7 +436,15 @@ export function stubKind(img, t) {
   if (img._stubKinds.has(t)) return img._stubKinds.get(t);
   let r = { kind: 'inline' };
   const st = img.stubAt(t), mt = img.map && img.map.target(t);
-  if (mt) r = { kind: 'keyed', family: mt.name + (mt.operation ? '->' + mt.operation : ''), map: mt };
+  if (mt) {
+    // a matched (not compiled-with) map can name a slot thunk's operation from a look-alike: the runtime-table slot
+    // it ends in (descriptor runtimeSlots) is authoritative (2.1.339: ModuleBuiltinCell thunks matched as RequireModule)
+    // only below descriptor runtimeSlotsCheckedBelow: past it the v5 list is off (2.1.339 slot 451 is
+    // NewArrayWithIndexingType by its arguments, list index 447)
+    const rs = img.desc && img.desc.runtimeSlots, sl = rs && /^CallOperation/.test(mt.name) ? slotOfThunk(img, t) : null;
+    const op = sl !== null && rs[sl] && sl < (img.desc.runtimeSlotsCheckedBelow || 0) ? rs[sl] : mt.operation;
+    r = { kind: 'keyed', family: mt.name + (op ? '->' + op : ''), map: mt };
+  }
   else if (st) r = { kind: 'keyed', family: st.family };
   else {
     let a = t, slot = null;
@@ -452,6 +460,20 @@ export function stubKind(img, t) {
   }
   img._stubKinds.set(t, r);
   return r;
+}
+
+/** the runtime-table slot a CallOperation thunk ends in: register moves, at most 3 jumps, then
+ *  `mov w9, #slot * 8; b trampoline`, else null */
+export function slotOfThunk(img, t) {
+  let a = t, slot = null;
+  for (let n = 0, j = 0; n < 12 && a >= 0 && a + 4 <= img.codeSize; n++) {
+    const i = decode(img.word(a), a), m = i.mnemonic, br = i.sem.br;
+    if ((m === 'mov' || m === 'movz') && i.ops[0].r === 'w9' && i.ops[1].t === 'imm' && Number(i.ops[1].v) % 8 === 0) slot = Number(i.ops[1].v);
+    else if (br && br.kind === 'jump') { if (slot !== null) return slot >> 3; if (++j > 3) return null; a = br.target; continue; }
+    else if (!(m === 'mov' || m === 'movz' || m === 'movk')) return null;
+    a += 4;
+  }
+  return null;
 }
 
 export function stubPredicate(img) {
