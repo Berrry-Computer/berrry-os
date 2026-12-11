@@ -373,7 +373,7 @@ function drawComments(ctx, env, d, s, y) {
 
 function drawEditor(ctx, env, d, s) {
   // The sheet sits above the soft / overlay keyboard, sized to its lines.
-  if (env.showKeyboard) env.showKeyboard('text');   // sets keyboardInset for this frame
+  if (env.showKeyboard) env.showKeyboard('prose');   // sets keyboardInset for this frame
   var W = env.w, H = env.h, inset = (env.system && env.system.keyboardInset) || 0;
   var bottom = H - inset, lineH = FONT.body + 8;
   var maxLines = Math.max(2, Math.min(8, Math.floor((bottom - KEY_H - 40 - 90) / lineH)));
@@ -385,7 +385,7 @@ function drawEditor(ctx, env, d, s) {
   ctx.setFont(FONT.small, 'bold');
   ctx.fillText(bl ? 'EDIT  ·  lines ' + (bl.line0 + 1) + '-' + (bl.line1 + 1) : 'NEW BLOCK', PAD, top + 14);
   inputField(ctx, env, s, 'draft', { id: 'blk', x: PAD, y: top + 40, w: W - PAD * 2, h: fh, focused: true, managed: true,
-                                     multiline: true, maxLines: maxLines });
+                                     multiline: true, prose: true, maxLines: maxLines });
   H = bottom;
   // Ask hands this block to an agent (lib/_askagent.js).
   var keys = bl ? [['Cancel', 'cancel'], ['Ask', 'ask'], ['Delete', 'delete'], ['Save', 'save']] : [['Cancel', 'cancel'], ['Save', 'save']];
