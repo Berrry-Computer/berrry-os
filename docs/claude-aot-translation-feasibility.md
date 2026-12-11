@@ -1143,6 +1143,63 @@ Estimate: about 2 agent-hours for steps 1 and 2, then 2 to 4 agent-hours for the
 
 Time this round: about 4 agent-hours.
 
+### 7.z7 Round 9: closure numbers, slot names, the 50% gate (measured)
+
+Same sample as 7.z4 and 7.z5: `--sample 500 --stats --per-fn`, 573 functions. This round's Claude-derived files (TypeScript 5.9.3 and rollup 4.70.2 reference builds, the stubmatch map, logs) were kept in the git-ignored `build/claude-aot-private/`; nothing from it is committed. The map was rebuilt from 49 corpus images plus the two reference builds (47,175 signatures, 6,788 names). With it the round-7 code measures 258 instead of 257.
+
+| step | raised without fallback |
+| --- | ---: |
+| round-7 code (8294d3ba), rebuilt map (baseline) | 258 = 45.0% |
+| + round 8 (spill facts, summaries, classes) + round 9 closure numbering, `cinc ..., vs` after `fcvtzs` | 265 = 46.2% |
+| + v5 descriptor keys (`scopeLayout`, `fieldAbsent`, `layoutFlagsWord`, well-known symbols) | 268 = 46.8% |
+| + MapHas / MapGet `.AnyValue` blob signatures, `AreHeldFieldsFilled`, runtime-table slot names | 281 = 49.0% |
+| + slim-closure JSType test, slot operations (`NewRuntimeError*`, `GetOwnPropertyDescriptor`, `IsPrototypeOf`, `TypedArraySetOfAnyValue`, Map/Set clear, Math leaves, `ArrayJoinOfAnyReceiver`) | **295 = 51.5%** |
+
+Fallbacks by blocker (functions; sole blockers in brackets):
+
+```
+blocker                         r7 code   r9 start   r9 end
+stub:inline (unnamed blob)      140 (25)  138 (37)   124 (35)
+branch:untyped-condition        133 (4)    87 (16)    64 (2)
+mem:heap-load                    75 (2)    66 (2)     56 (1)
+runtime slot thunks              53 (6)    52 (8)     20 (0)
+cmp:untyped                      46 (0)    36 (0)     29 (0)
+alu:operand-not-int              42 (0)    40 (0)     40 (0)
+mem:heap-store                   36 (3)    30 (3)     31 (3)
+select:untyped-condition         23 (0)     8 (0)      9 (0)
+CallMethodOfBuiltinClassAtSite   20 (5)    20 (5)     20 (5)
+call:symbolic-arg                19 (5)    17 (5)     18 (5)
+raised                          258        265        295
+```
+
+What changed (`raise.mjs`, both descriptors):
+
+- **Closure numbers from the class member list.** `closureTable` used to number the ids that have a GenericCallEntry or are never called directly; p9 needed one more (a class method that is also called directly) plus the ids made by non-slim `NewClosure` and the hoisted `main`. Numbering now follows ClassData member order, non-slim NewClosure ids and the hoisted top-level function. Builtin closures (`builtinClosures` in the canary descriptor) are matched by source position; they are build-specific, so v5 has none.
+- **p9 after that.** `ThrowAtSite` generic entries, scope cells (`scopeLayout`, ProgramTables kind 3), absent optional fields (FieldData low 2 bits = 3, `fieldAbsent`), the layout flags word (byte 8, `layoutFlagsWord`) and its held-fields fast path (`AreHeldFieldsFilled`: x0 object, result in w10), `CallToStringAtSite`, compares against tag / bool / empty-field words, value `csel`, `AllocateInstance` (allocates from the constructor's prototype, with the subclass's Instance layout), `GetConstructPrototype`, and a shape store (a negative constant written to the shape word) as a shape change. `vs` / `vc` after a 64-bit compare with a small immediate is never overflow (`cmn x1, #1; cinc x1, x1, vs` after `fcvtzs`).
+- **ValueEqualsLiteralOfLength** for 7 characters is two overlapping 4-byte halves; 5 and 6 are packed straight (the 7.z6 decode broke p8's row order).
+- **v5 blob signatures.** `MapHas.AnyValue` (hash probe, then `mov x0, #7; ret` on the found path; the canary's `MapHas.String` shares the prefix, so the found path is checked) and `MapGet.AnyValue` (starts with a static cache compare). These were 7.z5's "regex string-method entries": `inline@7e0d334` (16 functions) is MapHas.
+- **Runtime-table slot names.** A slot thunk is `mov w9, #slot * 8; b trampoline` (x0 = Instance, `ldr [[x26], x9]; blr`). The Entry order of `AOTRuntimeTable.h` is the schema's runtime declaration order (`aot/ir/AOTSchema.def` includes runtime-operations, runtime-property-operations, runtime-builtin-operations and the runtime-straight-*.def files; `runtime A, B :` declares A then B), 615 names, taken from oven-sh/WebKit ed67c459b7, the last change to that header at image format 5. It is the v5 descriptor's `runtimeSlots`. Checks: an `Object.getOwnPropertyDescriptor`-shaped site at slot 465 = GetOwnPropertyDescriptor; NewRuntimeErrorWithName sites pass RuntimeErrorKind 7 (NotDestructurable) and an identifier, then throw; the canary's own map names agree with the list up to about entry 436, after which the canary is 4 entries later (it inserted 4 operations). A slot passes arguments from x1, so rules written for the register-preserving convention (x0 / x10) are refused for it.
+- **A slim-closure JSType test** (`ldurb [x0, #5]; cmp #99`, before ChangedClosureHasNumber.Slim) is `typeof v === "function"`, from the descriptor's callable ranges.
+- A merge-edge crash on a missing fact, met in the first whole-image raise, is fixed.
+
+Corpus (public Bun canary): **47/47 pass on node and claude-qjs**; 44 pass on qjs, 3 have no qjs run (p6, p8, p9). p9-taskrunner passes for the first time. New program: `stubs/r9-classes` (class fields, subclass allocation, super calls). A promise program (`r9-promises`) was dropped: it needs global-object field loads, ResolvePromise and ConcatenateInteger.
+
+**Whole-program attempt (`claude --version`).** The sample cleared the 50% gate, so a whole-image raise was started on the Mac: `raise.mjs BIN --map M --builtins T.json --out OUT --stats`, where T.json is the image's own builtin table from `builtintable.mjs --from`. It did not get as far as claude-qjs.
+- The first run crashed after 13.9 min (353 s CPU, about 1.6 GB RSS): a merge edge whose successor had no fact for a register. That is fixed.
+- The second run was stopped after 34 min CPU. It had not written its output, and the raiser prints no progress, so how far it got is unknown.
+
+`--version` therefore never ran. The next step is to raise only what `--version` reaches (40 functions per the section 4 trace, plus their callees) and leave everything else to the host, rather than raising all 286,500 functions. That needs a reach-limited mode (`--reach FN,...`) and per-function progress output, about 1 to 2 agent-hours. When the raised code runs on claude-qjs, `runprog.sh` must be given `TMPDIR` inside the private folder, because it copies the program to a temp directory.
+
+Next blockers:
+
+- **Unnamed blob entries** (124 functions, 35 sole): still the biggest. A flat tail; the largest left are a regular-function prologue at 297bc0 (4) and `ldur x0, [x29, #-8]; b` handler thunks (3).
+- **Untyped branches and compares** (64 + 29): down from 133 + 46, now mostly in functions with other blockers. They need type facts carried across joins.
+- **Heap loads and stores** (56 + 31): global-object fields and loads through untyped bases.
+- **CopyObjectAndDefine** (8 functions): the list layout (`firstName`, `count`, values on the stack) is not decoded yet.
+- **CallMethodOfBuiltinClassAtSite count** (20, 5 sole), unchanged since 7.z5.
+
+Time this round: about 7 agent-hours.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).

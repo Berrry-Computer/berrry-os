@@ -313,12 +313,16 @@ export function stubRule(R, name, c) {
     set('x0', 'w', `(${a} === ${b} ? 1 : 0)`); return true;
   }
   // a value (Value*: any value, String*: a string cell) in x11 against a short literal whose 8-bit characters
-  // are packed little-endian into x9 -> Z set when equal
+  // are packed little-endian into x9 (7: two overlapping 4-byte halves, checked on p9) -> Z set when equal
   if ((m = /^(?:Value|String)EqualsLiteralOfLength\.n(\d+)(?:\.\w+)?$/.exec(name))) {
     const v = val('x11'), n = +m[1], w = F.x9 && F.x9.k === 'c' ? F.x9.v : null;
     if (v === null || w === null || n > 8) { fail('stub:EqualsLiteralOfLength-args'); return true; }
+    // 7 characters are two overlapping 4-byte loads (no 3-byte load): characters 0..3 in the low half,
+    // 3..6 in the high one; 5 and 6 are 4 + 1 / 4 + 2 bytes, packed straight
     let s = '';
-    for (let k = 0; k < n; k++) s += String.fromCharCode(Number((w >> BigInt(8 * k)) & 0xffn));
+    const at = (k) => String.fromCharCode(Number((w >> BigInt(8 * k)) & 0xffn));
+    if (n === 7) { for (let k = 0; k < 4; k++) s += at(k); for (let k = 1; k < 4; k++) s += at(4 + k); }
+    else for (let k = 0; k < n; k++) s += at(k);
     return flags(`${v} === ${JSON.stringify(s)}`);
   }
   // a value in x11 against n 8-bit characters at byte w9 of the image's Text -> Z set when equal
