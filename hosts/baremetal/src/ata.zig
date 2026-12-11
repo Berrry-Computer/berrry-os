@@ -67,7 +67,11 @@ fn waitDrq() Error!void {
 }
 
 pub fn init() void {
-    if (comptime !arch.has_port_io) return;
+    if (comptime !arch.has_port_io) {
+        // The board's own disk (a Pi's SD card, sdhci.zig) sets `backend`.
+        if (comptime @hasDecl(arch.impl.board, "blockInit")) arch.impl.board.blockInit();
+        return;
+    }
     arch.outb(CTRL, 0x02); // nIEN: no interrupts, we poll
     // A floating bus reads 0xff.
     if (arch.inb(STATUS) == 0xff) return;

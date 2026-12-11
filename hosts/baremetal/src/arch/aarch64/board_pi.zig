@@ -161,10 +161,99 @@ pub fn bootParse(x0: usize) void {
     } else serial.print("mailbox fb: refused\n", .{});
 }
 
-pub fn init() void {}
+/// GET_CLOCK_RATE (mailbox tag 0x00030002): 1 = EMMC, 12 = EMMC2.
+fn clockRate(id: u32) u32 {
+    mb = @splat(0);
+    mb[0] = 8 * 4;
+    mb[2] = 0x0003_0002;
+    mb[3] = 8;
+    mb[5] = id;
+    if (!mboxCall(8)) return 0;
+    return mb[6];
+}
 
-pub fn pollInput() void {}
+// ---- SD card (sdhci.zig) -----------------------------------------------------------
 
-pub fn pollPointer() ?struct { x: i32, y: i32, down: bool } {
-    return null;
+const sdhci = @import("../../sdhci.zig");
+const emmc: usize = periph + 0x30_0000; // Arasan SDHCI ("EMMC")
+const emmc2: usize = periph + 0x34_0000; // Pi 4 only
+
+/// GPIO 48-53 to ALT3: the Pi 3's SD slot on the Arasan controller instead
+/// of the firmware's SDHOST (QEMU switches the card with the same pins).
+fn sdPins() void {
+    var f4 = mmio.r32(gpio + 0x10); // 48, 49: bits 24-29
+    f4 &= ~@as(u32, 0x3f << 24);
+    f4 |= (7 << 24) | (7 << 27);
+    mmio.w32(gpio + 0x10, f4);
+    var f5 = mmio.r32(gpio + 0x14); // 50-53: bits 0-11
+    f5 &= ~@as(u32, 0xfff);
+    f5 |= 7 | (7 << 3) | (7 << 6) | (7 << 9);
+    mmio.w32(gpio + 0x14, f5);
+    if (!pi4) {
+        // Pull-ups on CMD and DAT0-3 (49-53), none on CLK (48).
+        mmio.w32(gpio + 0x94, 2);
+        delay(150);
+        mmio.w32(gpio + 0x9c, 0x1f << (49 - 32));
+        delay(150);
+        mmio.w32(gpio + 0x94, 0);
+        mmio.w32(gpio + 0x9c, 0);
+    }
+}
+
+/// The SD card as the disk behind ata.zig (called from ata.init, before
+/// persist.zig looks for the data partition). Pi 4: EMMC2 when it sees a
+/// card (a real Pi 4's slot), else the Arasan EMMC (where QEMU raspi4b puts
+/// the -drive if=sd card). Pi 3: the Arasan EMMC.
+pub fn blockInit() void {
+    const t0 = cpu.millis();
+    var ok = false;
+    if (pi4 and sdhci.cardInserted(emmc2)) ok = sdhci.init(emmc2, clockRate(12), "emmc2");
+    if (!ok) {
+        sdPins();
+        ok = sdhci.init(emmc, clockRate(1), "emmc");
+    }
+    if (!ok) {
+        serial.print("sd: no card\n", .{});
+        return;
+    }
+    sdhci.attach();
+    serial.print("sd: up in {d} ms\n", .{cpu.millis() - t0});
+}
+
+// ---- USB (usb_dwc2.zig + class drivers) -------------------------------------------
+
+const usb = @import("../../usb_dwc2.zig");
+const usb_hid = @import("../../usb_hid.zig");
+const usb_net = @import("../../usb_net.zig");
+const dwc2: usize = periph + 0x98_0000;
+
+/// SET_POWER_STATE (tag 0x00028001): device 3 = the USB host controller,
+/// on + wait. The Pi 3's firmware leaves it off.
+fn usbPower() bool {
+    mb = @splat(0);
+    mb[0] = 8 * 4;
+    mb[2] = 0x0002_8001;
+    mb[3] = 8;
+    mb[5] = 3;
+    mb[6] = 3;
+    if (!mboxCall(8)) return false;
+    return mb[6] & 1 != 0;
+}
+
+pub fn init() void {
+    const t0 = cpu.millis();
+    const pwr = usbPower();
+    usb_hid.register();
+    usb_net.register();
+    if (usb.init(dwc2)) {
+        serial.print("usb: up in {d} ms (power {s}), {d} devices, {d} keyboards, {d} pointers\n", .{ cpu.millis() - t0, if (pwr) "on" else "?", usb.ndev, usb_hid.keyboards, usb_hid.pointers });
+    }
+}
+
+pub fn pollInput() void {
+    if (usb.present) usb_hid.poll();
+}
+
+pub fn pollPointer() ?usb_hid.Sample {
+    return usb_hid.pollPointer();
 }

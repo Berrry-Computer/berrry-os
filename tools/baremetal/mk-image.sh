@@ -33,10 +33,20 @@
 # --arch x86_64: the same disk layout in build/baremetal-x86_64/, the kernel
 # booted by Limine's own protocol (long mode), from BIOS or UEFI
 # (/EFI/BOOT/BOOTX64.EFI on the boot partition).
-# --arch aarch64: no disk image. The ramfs is linked into the kernel
-# (-Droot_tar) and the result lands in build/baremetal-aarch64-<board>/
-# zig-out/bin/: berrry.elf (virt, QEMU -kernel) or kernel8.img (Pi). Disk
-# options (--data-mb, --project, --wine, soundfont) do not apply.
+# --arch aarch64: the ramfs is linked into the kernel (-Droot_tar) and the
+# result lands in build/baremetal-aarch64-<board>/zig-out/bin/: berrry.elf
+# (virt, QEMU -kernel) or kernel8.img (Pi).
+# --board raspi3|raspi4 also writes build/baremetal-aarch64-<board>/sd.img,
+# the Pi's SD card: the PC disk layout with partition 1 the Pi's boot
+# volume (kernel8.img, config.txt, + the firmware with --pi-firmware) and
+# partition 2 the same data volume (persist.zig over sdhci.zig). Its size
+# is a power of two (QEMU's -drive if=sd insists): --data-mb defaults to
+# 448 (a 512 MiB card) and is rounded up to fill the next power of two.
+# --pi-firmware: fetch the Raspberry Pi boot firmware (bootcode.bin,
+# start*.elf, fixup*.dat, the Pi 3/4 DTBs, two overlays) once from
+# github.com/raspberrypi/firmware at a pinned tag into
+# build/baremetal/pi-firmware/ and put it on partition 1, so sd.img boots
+# a real Pi when written to a card (NOTICE.md). QEMU does not need it.
 #
 # --net-test URL: list URL in /vibe/nettest for app.nettest@full (dev/),
 # which fetches each with env.http once DHCP is up and logs the results.
@@ -122,6 +132,9 @@ RTC=utc
 CPU=pentium  # i586: DOSBox-X cannot run CMOV (build.zig)
 FRESH_DATA=false
 DATA_MB=512
+DATA_MB_SET=false
+PI_FIRMWARE=false
+PI_FW_TAG=1.20250430
 PROJECT=true
 REFRESH_PROJECT=false
 SOUNDFONT=true
@@ -150,7 +163,8 @@ while [ $# -gt 0 ]; do
     --rtc-local) RTC=local ;;
     --cpu) CPU="$2"; shift ;;
     --fresh-data) FRESH_DATA=true ;;
-    --data-mb) DATA_MB="$2"; shift ;;
+    --data-mb) DATA_MB="$2"; DATA_MB_SET=true; shift ;;
+    --pi-firmware) PI_FIRMWARE=true ;;
     --project) PROJECT=true ;;
     --no-project) PROJECT=false ;;
     --refresh-project) PROJECT=true; REFRESH_PROJECT=true ;;
@@ -190,6 +204,10 @@ case "$ARCH" in
     # No disk image: QEMU loads the kernel ELF (virt) or the Pi firmware
     # kernel8.img directly, with the ramfs linked in (-Droot_tar).
     BOARD="${BOARD:-virt}"
+    if [ "$BOARD" != virt ] && [ "$DATA_MB_SET" = false ]; then DATA_MB=448; fi
+    # No audio driver on a Pi: leave the 32 MB SoundFont off its card (it
+    # would cost a minute of PIO reads at every boot under QEMU).
+    if [ "$BOARD" != virt ]; then SOUNDFONT=false; fi
     OUT="$ROOT/build/baremetal-aarch64-$BOARD"
     if [ "$WINE" = true ]; then echo "--wine: i386 only" >&2; exit 2; fi ;;
   *) echo "--arch: x86, x86_64 or aarch64" >&2; exit 2 ;;
@@ -352,8 +370,11 @@ if [ "$ARCH" = aarch64 ]; then
   K="$OUT/zig-out/bin/berrry.elf"
   [ -f "$OUT/zig-out/bin/kernel8.img" ] && K="$OUT/zig-out/bin/kernel8.img"
   echo "kernel: $K ($(du -h "$K" | cut -f1), ramfs $(du -h "$ROOTTAR" | cut -f1) inside)"
-  exit 0
+  [ "$BOARD" = virt ] && exit 0
+  KERNEL="$K"   # a Pi: on to the SD card image
 fi
+PI=false
+case "$BOARD" in raspi*) PI=true ;; esac
 
 # ---- disk image ----------------------------------------------------------------------
 IMG="$OUT/disk.img"
@@ -362,6 +383,14 @@ PSIZE=$((131072 - PSTART))  # boot partition: 1 MiB .. 64 MiB
 DSTART=131072
 DSIZE=$((DATA_MB * 2048))   # data partition: --data-mb MiB
 SECTORS=$((DSTART + DSIZE))
+if [ "$PI" = true ]; then
+  # The SD card: a power-of-two size (QEMU), the data partition to the end.
+  IMG="$OUT/sd.img"
+  P2=1; while [ "$P2" -lt "$SECTORS" ]; do P2=$((P2 * 2)); done
+  SECTORS=$P2
+  DSIZE=$((SECTORS - DSTART))
+  DATA_MB=$((DSIZE / 2048))
+fi
 OLD_DATA="$OUT/data-part.img"   # the previous partition, as it was
 NEW_DATA="$OUT/data-new.img"    # the partition this image gets, when carried over
 MIG=""
@@ -435,7 +464,41 @@ le32 $DSIZE | dd of="$IMG" bs=1 seek=474 conv=notrunc 2>/dev/null
 printf '\125\252' | dd of="$IMG" bs=1 seek=510 conv=notrunc 2>/dev/null
 P="$IMG@@$((PSTART * 512))"
 mformat -i "$P" -F -T $PSIZE -v BERRRY ::
-mmd -i "$P" ::/boot ::/boot/limine
+if [ "$PI" = true ]; then
+  # The Pi's boot volume: the GPU firmware reads config.txt and loads
+  # kernel8.img at 0x80000 (docs/baremetal-berrry-os.md, "On a real Pi").
+  {
+    echo "arm_64bit=1"
+    echo "kernel=kernel8.img"
+    echo "enable_uart=1"
+    echo "dtoverlay=disable-bt"
+    echo "core_freq_min=500"
+    echo "framebuffer_width=800"
+    echo "framebuffer_height=600"
+    # The Pi 4's USB-C port (DWC2) as a USB host; the Pi 3's DWC2 is
+    # always one.
+    if [ "$BOARD" = raspi4 ]; then echo "dtoverlay=dwc2,dr_mode=host"; fi
+  } > "$OUT/config.txt"
+  mcopy -i "$P" "$KERNEL" ::/kernel8.img
+  mcopy -i "$P" "$OUT/config.txt" ::/config.txt
+  if [ "$PI_FIRMWARE" = true ]; then
+    FW="$ROOT/build/baremetal/pi-firmware/$PI_FW_TAG"
+    FW_URL="https://raw.githubusercontent.com/raspberrypi/firmware/$PI_FW_TAG/boot"
+    FW_FILES="bootcode.bin start.elf fixup.dat start4.elf fixup4.dat bcm2710-rpi-3-b.dtb bcm2710-rpi-3-b-plus.dtb bcm2711-rpi-4-b.dtb LICENCE.broadcom"
+    mkdir -p "$FW/overlays"
+    for f in $FW_FILES overlays/disable-bt.dtbo overlays/dwc2.dtbo; do
+      [ -s "$FW/$f" ] || curl -fsSL --retry 3 -o "$FW/$f" "$FW_URL/$f"
+    done
+    mmd -i "$P" ::/overlays
+    for f in $FW_FILES; do mcopy -i "$P" "$FW/$f" ::/; done
+    mcopy -i "$P" "$FW/overlays/disable-bt.dtbo" "$FW/overlays/dwc2.dtbo" ::/overlays/
+    echo "pi firmware: raspberrypi/firmware $PI_FW_TAG on partition 1"
+  else
+    echo "pi firmware: not on the card (--pi-firmware adds it; QEMU does not need it)"
+  fi
+else
+  mmd -i "$P" ::/boot ::/boot/limine
+fi
 cat > "$OUT/limine.conf" <<EOF
 timeout: 0
 verbose: yes
@@ -447,15 +510,17 @@ verbose: yes
     $( [ "$ARCH" = x86_64 ] && echo module_cmdline || echo module_string ): root.tar
     resolution: 800x600x32
 EOF
-mcopy -i "$P" "$LIMINE_DIR/limine-bios.sys" "$OUT/limine.conf" ::/boot/limine/
+[ "$PI" = true ] || mcopy -i "$P" "$LIMINE_DIR/limine-bios.sys" "$OUT/limine.conf" ::/boot/limine/
 if [ "$ARCH" = x86_64 ]; then
   # UEFI (OVMF, a PC's firmware): the removable-media path on this FAT volume.
   mmd -i "$P" ::/EFI ::/EFI/BOOT
   mcopy -i "$P" "$LIMINE_DIR/BOOTX64.EFI" ::/EFI/BOOT/
 fi
-mcopy -i "$P" "$KERNEL" ::/boot/berrry.elf
-mcopy -i "$P" "$ROOTTAR" ::/boot/
-"$LIMINE_DIR/limine" bios-install "$IMG" >/dev/null
+if [ "$PI" = false ]; then
+  mcopy -i "$P" "$KERNEL" ::/boot/berrry.elf
+  mcopy -i "$P" "$ROOTTAR" ::/boot/
+  "$LIMINE_DIR/limine" bios-install "$IMG" >/dev/null
+fi
 D="$IMG@@$((DSTART * 512))"
 if [ -f "$NEW_DATA" ]; then
   dd if="$NEW_DATA" of="$IMG" bs=1048576 seek=$((DSTART / 2048)) conv=notrunc 2>/dev/null

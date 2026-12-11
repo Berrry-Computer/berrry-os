@@ -17,11 +17,12 @@ const vfs = @import("vfs.zig");
 const pci = @import("pci.zig");
 const ne2k = @import("ne2k.zig");
 const virtio_net = @import("virtio_net.zig");
+const usb_net = @import("usb_net.zig");
 const entropy = @import("entropy.zig");
 const berrry_io = @import("io.zig");
 pub const lw = @import("lwip_c");
 
-pub const Nic = enum { none, ne2k_isa, ne2k_pci, virtio_mmio };
+pub const Nic = enum { none, ne2k_isa, ne2k_pci, virtio_mmio, usb_ecm };
 pub var nic: Nic = .none;
 
 var netif: lw.struct_netif = undefined;
@@ -70,6 +71,7 @@ fn linkOutput(_: [*c]lw.struct_netif, p: [*c]lw.struct_pbuf) callconv(.c) lw.err
     const ok = switch (nic) {
         .ne2k_isa, .ne2k_pci => if (comptime arch.has_port_io) ne2k.send(tx_buf[0..len]) else false,
         .virtio_mmio => virtio_net.send(tx_buf[0..len]),
+        .usb_ecm => usb_net.send(tx_buf[0..len]),
         .none => false,
     };
     return if (ok) lw.ERR_OK else lw.ERR_IF;
@@ -86,7 +88,11 @@ fn netifInit(n: [*c]lw.struct_netif) callconv(.c) lw.err_t {
     const ni = &n[0];
     ni.name = .{ 'e', 'n' };
     ni.hwaddr_len = 6;
-    @memcpy(ni.hwaddr[0..6], if (nic == .virtio_mmio) &virtio_net.mac else &ne2k.mac);
+    @memcpy(ni.hwaddr[0..6], switch (nic) {
+        .virtio_mmio => &virtio_net.mac,
+        .usb_ecm => &usb_net.mac,
+        else => &ne2k.mac,
+    });
     ni.mtu = 1500;
     ni.flags = lw.NETIF_FLAG_BROADCAST | lw.NETIF_FLAG_ETHARP | lw.NETIF_FLAG_ETHERNET | lw.NETIF_FLAG_LINK_UP;
     ni.output = lw.etharp_output;
@@ -131,11 +137,14 @@ pub fn init() void {
     if (comptime !arch.has_port_io) {
         // The board found (or not) a virtio-net device (arch/aarch64).
         if (offConf()) return;
-        if (!virtio_net.present) {
-            serial.write("net: no virtio-net device\n");
+        if (virtio_net.present) {
+            nic = .virtio_mmio;
+        } else if (usb_net.present) {
+            nic = .usb_ecm; // a Pi's USB Ethernet (usb_net.zig)
+        } else {
+            serial.write("net: no virtio-net or USB Ethernet device\n");
             return;
         }
-        nic = .virtio_mmio;
         return startLwip();
     }
     pci.scanOnce();
@@ -211,12 +220,13 @@ fn startLwip() void {
 /// port read for the card's ISR, one compare per timer).
 pub fn poll() void {
     if (nic == .none) return;
-    if (nic == .virtio_mmio) virtio_net.poll(rxSink) else if (comptime arch.has_port_io) ne2k.poll(rxSink, &rx_buf);
+    if (nic == .usb_ecm) usb_net.poll(rxSink) else if (nic == .virtio_mmio) virtio_net.poll(rxSink) else if (comptime arch.has_port_io) ne2k.poll(rxSink, &rx_buf);
     lw.sys_check_timeouts();
 }
 
 pub fn logStats() void {
     if (nic == .none) return;
+    if (nic == .usb_ecm) return serial.print("net: rx {d} pkts {d} KB, tx {d} pkts {d} KB (usb)\n", .{ usb_net.rx_packets, usb_net.rx_bytes / 1024, usb_net.tx_packets, usb_net.tx_bytes / 1024 });
     if (nic == .virtio_mmio) return serial.print("net: rx {d} pkts {d} KB, tx {d} pkts {d} KB\n", .{ virtio_net.rx_packets, virtio_net.rx_bytes / 1024, virtio_net.tx_packets, virtio_net.tx_bytes / 1024 });
     serial.print("net: rx {d} pkts {d} KB, tx {d} pkts {d} KB, overruns {d}, irqs {d}\n", .{ ne2k.rx_packets, ne2k.rx_bytes / 1024, ne2k.tx_packets, ne2k.tx_bytes / 1024, ne2k.overruns, ne2k.irqs });
 }

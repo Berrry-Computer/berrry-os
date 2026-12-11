@@ -731,6 +731,7 @@ comptime {
     time64Export(&__stat_time64, "stat");
     time64Export(&__lstat_time64, "lstat");
     time64Export(&__fstat_time64, "fstat");
+    time64Export(&__utimes_time64, "utimes");
 }
 const Tm = extern struct {
     sec: c_int,
@@ -1040,7 +1041,7 @@ export fn chmod(_: [*:0]const u8, _: c_uint) c_int {
     return 0;
 }
 /// engine/fs.c conform_stamp (BERRRY_CONFORM traces only): file times stay as written.
-export fn utimes(path: [*:0]const u8, _: ?*const anyopaque) c_int {
+export fn __utimes_time64(path: [*:0]const u8, _: ?*const anyopaque) c_int {
     return if (vfs.lookup(std.mem.span(path)) != null) 0 else fail(E.NOENT);
 }
 export fn umask(_: c_uint) c_uint {
