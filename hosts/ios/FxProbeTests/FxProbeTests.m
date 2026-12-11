@@ -253,8 +253,11 @@ static NSString *capture(FILE *stream) {
             XCTAssertEqualObjects(capture(errors), @"ApprovalRequired");
             ftruncate(fileno(errors), 0); rewind(errors);
             metered(berrry_process_start_metered_pipeline);
-            XCTAssertEqual(probe("pwd", workspace.fileSystemRepresentation, environment, fileno(output), fileno(errors), 0, 0), 0);
-            XCTAssertTrue([capture(output) containsString:workspace]);
+            XCTAssertEqual(probe("pwd", workspace.fileSystemRepresentation, environment, fileno(output), fileno(errors), 0, 0), 0, @"%@", capture(errors));
+            // Commands see the container through Berrry's virtual paths
+            // (docs/ios-berrry-os.md): <container>/tmp/<uuid> is /tmp/<uuid>.
+            NSString *virtualWorkspace = [@"/tmp/" stringByAppendingString:workspace.lastPathComponent];
+            XCTAssertTrue([capture(output) containsString:[virtualWorkspace stringByAppendingString:@"\n"]], @"pwd in %@ gave %@ (stderr %@)", workspace, capture(output), capture(errors));
             ftruncate(fileno(output), 0); rewind(output);
             XCTAssertEqual(probe("ls", workspace.fileSystemRepresentation, environment, fileno(output), fileno(errors), 0, 0), 0);
             XCTAssertTrue([capture(output) containsString:@"foreground-file.txt"]);
@@ -722,6 +725,9 @@ static NSString *capture(FILE *stream) {
                     [stream appendFormat:@"data: %@\n\n", json];
                 }
                 [stream appendString:@"data: [DONE]\n\n"]; body = stream; type = @"text/event-stream";
+            } else if ([header hasPrefix:@"GET /coding-agent/v1/credits"]) {
+                // Fx v0.0.20 reads the balance alongside the model catalog.
+                body = @"{\"balance\":\"10\",\"total_used\":\"0\"}";
             } else {
                 XCTAssertTrue([header containsString:@"/coding-agent/v1/models"], @"Unexpected gateway request: %@", header);
                 body = @"{\"data\":[{\"id\":\"openai/gpt-5\",\"type\":\"language\",\"tags\":[\"tool-use\"]}]}";
@@ -768,7 +774,7 @@ static NSString *capture(FILE *stream) {
         // and a downstream native stage on the same serialized command queue.
         agentJob = BerrryStartMixedPipeline(@[@[@"echo", @"BERRRY_PIPED_STDIN"], @[@"fx", @"ask", @"--no-save", prompt], @[@"cat"]],
                                             home, jobEnvironment, 80, 24, &startError);
-    } else agentJob = BerrryStartFxCommand(resuming ? @[@"fx", @"ask", @"--resume-id", self.savedSessionID, @"--", prompt] : self.persistSessionProbe ? @[@"fx", @"ask", @"--", prompt] : @[@"fx", @"ask", @"--no-save", prompt], home, jobEnvironment, bundle, &startError);
+    } else agentJob = BerrryStartFxCommand(resuming ? @[@"fx", @"ask", @"--resume", self.savedSessionID, @"--", prompt] : self.persistSessionProbe ? @[@"fx", @"ask", @"--", prompt] : @[@"fx", @"ask", @"--no-save", prompt], home, jobEnvironment, bundle, &startError);
     XCTAssertNotNil(agentJob, @"%@", startError);
     dispatch_semaphore_signal(jobReady);
     if (mutating < 3) [agentJob finishInput];
@@ -815,27 +821,24 @@ static NSString *capture(FILE *stream) {
     XCTAssertEqual(waited, XCTWaiterResultCompleted);
     if (waited == XCTWaiterResultCompleted && agentJob.finished) {
         if (self.persistSessionProbe) {
-            NSString *root = [home stringByAppendingPathComponent:@".fx/sessions"];
+            // Fx v0.0.20: one append-only log per session, .fx/sessions/v2/<id>/log.jsonl,
+            // opening with a session_created line that names the id.
+            NSString *root = [home stringByAppendingPathComponent:@".fx/sessions/v2"];
             NSMutableArray *records = [NSMutableArray new];
             for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:root error:nil]) {
-                NSString *dir = [root stringByAppendingPathComponent:name];
-                NSData *data = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"session.json"]];
-                if (!data) continue;
-                NSDictionary *manifest = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-                NSData *displayData = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"display.json"]];
-                NSDictionary *display = displayData ? [NSJSONSerialization JSONObjectWithData:displayData options:0 error:nil] : nil;
-                XCTAssertEqualObjects(manifest[@"id"],name);
-                // Fx v0.0.14: schema 4, title in the manifest, display.json optional.
-                XCTAssertEqualObjects(manifest[@"schema_version"],@4);
-                XCTAssertTrue([manifest[@"title"] length] > 0 || [display[@"title"] length] > 0);
-                NSString *events = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:@"events.jsonl"] encoding:NSUTF8StringEncoding error:nil];
-                NSUInteger eventCount = [events componentsSeparatedByString:@"\n"].count;
-                [records addObject:@{@"id":name,@"manifest":manifest ?: @{},@"display":display ?: @{},@"events":@(events ? eventCount : 0)}];
+                NSString *log = [NSString stringWithContentsOfFile:[[root stringByAppendingPathComponent:name] stringByAppendingPathComponent:@"log.jsonl"] encoding:NSUTF8StringEncoding error:nil];
+                if (!log) continue;
+                NSArray<NSString *> *lines = [[log stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsSeparatedByString:@"\n"];
+                NSDictionary *created = [NSJSONSerialization JSONObjectWithData:[lines.firstObject dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+                XCTAssertEqualObjects(created[@"kind"], @"session_created", @"%@", log);
+                XCTAssertEqualObjects(created[@"id"], name);
+                XCTAssertTrue([log containsString:@"\"kind\":\"turn_committed\""], @"%@", log);
+                [records addObject:@{@"id":name, @"log":log, @"events":@(lines.count)}];
             }
             XCTAssertEqual(records.count,1);
             if (self.retainSavedSession && records.count == 1) {
                 NSDictionary *record = records.firstObject;
-                // Schema 4 dropped last_event_seq; a resumed turn appends events.
+                // A resumed turn appends lines to the same log.
                 unsigned long long sequence = [record[@"events"] unsignedLongLongValue];
                 XCTAssertGreaterThan(sequence, 0ULL);
                 if (resuming) {
@@ -1059,8 +1062,30 @@ static NSString *capture(FILE *stream) {
                 [line appendBytes:"\n" length:1];
                 XCTAssertEqual(write(input[0], line.bytes, line.length), (ssize_t)line.length);
             }
+            // fx v0.0.20 treats input EOF as a cancel of any request still
+            // waiting (session/new waits for the model catalog), so the
+            // input ends only once every reply is out.
+            __block int status = -1;
+            dispatch_semaphore_t returned = dispatch_semaphore_create(0);
+            int inputFd = input[1], outputFd = fileno(output), errorsFd = fileno(errors);
+            char **argv = arguments, **envp = environment;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                status = run(2, argv, envp, inputFd, outputFd, errorsFd);
+                dispatch_semaphore_signal(returned);
+            });
+            for (int waited = 0; waited < 600; waited++) {
+                NSMutableData *sofar = [NSMutableData data];
+                char chunk[8192]; ssize_t got; off_t at = 0;
+                while ((got = pread(outputFd, chunk, sizeof(chunk), at)) > 0) { [sofar appendBytes:chunk length:(NSUInteger)got]; at += got; }
+                NSString *partial = [[NSString alloc] initWithData:sofar encoding:NSUTF8StringEncoding] ?: @"";
+                if ([partial containsString:@"\"id\":3"]) break;
+                if (dispatch_semaphore_wait(returned, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC)) == 0) {
+                    dispatch_semaphore_signal(returned);
+                    break;
+                }
+            }
             shutdown(input[0], SHUT_WR);
-            int status = run(2, arguments, environment, input[1], fileno(output), fileno(errors));
+            XCTAssertEqual(dispatch_semaphore_wait(returned, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC)), 0, @"fx acp did not return on EOF");
             NSString *text = capture(output), *errorText = capture(errors);
             XCTAssertEqual(status, 0, @"%@", errorText);
             XCTAssertEqualObjects(errorText, @"");

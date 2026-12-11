@@ -32,7 +32,7 @@ context.module={exports:{}};
 vm.runInContext(fs.readFileSync('os/apps/system/terminal@full/index.js','utf8'),context);
 assert.equal(context.buildAgentCommand({provider:'fx',action:'new',prompt:''}),'fx --help');
 assert.equal(context.buildAgentCommand({provider:'fx',action:'new',prompt:'--yolo'}),"fx ask -- '--yolo'");
-assert.equal(context.buildAgentCommand({provider:'fx',action:'resume',sessionId:'abc',prompt:"don't"}),"fx ask --resume-id 'abc' -- 'don'\\''t'");
+assert.equal(context.buildAgentCommand({provider:'fx',action:'resume',sessionId:'abc',prompt:"don't"}),"fx ask --resume 'abc' -- 'don'\\''t'");
 console.log('PASS: iOS Fx provider, platform paths, empty help and quoted prompt/resume handoff');
 const hostile="--yolo\n'quotes' $HOME; echo nope\r\x1b[2J";
 assert.deepEqual(JSON.parse(JSON.stringify(context.fxAgentArguments({action:'new',prompt:hostile}))),['fx','ask','--',hostile]);

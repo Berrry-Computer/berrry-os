@@ -36,12 +36,13 @@ if [[ "$(cat "$PROBE_SOURCE/.berrry-inputs" 2>/dev/null)" != "$INPUTS" ]]; then
   git apply "$ROOT/tools/ios/patches/fx-ios-interactive-terminal.patch"
   git apply "$ROOT/tools/ios/patches/fx-ios-sandbox-search-open.patch"
   git apply "$ROOT/tools/ios/patches/fx-ios-virtual-paths.patch"
+  git apply "$ROOT/tools/ios/patches/fx-ios-detached-io.patch"
   cp "$ROOT/tools/ios/fx/embedded_process.zig" src/core/shared/embedded_process.zig
   "$FX_ZIG" fmt --check src/core/upgrade/auto_upgrade.zig src/core/upgrade/upgrade_runtime.zig
   "$FX_ZIG" fmt --check build.zig src/main.zig src/core/shared/io.zig src/core/shared/embedded_process.zig src/core/permissions/direct_command.zig src/core/shell_command/command_effect.zig src/core/cli/cli_ask.zig \
     src/ui/shell_runtime.zig src/ui/resize_runtime.zig src/core/app/app_lifecycle.zig \
     src/core/auth/login_flow.zig src/core/auth/grok_oauth.zig src/core/cli/cli_surface.zig src/core/workspace/pathing.zig \
-    src/core/execution/process_tree.zig
+    src/core/execution/process_tree.zig src/gateway/client.zig src/core/shared/http_pool.zig
   node "$ROOT/tools/ios/prepare-fx-zig-library.mjs" "$(dirname "$FX_ZIG")/lib" "$PROBE_SOURCE/zig-lib"
   printf '%s\n' "$INPUTS" > "$PROBE_SOURCE/.berrry-inputs"
 fi

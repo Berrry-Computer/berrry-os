@@ -242,6 +242,39 @@ module.exports = {
         out.push({provider:'fx', id:id, title:title, mtime:manifest.updated_at_ms});
       } catch (_) { /* Concurrent writes and incomplete sessions are retried next render. */ }
     }
+    return out.concat(this._fxLogSessions(env, root + '/v2'));
+  },
+
+  // Fx v0.0.20 keeps each session as one append-only log,
+  // sessions/v2/<id>/log.jsonl: lines {"v":1,"seq":N,"ts":ms,"kind":...}.
+  // The first is session_created (id, role); the title is a `set` line with
+  // key "title" and a JSON string value, the newest one wins.
+  _fxLogSessions: function(env, root) {
+    var entries = env.fs.readDirStat(root) || [], out = [];
+    for (var i = 0; i < entries.length; i++) {
+      var entry = entries[i], id = entry.name;
+      if (!entry.isDir || typeof id !== 'string' || !/^[A-Za-z0-9_.-]{1,255}$/.test(id) || id === '.' || id === '..') continue;
+      try {
+        var path = root + '/' + id + '/log.jsonl';
+        var head = env.fs.readHead(path, 65536) || '';
+        var tail = env.fs.readTail ? (env.fs.readTail(path, 65536) || '') : '';
+        var first = JSON.parse(head.split('\n')[0] || 'null');
+        if (!first || first.v !== 1 || first.kind !== 'session_created' || first.id !== id) continue;
+        if (first.role && first.role !== 'root') continue;
+        var title = 'Untitled session', mtime = typeof first.ts === 'number' ? first.ts : 0;
+        // A cut line at either end of a window fails to parse and is skipped.
+        var lines = head.split('\n').concat(tail.split('\n'));
+        for (var j = 0; j < lines.length; j++) {
+          if (!lines[j] || lines[j].charAt(0) !== '{') continue;
+          var line;
+          try { line = JSON.parse(lines[j]); } catch (_) { continue; }
+          if (!line || line.v !== 1) continue;
+          if (typeof line.ts === 'number' && isFinite(line.ts) && line.ts > mtime) mtime = line.ts;
+          if (line.kind === 'set' && line.key === 'title' && typeof line.value === 'string' && line.value.trim()) title = line.value.slice(0,240);
+        }
+        out.push({provider:'fx', id:id, title:title, mtime:mtime});
+      } catch (_) { /* Retried next render. */ }
+    }
     return out;
   },
 
