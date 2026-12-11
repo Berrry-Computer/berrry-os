@@ -70,7 +70,7 @@ target. A host is a thin layer for display, input and platform services
 | **Kindle** (PW5/KT5/KT4/PW4, jailbroken) | Daily use: launcher, touch, PTY terminal, Alpine userland for Codex and Claude Code. ~34 apps; no telephony, camera, audio or browser | [build](#build-for-the-kindle) | [`docs/kindle-berrry-os.md`](docs/kindle-berrry-os.md) |
 | **Bare-metal PC** (x86, no OS) | Boots in QEMU, DOSBox-X or on a PC BIOS: Zig kernel, own drivers, FAT32, SB16/AC'97, NE2000 + TLS 1.3. Launcher, apps, Windows programs, Claude Code | [build](#boot-on-a-pc-with-no-os) | [`docs/baremetal-berrry-os.md`](docs/baremetal-berrry-os.md) |
 | **Mac** | `Berrry.app`, widgets run in place from the repo with hot reload, resizable window. No terminal yet | [build](#run-on-the-mac) | [`docs/mac-berrry-os.md`](docs/mac-berrry-os.md) |
-| **Web** | Early: the widget contract in browser JS, checked pixel-for-pixel against the C engine. Clock, canvas, notes, calculator, launcher. No layers, HTTP or PTY yet | [serve](#in-the-browser) | [`docs/web-berrry-os.md`](docs/web-berrry-os.md) |
+| **Web** | Early: the widget contract in browser JS, checked call-for-call against the C engine (35 conformance timelines pass, incl. 10 ordinary apps with input and nav). No layers, HTTP or PTY yet | [serve](#in-the-browser) | [`docs/web-berrry-os.md`](docs/web-berrry-os.md) |
 
 Not every app makes sense everywhere. Apps declare what they need
 (`requires: ['telephony']`), each host reports what it has in
