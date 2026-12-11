@@ -132,6 +132,7 @@ fn seedEntropy() void {
 /// UTC RTC, UTC display.
 fn loadClockConf() void {
     var rtc_local = false;
+    var rtc_none = false;
     if (vfs.lookup(VIBE ++ "/clock.conf")) |n| {
         var it = std.mem.tokenizeAny(u8, n.data, "\r\n");
         while (it.next()) |line| {
@@ -139,11 +140,16 @@ fn loadClockConf() void {
                 libc.tz_offset = parseTz(line[3..]) orelse 0;
             } else if (std.mem.eql(u8, line, "rtc=local")) {
                 rtc_local = true;
+            } else if (std.mem.eql(u8, line, "rtc=none")) {
+                // Ignore the RTC (test a board without one, a Pi): the
+                // clock starts at the epoch until sntp.zig sets it.
+                libc.epoch_at_boot = -@as(i64, @intCast(arch.millis() / 1000));
+                rtc_none = true;
             }
         }
     }
     if (rtc_local) libc.epoch_at_boot -= libc.tz_offset;
-    serial.print("clock: rtc={s} tz_offset={d}s epoch={d}\n", .{ if (rtc_local) "local" else "utc", libc.tz_offset, @divFloor(libc.realtimeMs(), 1000) });
+    serial.print("clock: rtc={s} tz_offset={d}s epoch={d}\n", .{ if (rtc_none) "none" else if (rtc_local) "local" else "utc", libc.tz_offset, @divFloor(libc.realtimeMs(), 1000) });
 }
 
 /// "+HHMM" / "-HHMM" -> seconds east of UTC.

@@ -747,6 +747,37 @@ launch.cjs rewrites the bundle in place on its first run. Note that
 `build/claude-qjs/cli.chunks` and `cli.qbc` are still 2.1.310; the
 2.1.337 chunks are in `build/claude-qjs/2.1.337/`.
 
+## aarch64 (QEMU virt under hvf, 2026-12-11)
+
+The same `cli.qbc` (98,038,913 B, compiled on the Mac) runs unchanged on
+the aarch64 kernel. The data partition is a virtio-blk disk
+(`virtio_blk.zig`, "aarch64 / Raspberry Pi" in docs/baremetal-berrry-os.md):
+
+```sh
+sh tools/baremetal/mk-image.sh --arch aarch64 --boot 'app.terminal@full()' --rtc-none
+sh tools/baremetal/claude/install.sh --arch aarch64 --qbc build/claude-qjs/cli.qbc --fake-key
+sh tools/baremetal/run-qemu-aarch64.sh --no-build --net user --mem 2048
+```
+
+| | aarch64 virt, hvf | i386 TCG (above) |
+| --- | --- | --- |
+| `/state` + `/data` at boot (480 files) | 2.0 s | 16.6 s (509 files) |
+| Load `cli.qbc` + JS layer (108,595 KB) | 3.9-4.3 s, 25-28 MB/s | 16.4-18.3 s, 4.1-4.6 MB/s |
+| Bytecode read + run, 7 chunks, to "top level done" | 1.5-1.6 s (2.4 s on a host at load ~60) | 2.1-2.4 s |
+| `claude --version` | `2.1.337 (Claude Code)`, exit 0 2.3 s after load | 2.1 s |
+| `claude --help` | full usage, exit 0 after 2.5 s | |
+| TUI, launch to `❯` (files cached) | 3.3 s | 5.9-6.2 s |
+| Boot to `❯` (cold) | about 10.5 s (3.0 s to job start + 4.3 s load + 3.3 s) | 22.1-28.3 s |
+| HTTPS api.anthropic.com | TLS 1.3 AES_128_GCM, connect 52-71 ms, handshake 58-68 ms; `Invalid API key` with the fake key | 110-372 ms |
+| Heap | 216 MiB before, 442 MiB at `❯`, 440 MiB peak for `--version` (64-bit JSValues: about 1.1x i386) | 392 MiB peak |
+| Claude fiber stack / TLS fiber stack | 75-76 KB / 193 KB | 58-77 KB / 189-218 KB |
+
+The clock came from SNTP (`--rtc-none`: no RTC, epoch 0 at boot; "Network
+time" in docs/baremetal-berrry-os.md), so the certificate dates checked.
+First screen without credentials: the workspace trust prompt, then the
+`❯` input; with the fake key a prompt answers `Invalid API key · Fix
+external API key`.
+
 ## Not done / limits
 
 - Bash: no processes on bare metal (the POSIX hosts, Mac and Kindle, have real ones: `engine/claude_host/proc_posix.c`, docs/kindle-claude-code.md). Bash runs in-process on just-bash (`/claude/host/just-bash`); everything else that spawns gets ENOSYS. The only programs are just-bash's builtins plus the `bin/` commands (`node`, `git`) and its `curl`/`wget`.

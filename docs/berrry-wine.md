@@ -577,6 +577,7 @@ the same guest (a local build, sha256 `196667d2...`; the lock now pins site v701
 | iOS iphoneos (Debug) | yes | `build/ios/Build/Products/Debug-iphoneos/Berrry.app`, `build/wine/ios-iphoneos/libberrry_wine.a` (9.8 MB) | `Berrry.debug.dylib` 3.54 MB / 11.40 MB; .app 417 MB / 424 MB | yes: iPad Air 5, iOS 16.5 (the 512 MB reservation is accepted) |
 | Kindle armhf | yes | `hosts/kindle/artifacts/berrry-js-runner-wine` (static, stripped) | 1.44 MB / 9.15 MB | no (not copied) |
 | Bare-metal x86 (i586) | yes | `build/baremetal/zig-out/bin/berrry-boot.elf` (`-Dwine=true`) | boot ELF 2.91 MB / 10.79 MB | yes: Solitaire and Notepad in QEMU and DOSBox-X |
+| Bare-metal aarch64 (QEMU virt) | yes | `build/baremetal-aarch64-virt/zig-out/bin/berrry.elf` (`-Dwine=true`) | kernel 80 MB (17 MB without) | yes: Solitaire deals on a click under hvf |
 
 The Kindle and Mac runners cap the JS heap at 16 MB unless
 `BERRRY_JS_MEMORY_MB` says otherwise (Android and iOS: 256 MB). That is too
@@ -624,7 +625,7 @@ How each one is built:
 
 `hosts/baremetal/wine_build.zig` compiles `wa.c` (through
 `src/wine_guest.c`), `wine_bind.c`, `engine/wine/*.c` and the wasm2c
-runtime for i586 at ReleaseFast with explicit bounds checks; the first
+runtime for i586 (and aarch64, below) at ReleaseFast with explicit bounds checks; the first
 build takes ~170 s and 2 GB, relinks 27 s. `src/libc_wine.zig` adds what
 the guest needs from libc: setjmp/longjmp (the trap path), signal-mask
 stubs, `nearbyintf`; pthreads and C11 `mtx_*` are in `src/threads.zig`. The 512 MB linear
@@ -680,6 +681,25 @@ it is not the x87 NaN bug and needs no NaN-safe build. The guest's ~640
 wasm2c float compares (`wa.c`, plain C operators) are still exposed to
 it; the QuickJS side has `-Dx87_nan_safe` on the bm-claude2 branch, and a
 guest fix should reuse that flag.
+
+aarch64 (QEMU `virt` under hvf, 2026-12-11): the same wine_build.zig
+for `aarch64-freestanding` plus `-DWASM_RT_USE_MMAP=0` (on a 64-bit target
+wasm2c would reserve the linear memory with mmap/mprotect; the kernel has
+neither, so it is a calloc as on i386 and the checks stay explicit), and
+an aarch64 setjmp/longjmp in `libc_wine.zig` (musl's jmp_buf: x19-x30,
+sp, d8-d15, plus x18, which fiber.zig also saves). Kernel 80 MB (17 MB
+without wine); the first build of `wa.c` for aarch64 took a few minutes
+on a loaded Mac. Solitaire: app loaded in 1.44 s, first frame 338 ms
+(guest 3.9 ms avg over the first second), idle frames 0.2-0.7 ms, heap
+628 MiB live; a mouse click on the deck deals 3 cards (`virtio-mouse`,
+`--mouse`). Threads stay serial; Notepad and the threaded programs were
+not run on aarch64.
+
+```sh
+mk-image.sh --arch aarch64 --wine --wine-apps 'sol notepad' \
+  --boot 'app.wine@full()' --boot-params '{"app":"sol","stats":"1"}'
+run-qemu-aarch64.sh --no-build --mem 2048 --mouse
+```
 
 Not yet: sound from a Windows program. The SB16 path works with the wine
 kernel (table above), but Moorhuhn under TCG had not reached its menu

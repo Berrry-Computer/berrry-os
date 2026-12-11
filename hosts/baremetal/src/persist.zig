@@ -99,6 +99,11 @@ fn load(_: void, path: []const u8, e: *const fat32.Entry, bytes: ?[]const u8) vo
 var loaded: u32 = 0;
 
 pub fn init() void {
+    // Without port I/O the disk is the board's (virtio-blk on QEMU virt),
+    // registered as ata.backend before the main board.init.
+    if (comptime !arch.has_port_io) {
+        if (@hasDecl(arch.impl.board, "initStorage")) arch.impl.board.initStorage();
+    }
     ata.init();
     arch.mark("ata.init", .{});
     if (!ata.present) {

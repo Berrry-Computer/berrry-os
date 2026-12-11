@@ -86,7 +86,7 @@ pub fn build(b: *std.Build) void {
 
     const opts = b.addOptions();
     opts.addOption(bool, "demo", demo);
-    opts.addOption(bool, "wine", wine and !demo and arch == .x86);
+    opts.addOption(bool, "wine", wine and !demo and arch != .x86_64);
     opts.addOption(Board, "board", board);
 
     const inc_dirs = [_][]const u8{ "../../engine", "../../engine/layers", qjs_dir, "../../hosts/android/jni", "../../engine/vendor/harfbuzz/src" };
@@ -187,7 +187,7 @@ pub fn build(b: *std.Build) void {
         for (musl_inc, 0..) |d, i| musl_paths[i] = zigLib(d);
         @import("net_build.zig").add(b, target, optimize, kmod, cmod, &musl_paths, &common);
         @import("claude_build.zig").add(b, cmod, &common);
-        if (wine and arch == .x86) @import("wine_build.zig").add(b, target, kmod, &musl_paths, qjs_dir);
+        if (wine and arch != .x86_64) @import("wine_build.zig").add(b, target, kmod, &musl_paths, qjs_dir);
         const clib = b.addLibrary(.{ .name = "berrry-engine", .linkage = .static, .root_module = cmod });
         kmod.linkLibrary(clib);
     }
