@@ -1500,6 +1500,13 @@ function chunkSpecs(env, tv, texW, texH, m, W, viewH, labelBottom, backdrop, cov
       var c = { key: key, sig: sig, deps: deps, x: x - m, y: y - m, sv: sv, pins: { layout: pl, x: x, y: y } };
       var was = _chunkDone[key];
       if (was && was.sig === sig) { out.push(c); continue; }
+      // _chunkDone forgets a square sooner than the ui frees its texture
+      // (CHUNK_SPARE vs the 32 MB spare pool). Coming back with the same
+      // deps, the reconcile binds that texture without calling draw, so the
+      // square would never be marked painted: it stayed in todo, every frame
+      // came back deferred and asked for the next one (a 60 fps JS loop on
+      // an idle map after a few zooms in and out).
+      if (uiCanvasPainted(env, 'root/map/' + key, deps)) { _chunkDone[key] = c; out.push(c); continue; }
       c.was = was || null;
       var dx = x + C / 2 - (m + W / 2), dy = y + C / 2 - (m + viewH / 2);
       c.vis = x < m + W && x + C > m && y < m + viewH && y + C > m;
