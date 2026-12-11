@@ -1274,6 +1274,34 @@ Time this round: about 6.5 agent-hours.
 
 The JS path: 2.1.337's `cli.js` stops on claude-qjs with `InternalError: too many local variables` because runprog wraps the whole bundle in one function, and QuickJS caps a function at `JS_MAX_LOCAL_VARS` = 65534 locals. The bundle's top-level declarations become that function's locals. Running the file as a global script or as a module would avoid the cap.
 
+### 7.z10 Round 12: the real entry module, builtin names by code, `--version` prints (measured)
+
+**`claude --version` prints on claude-qjs through raised code**: `2.1.339 (Claude Code)`, exit 0, 0.8 s wall (3 runs: 0.81, 0.92, 0.79 s) after a 17 s reach-limited raise (166 functions, 93 clean). No line of Claude's JS runs: the program is machine code raised to JS. `--help` stops in the CLI module's body at an unnamed inline stub (a property read through a hashed id table, the first of several calls with ids 0x8be, 0x8bf).
+
+**The entry module.** Round 11 started a guessed module. ProgramTables ranges 66/67 are module records: each names its module's path and kind. The CLI is module 1, the entry-point module whose path (`/$bunfs/root/src/entrypoints/cli.js`) has no standalone-graph record; the preloaded scripts do. The raise now starts it by default.
+
+**New rules on the CLI's path:**
+- `CreateConstant.Key` gives property keys: `Symbol.for(...)`, private `Symbol(...)` and well-known symbols.
+- Set and Map literals stored in the image (`tableInImage`) become `new Set([...])` / `new Map([...])`.
+- The module state bytes become `$modState(m)`. RequireModule of a program module starts it (`$startModule`). RecordRequire is bookkeeping and raises to nothing.
+- A function with several catch handlers is raised, and a throw into it falls back.
+- Wide call-site thunks and the PreservingRegisters slot thunks are named. The `csel` clamp and `ValueEqualsLiteralOfLength` length test are fixed.
+- v5 requests: the statics base fitted for the builtin imports (0x2bc000) is also the base of the request statics. Requests are (data node, static offset or -1) pairs, as in the canary. With it, `NewCopyOnWriteArray.ContiguousInStorageOfSite` finds its storage.
+- `NewFromData` (slot 45): a node whose header high word is 0x48 is an array. 2.1.339's first call reads a node of another kind (high word 0x2f254, 12 pairs of small integers). Its only use is a null test, so it raises to an opaque non-null value: any other use of it falls back. 16 such sites are on the `--version` reach.
+- Bool fields: a byte field stored from the constant 10 is `undefined`, and from 2 it is `null`. A 32-bit JSValue field (SlotData rep 3) stored from an immediate gives that JS value.
+- A static slot keeps the shape of the object stored in it, so a later field store through the static is a field store and not a heap store.
+
+**Builtin functions named by their code** (`fnmatch.mjs`). JSC's builtin JS (`/$bun/js/...`, e.g. `Array.prototype.filter`) compiles to the same machine code in the canary and in 2.1.339. `fnmatch.mjs refs` builds a signature per mapped canary function: one token per instruction (mnemonic and operand kinds), a sha1 of the tokens and a 3-gram set. `match` names a 2.1.339 function by an exact hash, or by Jaccard >= 0.9 with a 0.1 margin over the next ref of similar length. Names taken by more than one function are dropped.
+- Refs: 200 from 54 canary images. On 2.1.339: 109 names kept, 63 of them exact.
+- Held-out check (h5-indirect, its own image out of the refs): 56/67 named, 0 wrong.
+- `raise.mjs --fnames FILE` turns a named function whose host path resolves (e.g. `Array.prototype.filter`) into a host call. 23 do on the reach. Internal helpers (iterator openers) stay raised code. Before this, the run stopped inside the raised `filter` at `ArraySpeciesCreate`.
+
+Corpus: **51/51** (29 ladder, speed and program entries plus 22 heap and stub entries). New program `programs/m4-symbolsets`. Sample raisability: **298/573 = 52.0%** (round 11: 297/573 = 51.8%). The rules this round fire on the module path, which the every-500th sample barely hits.
+
+Time this round: about 7 agent-hours (two agents; the first died mid-run). Private folder: 647 MB.
+
+Next: name the inline stub `--help` stops at (it hashes an id into a table at [x26+0x1ab8]), decode the 0x2f254 data node kind, then time `--help`.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
@@ -1292,3 +1320,4 @@ The JS path: 2.1.337's `cli.js` stops on claude-qjs with `InternalError: too man
   8. Host runtime (7.z): `node builtintable.mjs --from BIN CANARY_PROFILE_ELF LINKER_MAP T.json` (the image's own builtin table, located through the canary's), `node hostinventory.mjs BIN --builtins T.json [--map M] --out inv.json`, `BUNHOST=0 ./runprog.sh cq runtime/hostcheck.js inv.json --host $PWD/runtime/bunhost.js [--names]` (coverage inside claude-qjs; HOST_JS= points at another Node layer for a before run), `./corpus-check.sh [-m node,qjs,cq] [P ...]` (build, raise the whole image, run on all three hosts). inv.json and T.json describe the binary: keep them in a scratch directory.
   9. Reach-limited raise (7.z8): `node --max-old-space-size=12000 raise.mjs BIN --map M --builtins T.json --out OUT --stats --reach [FN,...] [--reach-max K] [--budget SEC] [--progress] [--no-records]`; `RAISE_SUMM_CACHE=FILE` keeps the use/def summaries between runs (90 MB for 2.1.339). Run the output with `TMPDIR=<scratch> ./runprog.sh cq OUT --version` (runprog copies the program to `$TMPDIR`). OUT, the cache and the logs describe the binary: keep them in a scratch directory.
   10. Standalone graph and other modules (7.z9): `node bunfs.mjs BIN DIR` extracts the `/$bunfs/` files, and `BUNAOT_BUNFS=DIR` makes raised code read them. Add `--start-module N` to step 9 to start module N instead of the one the header names. `zstd` on PATH lets the host decompress zstd assets. DIR describes the binary: keep it in a scratch directory.
+  11. Builtin function names (7.z10): `node fnmatch.mjs refs REFS.json REF...` over canary builds with maps, `node fnmatch.mjs check REF REFS.json` (held-out image), `node fnmatch.mjs match BIN REFS.json NAMES.json`, then add `--fnames NAMES.json` to step 9. NAMES.json describes the binary: keep it in a scratch directory.
