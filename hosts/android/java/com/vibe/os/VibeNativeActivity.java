@@ -947,6 +947,10 @@ public class VibeNativeActivity extends NativeActivity {
                     imeView.setFocusable(false);
                     imeView.setFocusableInTouchMode(false);
                     hideKeyboardAccessory();
+                    /* Before R the IME clears HIDE_NAVIGATION and the nav bar
+                     * stays over the bottom of a full-screen app (the 5X on
+                     * 8.1: the map's place card buttons). Hide the bars again. */
+                    configureFullscreenWindow();
                     Log.i(TAG, "hideSoftInput");
                 }
             }

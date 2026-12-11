@@ -2769,6 +2769,9 @@ static void a_startup(struct android_app *app, int reload) {
          g_threaded ? "JS thread" : "glue thread", g_dpi);
 }
 
+static unsigned g_nav_gen_seen;   /* engine.nav_gen js_tick last acted on */
+static int g_nav_depth_seen;       /* g_routes.count then */
+
 static int js_tick(void) {
     if (!g_blk) return 0;
     if (hak_take_ime_pulse() || hak_take_needs_render()) {
@@ -2816,19 +2819,23 @@ static int js_tick(void) {
     }
     if (!options.rescue) apply_pending_link();
 
-    int depth = g_routes.count;
     int navigated = handle_pending_navigation(g_ctx, &engine, &g_module, g_drawing, g_env, &options,
                                               &g_state_path, &g_spec, &g_widget_path, &g_routes);
-    if (navigated > 0) {
-        /* The keyboard and the web overlay belong to the screen that left.
-         * A push re-arms the IME: the destination may raise it at once. */
+    if (navigated > 0) g_touching = 0;
+    /* The keyboard and the web overlay belong to the screen that left. A
+     * navigation also drains inside input dispatch (engine/input.c: a tap on
+     * a search result pops the search screen), which this call never sees, so
+     * go by the engine's screen-change count: the IME stayed up over the map.
+     * A push re-arms the IME: the destination may raise it at once. */
+    if (engine.nav_gen != g_nav_gen_seen) {
         jni_bridge_hide_keyboard();
-        if (g_routes.count > depth) jni_bridge_rearm_keyboard();
+        if (g_routes.count > g_nav_depth_seen) jni_bridge_rearm_keyboard();
         webview_hide();
-        g_touching = 0;
         engine.pending_render = 1;
         js_mark_active();
     }
+    g_nav_gen_seen = engine.nav_gen;
+    g_nav_depth_seen = g_routes.count;
     long long now = monotonic_ms();
     if (g_touching && g_press_at && now >= g_press_at) {
         g_press_at = 0;

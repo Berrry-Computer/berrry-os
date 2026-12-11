@@ -549,6 +549,10 @@ typedef struct Runner {
     uint32_t background_sent;
     struct LayerEngine *background_layers;
     int kbd_overlay[4];
+    /* Bumped by every screen change (switch_route), wherever the navigation
+     * was drained: a host that drops per-screen UI (the IME, a web overlay)
+     * on navigation compares it instead of trusting its own drain call. */
+    unsigned nav_gen;
 } Runner;
 
 /* (int)floor(v) and (int)ceil(v) without the libm call: on the i586

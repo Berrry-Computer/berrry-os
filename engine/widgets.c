@@ -1176,6 +1176,7 @@ static int switch_route(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst e
     char *cur_params = env_params_json(ctx, env_obj);
     char *next_id = route_id_for(next_spec, next_params_json);
     int old_timer = r->timer_ms;
+    r->nav_gen++;
     if (kernel_screen_leave(ctx, cur_id ? cur_id : "", leave_how,
                             params_json_has_params(cur_params))) {
         if (call_optional(ctx, *modp, "destroy", env_obj) != 0) {
