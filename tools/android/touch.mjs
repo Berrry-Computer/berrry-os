@@ -15,7 +15,9 @@
 //       --pause-ms N holds the fingers still halfway for N ms, then goes on
 //       (the app redraws on the pause, so the second half runs on a busy app)
 //   touch.mjs drag X0 Y0 X1 Y1 [--ms 300] [--hold-ms 0]
-//       one finger; --hold-ms keeps it down at (X1, Y1) before lifting
+//       one finger; --hold-ms keeps it down at (X1, Y1) before lifting;
+//       --still-ms N holds it still at (X0, Y0) first, --ease-in starts the
+//       motion slowly (quadratic), like a finger that picks up speed
 //   touch.mjs two X0 Y0 X1 Y1 X2 Y2 [--ms 300] [--hold-ms 0]
 //       finger 1 drags (X0, Y0) -> (X1, Y1) and stays; finger 2 then lands
 //       at (X2, Y2); both stay --hold-ms and lift (steer + fire on a pad)
@@ -27,6 +29,8 @@
 //       screenshot while the gesture runs: MS after the fingers land
 //       (default: the moment the motion stops, i.e. mid-hold)
 //   touch.mjs ... --dump        print the uinput JSON instead of running it
+//   touch.mjs ... --trace       evplay path: print "T <CLOCK_MONOTONIC ns>" per
+//       frame written, to line frames up with SurfaceFlinger --latency
 //
 // No `uinput` tool (Android 8.1, e.g. the Nexus 5X): on a userdebug build the
 // shell uid can write the real touchscreen node, so the same frames are played
@@ -63,7 +67,7 @@ function usage() {
 
 var USAGE = `usage:
   touch.mjs [-s SERIAL] pinch CX CY FROM TO [--vertical] [--ms N] [--pause-ms N] [--hold-ms N] [--shot F] [--shot-at MS] [--dump]
-  touch.mjs [-s SERIAL] drag X0 Y0 X1 Y1 [--ms N] [--hold-ms N] [--shot F] [--shot-at MS] [--dump]
+  touch.mjs [-s SERIAL] drag X0 Y0 X1 Y1 [--ms N] [--still-ms N] [--ease-in] [--hold-ms N] [--shot F] [--shot-at MS] [--trace] [--dump]
   touch.mjs [-s SERIAL] two X0 Y0 X1 Y1 X2 Y2 [--ms N] [--hold-ms N] [--shot F] [--shot-at MS] [--dump]
   touch.mjs [-s SERIAL] tap X Y [--count N] [--gap-ms N] [--ms N] [--dump]
   touch.mjs [-s SERIAL] tap2 X0 Y0 X1 Y1 [--ms N] [--dump]
@@ -71,7 +75,8 @@ var USAGE = `usage:
 
 function parseArgs(argv) {
   const a = { serial: process.env.ANDROID_SERIAL || null, holdMs: 0, vertical: false, dump: false,
-              shot: null, shotAt: null, ms: null, count: 1, gapMs: 120, pauseMs: 0, pos: [] };
+              shot: null, shotAt: null, ms: null, count: 1, gapMs: 120, pauseMs: 0, pos: [],
+              stillMs: 0, easeIn: false, trace: false };
   for (let i = 0; i < argv.length; i++) {
     const v = argv[i];
     const next = () => (i + 1 < argv.length ? argv[++i] : die('missing value for ' + v));
@@ -84,6 +89,9 @@ function parseArgs(argv) {
     else if (v === '--shot') a.shot = next();
     else if (v === '--shot-at') a.shotAt = Number(next());
     else if (v === '--vertical') a.vertical = true;
+    else if (v === '--still-ms') a.stillMs = Number(next());
+    else if (v === '--ease-in') a.easeIn = true;
+    else if (v === '--trace') a.trace = true;
     else if (v === '--dump') a.dump = true;
     else if (v === '-h' || v === '--help') usage();
     else if (v.startsWith('--')) die('unknown option ' + v);
@@ -198,7 +206,14 @@ function build(a, w, h) {
           ? new Map([[0, [a.cx, a.cy - d]], [1, [a.cx, a.cy + d]]])
           : new Map([[0, [a.cx - d, a.cy]], [1, [a.cx + d, a.cy]]]);
       }
-    : f => new Map([[0, [a.x0 + (a.x1 - a.x0) * f, a.y0 + (a.y1 - a.y0) * f]]]);
+    : f => {
+        if (a.easeIn) f = f * f;
+        return new Map([[0, [a.x0 + (a.x1 - a.x0) * f, a.y0 + (a.y1 - a.y0) * f]]]);
+      };
+  if (a.stillMs > 0 && a.cmd !== 'pinch') {
+    s.frame(at(0));
+    s.delay(a.stillMs);
+  }
   if (a.cmd === 'pinch' && a.pauseMs > 0) {
     s.path(f => at(f / 2), a.ms / 2);
     s.delay(a.pauseMs);
@@ -289,7 +304,7 @@ async function main() {
     script.touchAt = 0;
     movedAtShift = SETUP_MS;
     text = evplayScript(script.lines);
-    remoteCmd = EVPLAY + ' ' + node + ' < ' + REMOTE;
+    remoteCmd = (a.trace ? 'EVPLAY_TRACE=1 ' : '') + EVPLAY + ' ' + node + ' < ' + REMOTE;
   }
   const dir = mkdtempSync(join(tmpdir(), 'berrry-touch-'));
   const local = join(dir, 'touch.jsonl');
