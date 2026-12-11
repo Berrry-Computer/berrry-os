@@ -61,7 +61,7 @@ onward is design. Written 2026-11-29.
     Built-in Widget Root, Show Data Folder. Not in an exported app.
   - **Capabilities:** `mac`, `framebuffer`, `hardwareKeyboard`, `network`,
     `maps`, `openUrl`, `share`, `appList`, `appLaunch`, `pty`, `terminal`,
-    clipboard. Still no `appGl`, `audio`, `camera`, `gps`, `webview`.
+    clipboard, and `appGl` since M5. Still no `audio`, `camera`, `gps`, `webview`.
   - **Test driver:** `BERRRY_MAC_DRIVE=<file>` (`hosts/mac/MacDriver.m`)
     plays click/drag/type/key/scroll/pinch/resize/open and takes
     `layershot`s: the view's layer tree rendered in process (sublayers put
@@ -80,7 +80,7 @@ onward is design. Written 2026-11-29.
   - **Not yet:** app icons in the drawer (it lists the apps as lettered
     tiles; `apps.open` was not exercised by the tests), hover cursor, `term_paste`/`term_control`/`term_execute`
     (the engine falls back to plain writes; agent hand-off into a new tab is
-    untested), AV and location services, app GL (ANGLE, M5), WKWebView.
+    untested), AV and location services, WKWebView.
 - **M3 `--dev` (2026-12-11).** `scripts/export-mac-app.sh <spec> --dev`
   makes one app a Mac app: the `build-mac.sh` binary, renamed, plus
   `Resources/{widgets,fonts}` from `tools/export/app-closure.mjs --strict`,
@@ -94,6 +94,40 @@ onward is design. Written 2026-11-29.
   straight into Orrery (no ANGLE: Orrery sees `appGl` false and uses its
   software path). Still open from section 3: the Back chevron at the root
   (`env.system.standalone` + nav depth), a universal binary, `Assets.car`.
+- **M5 GL app layers (2026-12-11).** `scripts/build-angle.sh` builds ANGLE
+  from source at the revision Chromium 156.0.8078.129 pins
+  (`71dd013cb359`, Metal backend only, no Vulkan/SwiftShader/tests) into
+  `build/angle/<rev12>/{arm64,x86_64,universal}/lib{EGL,GLESv2}.dylib`
+  (`build/angle/current` links the last one; sources and depot_tools in
+  `build/angle-src/`, about 13 GB after `gclient sync`, none of it in git).
+  `build-mac.sh` compiles `hosts/mac/LayerGLAngle.m` and
+  `engine/layers/gles/layer_app_gl.c` when that exists, weak-links the two
+  dylibs and copies them into `Contents/Frameworks` (`BERRRY_ANGLE=0` builds
+  without). `LayerGLAngle.m` is `LayerGL.h`'s contract on EGL: its own
+  `berrry.gl` thread, a 3-buffer ring of IOSurface CVPixelBuffers per GL
+  surface bound as pbuffers (`EGL_ANGLE_iosurface_client_buffer`) and
+  through `eglBindTexImage` to the executor's texture, ticked by an
+  `NSScreen` display link; the unchanged `LayerPresenter.m` shows the
+  IOSurface as layer contents. `appGl` is true only when the EGL display,
+  the iosurface extension and an ES3 context all come up; an app bundle
+  without the dylibs logs `ANGLE not in this bundle` and draws its
+  fallback (`BERRRY_APP_GL=0` forces that). `export-mac-app.sh` copies the
+  dylibs only when `caps-scan` says the closure uses `env.layers.gl`:
+  `Orrery.app` 12 MB with ANGLE (arm64 dylibs 4.5 MB: libGLESv2 4.4 MB,
+  libEGL 0.1 MB), `Stopwatch.app` 7.3 MB without. Only arm64 is built so
+  far (`build-mac.sh` is arm64); `build-angle.sh` with no args also builds
+  x86_64 and the universal pair, for M4's universal binary.
+  The driver's `shot` (this process's own window) includes the GL
+  IOSurfaces; `layershot` swaps them for CGImage copies while it renders,
+  since `renderInContext` skips IOSurface contents.
+  **Verified (M1 Mac, macOS 14.8):** Orrery's shader sun (differs from the
+  `BERRRY_APP_GL=0` software sun), Synthwave's sky and sun, Tide Pool's
+  water, Lava Lamp's blobs, in the dev app and in the exported Orrery.app.
+  `BERRRY_GL_STATS=1`: 56-61 fps, GL thread frame avg 0.7-3.6 ms (Lava
+  Lamp 0.7 ms steady; the first 2 s of a page include shader compile, max
+  360 ms). Test gotcha: the GL thread ticks on the screen's display link,
+  which stops while the display sleeps (and window captures come back
+  blank then); run drives under `caffeinate -d -u`.
 - **M4/M6 need the owner's accounts** (not done): a Developer ID
   Application certificate in the keychain and `APPLE_TEAM`; notarytool
   credentials (`xcrun notarytool store-credentials`, an app-specific
