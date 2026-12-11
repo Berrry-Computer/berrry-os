@@ -58,7 +58,24 @@ export function paperColor(on, c) {
           (INK[0] + Math.trunc((PAPER[0] - INK[0]) * r / 255))) >>> 0;
 }
 
+// raster.c raster_straight_alpha: while env.layers paints a texture (a
+// transparent buffer), blending over a pixel that is not opaque is
+// source-over in straight alpha, so the texture composites later unchanged.
+let straightAlpha = false;
+export function setStraightAlpha(on) { const prev = straightAlpha; straightAlpha = !!on; return prev; }
+function blendPxStraight(dst, color, a) {
+  const da = dst >>> 24;
+  const dw = Math.trunc(da * (255 - a) / 255);
+  const oa = a + dw;
+  if (oa === 0) return 0;
+  const h = oa >>> 1;
+  const r = Math.trunc(((color & 0xff) * a + (dst & 0xff) * dw + h) / oa);
+  const g = Math.trunc((((color >>> 8) & 0xff) * a + ((dst >>> 8) & 0xff) * dw + h) / oa);
+  const b = Math.trunc((((color >>> 16) & 0xff) * a + ((dst >>> 16) & 0xff) * dw + h) / oa);
+  return ((oa << 24) | (b << 16) | (g << 8) | r) >>> 0;
+}
 function blendPx(dst, color, a) {
+  if (straightAlpha && (dst >>> 24) !== 0xff) return blendPxStraight(dst, color, a);
   const ia = 255 - a;
   const r = Math.trunc(((color & 0xff) * a + (dst & 0xff) * ia + 127) / 255);
   const g = Math.trunc((((color >>> 8) & 0xff) * a + ((dst >>> 8) & 0xff) * ia + 127) / 255);

@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "spec": "app.uipager@full",
+  "about": "W4 gate: ui.pager on VSYNC: a live finger drag pages through the layer swipe (reveal, settle on release), then a tap on the new page",
+  "cadence": "vsync",
+  "events": [
+    {"t": 0},
+    {"t": 100, "drag": [500, 400, 100, 400], "steps": 10},
+    {"t": 600, "settle": true},
+    {"t": 900, "tap": "tap_1"},
+    {"t": 1100, "settle": true}
+  ],
+  "compare": ["api", "calls", "zones", "scene", "state", "errors", "pixels"],
+  "frames": "each"
+}

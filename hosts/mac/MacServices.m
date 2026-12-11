@@ -2,6 +2,7 @@
 #import <IOKit/ps/IOPowerSources.h>
 #import <IOKit/ps/IOPSKeys.h>
 #import "MacServices.h"
+#import "MacAgents.h"
 #import "../ios/Runtime.h"
 
 static NSString *user_home;
@@ -9,9 +10,11 @@ void BerrryMacSetUserHome(NSString *path) { user_home = [path copy]; }
 static NSString *widget_root;
 void BerrryMacSetWidgetRoot(NSString *path) { widget_root = [path copy]; }
 
-/* Where a terminal tab starts: the checkout a dev build runs its widgets
- * from (the widget root's parent when that is a git work tree), else ~. */
+/* Where a terminal tab starts: the window's project (Berrry Agent, --project),
+ * else the checkout a dev build runs its widgets from (the widget root's
+ * parent when that is a git work tree), else ~. */
 static NSString *terminal_directory(void) {
+    if (BerrryMacProject()) return BerrryMacProject();
     NSString *parent = widget_root.stringByDeletingLastPathComponent;
     if (parent.length && [NSFileManager.defaultManager fileExistsAtPath:[parent stringByAppendingPathComponent:@".git"]])
         return parent;
@@ -112,6 +115,8 @@ id BerrryMacServicePerform(NSString *operation, NSArray *arguments) {
         return @([NSPasteboard.generalPasteboard setString:text forType:NSPasteboardTypeString]);
     }
     if ([operation isEqual:@"terminal.directory"]) return terminal_directory();
+    if ([operation hasPrefix:@"agents."] || [operation hasPrefix:@"projects."])
+        return BerrryMacAgentsPerform(operation, arguments);
     if ([operation isEqual:@"apps.list"]) return apps_list();
     if ([operation isEqual:@"apps.open"]) return @(apps_open(first));
     if ([operation isEqual:@"share"]) return @(share_text(first));

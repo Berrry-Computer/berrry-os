@@ -5,11 +5,15 @@
 #                                       [--no-build] [--demo] [--boot SPEC]
 #                                       [--headless] [--bg] [--shot OUT.png --after SEC]
 #                                       [--net none|user] [--mem MB] [--gic 2|3] [--mouse]
+#                                       [--no-disk]
 #
 # --board virt (default): QEMU `virt`, the kernel ELF by -kernel, ramfb for the
 #   screen, virtio-mmio keyboard + tablet (+ virtio-net with --net user).
 #   On an Apple Silicon Mac it runs under hvf (`-accel hvf -cpu host`);
 #   --tcg forces the emulator (`-cpu cortex-a72`).
+# The data disk: build/baremetal-aarch64-virt/disk.img (mk-image.sh makes it,
+#   claude/install.sh --arch aarch64 fills it) as a virtio-blk-device when it
+#   exists; --no-disk leaves it off.
 # --mouse: a virtio mouse (relative) instead of the tablet, for scripts:
 #   the monitor's `mouse_move dx dy` only sends relative motion, which an
 #   absolute tablet ignores. Start from mouse_move -2000 -2000 (top-left).
@@ -34,6 +38,7 @@ NET=none
 MEM=1024
 GIC=2
 POINTER=virtio-tablet-device
+DISK=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --board) BOARD="$2"; shift ;;
@@ -49,6 +54,7 @@ while [ $# -gt 0 ]; do
     --mem) MEM="$2"; shift ;;
     --gic) GIC="$2"; shift ;;
     --mouse) POINTER=virtio-mouse-device ;;
+    --no-disk) DISK=0 ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -75,6 +81,9 @@ case "$BOARD" in
     # virtio_mmio.zig speaks.
     QEMU_ARGS="$QEMU_ARGS -device ramfb -global virtio-mmio.force-legacy=false"
     QEMU_ARGS="$QEMU_ARGS -device virtio-keyboard-device -device $POINTER"
+    if [ "$DISK" = 1 ] && [ -f "$OUT/disk.img" ]; then
+      QEMU_ARGS="$QEMU_ARGS -drive if=none,id=d0,format=raw,file=$OUT/disk.img -device virtio-blk-device,drive=d0"
+    fi
     case "$NET" in
       none) QEMU_ARGS="$QEMU_ARGS -nic none" ;;
       user) QEMU_ARGS="$QEMU_ARGS -netdev user,id=n0 -device virtio-net-device,netdev=n0" ;;

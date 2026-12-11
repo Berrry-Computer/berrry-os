@@ -174,12 +174,26 @@ sh tools/baremetal/run-qemu-aarch64.sh --board raspi4 --no-build --shot pi4.png 
 QEMU_SOCK=/tmp/berrry-qemu-a64-$UID.sock sh tools/baremetal/qmon.sh "sendkey 4" "screendump $PWD/x.png -f png"
 ```
 
-There is no disk image on aarch64: the kernel embeds the ramfs
-(`-Droot_tar=`, the same `root.tar` the PC image carries), so the output
-is one file, `build/baremetal-aarch64-<board>/zig-out/bin/berrry.elf`
+The kernel embeds the ramfs (`-Droot_tar=`, the same `root.tar` the PC
+image carries): `build/baremetal-aarch64-<board>/zig-out/bin/berrry.elf`
 (virt, loaded by QEMU's `-kernel`) or `kernel8.img` (a Pi, a flat binary
-linked at `0x80000`, about 10 MB). `--wine` is i386-only (the guest is
-wasm2c C, so it could follow; not tried).
+linked at `0x80000`, about 10 MB). On `virt`, `mk-image.sh` also makes
+`disk.img` next to it: the PC layout with partition 1 left unformatted
+(nothing boots from it) and the same FAT32 data partition 2 (`/state`,
+`/data`, `/claude`; `--data-mb`, `--project`, the soundfont and the
+carry-over across rebuilds all apply). `run-qemu-aarch64.sh` attaches it
+as a `virtio-blk-device` (`--no-disk` leaves it off) and
+`claude/install.sh --arch aarch64` writes to it. `virtio_blk.zig` is
+the disk behind `ata.zig`'s API (`ata.backend`), polled, one request at
+a time (header, data, status descriptors; up to 4 MiB per request), with
+`VIRTIO_BLK_F_FLUSH` after every write; `board_virt.initStorage()` finds
+it before `persist.init`, so persist.zig and fat32.zig run unchanged.
+Under hvf: 480 files of `/state` + `/data` load in 2.0 s, `cli.qbc` +
+the JS layer (108,595 KB) in 3.9-4.3 s (25-28 MB/s). `--wine` works on
+`virt` (the programs go on the same data partition; "Bare metal" in
+docs/berrry-wine.md): `mk-image.sh --arch aarch64 --wine --wine-apps 'sol
+notepad' --boot 'app.wine@full()' --boot-params '{"app":"sol"}'`, then
+`run-qemu-aarch64.sh --no-build --mem 2048`.
 
 QEMU `virt` (`board_virt.zig`): RAM at `0x40000000`, the DTB that QEMU
 passes in x0 gives the RAM size; PL011 at `0x09000000`; GICv2 (`--gic 3`
@@ -203,7 +217,7 @@ GIC-400 at `0xff841000` or the Pi 3's BCM2836 per-core controller at
 `0x40000000` (the virtual timer IRQ). No USB driver: the serial port is the
 keyboard (`serial.getc` in the main loop: printable bytes, Enter,
 Backspace, Escape, Tab). No RTC: the clock starts at epoch 0 until
-something sets it. No network, no SD card, no audio.
+network time sets it (`sntp.zig`, "Network time" below). No network, no SD card, no audio.
 
 ### On a real Pi 4 (untested on hardware)
 
@@ -825,6 +839,32 @@ guest reaches as 10.0.2.2):
   `network` stays false, the app shows its waiting state.
 - 1 MiB: 743 frames in, 380 out, 0 ring overruns.
 
+### Network time (sntp.zig)
+
+Once DHCP binds, on every arch, `net.zig` starts one SNTP query (RFC
+4330, lwIP raw UDP, port 123) so the wall clock is right on boards with
+no RTC (a Pi starts at epoch 0, and every certificate then fails "not
+yet valid"). Up to 3 tries of 3 s, DNS re-resolved per try. A reply
+counts only if it echoes our random transmit timestamp, comes from a
+synchronized server (LI != 3, mode 4/5, stratum 1-15) and is after
+2026-01-01 (`FLOOR`); the time is the server's transmit time plus half
+the round trip, and the clock steps once (`libc.epoch_at_boot`, whole
+seconds). If all three fail, the fallback is the `Date:` header of a
+plain HTTP `HEAD /` (port 80). Neither is authenticated; a wrong clock
+makes TLS fail closed, not open. `/vibe/clock.conf`: `ntp=HOST` (default
+`pool.ntp.org`), `ntp=off`, `timehttp=HOST` (default `example.com`,
+`off`); `mk-image.sh --ntp HOST|off`. `mk-image.sh --rtc-none` (clock.conf
+`rtc=none`) ignores the RTC, which is how a Pi is tested on `virt`.
+
+Serial: `sntp: try 1: pool.ntp.org (IP) err 0`, then `sntp: clock set by
+sntp to SECONDS (stepped N ms) at boot+N ms` and `sntp: stratum N, rtt N
+ms`. Verified on aarch64 `virt` (hvf, `--rtc-none`, QEMU user network,
+2026-12-11): clock 0 -> 1797009885 (2026-12-11 17:24:45 UTC, within a
+second of the Mac) at boot+17.6 s, 4.1 s after the lease (stratum 1, rtt
+1118 ms on a host at load average ~60); then Claude Code's HTTPS to
+api.anthropic.com verified the chain (TLS 1.3, `Invalid API key` with
+the fake key).
+
 ### HTTPS (tls.zig)
 
 `std.crypto.tls.Client` (TLS 1.2 and 1.3) runs over the same lwIP raw TCP
@@ -1069,7 +1109,7 @@ and a `kbd:<lowercased name>` hit through `dispatch_hit_input`.
 | M7 NE2000 + lwIP DHCP/DNS/TCP, `env.http` (plain HTTP) | done | `app.nettest@full` in QEMU (ne2k-pci, ne2k-isa) and DOSBox-X: numbers under Networking |
 | M9 Windows programs: `env.wine` linked in (`mk-image.sh --wine`) | done | Solitaire deals on a click and Notepad takes typing in QEMU; Solitaire deals on a scripted click in DOSBox-X. Numbers and how to run: `docs/berrry-wine.md`, "Bare metal" |
 | M8 HTTPS: `std.crypto.tls.Client`, 118 Mozilla roots | done (QEMU) | `app.nettest@full`: TLS 1.2/1.3 against a test CA, bad host/expired refused, `https://example.com/` 200 on the embedded roots; numbers under HTTPS |
-| A1-A3 aarch64 on QEMU virt (`-Darch=aarch64`) | done (QEMU) | launcher, calculator typing, taps, DHCP + HTTPS under hvf and TCG; "aarch64 / Raspberry Pi" above. No virtio-blk (state is RAM-only), no virtio-gpu (ramfb) |
+| A1-A3 aarch64 on QEMU virt (`-Darch=aarch64`) | done (QEMU) | launcher, calculator typing, taps, DHCP + HTTPS under hvf and TCG; virtio-blk data disk (state, Claude Code 2.1.337: `--version`, `--help`, TUI to `❯`, docs/baremetal-claude.md "aarch64"); SNTP sets the clock with the RTC ignored; "aarch64 / Raspberry Pi" above. No virtio-gpu (ramfb) |
 | A4 Raspberry Pi 3/4 (`kernel8.img`) | QEMU only | raspi3b/raspi4b boot to the launcher, serial keyboard; never run on a physical Pi |
 | X1 x86_64 (`-Darch=x86_64`, Limine protocol) | done (QEMU) | UEFI (OVMF) and BIOS boot to the launcher, calculator typing; "x86_64" above |
 

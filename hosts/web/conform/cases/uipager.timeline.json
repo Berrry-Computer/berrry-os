@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "spec": "app.uipager@full",
+  "about": "W4 gate: ui.pager retained tree on INK: tap a page button (layer hit), page by the indicator arrows and a swipe, Reset in the header",
+  "events": [
+    {"t": 0},
+    {"t": 100, "tap": "tap_0"},
+    {"t": 300, "tap": "_page_next"},
+    {"t": 500, "tap": "tap_1"},
+    {"t": 700, "swipe": "left"},
+    {"t": 900, "swipe": "right"},
+    {"t": 1100, "tap": "reset"},
+    {"t": 1300, "settle": true}
+  ],
+  "compare": ["api", "calls", "zones", "scene", "state", "errors", "pixels"],
+  "frames": "each"
+}

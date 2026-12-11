@@ -1445,6 +1445,7 @@ __attribute__((weak)) void berrry_wine_install(JSContext *ctx, JSValue env) {
 #if BERRRY_MAC
 #include "../pty_posix.h"
 #include "../../engine/posix_run.h"
+#include "../mac/MacAgents.h"
 #include <pwd.h>
 static char mac_shell[256] = "/bin/zsh";
 static char mac_term_dir[1024];
@@ -1457,6 +1458,7 @@ static void mac_term_setup(void) {
     const char *d = [dir isKindOfClass:NSString.class] ? [dir UTF8String] : NULL;
     if (!d || !*d) d = pw && pw->pw_dir ? pw->pw_dir : "/";
     snprintf(mac_term_dir, sizeof(mac_term_dir), "%s", d);
+    berrry_mac_probe_start(0);   // the login-shell environment (MacAgents.m)
 }
 #endif
 
@@ -1487,6 +1489,20 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
         native_method(ctx, apps, "list", @"apps.list");
         native_method(ctx, apps, "open", @"apps.open");
         JS_SetPropertyStr(ctx, env, "apps", apps);
+        // Agent support (hosts/mac/MacAgents.m): the login-shell probe's
+        // CLIs, Codex threads, this window's project. lib/_agents.js and
+        // lib/_projects.js are the only callers.
+        JSValue agentHost = JS_NewObject(ctx);
+        native_method(ctx, agentHost, "info", @"agents.info");
+        native_method(ctx, agentHost, "redetect", @"agents.redetect");
+        native_method(ctx, agentHost, "codexThreads", @"agents.codexThreads");
+        JS_SetPropertyStr(ctx, env, "agentHost", agentHost);
+        JSValue projects = JS_NewObject(ctx);
+        native_method(ctx, projects, "current", @"projects.current");
+        native_method(ctx, projects, "recent", @"projects.recent");
+        native_method(ctx, projects, "open", @"projects.open");
+        native_method(ctx, projects, "pick", @"projects.pick");
+        JS_SetPropertyStr(ctx, env, "projects", projects);
         mac_term_setup();
         JSValue sys = JS_GetPropertyStr(ctx, env, "system");
         // terminal@full starts this instead of the Android bootstrap bash.
@@ -1735,23 +1751,28 @@ static int ios_term_execute(BerrryTerminal *t, const char *argv_json) {
  * directory MacServices names (the repo checkout for a dev build). */
 static int ios_term_start(BerrryTerminal *t, const char *shell) {
     (void)shell;   // terminal@full asks for env.system.shell; always the login shell
+    // The first tab waits (up to 5 s, once) for the login-shell environment:
+    // launched from Finder, this process only has launchd's PATH.
+    berrry_mac_probe_wait(5000);
+    char *const *envp = berrry_mac_child_envp("xterm");
+    const char *base = strrchr(mac_shell, '/');
+    char argv0[128];
+    snprintf(argv0, sizeof(argv0), "-%s", base ? base + 1 : mac_shell);   // a login shell
+    char *const argv[] = { argv0, NULL };
     pid_t pid = berrry_pty_fork(t);
     if (pid < 0) return -1;
     if (pid == 0) {
-        setenv("TERM", "xterm-256color", 1);
-        setenv("COLORTERM", "truecolor", 1);
-        setenv("BERRRY_OS", "mac", 1);
-        if (!getenv("LANG")) setenv("LANG", "en_US.UTF-8", 1);
-        unsetenv("BERRRY_MAC_DRIVE");   // the test driver is this process's, not the shell's
         if (chdir(mac_term_dir) != 0) (void)chdir("/");
-        const char *base = strrchr(mac_shell, '/');
-        char argv0[128];
-        snprintf(argv0, sizeof(argv0), "-%s", base ? base + 1 : mac_shell);   // a login shell
-        execl(mac_shell, argv0, (char *)NULL);
-        execl("/bin/zsh", "-zsh", (char *)NULL);
+        execve(mac_shell, argv, envp);
         _exit(127);
     }
     return 0;
+}
+static int mac_term_paste(BerrryTerminal *t, const char *data, size_t len) { return berrry_mac_term_paste(t, data, len); }
+static void mac_term_control(BerrryTerminal *t, unsigned char byte) { berrry_mac_term_control(t, byte); }
+static int mac_term_execute(BerrryTerminal *t, const char *argv_json) {
+    berrry_mac_probe_wait(5000);
+    return berrry_mac_term_execute(t, argv_json, mac_shell, mac_term_dir);
 }
 static int ios_term_alive(BerrryTerminal *t) { return berrry_pty_alive(t); }
 static void ios_term_stop(BerrryTerminal *t) { berrry_pty_stop(t); }
@@ -1769,11 +1790,14 @@ static void ios_term_resize(BerrryTerminal *t, int cols, int rows) {
 static int mac_run_command(const BerrryRunRequest *req, BerrryRunResult *res) {
     BerrryEnvp env;
     memset(&env, 0, sizeof(env));
-    berrry_envp_inherit(&env);
-    berrry_envp_set(&env, "BERRRY_OS", "mac", 1);
-    berrry_envp_set(&env, "TERM", "dumb", 1);
-    berrry_envp_set(&env, "PAGER", "cat", 1);
-    berrry_envp_unset(&env, "BERRRY_MAC_DRIVE");
+    berrry_mac_probe_wait(5000);   // the login-shell PATH, as a terminal tab has it
+    for (char *const *e = berrry_mac_child_envp("dumb"); e && *e; e++) {
+        const char *eq = strchr(*e, '=');
+        if (!eq || eq == *e) continue;
+        char key[256];
+        snprintf(key, sizeof(key), "%.*s", (int)(eq - *e), *e);
+        berrry_envp_set(&env, key, eq + 1, 1);
+    }
     int rc = berrry_posix_run(req, res, "/bin/sh", &env, mac_term_dir[0] ? mac_term_dir : "/");
     berrry_envp_free(&env);
     return rc;
@@ -1859,6 +1883,9 @@ static const BerrryHost *ios_host(void) {
         .term_write = ios_term_write,
         .term_reply = ios_term_reply,
         .term_resize = ios_term_resize,
+        .term_paste = mac_term_paste,              // hosts/mac/MacAgents.m
+        .term_control = mac_term_control,
+        .term_execute = mac_term_execute,
         .term_write_returns_status = 1,
         .run_command = mac_run_command,
 #else

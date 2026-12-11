@@ -61,15 +61,25 @@ root=$(field spec); entry=$(field entry)
 exe=$(echo "$name" | tr -cd 'A-Za-z0-9 ._-'); [[ -n $exe ]] || exe=App
 
 # 3. Capabilities this flavor cannot give fail the export (exit 4); the scan
-#    also says what the app would bundle (ANGLE for env.layers.gl: not in a
-#    dev export, the app sees appGl false and degrades).
+#    also says what the app bundles: ANGLE (libEGL + libGLESv2, weak-linked by
+#    the runtime) only when the closure uses env.layers.gl. Without it the app
+#    sees appGl false and draws its fallback.
 node tools/export/caps-scan.mjs "$spec" --json --flavor diy > "$tmp/caps.json"
+uses_gl=$(node -e 'process.stdout.write(require(process.argv[1]).flags.gl ? "1" : "")' "$tmp/caps.json")
 
 # 4. The bundle.
 app="$out/$exe.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$runtime" "$app/Contents/MacOS/$exe"
+if [[ -n $uses_gl ]]; then
+  if [[ -f build/mac/Berrry.app/Contents/Frameworks/libGLESv2.dylib ]]; then
+    mkdir -p "$app/Contents/Frameworks"
+    cp build/mac/Berrry.app/Contents/Frameworks/lib{EGL,GLESv2}.dylib "$app/Contents/Frameworks/"
+  else
+    echo "export: $spec uses env.layers.gl but there is no ANGLE (scripts/build-angle.sh): appGl false" >&2
+  fi
+fi
 cp -R "$tmp/stage/widgets" "$tmp/stage/fonts" "$app/Contents/Resources/"
 [[ -d $tmp/stage/data ]] && cp -R "$tmp/stage/data" "$app/Contents/Resources/"
 cp "$closure" "$app/Contents/Resources/closure.json"
@@ -79,6 +89,7 @@ const c = require(process.argv[1]);
 const w = (c.manifest && c.manifest.window) || {};
 const out = { root: c.spec, entry: c.entry, standalone: true, name: process.argv[2],
               window: { w: w.w || 600, h: w.h || 800, minW: w.minW || 360, minH: w.minH || 480 } };
+if (c.manifest && c.manifest.projects) out.projects = true;   // Berrry Agent: one window per project folder
 require("fs").writeFileSync(process.argv[3], JSON.stringify(out, null, 2) + "\n");
 ' "$closure" "$name" "$app/Contents/Resources/berrry-app.json"
 

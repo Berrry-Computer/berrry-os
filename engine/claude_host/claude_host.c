@@ -1208,6 +1208,25 @@ static int read_exact(int fd, void *p, size_t n) {
     return 0;
 }
 
+/* A global script from source, compiled then run as two steps so --timing
+ * reports parse/compile and top-level run separately ("<what>, compile N ms,
+ * run M ms"). src must be NUL-terminated (JS_Eval's contract). */
+static JSValue eval_timed(JSContext *ctx, const char *src, size_t n, const char *path, const char *what) {
+    ClaudeHost *h = H_(ctx);
+    double a = h->pf->mono_ns() / 1e6;
+    JSValue fn = JS_Eval(ctx, src, n, path, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(fn)) return fn;
+    double b = h->pf->mono_ns() / 1e6;
+    JSValue r = JS_EvalFunction(ctx, fn);
+    if (JS_IsException(r)) return r;
+    char note[256];
+    snprintf(note, sizeof note, "%s, compile %.0f ms, run %.0f ms", what, b - a, h->pf->mono_ns() / 1e6 - b);
+    JSValue s = JS_NewString(ctx, note);
+    f_report(ctx, JS_UNDEFINED, 1, &s);
+    JS_FreeValue(ctx, s);
+    return r;
+}
+
 /* Run a chunked bundle (.chunks text or .qbc bytecode) as global scripts,
  * with the CommonJS wrapper's parameters as globals. */
 static JSValue run_chunks(JSContext *ctx, JSValueConst this, int argc, JSValueConst *argv, int magic, JSValue *data) {
@@ -1301,15 +1320,11 @@ static JSValue run_chunks(JSContext *ctx, JSValueConst this, int argc, JSValueCo
                 goto close;
             }
             buf[lengths[k]] = 0;
-            double a = h->pf->mono_ns() / 1e6;
-            JSValue r = JS_Eval(ctx, buf, lengths[k], path, JS_EVAL_TYPE_GLOBAL);
+            snprintf(note, sizeof note, "chunk %d: %ld B source", k, lengths[k]);
+            JSValue r = eval_timed(ctx, buf, lengths[k], path, note);
             free(buf);
             if (JS_IsException(r)) { result = r; goto close; }
             JS_FreeValue(ctx, r);
-            snprintf(note, sizeof note, "chunk %d: %ld B source, compile+run %.0f ms", k, lengths[k], h->pf->mono_ns() / 1e6 - a);
-            JSValue s = JS_NewString(ctx, note);
-            f_report(ctx, JS_UNDEFINED, 1, &s);
-            JS_FreeValue(ctx, s);
         }
     }
 close:
@@ -1338,6 +1353,24 @@ static JSValue f_compileFile(JSContext *ctx, JSValueConst this, int argc, JSValu
         JSValue fn = JS_NewCFunctionData(ctx, run_chunks, 5, bc, 1, &d);
         JS_FreeValue(ctx, d);
         return fn;
+    }
+    /* compileFile(path, true): the file is a program (flatten-claude-bundle.mjs
+     * --program, same contract as the JSC host): evaluate it as one global
+     * script and return its completion value. Its top-level names become
+     * global bindings, not locals, so QuickJS's 65,534-locals-per-function
+     * limit does not apply (the flat bundle wrapped in a function hits it:
+     * "too many local variables", ~147k top-level names in 2.1.337). */
+    if (argc > 1 && JS_ToBool(ctx, argv[1])) {
+        close(fd);
+        size_t n;
+        char *src = slurp(p, &n); /* NUL-terminated, as JS_Eval wants */
+        if (!src) { JSValue r = throw_errno(ctx, errno ? errno : EIO, "read", p); free(p); return r; }
+        char what[64];
+        snprintf(what, sizeof what, "program: %zu B source", n);
+        JSValue r = eval_timed(ctx, src, n, p, what);
+        free(src);
+        free(p);
+        return r;
     }
     lseek(fd, 0, SEEK_SET);
     JSValue ab = read_all_fd(ctx, fd, p);
@@ -1429,7 +1462,7 @@ static const JSCFunctionListEntry host_funcs[] = {
     JS_CFUNC_DEF("watchStart", 1, f_watchStart),
     JS_CFUNC_DEF("watchClose", 1, f_nop),
     JS_CFUNC_DEF("compile", 2, f_compile),
-    JS_CFUNC_DEF("compileFile", 1, f_compileFile),
+    JS_CFUNC_DEF("compileFile", 2, f_compileFile),
 };
 
 /* ------------------------------------------------------------ events */

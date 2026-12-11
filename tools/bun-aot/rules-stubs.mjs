@@ -110,6 +110,17 @@ export function refineStub(R, name, target) {
     if (a.mnemonic === 'ldur' && reg(a.ops[1].base) === 'x26' && (b.mnemonic === 'ldr' || b.mnemonic === 'ldur') && b.ops[1].t === 'mem' && reg(b.ops[1].base) === reg(a.ops[0]) && (w.mnemonic === 'mov' || w.mnemonic === 'movz') && reg(w.ops[0]) === 'x9' && w.ops[1].t === 'imm' && Number(w.ops[1].v) * 8 === b.ops[1].disp) return `BuiltinCell#${Number(w.ops[1].v)}`;
     return name;
   }
+  // a literal compare's length is the one its body tests (`ldur w17, [xS, #4]; cmp w17, #n`: the string's length
+  // word): a matched map can carry a look-alike's length (2.1.339: "true" matched as .n1)
+  if (fam === 'ValueEqualsLiteralOfLength' || fam === 'StringEqualsLiteralOfLength') {
+    for (let a = target, k = 0; k < 24; k++, a += 4) {
+      const i = decode(R.img.word(a), a), j = decode(R.img.word(a + 4), a + 4);
+      if ((i.mnemonic === 'ldur' || i.mnemonic === 'ldr') && reg(i.ops[0]) === 'x17' && i.ops[0].k === 'w' && i.ops[1].t === 'mem' && Number(i.ops[1].disp) === 4 && !i.ops[1].index
+        && j.mnemonic === 'cmp' && reg(j.ops[0]) === 'x17' && j.ops[1].t === 'imm') return name.replace(/\.n\d+/, '.n' + Number(j.ops[1].v));
+      if (i.mnemonic === 'ret') break;
+    }
+    return name;
+  }
   // a by-name property read whose variant was not told apart (v5: the shared body `ReadAtSite.OfAnyValue`)
   if ((fam === 'ReadAtSite' || fam === 'ReadAtSiteAskingStructureFirst') && !/UnderName/.test(name)) {
     const of = /\.OfCell/.test(name) ? 'OfCell' : 'OfAnyValue';

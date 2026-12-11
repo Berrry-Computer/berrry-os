@@ -414,6 +414,17 @@ function fxAgentArguments(h) {
     return args.concat(['--', h.prompt || '']);
 }
 
+// argv for env.termExecute, or null to type the command into the shell.
+// Fx on every host that has it; claude/codex on a host with its own login
+// shell (the Mac: a fresh `$SHELL -l -i -c` per hand-off, so a slow rc never
+// races the typed command, and the tab is a shell again when the agent exits).
+function execArgv(env, h) {
+    if (!env.termExecute) return null;
+    if (h.provider === 'fx') return fxAgentArguments(h);
+    if (hostShell(env) && (h.provider === 'claude' || h.provider === 'codex')) return AGENTS.agentArgv(env, h);
+    return null;
+}
+
 function buildAgentCommand(h) {
     var provider = h.provider || 'claude';
     var action = h.action || 'resume';
@@ -478,7 +489,7 @@ function handleAgentHandoff(env, s, frame) {
             // land in whatever runs there. Park it behind Retry instead.
             if (!s.failedAgentLaunches) s.failedAgentLaunches = [];
             s.failedAgentLaunches.push({
-                argv: agentHandoff.provider === 'fx' && env.termExecute ? fxAgentArguments(agentHandoff) : null,
+                argv: execArgv(env, agentHandoff),
                 cmd: agentCmd, tab: -1
             });
         } else {
@@ -507,7 +518,7 @@ function handleAgentHandoff(env, s, frame) {
                     nextScanAt: Date.now() + 1000
                 };
             }
-            s.pendingResumeArgv = agentHandoff.provider === 'fx' && env.termExecute ? fxAgentArguments(agentHandoff) : null;
+            s.pendingResumeArgv = execArgv(env, agentHandoff);
             s.pendingResumeCmd = agentCmd;
             s.pendingResumeTab = slot;
             s.pendingResumeAt = Date.now() + RESUME_SETTLE_MS;

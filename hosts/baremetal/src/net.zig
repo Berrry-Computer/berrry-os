@@ -24,6 +24,7 @@ const e1000 = @import("e1000.zig");
 const entropy = @import("entropy.zig");
 const berrry_io = @import("io.zig");
 pub const lw = @import("lwip_c");
+const sntp = @import("sntp.zig");
 
 pub const Nic = enum { none, ne2k_isa, ne2k_pci, e1000, virtio_mmio };
 pub var nic: Nic = .none;
@@ -126,6 +127,7 @@ fn statusCallback(n: [*c]lw.struct_netif) callconv(.c) void {
         fmtIp(&b3, n[0].gw.addr),
         fmtIp(&b4, if (dns0 != null) dns0[0].addr else 0),
     });
+    sntp.start();
 }
 
 // ---- bring-up ----------------------------------------------------------------
@@ -233,6 +235,7 @@ pub fn poll() void {
         if (nic == .e1000) e1000.poll(rxSink) else ne2k.poll(rxSink, &rx_buf);
     }
     lw.sys_check_timeouts();
+    sntp.tick();
 }
 
 pub fn logStats() void {

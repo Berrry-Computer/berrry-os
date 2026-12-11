@@ -25,6 +25,7 @@
  *   quit                    Cmd-Q (state is saved)
  */
 #import <AppKit/AppKit.h>
+#import <IOSurface/IOSurface.h>
 #import "BerrryMacView.h"
 #import "MacDriver.h"
 #import "../ios/Runtime.h"
@@ -110,6 +111,31 @@ static NSPoint window_point(NSWindow *window, double x, double y) {
  * renders it, for when the window server will not hand this process its
  * own window (no Screen Recording grant gives a blank image on some macOS
  * versions). */
+static void swap_iosurfaces(CALayer *layer, NSMutableArray *swapped) {
+    id contents = layer.contents;
+    if (contents && CFGetTypeID((__bridge CFTypeRef)contents) == IOSurfaceGetTypeID()) {
+        IOSurfaceRef io = (__bridge IOSurfaceRef)contents;
+        IOSurfaceLock(io, kIOSurfaceLockReadOnly, NULL);
+        size_t w = IOSurfaceGetWidth(io), h = IOSurfaceGetHeight(io);
+        CGColorSpaceRef colors = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef bc = CGBitmapContextCreate(IOSurfaceGetBaseAddress(io), w, h, 8,
+            IOSurfaceGetBytesPerRow(io), colors,
+            (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+        CGImageRef copy = bc ? CGBitmapContextCreateImage(bc) : NULL;
+        if (bc) CGContextRelease(bc);
+        CGColorSpaceRelease(colors);
+        IOSurfaceUnlock(io, kIOSurfaceLockReadOnly, NULL);
+        if (copy) {
+            [swapped addObject:@[layer, contents]];
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            layer.contents = (__bridge_transfer id)copy;
+            [CATransaction commit];
+        }
+    }
+    for (CALayer *sub in layer.sublayers) swap_iosurfaces(sub, swapped);
+}
+
 - (void)layerShot:(NSString *)path {
     NSView *view = self.view;
     CGFloat s = self.window.backingScaleFactor;
@@ -131,7 +157,12 @@ static NSPoint window_point(NSWindow *window, double x, double y) {
         container.sublayers = sorted;
         [CATransaction commit];
     }
+    // renderInContext draws CGImage contents only: a GL layer's IOSurface
+    // (LayerGLAngle.m) is swapped for a copy of its pixels while it renders.
+    NSMutableArray *swapped = [NSMutableArray array];
+    swap_iosurfaces(view.layer, swapped);
     [view.layer renderInContext:c];
+    for (NSArray *pair in swapped) ((CALayer *)pair[0]).contents = pair[1];
     CGImageRef image = CGBitmapContextCreateImage(c);
     CGContextRelease(c);
     NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
