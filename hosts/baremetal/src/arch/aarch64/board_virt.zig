@@ -11,6 +11,7 @@ const ramfb = @import("ramfb.zig");
 const vm = @import("../../virtio_mmio.zig");
 const vinput = @import("../../virtio_input.zig");
 const vnet = @import("../../virtio_net.zig");
+const vblk = @import("../../virtio_blk.zig");
 const common = @import("common.zig");
 
 pub const name = "QEMU virt";
@@ -60,9 +61,19 @@ pub fn bootParse(x0: usize) void {
 fn found(_: void, d: vm.Dev) void {
     switch (d.id) {
         1 => vnet.add(d),
+        2 => vblk.add(d),
         18 => vinput.add(d),
         else => serial.print("virtio-mmio: {x}: device {d} (no driver)\n", .{ d.base, d.id }),
     }
+}
+
+fn foundStorage(_: void, d: vm.Dev) void {
+    if (d.id == 2) vblk.add(d);
+}
+
+/// The data disk (virtio-blk) only: persist.init runs before init().
+pub fn initStorage() void {
+    vm.scan(virtio_base, 32, {}, foundStorage);
 }
 
 pub fn init() void {

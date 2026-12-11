@@ -193,10 +193,16 @@ fn readChain(start: u32, limit: ?usize, clusters: ?*std.ArrayList(u32)) Error![]
     errdefer A.free(buf);
     c = start;
     var off: usize = 0;
-    while (!isEnd(c) and off < len) : (c = next(c)) {
-        try ata.read(clusterLba(c), buf[off..][0..cbytes]);
-        if (clusters) |l| try l.append(A, c);
-        off += cbytes;
+    while (!isEnd(c) and off < len) {
+        // Consecutive clusters go to the drive as one read (persist.init
+        // walks hundreds of files: one request per 1 KiB cluster cost
+        // 12 s of boot over virtio-blk).
+        var run: u32 = 1;
+        while (off + run * cbytes < len and next(c + run - 1) == c + run) run += 1;
+        try ata.read(clusterLba(c), buf[off..][0 .. run * cbytes]);
+        if (clusters) |l| for (0..run) |i| try l.append(A, c + @as(u32, @intCast(i)));
+        off += run * cbytes;
+        c = next(c + run - 1);
     }
     return buf;
 }

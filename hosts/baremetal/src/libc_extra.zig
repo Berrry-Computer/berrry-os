@@ -29,6 +29,15 @@ export fn symlink(_: [*:0]const u8, _: [*:0]const u8) c_int {
 const Timespec = libc.Timespec;
 comptime {
     libc.time64Export(&__utimensat_time64, "utimensat");
+    libc.time64Export(&__utimes_time64, "utimes");
+}
+const Timeval = if (@import("builtin").cpu.arch == .x86) extern struct { sec: i64 align(4), usec: i64 align(4) } else extern struct { sec: i64, usec: i64 };
+
+/// musl's time64 utimes (engine/fs.c's conform stamps): the mtime only.
+export fn __utimes_time64(path: [*:0]const u8, tv: ?*const [2]Timeval) c_int {
+    const n = vfs.lookup(std.mem.span(path)) orelse return libc.fail(E.NOENT);
+    n.mtime = if (tv) |t| t[1].sec else @divFloor(libc.realtimeMs(), 1000);
+    return 0;
 }
 const UTIME_NOW: c_long = 0x3fffffff;
 const UTIME_OMIT: c_long = 0x3ffffffe;
