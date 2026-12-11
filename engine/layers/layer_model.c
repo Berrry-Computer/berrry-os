@@ -2175,6 +2175,16 @@ void layer_engine_set_ink_frame_ms(LayerEngine* e, int ms) {
     if (e) e->ink_min_frame_ms = ms < 0 ? 0 : ms;
 }
 
+void layer_engine_set_background(LayerEngine* e, uint32_t abgr) {
+    if (!e) return;
+    layer_engine_app_lock(e);
+    if (e->background_abgr != abgr) {
+        e->background_abgr = abgr;
+        e->dirty = 1;
+    }
+    layer_engine_app_unlock(e);
+}
+
 /* ---- Damage -----------------------------------------------------------
  * Each layer remembers a signature of everything that decides its pixels and
  * the screen box it covered when damage was last collected. A layer whose

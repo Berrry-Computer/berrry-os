@@ -391,10 +391,17 @@ public class WebViewBridge {
         });
     }
 
+    /** UI thread (VibeNativeActivity.setScreenBackground): the live tabs follow. */
+    static void setBackground(int argb) {
+        for (int i = 0; i < tabs.size(); i++) tabs.get(i).view.setBackgroundColor(argb);
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private static LimitedWebView createWebView(Activity a, Tab tab) {
         LimitedWebView view = new LimitedWebView(a, tab);
-        view.setBackgroundColor(Color.WHITE);
+        // Before its page paints (and on a page with no background of its
+        // own) a web view shows the screen's background, not a raw white.
+        view.setBackgroundColor(VibeNativeActivity.screenBackground);
         view.setVisibility(View.GONE);
         view.setFocusable(true);
         view.setFocusableInTouchMode(true);

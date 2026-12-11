@@ -558,10 +558,12 @@ static int cpu_compose_swipe(LayerEngine* e) {
     }
     int outgoing_x = (int)lrintf(e->swipe_x);
     int incoming_x = outgoing_x + e->swipe_direction * w;
+    /* Uncovered strip: the screen background (paper on an LCD), not white. */
+    uint32_t bg = e->background_abgr ? e->background_abgr : 0xffffffffu;
     for (int row = 0; row < e->swipe_h; row++) {
         uint32_t* dst = e->fb->pixels + (size_t)(e->swipe_y + row) * w;
         const uint32_t* incoming = e->swipe_incoming_cpu + (size_t)row * w;
-        for (int x = 0; x < w; x++) dst[x] = 0xffffffffu;
+        for (int x = 0; x < w; x++) dst[x] = bg;
         if (e->swipe_transition_active && e->swipe_snapshot_valid &&
             e->swipe_snapshot_cpu) {
             const uint32_t* outgoing = e->swipe_snapshot_cpu + (size_t)row * w;

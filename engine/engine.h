@@ -544,6 +544,10 @@ typedef struct Runner {
      * its kbd: zones, never to a layer hit underneath. */
     int kbd_overlay_valid;
     int status_bar_sent;      /* light + 1 last given to host->status_bar; 0 = none yet */
+    /* The screen background (THEME.bg through the paper palette, ABGR) last
+     * given to host->background and to which layer engine; 0 = none yet. */
+    uint32_t background_sent;
+    struct LayerEngine *background_layers;
     int kbd_overlay[4];
 } Runner;
 

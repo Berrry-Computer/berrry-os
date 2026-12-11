@@ -3319,6 +3319,24 @@ int jni_bridge_request_storage(void) {
     return call_activity_void("requestStorageAccess");
 }
 
+/* JS thread, on change: the screen background (ABGR), for the window and
+ * the web views (VibeNativeActivity.setScreenBackground). */
+void jni_bridge_background(uint32_t abgr) {
+    if (!g_vm || !g_activity) return;
+    int attached = 0;
+    JNIEnv* env = jni_bridge_get_env(&attached);
+    if (!env) return;
+    jclass cls = (*env)->GetObjectClass(env, g_activity);
+    jmethodID m = (*env)->GetMethodID(env, cls, "setScreenBackground", "(I)V");
+    if (m) (*env)->CallVoidMethod(env, g_activity, m, (jint)abgr);
+    if ((*env)->ExceptionCheck(env)) {
+        /* An older dex without the method: GetMethodID threw. */
+        (*env)->ExceptionClear(env);
+    }
+    (*env)->DeleteLocalRef(env, cls);
+    jni_bridge_release_env(attached);
+}
+
 /* JS thread, on change: dark status-bar icons over a light screen top. */
 void jni_bridge_status_bar(int light) {
     if (!g_vm || !g_activity) return;

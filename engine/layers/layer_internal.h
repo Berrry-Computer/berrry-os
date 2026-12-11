@@ -304,6 +304,15 @@ struct LayerEngine {
     int gpu_instance_batches;
     int gpu_instances;
     int gpu_base_w, gpu_base_h;
+    /* Rows of `base` that changed since the GL texture last took it
+     * ([y0, y1), empty when y0 >= y1): a JS render that redraws a clock
+     * uploads those rows, not 8 MB (layer_gpu.c upload_base). */
+    int gpu_base_dirty_y0, gpu_base_dirty_y1;
+    int gpu_swipe_w, gpu_swipe_h;   /* storage of gpu_swipe_texture */
+    /* What shows where nothing is drawn (GL clear, a swipe's uncovered
+     * strip): the screen background, ABGR; 0 = white
+     * (layer_engine_set_background). */
+    uint32_t background_abgr;
     int gpu_ready;
     float swipe_x;
     float swipe_sample_x;

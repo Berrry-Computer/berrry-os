@@ -234,6 +234,11 @@ int layer_engine_cadence(const LayerEngine* engine);
 /* Minimum gap between frames C composes on its own under INK (animation
  * ticks, patch commits). JS renders are never held back. Default 100ms. */
 void layer_engine_set_ink_frame_ms(LayerEngine* engine, int ms);
+/* The screen background (ABGR, as the raster packs it): what the GPU clears
+ * to and what a swipe or slide uncovers before the neighbour is drawn. The
+ * engine sets it from THEME.bg through the paper palette (runtime.c), so an
+ * LCD shows paper there, not white. 0 = white. */
+void layer_engine_set_background(LayerEngine* engine, uint32_t abgr);
 /* Damage: the screen rect the last composed frame actually changed, so a
  * host can refresh only that region (an e-ink partial update, a dirty rect
  * for the window). The software compositor also uses it to redraw only that

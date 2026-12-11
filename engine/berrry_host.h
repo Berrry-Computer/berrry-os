@@ -200,6 +200,13 @@ typedef struct BerrryHost {
      * can pick the bar's icon color. The engine calls it after a frame, only
      * when the answer changed (lib/_runtime.js statusBar()). NULL -> none. */
     void (*status_bar)(int light);
+    /* The screen background, ABGR (THEME.bg drawn through the paper palette:
+     * paper #F5F0E6 on an LCD, white on e-ink), so the host can paint what
+     * shows before the first frame or around the canvas (window background,
+     * a web view before its page) in it. After a frame, only on change; the
+     * layer engine's clear colour follows the same value without a hook.
+     * NULL -> none. */
+    void (*background)(uint32_t abgr);
 
     /* ---- touch -------------------------------------------------------- */
     /* Tune the numbers of the gesture kernel (lib/_runtime.js touch()) for

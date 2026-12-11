@@ -43,7 +43,7 @@
         android:icon="@mipmap/ic_launcher"
         android:requestLegacyExternalStorage="true"
         android:usesCleartextTraffic="true"
-        android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+        android:theme="@style/Berrry">
 
         <uses-library
             android:name="com.minimalcompany.minimalrefreshservice"

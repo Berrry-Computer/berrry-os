@@ -327,6 +327,26 @@ static void print_render_profile_phase(Runner *r, int phase, const char *name,
     printf("\n");
 }
 
+/* THEME.bg (stdlib) as this panel draws it: through the paper palette on a
+ * paper LCD, as given on e-ink. White when there is no THEME. ABGR. */
+static uint32_t screen_background(JSContext *ctx, Runner *r) {
+    uint32_t c = 0xffffffffu;
+    JSValue g = JS_GetGlobalObject(ctx);
+    JSValue theme = JS_GetPropertyStr(ctx, g, "THEME");
+    if (JS_IsObject(theme)) {
+        JSValue bg = JS_GetPropertyStr(ctx, theme, "bg");
+        const char *s = JS_IsString(bg) ? JS_ToCString(ctx, bg) : NULL;
+        if (s) {
+            c = color_parse(s) | 0xff000000u;
+            JS_FreeCString(ctx, s);
+        }
+        JS_FreeValue(ctx, bg);
+    }
+    JS_FreeValue(ctx, theme);
+    JS_FreeValue(ctx, g);
+    return paper_color(r->paper_default, c);
+}
+
 static int render_frame_contents(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
                         JSValueConst env_obj) {
     long long frame_started_us = r->profile_render ? monotonic_us() : 0;
@@ -409,6 +429,22 @@ static int render_frame_contents(JSContext *ctx, Runner *r, JSValueConst mod, JS
                 r->status_bar_sent = light + 1;
                 host->status_bar(light);
             }
+        }
+    }
+    /* The screen background: THEME.bg as the paper palette draws it. What
+     * shows where no pixel is drawn (the GL clear, a swipe's uncovered strip,
+     * the window before the first frame) is this, never a raw white. */
+    {
+        uint32_t bg = screen_background(ctx, r);
+        const BerrryHost *host = berrry_engine_host();
+        int changed = bg != r->background_sent;
+        if (changed) {
+            r->background_sent = bg;
+            if (host->background) host->background(bg);
+        }
+        if (r->layers && (changed || r->background_layers != r->layers)) {
+            r->background_layers = r->layers;
+            layer_engine_set_background(r->layers, bg);
         }
     }
     if (r->profile_render) {

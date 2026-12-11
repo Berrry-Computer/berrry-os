@@ -1441,6 +1441,7 @@ __attribute__((weak)) int camera_android_install(JSContext *ctx, JSValue env) { 
 __attribute__((weak)) void camera_android_stop(void) {}
 __attribute__((weak)) void camera_android_frame_end(void) {}
 __attribute__((weak)) void jni_bridge_status_bar(int light) { (void)light; }
+__attribute__((weak)) void jni_bridge_background(uint32_t abgr) { (void)abgr; }
 
 /* env.camera (camera_android.c, CameraOverlay.java): a color preview the
  * host draws, like iOS. Off on e-ink, where lib/_camera.js keeps the luma
@@ -1747,6 +1748,7 @@ static const BerrryHost *android_host(void) {
         .layers_native = android_layers_native,
         .keyboard_inset = android_keyboard_inset,
         .status_bar = jni_bridge_status_bar,
+        .background = jni_bridge_background,
         .gestures = android_gestures,
         .touches = android_touches,
         .http = android_http,

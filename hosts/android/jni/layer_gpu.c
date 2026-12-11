@@ -227,6 +227,7 @@ static void gpu_detach_current(LayerEngine* e) {
     e->gpu_base_texture = 0;
     e->gpu_swipe_texture = 0;
     e->gpu_base_w = e->gpu_base_h = 0;
+    e->gpu_swipe_w = e->gpu_swipe_h = 0;
     e->gpu_ready = 0;
     e->swipe_x = 0;
     e->swipe_sample_x = 0;
@@ -310,13 +311,30 @@ static int upload_base(LayerEngine* e) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    /* The copy taken at present: JS may be drawing the next frame into
-     * fb->pixels right now (a render does not hold the lock throughout). */
-    const uint32_t* src = e->base_valid && e->base && e->base_w == e->fb->w &&
-                          e->base_h == e->fb->h ? e->base : e->fb->pixels;
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, e->fb->w, e->fb->h, 0,
+    /* The copy taken at present (gpu_stage_base): JS may be drawing the next
+     * frame into fb->pixels right now (a render does not hold the lock
+     * throughout). Without one, fb is all there is. */
+    int w = e->fb->w, h = e->fb->h;
+    int have_base = e->base && e->base_w == w && e->base_h == h;
+    const uint32_t* src = have_base ? e->base : e->fb->pixels;
+    int y0 = e->gpu_base_dirty_y0, y1 = e->gpu_base_dirty_y1;
+    e->gpu_base_dirty_y0 = h;
+    e->gpu_base_dirty_y1 = 0;
+    if (have_base && e->gpu_base_w == w && e->gpu_base_h == h) {
+        /* Only the rows that changed, into the storage the texture has: a
+         * whole 1080x1920 glTexImage2D was 5-13 ms of the render thread on
+         * the Nexus 5X for every JS render, even one that moved a clock. */
+        if (y0 < 0) y0 = 0;
+        if (y1 > h) y1 = h;
+        if (y1 > y0)
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y0, w, y1 - y0, GL_RGBA,
+                            GL_UNSIGNED_BYTE, src + (size_t)y0 * w);
+        return glGetError() == GL_NO_ERROR;
+    }
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0,
                  GL_RGBA, GL_UNSIGNED_BYTE, src);
-    e->gpu_base_w = e->fb->w; e->gpu_base_h = e->fb->h;
+    e->gpu_base_w = have_base ? w : 0;   /* from fb: next time, all of it again */
+    e->gpu_base_h = have_base ? h : 0;
     return glGetError() == GL_NO_ERROR;
 }
 
@@ -547,12 +565,18 @@ static int draw_instanced_group(LayerEngine* e, int first, int end,
 
 static int gl_query_scissor_enabled(void);
 
+/* Where nothing is drawn: the screen background (paper on an LCD), not a
+ * raw white. layer_engine_set_background, from THEME.bg. */
+static void gpu_clear_background(LayerEngine* e) {
+    uint32_t c = e->background_abgr ? e->background_abgr : 0xffffffffu;
+    glClearColor((c & 0xff) / 255.0f, ((c >> 8) & 0xff) / 255.0f,
+                 ((c >> 16) & 0xff) / 255.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+}
+
 static void gpu_draw_scene(LayerEngine* e, float offset_x, int include_layers,
                            int clear) {
-    if (clear) {
-        glClearColor(1, 1, 1, 1);
-        glClear(GL_COLOR_BUFFER_BIT);
-    }
+    if (clear) gpu_clear_background(e);
     GLfloat base_pos[8];
     full_scene_vertices(e, offset_x, base_pos);
     draw_texture(e, e->gpu_base_texture, base_pos, 1.0f, 0);
@@ -644,9 +668,17 @@ static int gpu_capture_swipe_snapshot(LayerEngine* e) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     /* Drain stale errors without risking an unbounded loop on a lost context. */
     for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; i++) {}
-    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, e->fb->w, e->fb->h, 0);
+    /* Into the storage it already has: a fresh glCopyTexImage2D allocated
+     * 8 MB on the frame a swipe starts. */
+    if (e->gpu_swipe_w == e->fb->w && e->gpu_swipe_h == e->fb->h) {
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, e->fb->w, e->fb->h);
+    } else {
+        glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, e->fb->w, e->fb->h, 0);
+        e->gpu_swipe_w = e->fb->w; e->gpu_swipe_h = e->fb->h;
+    }
     gpu_finish_draw(e);
     e->swipe_snapshot_valid = glGetError() == GL_NO_ERROR;
+    if (!e->swipe_snapshot_valid) e->gpu_swipe_w = e->gpu_swipe_h = 0;
     return e->swipe_snapshot_valid;
 }
 
@@ -697,8 +729,7 @@ static int gpu_draw(LayerEngine* e, int include_layers) {
         if (sy + sh > e->fb->h) sh = e->fb->h - sy;
         if (sh < 0) sh = 0;
         gpu_set_scissor(e, 1, 0, sy, e->fb->w, sh);
-        glClearColor(1, 1, 1, 1);
-        glClear(GL_COLOR_BUFFER_BIT);
+        gpu_clear_background(e);
     }
     if (e->swipe_transition_active && e->swipe_snapshot_valid) {
         GLfloat old_pos[8];
@@ -1066,17 +1097,54 @@ int request_gpu_swipe_capture(LayerEngine* e) {
     return ok;
 }
 
+/* JS thread. The rows of the new frame that differ from the kept base.
+ * Read-only on both, so it runs outside the lock: the render thread only
+ * reads base (upload_base) and nothing else writes it on the GL path.
+ * Returns 0 when there is no comparable base (copy and upload everything). */
+static int gpu_base_diff_rows(LayerEngine* e, int* y0_out, int* y1_out) {
+    if (!e->base || e->base_w != e->fb->w || e->base_h != e->fb->h) return 0;
+    int w = e->fb->w, h = e->fb->h;
+    size_t row = (size_t)w * sizeof(uint32_t);
+    const uint32_t* a = e->fb->pixels;
+    const uint32_t* b = e->base;
+    int y0 = 0;
+    while (y0 < h && !memcmp(a + (size_t)y0 * w, b + (size_t)y0 * w, row)) y0++;
+    int y1 = h;
+    while (y1 > y0 && !memcmp(a + (size_t)(y1 - 1) * w, b + (size_t)(y1 - 1) * w, row)) y1--;
+    *y0_out = y0;
+    *y1_out = y1;
+    return 1;
+}
+
+/* Lock held. Bring base up to the presented frame (rows [y0, y1) when
+ * `diffed`, all of it otherwise) and widen the rows the texture still has
+ * to take. A context can still be lost at any swap, so the base also lets
+ * the software fallback take over without a blank frame. */
+static void gpu_stage_base(LayerEngine* e, int diffed, int y0, int y1) {
+    int w = e->fb->w, h = e->fb->h;
+    if (!diffed || !e->base || e->base_w != w || e->base_h != h) {
+        if (!ensure_base(e)) return;
+        memcpy(e->base, e->fb->pixels, (size_t)w * h * sizeof(uint32_t));
+        y0 = 0; y1 = h;
+    } else if (y1 > y0) {
+        memcpy(e->base + (size_t)y0 * w, e->fb->pixels + (size_t)y0 * w,
+               (size_t)(y1 - y0) * w * sizeof(uint32_t));
+    }
+    e->base_valid = 1;
+    if (y1 > y0) {
+        if (y0 < e->gpu_base_dirty_y0) e->gpu_base_dirty_y0 = y0;
+        if (y1 > e->gpu_base_dirty_y1) e->gpu_base_dirty_y1 = y1;
+    }
+}
+
 int layer_engine_gpu_capture_and_present(LayerEngine* e, int64_t now_ms) {
     (void)now_ms;
     if (!e) return 0;
+    int y0 = 0, y1 = 0;
+    int diffed = e->gpu_ready && gpu_base_diff_rows(e, &y0, &y1);
     layer_engine_app_lock(e);
     if (!e->gpu_ready) { layer_engine_app_unlock(e); return 0; }
-    /* A context can still be lost at any swap. Retain the immediate base only
-     * on JS renders so software fallback can take over without a blank frame. */
-    if (ensure_base(e)) {
-        memcpy(e->base, e->fb->pixels, (size_t)e->fb->w * e->fb->h * sizeof(uint32_t));
-        e->base_valid = 1;
-    }
+    gpu_stage_base(e, diffed, y0, y1);
     e->gpu_base_pending = 1;
     if (e->swipe_commit_pending) e->swipe_base_ready = 1;
     e->dirty = 1;
@@ -1093,13 +1161,12 @@ int layer_engine_gpu_animate_and_present(LayerEngine* e, int64_t now_ms) {
 
 int layer_engine_gpu_present_base(LayerEngine* e) {
     if (!e) return 0;
+    int y0 = 0, y1 = 0;
+    int diffed = e->gpu_ready && gpu_base_diff_rows(e, &y0, &y1);
     layer_engine_app_lock(e);
     int ok = e->gpu_ready;
     if (ok) {
-        if (ensure_base(e)) {
-            memcpy(e->base, e->fb->pixels, (size_t)e->fb->w * e->fb->h * sizeof(uint32_t));
-            e->base_valid = 1;
-        }
+        gpu_stage_base(e, diffed, y0, y1);
         e->gpu_base_pending = 1;
         e->gpu_present_base_pending = 1;
     }

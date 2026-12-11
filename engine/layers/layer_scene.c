@@ -133,8 +133,9 @@ static void swipe_item(LayerSceneItem* it, const LayerEngine* e, int slot, uint3
  * engine sets its present fields every frame, so it is drawn where it is.
  * Without card-carrying snapshot, a card in the band takes the software path. */
 static int swipe_scene(LayerEngine* e, LayerSceneItem* items, int max) {
-    static const uint32_t white = 0xffffffffu;
-    static uint32_t white_serial, incoming_serial;
+    /* What the slide uncovers: the screen background (paper on an LCD). A
+     * new colour is a new 1x1 texture serial, so the presenter re-reads it. */
+    static uint32_t backdrop, backdrop_serial, incoming_serial;
     int w = e->fb->w, h = e->swipe_h;
     if (w <= 0 || h <= 0 ||
         e->swipe_y < 0 || e->swipe_y + h > e->fb->h) return -1;
@@ -149,10 +150,14 @@ static int swipe_scene(LayerEngine* e, LayerSceneItem* items, int max) {
     int n = (outgoing ? 3 : 2) + cards;
     if (!items) return n;
     if (max < n) return -1;
-    if (!white_serial) white_serial = layer_texture_serial();
+    uint32_t bg = e->background_abgr ? e->background_abgr : 0xffffffffu;
+    if (!backdrop_serial || backdrop != bg) {
+        backdrop = bg;
+        backdrop_serial = layer_texture_serial();
+    }
     if (!incoming_serial) incoming_serial = layer_texture_serial();
     int out = 0;
-    swipe_item(&items[out++], e, SWIPE_SLOT_BACKDROP, white_serial, 0, &white, 1, 1,
+    swipe_item(&items[out++], e, SWIPE_SLOT_BACKDROP, backdrop_serial, 0, &backdrop, 1, 1,
                (float)w, (float)h, 0.0f);
     if (outgoing)
         swipe_item(&items[out++], e, SWIPE_SLOT_OUTGOING, e->swipe_snapshot_serial, 0,

@@ -1298,6 +1298,25 @@ public class VibeNativeActivity extends NativeActivity {
      * thread; applied on the UI thread and again after a fullscreen re-apply. */
     private volatile boolean statusBarLight;
 
+    /* The screen background (THEME.bg through the paper palette): paper on an
+     * LCD, white on e-ink. The window shows it before the first frame and
+     * wherever the canvas is not (the IME sliding in, a resize); a web view
+     * shows it before its page paints. Starts as the theme's paper. */
+    static volatile int screenBackground = 0xFFF5F0E6;
+
+    /** Native (JS thread), on change: ABGR as the raster packs it. */
+    public void setScreenBackground(int abgr) {
+        final int argb = 0xFF000000 | ((abgr & 0xFF) << 16) | (abgr & 0xFF00) | ((abgr >> 16) & 0xFF);
+        if (argb == screenBackground) return;
+        screenBackground = argb;
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                getWindow().setBackgroundDrawable(new ColorDrawable(argb));
+                WebViewBridge.setBackground(argb);
+            }
+        });
+    }
+
     public void setStatusBarLight(final boolean light) {
         statusBarLight = light;
         runOnUiThread(new Runnable() {
