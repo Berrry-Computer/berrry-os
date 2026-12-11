@@ -487,6 +487,7 @@ On Android every key above is effectively true except where the hardware or a ru
 - `dayKey(d[, utc])` → `"2026-12-05"`, `todayKey(env)`, `formatWhen(env, ts)` → time today / `"Mar 5"`, `MONTH_ABBR`; `lib/_phonebook.js` = number → contact name (shared list)
 - `clampScroll(scrollY, itemCount, visible)` → clamped scroll offset
 - `fingerDown(env)` → `{hit, x, y, x0, y0, t0, id}` or null — the finger down right now (the zone it landed on, where it is); read it from `render` for controls that act while held (no `onInput` event reports a finger that has not moved). `apps/tools/wine@full/_controls.js` is the reference
+- `tapGesture(env, ev)` → `{kind: 'doubletap'|'twotap', x, y}` or null — opt-in double tap / two-finger tap, recognised by the kernel with no added tap latency (the first tap still arrives as a tap); feed it every `onInput` event. Reference: `app.map@full` zoom. `docs/input-event-system.md`, "The input kernel"
 - `spendGesture(env)` / `gestureSpent(env)` — mark the current finger as already handled by this widget; `scrollListInput`/`pageListInput` then report a swipe from that finger as handled without stepping again (a widget running its own drag transition otherwise pages twice)
 - `scrollList(ctx, env, opts)` — scrollable list with swipe/arrow keys. Options: `{items, y, h, rowH, renderItem(i,x,y,w), stateKey}`
 - `pageList(ctx, env, opts)` — paginated grid with page indicators. Options: `{items, y, h, rowH, cols, renderItem(i,x,y,w), stateKey}`

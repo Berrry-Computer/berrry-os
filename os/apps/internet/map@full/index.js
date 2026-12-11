@@ -104,6 +104,21 @@ function zoomStep(z, dir) {
   return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, w));
 }
 
+// One whole zoom level in (dir 1) or out (-1), keeping the map point under
+// screen (sx, sy) where it is: a double-tap or a two-finger tap.
+function zoomAbout(env, sx, sy, dir) {
+  var s = env.state, z = zoomStep(s.zoom, dir);
+  if (z === s.zoom) return false;
+  var K = Math.pow(2, z - s.zoom), R = _mapRect || { top: 0, h: env.h };
+  var wd = worldDelta(sx - env.w / 2, sy - (R.top + R.h / 2));
+  s.cx = K * s.cx + (K - 1) * wd[0];
+  s.cy = K * s.cy + (K - 1) * wd[1];
+  s.zoom = z;
+  syncLatLon(s);
+  _gest = null;
+  return true;
+}
+
 // The view at s.zoom + n that the pinch shows with the fingers where they
 // are now: what release would land on (mapPinch), as a copy of s.
 function pinchView(env, s, g, n) {
@@ -267,11 +282,6 @@ function mapFloatingPlate(ctx, env, x, y, w, h) {
 function drawMapFloatingButton(ctx, env, label, x, y, w, h, id) {
   mapFloatingPlate(ctx, env, x, y, w, h);
   drawButton(ctx, env, label, x, y, w, h, id, { size: FONT.body });
-}
-
-function drawMapFloatingIconButton(ctx, env, icon, x, y, w, h, id) {
-  mapFloatingPlate(ctx, env, x, y, w, h);
-  drawIconButton(ctx, env, icon, x, y, w, h, id);
 }
 
 var LEGACY_PINS_MS = 24 * 3600 * 1000;
@@ -686,6 +696,17 @@ function handleMapInput(env, ev) {
   var dr = directions.input(env, ev);
   if (dr !== undefined) return dr;
   var layered = mapLive(env) && !!_mapRect;
+  // Double-tap zooms in one level about the tap, a two-finger tap out about
+  // the fingers (the first tap of a double tap already landed as a tap).
+  var tg = tapGesture(env, ev);
+  if (tg && tg.kind === 'twotap') {
+    mapPinch(env, { ended: true, cancelled: true, scale: 1, x: tg.x, y: tg.y }, layered);
+    return zoomAbout(env, tg.x, tg.y, -1);
+  }
+  if (tg && !inp.hit && _L) {
+    _riskCard = null;
+    return zoomAbout(env, tg.x, tg.y, 1);
+  }
   if (ev && ev.kind === 'pinch' && ev.pinch) return mapPinch(env, ev.pinch, layered);
   var drag = inp.drag;
   if (ev && (ev.kind === 'drag' || ev.kind === 'dragend') && drag && !(_gest && _gest.pinch)) {
@@ -1652,10 +1673,11 @@ function drawMapHeader(ctx, env, s) {
   return uiHeaderTopInset(env);
 }
 
-// Touch hosts (no hardware keyboard, not e-ink) get a phone map's chrome: a
-// search field at the top with Back inside it, a round locate key and small
-// zoom keys stacked bottom right. Hardware-keyboard and e-ink hosts (Minimal
-// Phone, Kindle) keep the big fixed bottom row.
+// Touch hosts (no hardware keyboard, not e-ink) get a phone map's chrome:
+// one top bar (Back joined to the search field) and one locate key bottom
+// right; zoom is pinch, double-tap (in) and two-finger tap (out). Keyboard
+// and e-ink hosts (Minimal Phone, Kindle) get corner clusters: Back and
+// Search on top, locate bottom left, + over - bottom right.
 function mapTouchUI(env) {
   var sc = env.screen, sys = env.system, caps = env.capabilities;
   if (sc && sc.eink) return false;
@@ -1699,24 +1721,40 @@ function scaleBarSpec(s, maxPx) {
   return best || { px: SCALE_M[0] / mpp, label: SCALE_M[0] + ' m' };
 }
 function scaleBarMax(env) { return Math.round(Math.min(env.w * 0.3, uiPx(env, 120))); }
-function scaleBarH(env) { return mapLineH(FONT.small) + uiPx(env, 8) + GAP; }
+function scaleBarH(env) { return mapLineH(FONT.small) + uiPx(env, 8) + Math.floor(GAP / 2); }
 
-// A white plate with the label over a bar with end ticks; the plate's left
-// edge at x (or its right edge at x when alignRight). Returns its width.
-function drawScaleBar(ctx, env, s, x, y, alignRight) {
+// Text with a thin paper halo, so it reads over any part of the map without
+// a plate behind it.
+function haloText(ctx, env, text, x, y) {
+  var h = Math.max(1, Math.round(uiLine(env, 2) / 2));
+  ctx.setColor(THEME.bg);
+  for (var dy = -h; dy <= h; dy += h)
+    for (var dx = -h; dx <= h; dx += h) if (dx || dy) ctx.fillText(text, x + dx, y + dy);
+  ctx.setColor(THEME.ink);
+  ctx.fillText(text, x, y);
+}
+
+// The scale: its label over a bare bar with end ticks, no plate (a paper
+// halo keeps both legible). align 'left' puts its left edge at x, 'center'
+// its middle. Returns its width.
+function drawScaleBar(ctx, env, s, x, y, align) {
   var spec = scaleBarSpec(s, scaleBarMax(env)), lw = uiLine(env, 2), tick = uiPx(env, 6);
+  var hl = Math.max(1, Math.round(lw / 2));
   ctx.setFont(FONT.small);
   var tw = ctx.measureText(spec.label).width, bw = Math.round(spec.px);
-  var w = Math.max(bw, tw) + GAP * 2, h = scaleBarH(env);
-  if (alignRight) x -= w;
+  var w = Math.max(bw, tw), h = scaleBarH(env);
+  if (align === 'center') x -= Math.round(w / 2);
+  var bx = align === 'center' ? x + Math.round((w - bw) / 2) : x;
+  haloText(ctx, env, spec.label, align === 'center' ? x + Math.round((w - tw) / 2) : x, y);
+  var by = y + h - lw - hl;
   ctx.setColor(THEME.bg);
-  ctx.fillRect(x, y, w, h);
+  ctx.fillRect(bx - hl, by - hl, bw + 2 * hl, lw + 2 * hl);
+  ctx.fillRect(bx - hl, by - tick + lw - hl, lw + 2 * hl, tick + 2 * hl);
+  ctx.fillRect(bx + bw - lw - hl, by - tick + lw - hl, lw + 2 * hl, tick + 2 * hl);
   ctx.setColor(THEME.ink);
-  ctx.fillText(spec.label, x + GAP, y + Math.floor(GAP / 2));
-  var by = y + h - Math.floor(GAP / 2) - lw;
-  ctx.fillRect(x + GAP, by, bw, lw);
-  ctx.fillRect(x + GAP, by - tick + lw, lw, tick);
-  ctx.fillRect(x + GAP + bw - lw, by - tick + lw, lw, tick);
+  ctx.fillRect(bx, by, bw, lw);
+  ctx.fillRect(bx, by - tick + lw, lw, tick);
+  ctx.fillRect(bx + bw - lw, by - tick + lw, lw, tick);
   return w;
 }
 
@@ -1737,28 +1775,28 @@ function drawMapKey(ctx, env, x, y, d, id, glyph) {
   env.hitZone(x, y, d, d, id);
 }
 function glyphIcon(env, name, k) {
-  return function (ctx, cx, cy) {
-    var g = Math.round(uiPx(env, 24) * (k || 1));
+  return function (ctx, cx, cy, r) {
+    var g = Math.round(Math.max(uiPx(env, 24), r * 0.85) * (k || 1));
     drawIcon(ctx, name, Math.round(cx - g / 2), Math.round(cy - g / 2), g, g);
   };
 }
 // + or -: bars 20 dp long, uiLine(2) thick.
 function glyphPlusMinus(env, plus) {
-  return function (ctx, cx, cy) {
-    var a = Math.round(uiPx(env, 20) / 2), t = uiLine(env, 2);
+  return function (ctx, cx, cy, r) {
+    var a = Math.round(Math.max(uiPx(env, 20), r * 0.7) / 2), t = uiLine(env, 2);
     ctx.fillRect(cx - a, cy - Math.floor(t / 2), 2 * a, t);
     if (plus) ctx.fillRect(cx - Math.floor(t / 2), cy - a, t, 2 * a);
   };
 }
-// The locate target, 24 dp across.
+// The locate target, 24 dp across (more in a bigger key).
 function glyphLocate(env) {
-  return function (ctx, cx, cy) {
-    var lw = uiLine(env, 2), rr = Math.round(uiPx(env, 24) * 0.3);
+  return function (ctx, cx, cy, r) {
+    var lw = uiLine(env, 2), gs = Math.max(uiPx(env, 24), Math.round(r * 0.85)), rr = Math.round(gs * 0.3);
     ctx.setLineWidth(lw);
     ctx.drawCircle(cx, cy, rr);
     ctx.setLineWidth(1);
     ctx.fillCircle(cx, cy, Math.max(2, Math.round(rr * 0.4)));
-    var a = Math.round(uiPx(env, 24) / 2) - rr;
+    var a = Math.round(gs / 2) - rr;
     ctx.fillRect(cx - lw / 2, cy - rr - a, lw, a); ctx.fillRect(cx - lw / 2, cy + rr, lw, a);
     ctx.fillRect(cx - rr - a, cy - lw / 2, a, lw); ctx.fillRect(cx + rr, cy - lw / 2, a, lw);
   };
@@ -1771,13 +1809,13 @@ function glyphText(text) {
   };
 }
 
-// The search row: a square Back key, then a square-cornered field (the
-// drawTextField look on an opaque plate) with the search glyph on its
+// The top bar (touch): a square Back key joined to a square-cornered field
+// (the two share one 2px edge, like joined keys), the search glyph on its
 // right; a tap on the field opens search (app.mapsearch).
 function drawSearchField(ctx, env, L) {
   var f = L.search, y = f.y, h = f.h, lw = uiLine(env, 2);
   drawMapKey(ctx, env, f.x, y, h, 'back_btn', glyphIcon(env, 'back'));
-  var x = f.x + h + GAP, w = f.x + f.w - x, on = mapPressed(env, x, y, w, h, 'search_btn');
+  var x = f.x + h - lw, w = f.x + f.w - x, on = mapPressed(env, x + lw, y, w - lw, h, 'search_btn');
   ctx.setColor(THEME.ink);
   ctx.fillRect(x, y, w, h);
   if (!on) { ctx.setColor(THEME.bg); ctx.fillRect(x + lw, y + lw, w - 2 * lw, h - 2 * lw); }
@@ -1790,7 +1828,7 @@ function drawSearchField(ctx, env, L) {
   if (!on) ctx.setColor(mapColor(env) ? '#5E5A55' : THEME.ink);
   ctx.fillText('Search here', tx, y + Math.floor((h - ctx.measureText('Search here').height) / 2), tw);
   ctx.setColor(THEME.ink);
-  env.hitZone(x, y, w, h, 'search_btn');
+  env.hitZone(x + lw, y, w - lw, h, 'search_btn');
 }
 
 // Risk toggle plate; right edge at rx, top at y.
@@ -1808,34 +1846,64 @@ function drawRiskToggle(ctx, env, s, rx, y) {
   env.hitZone(x - GAP, y - GAP, rw + GAP, Math.max(uiTouchSize(env, 72, { min: 72 }), ph + GAP * 2), 'risk_toggle');
 }
 
-// Top controls. Touch: the search field (risk toggle under it). Keys: the
-// Back key, the scale bar plate top right and the risk toggle under it.
+// Top controls. Touch: the joined Back + search bar (risk toggle under
+// it). Keys: Back top left, the Search key top right, risk toggle under it.
 function drawMapTopControls(ctx, env, s, L) {
-  var W = env.w, b = L.btnSz, y = L.mapTop + GAP;
+  var W = env.w;
   if (L.touch) {
     drawSearchField(ctx, env, L);
     drawRiskToggle(ctx, env, s, W - L.inset, L.search.y + L.search.h + GAP);
     return;
   }
-  drawMapFloatingIconButton(ctx, env, 'back', L.inset, y, b, b, 'back_btn');
-  drawScaleBar(ctx, env, s, W - L.inset, y, true);
-  drawRiskToggle(ctx, env, s, W - L.inset, y + scaleBarH(env) + GAP);
+  drawMapKey(ctx, env, L.back.x, L.back.y, L.keyD, 'back_btn', glyphIcon(env, 'back'));
+  drawMapKey(ctx, env, L.searchKey.x, L.searchKey.y, L.keyD, 'search_btn', glyphIcon(env, 'search', 1.45));
+  drawRiskToggle(ctx, env, s, W - L.inset, L.searchKey.y + L.keyD + GAP);
+}
+
+// The bottom keys and the scale/credit/status block. Touch: locate bottom
+// right, scale + credit bottom left. Keys: locate (Fit over it) bottom
+// left, + over - bottom right, scale + credit bottom centre.
+function drawMapBottomControls(ctx, env, s, L, status) {
+  var W = env.w, d = L.keyD, lineH = mapLineH(FONT.small), centre = !L.touch;
+  var bx = centre ? Math.round(W / 2) : L.inset;
+  if (status) {
+    ctx.setFont(FONT.small);
+    status = truncateText(ctx, status, L.textW);
+    var sw = ctx.measureText(status).width, sx = centre ? bx - Math.round(sw / 2) : bx;
+    ctx.setColor(THEME.bg);
+    ctx.fillRect(sx - 2, L.statusY - 2, sw + 4, lineH + 4);
+    ctx.setColor(THEME.ink);
+    ctx.fillText(status, sx, L.statusY);
+  }
+  drawScaleBar(ctx, env, s, bx, L.scaleY, centre ? 'center' : 'left');
+  ctx.setFont(FONT.tiny);
+  var credit = L.credit, cw = ctx.measureText(credit).width;
+  haloText(ctx, env, credit, centre ? bx - Math.round(cw / 2) : bx, L.creditY);
+  ctx.setFont(FONT.body);
+  if (L.fit) drawMapKey(ctx, env, L.fit.x, L.fit.y, d, 'fit_btn', glyphText('Fit'));
+  if (L.zoomIn) drawMapKey(ctx, env, L.zoomIn.x, L.zoomIn.y, d, 'zoom_in', glyphPlusMinus(env, true));
+  if (L.zoomOut) drawMapKey(ctx, env, L.zoomOut.x, L.zoomOut.y, d, 'zoom_out', glyphPlusMinus(env, false));
+  drawMapKey(ctx, env, L.locate.x, L.locate.y, d, 'locate_btn', glyphLocate(env));
 }
 
 // Rects the floating controls cover, as label boxes in a canvas whose origin
 // is at screen (-dx, -dy): no tile label under a key.
 function controlBoxes(env, L, dx, dy) {
-  var W = env.w, b = L.btnSz, out = [], riskH = mapLineH(FONT.small) + GAP * 2;
+  var W = env.w, H = env.h, d = L.keyD, out = [], riskH = mapLineH(FONT.small) + GAP * 2;
   function add(x, y, w, h) { out.push({ x: x + dx, y: y + dy, w: w, h: h }); }
+  // The status / scale / credit block.
+  var top = L.statusY - GAP, bw = Math.min(L.textW, Math.max(scaleBarMax(env), uiPx(env, 160))) + GAP * 2;
   if (L.touch) {
     add(L.search.x, L.search.y, L.search.w, L.search.h + riskH);
-    var top = L.stackTop;
-    add(L.locate.x - GAP, top - GAP, env.w - L.locate.x + GAP, env.h - top + GAP);
-    add(0, L.scaleY - GAP, L.inset + scaleBarMax(env) + GAP * 3, env.h - L.scaleY + GAP);
+    add(L.locate.x - GAP, L.locate.y - GAP, W - L.locate.x + GAP, H - L.locate.y + GAP);
+    add(0, top, L.inset + bw, H - top);
   } else {
-    var y = L.mapTop + GAP, pw = scaleBarMax(env) + GAP * 2;
-    add(L.inset, y, b, b);
-    add(W - L.inset - pw, y, pw, scaleBarH(env) + GAP + riskH);
+    add(L.back.x, L.back.y, d, d);
+    add(L.searchKey.x - GAP, L.searchKey.y, W - L.searchKey.x + GAP, d + riskH);
+    var lt = L.fit ? L.fit.y : L.locate.y, rt = L.zoomIn.y;
+    add(0, lt - GAP, L.locate.x + d + GAP, H - lt + GAP);
+    add(L.zoomIn.x - GAP, rt - GAP, W - L.zoomIn.x + GAP, H - rt + GAP);
+    add(Math.round(W / 2 - bw / 2), top, bw, H - top);
   }
   return out;
 }
@@ -1887,6 +1955,8 @@ function drawYouAreHere(ctx, env, s, x, y) {
 
 // mapTop/mapH: the safe band the controls sit in (below the status bar or
 // cutout). viewTop/viewH: the map itself, the whole screen.
+// btnSz/controlY/locateW/left- and rightControlX: the bottom row the place
+// card, the risk card and directions lay their buttons on.
 function mapLayout(ctx, env, hdrY) {
   var W = env.w, H = env.h;
   var L = { mapTop: hdrY, mapH: Math.max(120, H - hdrY), viewTop: 0, viewH: Math.max(120, H), btnSz: mapButtonSize(env) };
@@ -1898,28 +1968,37 @@ function mapLayout(ctx, env, hdrY) {
   L.controlY = Math.max(L.mapTop + GAP, H - uiFooterBottomPad(env) - L.btnSz);
   L.leftControlX = L.inset;
   L.rightControlX = W - L.inset - L.locateW - L.btnSz - GAP;
-  L.labelBottom = Math.max(L.mapTop + FONT.small + GAP, L.controlY - mapLineH(FONT.small) * 2 - GAP * 2);
   L.touch = mapTouchUI(env);
   L.creditH = mapLineH(FONT.tiny);
+  L.credit = '';
+  // Floating keys: Round 4 squares, 56 dp, never under the touch minimum
+  // (72 px at scale 1).
+  var tmin = Math.max(72, uiMinTouchPx(env));
+  // Keys hosts keep the btnSz the card and directions rows use.
+  var d = L.keyD = Math.max(tmin, uiPx(env, 56), mapTouchUI(env) ? 0 : L.btnSz), bot = H - uiFooterBottomPad(env), top = L.mapTop + GAP;
+  // Scale bar and credit at the bottom (credit under the scale), the status
+  // line over them.
+  L.creditY = bot - L.creditH;
+  L.scaleY = L.creditY - Math.floor(GAP / 2) - scaleBarH(env);
+  L.statusY = L.scaleY - mapLineH(FONT.small) - GAP;
+  L.labelBottom = bot - GAP;
   if (L.touch) {
-    // Search field on top; locate, zoom (and Fit) keys stacked bottom right;
-    // scale bar and credit bottom left. Labels may use the whole safe band:
-    // the corners are kept clear by controlBoxes.
-    // Material sizes in dp, never under the touch minimum (72 px at scale 1):
-    // 56 dp search field and locate key, 48 dp zoom keys.
-    var tmin = Math.max(72, uiMinTouchPx(env));
-    var d = Math.max(tmin, uiPx(env, 56)), dz = Math.max(tmin, uiPx(env, 48)), bot = H - uiFooterBottomPad(env);
-    L.search = { x: L.inset, y: L.mapTop + GAP, w: W - 2 * L.inset, h: d };
-    L.locate = { x: W - L.inset - d, y: bot - d, d: d };
-    L.zoomD = dz;
-    L.zoomIn = { x: W - L.inset - Math.round((d + dz) / 2), y: L.locate.y - GAP * 2 - dz * 2 };
-    // (GAP between the zoom keys, two GAPs above locate.)
-    L.zoomOut = { x: L.zoomIn.x, y: L.zoomIn.y + dz + GAP };
-    L.stackTop = L.zoomIn.y;
-    if (_pins && _pins.length) { L.fit = { x: L.zoomIn.x, y: L.zoomIn.y - GAP * 2 - dz }; L.stackTop = L.fit.y; }
-    L.creditY = bot - L.creditH;
-    L.scaleY = L.creditY - GAP - scaleBarH(env);
-    L.labelBottom = bot - GAP;
+    // Layout C: the joined Back + search bar across the top, locate bottom
+    // right in thumb reach, its right edge on the bar's. Zoom is gestures.
+    L.search = { x: L.inset, y: top, w: W - 2 * L.inset, h: d };
+    L.locate = { x: W - L.inset - d, y: bot - d };
+    L.textW = L.locate.x - GAP - L.inset;
+  } else {
+    // Layout D: corner clusters. Back top left, Search top right; locate
+    // (Fit over it with pins) bottom left, + over - bottom right; scale and
+    // credit centred between them.
+    L.back = { x: L.inset, y: top };
+    L.searchKey = { x: W - L.inset - d, y: top };
+    L.locate = { x: L.inset, y: bot - d };
+    if (_pins && _pins.length) L.fit = { x: L.inset, y: L.locate.y - GAP - d };
+    L.zoomOut = { x: W - L.inset - d, y: bot - d };
+    L.zoomIn = { x: L.zoomOut.x, y: L.zoomOut.y - GAP - d };
+    L.textW = W - 2 * (L.inset + d + GAP * 2);
   }
   return L;
 }
@@ -1991,7 +2070,9 @@ function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones, lab, pins) {
 }
 
 // Centre crosshair, status, scale bar, credit and the floating keys.
-// Coordinates show in the place card (a tapped pin or a long press).
+// Coordinates show in the place card (a tapped pin or a long press). The
+// bottom keys give way to a card (it owns the bottom); directions draw
+// their own chrome.
 function drawMapOverlays(ctx, env, s, L, missingTiles, tileStatus) {
   var W = env.w;
   if (directions.overlays(ctx, env, s, L)) return;
@@ -2005,44 +2086,8 @@ function drawMapOverlays(ctx, env, s, L, missingTiles, tileStatus) {
   if (_locMsg && Date.now() < _locMsgUntil) status = _locMsg;
   else if (missingTiles && tileStatus.error) status = tileStatus.error;
   else if (missingTiles) status = 'Loading...';
-  var lineH = mapLineH(FONT.small), credit = tileStatus.attribution;
-  // Status on its own line above the credit (keys) or the scale bar (touch).
-  var creditY = L.touch ? L.creditY : L.controlY - L.creditH - GAP;
-  var statusY = (L.touch ? L.scaleY : creditY) - lineH - GAP;
-  ctx.setFont(FONT.small);
-  if (status) {
-    status = truncateText(ctx, status, W - L.inset * 2 - (L.touch ? L.btnSz + GAP : 0));
-    ctx.setColor(THEME.bg);
-    ctx.fillRect(L.inset - 2, statusY - 2, ctx.measureText(status).width + 4, lineH + 4);
-    ctx.setColor(THEME.ink);
-    ctx.fillText(status, L.inset, statusY);
-  }
-  ctx.setFont(FONT.tiny);
-  var creditW = ctx.measureText(credit).width;
-  ctx.setColor(THEME.bg);
-  ctx.fillRect(L.inset - 2, creditY - 1, creditW + 4, L.creditH + 2);
-  ctx.setColor(THEME.ink);
-  ctx.fillText(credit, L.inset, creditY);
-  ctx.setFont(FONT.body);
-
-  if (L.touch) {
-    drawScaleBar(ctx, env, s, L.inset, L.scaleY, false);
-    var dz = L.zoomD;
-    if (L.fit) drawMapKey(ctx, env, L.fit.x, L.fit.y, dz, 'fit_btn', glyphText('Fit'));
-    drawMapKey(ctx, env, L.zoomIn.x, L.zoomIn.y, dz, 'zoom_in', glyphPlusMinus(env, true));
-    drawMapKey(ctx, env, L.zoomOut.x, L.zoomOut.y, dz, 'zoom_out', glyphPlusMinus(env, false));
-    drawMapKey(ctx, env, L.locate.x, L.locate.y, L.locate.d, 'locate_btn', glyphLocate(env));
-    return;
-  }
-  var b = L.btnSz, gap = GAP;
-  drawMapFloatingIconButton(ctx, env, 'minus', L.leftControlX, L.controlY, b, b, 'zoom_out');
-  drawMapFloatingIconButton(ctx, env, 'plus', L.leftControlX + b + gap, L.controlY, b, b, 'zoom_in');
-  // Fit-to-pins (only meaningful with a curated overlay)
-  if (_pins && _pins.length) {
-    drawMapFloatingButton(ctx, env, 'Fit', L.leftControlX + 2 * (b + gap), L.controlY, L.locateW, b, 'fit_btn');
-  }
-  drawMapFloatingButton(ctx, env, 'Locate', L.rightControlX, L.controlY, L.locateW, b, 'locate_btn');
-  drawMapFloatingIconButton(ctx, env, 'search', L.rightControlX + L.locateW + gap, L.controlY, b, b, 'search_btn');
+  L.credit = tileStatus.attribution || '';
+  drawMapBottomControls(ctx, env, s, L, status);
 }
 
 // What a place's Details shows: what handed the pin over (an event's

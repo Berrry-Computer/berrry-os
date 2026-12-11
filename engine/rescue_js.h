@@ -499,6 +499,11 @@
     "    holdMs: 500,     // a press held this long is a hold\n" \
     "    holdSlop: 20,    // px a hold may wander\n" \
     "    holdOnMove: true,// report a hold while the finger is still down\n" \
+    "    doubleTapMs: 300,// a tap whose DOWN comes this soon after the last tap's\n" \
+    "                     // UP, near it on the same zone, completes a double tap\n" \
+    "    doubleTapSlop: 0,// px between the two taps' downs (0 = 4 x tapSlop)\n" \
+    "    twoTapMs: 350,   // two fingers down and up within this, barely moved\n" \
+    "                     // and not spread, are a two-finger tap\n" \
     "    broadcast: false,// --broadcast-input: every child sees every event\n" \
     "    navMax: 8,       // screens on the nav stack, the root included\n" \
     "    navSlide: true,  // slide screens on push (from the right) and pop (from\n" \
@@ -865,13 +870,52 @@
     "    var kind = dt >= cfg.holdMs \? 2 : 1;\n" \
     "    if (kbd && !joy && adx < cfg.keySlop && ady < cfg.keySlop) return kind;\n" \
     "    if (adx < cfg.tapSlop && ady < cfg.tapSlop) {\n" \
-    "      if (G.held) return 5;\n" \
+    "      if (G.held) { T.upT = -1e9; return 5; }\n" \
+    "      if (kind === 1) noteTap(t); else T.upT = -1e9;\n" \
     "      return kind | 256;\n" \
     "    }\n" \
     "    // Moved past tapSlop: the end of a drag, whether or not the host saw it\n" \
     "    // start. The joystick key never gets keySlop's leeway: moving it is the\n" \
     "    // point, so past tapSlop it is a drag (terminal reads drag.ended).\n" \
+    "    T.upT = -1e9;\n" \
     "    return 3;\n" \
+    "  }\n" \
+    "\n" \
+    "  // ------------------------------------------------- double and two-finger tap\n" \
+    "  // Recognised here, delivered nowhere by default: no host waits to see\n" \
+    "  // whether a second tap follows, so a tap is never late. The first tap of a\n" \
+    "  // double tap is an ordinary tap; the second is an ordinary tap too, and\n" \
+    "  // doubleTap() names its gestureId. A widget opts in by asking (stdlib\n" \
+    "  // tapGesture(env, ev)), so only it pays for the meaning.\n" \
+    "  //   doubleTap()                 -> gestureId of the last tap that completed\n" \
+    "  //                                  a double tap (0 = none yet)\n" \
+    "  //   pinchTap(phase, scale, x, y, t)  a pinch's phases (0 began, 1 moved,\n" \
+    "  //                                  2 ended, 3 cancelled) -> 1 at the end of\n" \
+    "  //                                  one that was a two-finger tap: over\n" \
+    "  //                                  within twoTapMs, scale within 15%, the\n" \
+    "  //                                  midpoint within 4 x tapSlop\n" \
+    "  var T = { upT: -1e9, x: 0, y: 0, hit: '', dbl: 0 };\n" \
+    "  function noteTap(t) {\n" \
+    "    var slop = cfg.doubleTapSlop || cfg.tapSlop * 4;\n" \
+    "    if (G.t0 - T.upT <= cfg.doubleTapMs && Math.abs(G.x0 - T.x) <= slop &&\n" \
+    "        Math.abs(G.y0 - T.y) <= slop && G.hit === T.hit) {\n" \
+    "      T.dbl = G.id;\n" \
+    "      T.upT = -1e9;   // a third tap starts a new pair\n" \
+    "      return;\n" \
+    "    }\n" \
+    "    T.upT = t; T.x = G.x0; T.y = G.y0; T.hit = G.hit;\n" \
+    "  }\n" \
+    "  var P = null;\n" \
+    "  function pinchTap(phase, scale, x, y, t) {\n" \
+    "    if (phase === 0) { P = { t0: t, x0: x, y0: y, out: false }; return 0; }\n" \
+    "    if (!P) return 0;\n" \
+    "    var slop = cfg.tapSlop * 4;\n" \
+    "    if (Math.abs(Math.log(scale > 0 \? scale : 1)) > 0.15 ||\n" \
+    "        Math.abs(x - P.x0) > slop || Math.abs(y - P.y0) > slop || t - P.t0 > cfg.twoTapMs) P.out = true;\n" \
+    "    if (phase === 1) return 0;\n" \
+    "    var ok = phase === 2 && !P.out;\n" \
+    "    P = null;\n" \
+    "    return ok \? 1 : 0;\n" \
     "  }\n" \
     "\n" \
     "  // ------------------------------------------------------------- navigation\n" \
@@ -1080,6 +1124,8 @@
     "      return G.down \? { hit: G.hit, x: G.x, y: G.y, x0: G.x0, y0: G.y0, t0: G.t0, id: G.id, drag: G.drag } : null;\n" \
     "    },\n" \
     "    swipeDirName: function (i) { return DIRS[i] || ''; },\n" \
+    "    doubleTap: function () { return T.dbl; },\n" \
+    "    pinchTap: pinchTap,\n" \
     "    configure: configure,\n" \
     "    begin: begin,\n" \
     "    event: event,\n" \
