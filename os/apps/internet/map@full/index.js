@@ -1929,8 +1929,9 @@ function drawMapTopControls(ctx, env, s, L) {
     drawRiskToggle(ctx, env, s, W - L.inset, L.search.y + L.search.h + GAP);
     return;
   }
-  drawMapKey(ctx, env, L.back.x, L.back.y, L.keyD, 'back_btn', glyphIcon(env, 'back'));
-  drawMapKey(ctx, env, L.searchKey.x, L.searchKey.y, L.keyD, 'search_btn', glyphIcon(env, 'search', 1.45));
+  // Corner keys stand alone on e-ink: a bigger glyph than the touch bar's.
+  drawMapKey(ctx, env, L.back.x, L.back.y, L.keyD, 'back_btn', glyphIcon(env, 'back', 1.3));
+  drawMapKey(ctx, env, L.searchKey.x, L.searchKey.y, L.keyD, 'search_btn', glyphIcon(env, 'search', 1.6));
   drawRiskToggle(ctx, env, s, W - L.inset, L.searchKey.y + L.keyD + GAP);
 }
 
