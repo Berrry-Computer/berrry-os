@@ -87,6 +87,12 @@ inline fn wr(reg: u16, v: u8) void {
 }
 
 fn insw(port: u16, dst: [*]u8, words: usize) void {
+    if (comptime @import("builtin").cpu.arch == .x86_64) return asm volatile ("rep insw"
+        :
+        : [d] "{rdi}" (dst),
+          [n] "{rcx}" (words),
+          [p] "{dx}" (port),
+        : .{ .rdi = true, .rcx = true, .memory = true });
     asm volatile (
         \\movl %[d], %%edi
         \\movl %[n], %%ecx
@@ -98,6 +104,12 @@ fn insw(port: u16, dst: [*]u8, words: usize) void {
         : .{ .edi = true, .ecx = true, .memory = true });
 }
 fn outsw(port: u16, src: [*]const u8, words: usize) void {
+    if (comptime @import("builtin").cpu.arch == .x86_64) return asm volatile ("rep outsw"
+        :
+        : [s] "{rsi}" (src),
+          [n] "{rcx}" (words),
+          [p] "{dx}" (port),
+        : .{ .rsi = true, .rcx = true, .memory = true });
     asm volatile (
         \\movl %[s], %%esi
         \\movl %[n], %%ecx

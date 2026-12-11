@@ -33,6 +33,9 @@ const net = @import("net.zig");
 const http = @import("http.zig");
 const claude_term = @import("claude_term.zig");
 const voodoo = @import("voodoo.zig");
+/// The devices of a machine without x86 ports (aarch64: virtio-mmio on QEMU
+/// virt, the mailbox on a Pi). Only referenced when !arch.has_port_io.
+const board = arch.impl.board;
 const vlayers = @import("voodoo_layers.zig");
 const build_options = @import("build_options");
 // http_js.c: env.http's JS side (the request itself is http.zig on lwIP).
@@ -302,7 +305,10 @@ fn perfFrame(kind: []const u8, comptime f: anytype) void {
 /// The panel to port 0xE9 (fb.dumpE9's format): the Voodoo's front buffer
 /// when it drives the monitor, else the VBE framebuffer.
 fn dumpPanel(step: u32) void {
-    if (voodoo.active) voodoo.dumpE9(step) else fb.dumpE9(step);
+    if (comptime arch.has_port_io) {
+        if (voodoo.active) return voodoo.dumpE9(step);
+    }
+    fb.dumpE9(step);
 }
 
 fn presentAll(rr: *c.Runner) void {
@@ -533,7 +539,7 @@ fn startEngine() bool {
         if (sec > 0) fbdump_at = sec * 1000;
         fbdump_every = (std.fmt.parseInt(u64, it.next() orelse "", 10) catch 0) * 1000;
     }
-    serial.print("keyboard: {s}\n", .{if (overlay_keyboard) "overlay (touch-only)" else "hardware (PS/2), no overlay"});
+    serial.print("keyboard: {s}\n", .{if (overlay_keyboard) "overlay (touch-only)" else if (arch.has_port_io) "hardware (PS/2), no overlay" else "hardware (virtio-input / serial), no overlay"});
     makeHost();
     arch.mark("makeHost", .{});
     opts = std.mem.zeroes(c.Options);
@@ -719,7 +725,13 @@ fn keyDispatch(k: *const kbd.Key) void {
     c.runner_set_key_event(&r, null);
 }
 
+fn nextMouse() ?mouse.Packet {
+    if (comptime arch.has_port_io) return mouse.poll();
+    return null;
+}
+
 fn pollInput() void {
+    if (comptime !arch.has_port_io) board.pollInput();
     while (kbd.poll()) |k| {
         if (k.name_len == 0) continue;
         keyDispatch(&k);
@@ -728,7 +740,37 @@ fn pollInput() void {
     var moved = false;
     const W: i32 = @intCast(fb.width);
     const H: i32 = @intCast(fb.height);
-    while (mouse.poll()) |p| {
+    if (comptime !arch.has_port_io) {
+        // An absolute pointer (virtio tablet): position + left button.
+        while (board.pollPointer()) |p| {
+            mouse_x = std.math.clamp(p.x, 0, W - 1);
+            mouse_y = std.math.clamp(p.y, 0, H - 1);
+            const down = p.down;
+            if (down and !touching) {
+                touchDown(mouse_x, mouse_y);
+            } else if (down and touching) {
+                touchMove(mouse_x, mouse_y);
+            } else if (!down and touching) {
+                touchMove(mouse_x, mouse_y);
+                touchUp(mouse_x, mouse_y);
+            }
+            c.drain_jobs(ctx);
+            moved = true;
+        }
+        // Serial as a keyboard (a Pi with no USB driver, a headless run).
+        while (serial.getc()) |ch| {
+            switch (ch) {
+                '\r', '\n' => scriptKey("Enter", 0),
+                0x7f, 0x08 => scriptKey("Backspace", 0),
+                0x1b => scriptKey("Escape", 0),
+                '\t' => scriptKey("Tab", 0),
+                0x20...0x7e => scriptKey(&[_]u8{ch}, ch),
+                else => {},
+            }
+            r.pending_render = 1;
+        }
+    }
+    while (nextMouse()) |p| {
         const g = accelGain(p.dx, p.dy);
         mouse_x = std.math.clamp(mouse_x + @as(i32, p.dx) * g, 0, W - 1);
         mouse_y = std.math.clamp(mouse_y + @as(i32, p.dy) * g, 0, H - 1);
@@ -894,26 +936,38 @@ fn panelChanged() void {
 
 pub fn run() void {
     initSystem();
-    kbd.init();
-    arch.mark("kbd.init", .{});
-    mouse.init();
-    arch.mark("mouse.init", .{});
+    if (comptime arch.has_port_io) {
+        kbd.init();
+        arch.mark("kbd.init", .{});
+        mouse.init();
+        arch.mark("mouse.init", .{});
+    }
     loadMouseConf();
     loadPerfConf();
     // Before display_open: a virtio-gpu replaces the VBE panel (and maybe its size).
-    virtio_gpu.init();
-    @import("virgl.zig").probe();
-    arch.mark("virtio_gpu.init (PCI scan + virtio-gpu) -> {}", .{virtio_gpu.active});
+    if (comptime arch.has_port_io) {
+        virtio_gpu.init();
+        @import("virgl.zig").probe();
+        arch.mark("virtio_gpu.init (PCI scan + virtio-gpu) -> {}", .{virtio_gpu.active});
+    } else {
+        // The board's devices: virtio-mmio (gpu, input, ...) on QEMU virt,
+        // the mailbox framebuffer on a Pi.
+        board.init();
+        arch.mark("board.init", .{});
+    }
     mouse_x = @intCast(fb.width / 2);
     mouse_y = @intCast(fb.height / 2);
-    const sb = sb16.init();
-    arch.mark("sb16.init -> {}", .{sb});
-    const card = sb or ac97.init();
-    arch.mark("ac97.init (if no sb16) -> {}", .{card});
-    // A Voodoo (DOSBox-X) takes the monitor over from the VBE panel; not
-    // over a virtio-gpu, which already replaced it.
-    if (!virtio_gpu.active and voodoo.init(fb.width, fb.height) and !vlayers.init()) voodoo.shutdown();
-    arch.mark("voodoo.init -> {}", .{vlayers.on()});
+    var card = false;
+    if (comptime arch.has_port_io) {
+        const sb = sb16.init();
+        arch.mark("sb16.init -> {}", .{sb});
+        card = sb or ac97.init();
+        arch.mark("ac97.init (if no sb16) -> {}", .{card});
+        // A Voodoo (DOSBox-X) takes the monitor over from the VBE panel; not
+        // over a virtio-gpu, which already replaced it.
+        if (!virtio_gpu.active and voodoo.init(fb.width, fb.height) and !vlayers.init()) voodoo.shutdown();
+        arch.mark("voodoo.init -> {}", .{vlayers.on()});
+    }
     if (!startEngine()) {
         fb.fillRect(0, 0, fb.width, 8, 255, 0, 0);
         fb.flush();
@@ -947,7 +1001,9 @@ pub fn run() void {
             touching = false;
             r.pending_render = 1;
         }
-        if (virtio_gpu.takeFallback()) panelChanged();
+        if (comptime arch.has_port_io) {
+            if (virtio_gpu.takeFallback()) panelChanged();
+        }
         const now: i64 = @intCast(arch.millis());
         if (next_tick > 0 and now >= next_tick) r.pending_render = 1;
         if (r.pending_render != 0) {

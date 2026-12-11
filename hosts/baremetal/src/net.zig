@@ -16,11 +16,12 @@ const serial = @import("serial.zig");
 const vfs = @import("vfs.zig");
 const pci = @import("pci.zig");
 const ne2k = @import("ne2k.zig");
+const virtio_net = @import("virtio_net.zig");
 const entropy = @import("entropy.zig");
 const berrry_io = @import("io.zig");
 pub const lw = @import("lwip_c");
 
-pub const Nic = enum { none, ne2k_isa, ne2k_pci };
+pub const Nic = enum { none, ne2k_isa, ne2k_pci, virtio_mmio };
 pub var nic: Nic = .none;
 
 var netif: lw.struct_netif = undefined;
@@ -67,7 +68,8 @@ var rx_buf: [1536 + 2]u8 align(4) = undefined;
 fn linkOutput(_: [*c]lw.struct_netif, p: [*c]lw.struct_pbuf) callconv(.c) lw.err_t {
     const len = lw.pbuf_copy_partial(p, &tx_buf, @intCast(tx_buf.len), 0);
     const ok = switch (nic) {
-        .ne2k_isa, .ne2k_pci => ne2k.send(tx_buf[0..len]),
+        .ne2k_isa, .ne2k_pci => if (comptime arch.has_port_io) ne2k.send(tx_buf[0..len]) else false,
+        .virtio_mmio => virtio_net.send(tx_buf[0..len]),
         .none => false,
     };
     return if (ok) lw.ERR_OK else lw.ERR_IF;
@@ -84,7 +86,7 @@ fn netifInit(n: [*c]lw.struct_netif) callconv(.c) lw.err_t {
     const ni = &n[0];
     ni.name = .{ 'e', 'n' };
     ni.hwaddr_len = 6;
-    @memcpy(ni.hwaddr[0..6], &ne2k.mac);
+    @memcpy(ni.hwaddr[0..6], if (nic == .virtio_mmio) &virtio_net.mac else &ne2k.mac);
     ni.mtu = 1500;
     ni.flags = lw.NETIF_FLAG_BROADCAST | lw.NETIF_FLAG_ETHARP | lw.NETIF_FLAG_ETHERNET | lw.NETIF_FLAG_LINK_UP;
     ni.output = lw.etharp_output;
@@ -126,6 +128,16 @@ fn parseNum(s: []const u8) ?u32 {
 }
 
 pub fn init() void {
+    if (comptime !arch.has_port_io) {
+        // The board found (or not) a virtio-net device (arch/aarch64).
+        if (offConf()) return;
+        if (!virtio_net.present) {
+            serial.write("net: no virtio-net device\n");
+            return;
+        }
+        nic = .virtio_mmio;
+        return startLwip();
+    }
     pci.scanOnce();
     arch.mark("net: pci.scan", .{});
     var isa_io: ?u16 = null;
@@ -161,7 +173,22 @@ pub fn init() void {
     }
     serial.print("net: {s} up in {d} ms\n", .{ @tagName(nic), arch.millis() - t0 });
     arch.mark("net: ne2k.init", .{});
+    startLwip();
+}
 
+fn offConf() bool {
+    const f = vfs.lookup("/vibe/net.conf") orelse return false;
+    var it = std.mem.tokenizeAny(u8, f.data, "\r\n");
+    while (it.next()) |line| {
+        if (std.mem.eql(u8, std.mem.trim(u8, line, " "), "off")) {
+            serial.write("net: off (/vibe/net.conf)\n");
+            return true;
+        }
+    }
+    return false;
+}
+
+fn startLwip() void {
     lw.lwip_init();
     arch.mark("net: lwip_init", .{});
     var zero: lw.ip4_addr_t = .{ .addr = 0 };
@@ -173,7 +200,7 @@ pub fn init() void {
     lw.netif_set_default(&netif);
     lw.netif_set_status_callback(&netif, statusCallback);
     lw.netif_set_up(&netif);
-    ne2k.enableIrq();
+    if (comptime arch.has_port_io) ne2k.enableIrq();
     t_dhcp_start = arch.millis();
     up_state = .dhcp;
     const e = lw.dhcp_start(&netif);
@@ -184,11 +211,12 @@ pub fn init() void {
 /// port read for the card's ISR, one compare per timer).
 pub fn poll() void {
     if (nic == .none) return;
-    ne2k.poll(rxSink, &rx_buf);
+    if (nic == .virtio_mmio) virtio_net.poll(rxSink) else if (comptime arch.has_port_io) ne2k.poll(rxSink, &rx_buf);
     lw.sys_check_timeouts();
 }
 
 pub fn logStats() void {
     if (nic == .none) return;
+    if (nic == .virtio_mmio) return serial.print("net: rx {d} pkts {d} KB, tx {d} pkts {d} KB\n", .{ virtio_net.rx_packets, virtio_net.rx_bytes / 1024, virtio_net.tx_packets, virtio_net.tx_bytes / 1024 });
     serial.print("net: rx {d} pkts {d} KB, tx {d} pkts {d} KB, overruns {d}, irqs {d}\n", .{ ne2k.rx_packets, ne2k.rx_bytes / 1024, ne2k.tx_packets, ne2k.tx_bytes / 1024, ne2k.overruns, ne2k.irqs });
 }

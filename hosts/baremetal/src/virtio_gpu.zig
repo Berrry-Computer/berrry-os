@@ -168,8 +168,8 @@ fn add(cmd: anytype, resp_len: u32) void {
     batch += 1;
     @as(*align(1) T, @ptrCast(&reqs[i])).* = cmd;
     @memset(resps[i][0..24], 0);
-    ctrlq.desc[2 * i] = .{ .addr = @intFromPtr(&reqs[i]), .len = @sizeOf(T), .flags = D_NEXT, .next = 2 * i + 1 };
-    ctrlq.desc[2 * i + 1] = .{ .addr = @intFromPtr(&resps[i]), .len = resp_len, .flags = D_WRITE, .next = 0 };
+    ctrlq.desc[2 * i] = .{ .addr = arch.physAddr(&reqs[i]), .len = @sizeOf(T), .flags = D_NEXT, .next = 2 * i + 1 };
+    ctrlq.desc[2 * i + 1] = .{ .addr = arch.physAddr(&resps[i]), .len = resp_len, .flags = D_WRITE, .next = 0 };
     ctrlq.avail.ring[ctrlq.next % QSIZE] = 2 * i;
     ctrlq.next +%= 1;
 }
@@ -217,8 +217,8 @@ fn kick() bool {
 pub fn rawCommand(req: []const u8, resp: []u8) u32 {
     if (!active or broken or batch != 0 or resp.len < 24) return 0;
     @memset(resp[0..24], 0);
-    ctrlq.desc[0] = .{ .addr = @intFromPtr(req.ptr), .len = @intCast(req.len), .flags = D_NEXT, .next = 1 };
-    ctrlq.desc[1] = .{ .addr = @intFromPtr(resp.ptr), .len = @intCast(resp.len), .flags = D_WRITE, .next = 0 };
+    ctrlq.desc[0] = .{ .addr = arch.physAddr(req.ptr), .len = @intCast(req.len), .flags = D_NEXT, .next = 1 };
+    ctrlq.desc[1] = .{ .addr = arch.physAddr(resp.ptr), .len = @intCast(resp.len), .flags = D_WRITE, .next = 0 };
     ctrlq.avail.ring[ctrlq.next % QSIZE] = 0;
     ctrlq.next +%= 1;
     barrier();
@@ -235,7 +235,7 @@ fn cursorCmd(cmd: UpdateCursor) void {
     if (!waitUsed(&cursorq, QSIZE - 1)) return fallBack("cursor queue stuck");
     const i = cursorq.next % QSIZE;
     cursor_cmds[i] = cmd;
-    cursorq.desc[i] = .{ .addr = @intFromPtr(&cursor_cmds[i]), .len = @sizeOf(UpdateCursor), .flags = 0, .next = 0 };
+    cursorq.desc[i] = .{ .addr = arch.physAddr(&cursor_cmds[i]), .len = @sizeOf(UpdateCursor), .flags = 0, .next = 0 };
     cursorq.avail.ring[i] = i;
     cursorq.next +%= 1;
     barrier();
@@ -298,11 +298,11 @@ fn setupQueue(q: *Vq, index: u16, notify_base: u32, mult: u32) bool {
     q.avail = std.mem.zeroes(Avail);
     q.avail.flags = 1; // VIRTQ_AVAIL_F_NO_INTERRUPT
     q.used = std.mem.zeroes(Used);
-    common.q_desc_lo = @intFromPtr(&q.desc);
+    common.q_desc_lo = @truncate(arch.physAddr(&q.desc));
     common.q_desc_hi = 0;
-    common.q_avail_lo = @intFromPtr(&q.avail);
+    common.q_avail_lo = @truncate(arch.physAddr(&q.avail));
     common.q_avail_hi = 0;
-    common.q_used_lo = @intFromPtr(&q.used);
+    common.q_used_lo = @truncate(arch.physAddr(&q.used));
     common.q_used_hi = 0;
     q.notify = @ptrFromInt(notify_base + @as(u32, common.q_notify_off) * mult);
     barrier();
@@ -418,7 +418,7 @@ pub fn init() void {
     @memset(backing[0..bytes], 0xff);
 
     add(Create2d{ .hdr = .{ .type = CMD_RESOURCE_CREATE_2D }, .resource_id = PANEL_RES, .format = FMT_B8G8R8X8, .width = width, .height = height }, 24);
-    add(AttachBacking{ .hdr = .{ .type = CMD_RESOURCE_ATTACH_BACKING }, .resource_id = PANEL_RES, .nr_entries = 1, .addr = @intFromPtr(backing), .length = bytes }, 24);
+    add(AttachBacking{ .hdr = .{ .type = CMD_RESOURCE_ATTACH_BACKING }, .resource_id = PANEL_RES, .nr_entries = 1, .addr = arch.physAddr(backing), .length = bytes }, 24);
     add(SetScanout{ .hdr = .{ .type = CMD_SET_SCANOUT }, .r = .{ .x = 0, .y = 0, .w = width, .h = height }, .scanout_id = 0, .resource_id = PANEL_RES }, 24);
     add(Transfer2d{ .hdr = .{ .type = CMD_TRANSFER_TO_HOST_2D }, .r = .{ .x = 0, .y = 0, .w = width, .h = height }, .offset = 0, .resource_id = PANEL_RES }, 24);
     add(Flush{ .hdr = .{ .type = CMD_RESOURCE_FLUSH }, .r = .{ .x = 0, .y = 0, .w = width, .h = height }, .resource_id = PANEL_RES }, 24);
@@ -451,7 +451,7 @@ fn initCursor() bool {
     }
     const r: Rect = .{ .x = 0, .y = 0, .w = CURSOR_DIM, .h = CURSOR_DIM };
     add(Create2d{ .hdr = .{ .type = CMD_RESOURCE_CREATE_2D }, .resource_id = CURSOR_RES, .format = FMT_B8G8R8A8, .width = CURSOR_DIM, .height = CURSOR_DIM }, 24);
-    add(AttachBacking{ .hdr = .{ .type = CMD_RESOURCE_ATTACH_BACKING }, .resource_id = CURSOR_RES, .nr_entries = 1, .addr = @intFromPtr(&cursor_img), .length = @sizeOf(@TypeOf(cursor_img)) }, 24);
+    add(AttachBacking{ .hdr = .{ .type = CMD_RESOURCE_ATTACH_BACKING }, .resource_id = CURSOR_RES, .nr_entries = 1, .addr = arch.physAddr(&cursor_img), .length = @sizeOf(@TypeOf(cursor_img)) }, 24);
     add(Transfer2d{ .hdr = .{ .type = CMD_TRANSFER_TO_HOST_2D }, .r = r, .offset = 0, .resource_id = CURSOR_RES }, 24);
     if (!kick()) return false;
     cursorCmd(.{ .hdr = .{ .type = CMD_UPDATE_CURSOR }, .pos = .{ .scanout_id = 0, .x = width / 2, .y = height / 2 }, .resource_id = CURSOR_RES, .hot_x = 0, .hot_y = 0 });

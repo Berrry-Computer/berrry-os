@@ -1,6 +1,8 @@
-//! Multiboot1 information: framebuffer, memory map, modules. Everything the
-//! kernel needs is copied out here, so the info block itself (wherever the
-//! loader put it) is never read again and can be overwritten by the heap.
+//! What the loader handed over: framebuffer, memory map, modules. On i386
+//! `parse` reads the multiboot1 info block; the other arch entries fill
+//! `modules`, `heap_start`/`heap_end` and fb.setup themselves. Everything
+//! the kernel needs is copied out here, so the info block itself (wherever
+//! the loader put it) is never read again and can be overwritten by the heap.
 const std = @import("std");
 const serial = @import("serial.zig");
 const fb = @import("fb.zig");
@@ -9,12 +11,12 @@ const arch = @import("arch.zig");
 extern const kernel_start: u8;
 extern const kernel_end: u8;
 
-pub const Module = struct { start: u32, end: u32, name: [64]u8 = @splat(0) };
+pub const Module = struct { start: usize, end: usize, name: [64]u8 = @splat(0) };
 pub var modules: [8]Module = undefined;
 pub var module_count: usize = 0;
 
-pub var heap_start: u32 = 0;
-pub var heap_end: u32 = 0;
+pub var heap_start: usize = 0;
+pub var heap_end: usize = 0;
 pub var mem_total_kb: u32 = 0;
 
 fn rd32(a: u32) u32 {

@@ -1,4 +1,4 @@
-//! COM1 (0x3F8) at 115200 8N1: the log, the panic channel, and stdout/stderr
+//! COM1 (0x3F8) at 115200 8N1 (x86; elsewhere the arch layer's UART): the log, the panic channel, and stdout/stderr
 //! of the C engine. QEMU: -serial stdio. Polled, never interrupt driven.
 const std = @import("std");
 const arch = @import("arch.zig");
@@ -12,6 +12,12 @@ var ready = false;
 pub var mirror_e9 = true;
 
 pub fn init() void {
+    if (comptime !arch.has_port_io) {
+        // No COM1: the arch layer's UART (PL011 on aarch64).
+        mirror_e9 = false;
+        ready = arch.impl.uartInit();
+        return;
+    }
     arch.outb(COM1 + 1, 0x00); // no interrupts
     arch.outb(COM1 + 3, 0x80); // DLAB
     arch.outb(COM1 + 0, 0x01); // divisor 1 = 115200
@@ -25,6 +31,10 @@ pub fn init() void {
 }
 
 pub fn putc(c: u8) void {
+    if (comptime !arch.has_port_io) {
+        if (ready) arch.impl.uartPutc(c);
+        return;
+    }
     if (mirror_e9) arch.outb(0xe9, c);
     if (!ready) return;
     var spins: u32 = 0;
@@ -34,6 +44,14 @@ pub fn putc(c: u8) void {
         if (spins > 50_000_000) return;
     }
     arch.outb(COM1, c);
+}
+
+/// A received byte, if any (polled): serial is the keyboard of a machine
+/// with no other (aarch64 without virtio-input, a Pi with no USB driver).
+pub fn getc() ?u8 {
+    if (comptime !arch.has_port_io) return if (ready) arch.impl.uartGetc() else null;
+    if (!ready or arch.inb(COM1 + 5) & 1 == 0) return null;
+    return arch.inb(COM1);
 }
 
 pub fn write(bytes: []const u8) void {

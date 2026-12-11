@@ -1,9 +1,11 @@
 //! The libc the C engine and QuickJS link against, in Zig. The C side is
-//! compiled against Zig's bundled musl *headers* (i386, 64-bit time_t), so
-//! every symbol here keeps musl's ABI: struct layouts below mirror
-//! arch/i386 musl, and time64 entry points use musl's redirected names
-//! (__stat_time64, __clock_gettime64, ...). Only what the engine actually
-//! references is here; a new reference shows up as a link error.
+//! compiled against Zig's bundled musl *headers* (i386, 64-bit time_t; or
+//! x86_64 / aarch64), so every symbol here keeps musl's ABI: struct layouts
+//! below mirror that arch's musl, and on i386 the time64 entry points use
+//! musl's redirected names (__stat_time64, __clock_gettime64, ...); the
+//! 64-bit kernels export the same functions under their plain names
+//! (`time64Export`). Only what the engine actually references is here; a
+//! new reference shows up as a link error.
 //!
 //! Files go to the ramfs (vfs.zig); fd 0-2 and stdout/stderr go to COM1.
 //! Threads only for the wine guest (threads.zig); sockets and pipes fail.
@@ -15,6 +17,14 @@ const fmt = @import("fmt.zig");
 const arch = @import("arch.zig");
 const entropy = @import("entropy.zig");
 const math = std.math;
+const builtin = @import("builtin");
+const is_i386 = builtin.cpu.arch == .x86;
+
+/// Export `f` under its plain libc name too on the 64-bit kernels, where
+/// musl has no time64 redirects (`__clock_gettime64` -> `clock_gettime`).
+pub fn time64Export(comptime f: anytype, comptime plain: []const u8) void {
+    if (!is_i386) @export(f, .{ .name = plain });
+}
 
 // ---- errno --------------------------------------------------------------------
 
@@ -558,11 +568,20 @@ fn x87trig(x: f64, comptime op: []const u8) f64 {
         : .{ .memory = true, .st0 = true });
     return v;
 }
-export fn sin(x: f64) f64 {
+fn sinImpl(x: f64) callconv(.c) f64 {
     return x87trig(x, "fsin");
 }
-export fn cos(x: f64) f64 {
+fn cosImpl(x: f64) callconv(.c) f64 {
     return x87trig(x, "fcos");
+}
+comptime {
+    // x87 only on i386. The 64-bit kernels take compiler_rt's sin/cos (the
+    // ones exp/log/tan come from on every arch): std.math.sin is @sin, which
+    // LLVM lowers to a call to `sin`, so a wrapper here would call itself.
+    if (is_i386) {
+        @export(&sinImpl, .{ .name = "sin" });
+        @export(&cosImpl, .{ .name = "cos" });
+    }
 }
 
 export fn pow(x: f64, y: f64) f64 {
@@ -621,6 +640,7 @@ export fn log1p(x: f64) f64 {
 // off by 2+), which Math.hypot allows.
 export fn hypot(x: f64, y: f64) f64 {
     if (math.isInf(x) or math.isInf(y)) return math.inf(f64);
+    if (comptime !is_i386) return math.hypot(x, y);
     const a: f80 = x;
     const b: f80 = y;
     return @floatCast(@sqrt(a * a + b * b));
@@ -694,9 +714,24 @@ export fn hypotf(x: f32, y: f32) f32 {
 
 // ---- time ------------------------------------------------------------------------
 
-/// musl i386 time64 layouts.
-const Timespec = extern struct { sec: i64 align(4), nsec: i32, _pad: i32 = 0 };
-const Timeval = extern struct { sec: i64 align(4), usec: i64 align(4) };
+/// musl time64 layouts: i386 packs them to 4-byte alignment; on the 64-bit
+/// targets they are plain {i64, long}.
+pub const Timespec = if (is_i386) extern struct { sec: i64 align(4), nsec: i32, _pad: i32 = 0 } else extern struct { sec: i64, nsec: i64, _pad: u0 = 0 };
+const Timeval = if (is_i386) extern struct { sec: i64 align(4), usec: i64 align(4) } else extern struct { sec: i64, usec: i64 };
+comptime {
+    time64Export(&__clock_gettime64, "clock_gettime");
+    time64Export(&__gettimeofday_time64, "gettimeofday");
+    time64Export(&__time64, "time");
+    time64Export(&__localtime64_r, "localtime_r");
+    time64Export(&__gmtime64_r, "gmtime_r");
+    time64Export(&__localtime64, "localtime");
+    time64Export(&__gmtime64, "gmtime");
+    time64Export(&__mktime64, "mktime");
+    time64Export(&__nanosleep_time64, "nanosleep");
+    time64Export(&__stat_time64, "stat");
+    time64Export(&__lstat_time64, "lstat");
+    time64Export(&__fstat_time64, "fstat");
+}
 const Tm = extern struct {
     sec: c_int,
     min: c_int,
@@ -878,7 +913,7 @@ fn openNode(path: [*:0]const u8, flags: c_int) c_int {
     }
     return fail(E.MFILE);
 }
-export fn open(path: [*:0]const u8, flags: c_int, ...) c_int {
+fn open(path: [*:0]const u8, flags: c_int, ...) callconv(.c) c_int {
     return openNode(path, flags);
 }
 export fn close(fd: c_int) c_int {
@@ -946,7 +981,7 @@ export fn fsync(_: c_int) c_int {
 }
 const F_DUPFD = 0;
 const F_DUPFD_CLOEXEC = 1030;
-export fn fcntl(fd: c_int, cmd: c_int, ...) c_int {
+fn fcntl(fd: c_int, cmd: c_int, ...) callconv(.c) c_int {
     if (cmd == F_DUPFD or cmd == F_DUPFD_CLOEXEC) {
         var ap = @cVaStart();
         const min = @cVaArg(&ap, c_int);
@@ -1011,8 +1046,41 @@ export fn isatty(_: c_int) c_int {
     return 0;
 }
 
-/// musl i386 struct stat (time64).
-const Stat = extern struct {
+/// musl struct stat: i386 (time64), then x86_64 and aarch64.
+const Stat = if (builtin.cpu.arch == .x86_64) extern struct {
+    dev: u64 = 0,
+    ino: u64 = 0,
+    nlink: u64 = 1,
+    mode: u32 = 0,
+    uid: u32 = 0,
+    gid: u32 = 0,
+    _pad0: u32 = 0,
+    rdev: u64 = 0,
+    size: i64 = 0,
+    blksize: i64 = 4096,
+    blocks: i64 = 0,
+    atim: Timespec = .{ .sec = 0, .nsec = 0 },
+    mtim: Timespec = .{ .sec = 0, .nsec = 0 },
+    ctim: Timespec = .{ .sec = 0, .nsec = 0 },
+    _unused: [3]i64 = .{ 0, 0, 0 },
+} else if (builtin.cpu.arch == .aarch64) extern struct {
+    dev: u64 = 0,
+    ino: u64 = 0,
+    mode: u32 = 0,
+    nlink: u32 = 1,
+    uid: u32 = 0,
+    gid: u32 = 0,
+    rdev: u64 = 0,
+    _pad: u64 = 0,
+    size: i64 = 0,
+    blksize: i32 = 4096,
+    _pad2: i32 = 0,
+    blocks: i64 = 0,
+    atim: Timespec = .{ .sec = 0, .nsec = 0 },
+    mtim: Timespec = .{ .sec = 0, .nsec = 0 },
+    ctim: Timespec = .{ .sec = 0, .nsec = 0 },
+    _unused: [2]u32 = .{ 0, 0 },
+} else extern struct {
     dev: u64 align(4) = 0,
     _dev_pad: c_int = 0,
     _ino_trunc: c_long = 0,
@@ -1034,12 +1102,38 @@ const Stat = extern struct {
     ctim: Timespec = .{ .sec = 0, .nsec = 0 },
 };
 comptime {
-    std.debug.assert(@sizeOf(Stat) == 144);
-    std.debug.assert(@offsetOf(Stat, "size") == 44);
-    std.debug.assert(@offsetOf(Stat, "mtim") == 112);
+    switch (builtin.cpu.arch) {
+        .x86 => {
+            std.debug.assert(@sizeOf(Stat) == 144);
+            std.debug.assert(@offsetOf(Stat, "size") == 44);
+            std.debug.assert(@offsetOf(Stat, "mtim") == 112);
+        },
+        .x86_64 => {
+            std.debug.assert(@sizeOf(Stat) == 144);
+            std.debug.assert(@offsetOf(Stat, "size") == 48);
+            std.debug.assert(@offsetOf(Stat, "mtim") == 88);
+        },
+        else => {
+            std.debug.assert(@sizeOf(Stat) == 128);
+            std.debug.assert(@offsetOf(Stat, "size") == 48);
+            std.debug.assert(@offsetOf(Stat, "mtim") == 88);
+        },
+    }
 }
 fn fillStat(n: *vfs.Node, st: *Stat) void {
     const t = Timespec{ .sec = n.mtime, .nsec = 0 };
+    if (comptime !is_i386) {
+        st.* = .{
+            .mode = if (n.dir) 0o040755 else 0o100644,
+            .size = @intCast(n.bytes().len),
+            .blocks = @intCast((n.bytes().len + 511) / 512),
+            .ino = @intFromPtr(n),
+            .atim = t,
+            .mtim = t,
+            .ctim = t,
+        };
+        return;
+    }
     st.* = .{
         .mode = if (n.dir) 0o040755 else 0o100644,
         .size = @intCast(n.bytes().len),
@@ -1076,8 +1170,8 @@ export fn __fstat_time64(fd: c_int, st: *Stat) c_int {
 // ---- dirent ---------------------------------------------------------------------------
 
 const Dirent = extern struct {
-    ino: u64 align(4),
-    off: i64 align(4),
+    ino: u64 align(if (is_i386) 4 else 8),
+    off: i64 align(if (is_i386) 4 else 8),
     reclen: u16,
     typ: u8,
     name: [256]u8,
@@ -1289,53 +1383,100 @@ fn fileSink(ctx: ?*anyopaque, bytes: []const u8) void {
     const f: *FILE = @ptrCast(@alignCast(ctx.?));
     _ = fwrite(bytes.ptr, 1, bytes.len, f);
 }
-export fn vfprintf(f: *FILE, format: [*:0]const u8, ap: fmt.VaList) c_int {
+fn vfprintf(f: *FILE, format: [*:0]const u8, ap: fmt.VaList) callconv(.c) c_int {
     var a = ap;
     var s = fmt.Sink{ .flush_ctx = f, .flush_fn = fileSink };
     fmt.vformat(&s, format, &a);
     return @intCast(s.count);
 }
-export fn fprintf(f: *FILE, format: [*:0]const u8, ...) c_int {
+fn fprintf(f: *FILE, format: [*:0]const u8, ...) callconv(.c) c_int {
     var ap = @cVaStart();
     defer @cVaEnd(&ap);
     return vfprintf(f, format, ap);
 }
-export fn vprintf(format: [*:0]const u8, ap: fmt.VaList) c_int {
+fn vprintf(format: [*:0]const u8, ap: fmt.VaList) callconv(.c) c_int {
     return vfprintf(stdout, format, ap);
 }
-export fn printf(format: [*:0]const u8, ...) c_int {
+fn printf(format: [*:0]const u8, ...) callconv(.c) c_int {
     var ap = @cVaStart();
     defer @cVaEnd(&ap);
     return vfprintf(stdout, format, ap);
 }
-export fn vsnprintf(buf: ?[*]u8, n: usize, format: [*:0]const u8, ap: fmt.VaList) c_int {
+fn vsnprintf(buf: ?[*]u8, n: usize, format: [*:0]const u8, ap: fmt.VaList) callconv(.c) c_int {
     var a = ap;
     var s = fmt.Sink{ .buf = buf, .cap = if (n > 0) n - 1 else 0 };
     fmt.vformat(&s, format, &a);
     if (n > 0) buf.?[s.len] = 0;
     return @intCast(s.count);
 }
-export fn snprintf(buf: ?[*]u8, n: usize, format: [*:0]const u8, ...) c_int {
+fn snprintf(buf: ?[*]u8, n: usize, format: [*:0]const u8, ...) callconv(.c) c_int {
     var ap = @cVaStart();
     defer @cVaEnd(&ap);
     return vsnprintf(buf, n, format, ap);
 }
-export fn vsprintf(buf: [*]u8, format: [*:0]const u8, ap: fmt.VaList) c_int {
+fn vsprintf(buf: [*]u8, format: [*:0]const u8, ap: fmt.VaList) callconv(.c) c_int {
     return vsnprintf(buf, std.math.maxInt(usize) / 2, format, ap);
 }
-export fn sprintf(buf: [*]u8, format: [*:0]const u8, ...) c_int {
+fn sprintf(buf: [*]u8, format: [*:0]const u8, ...) callconv(.c) c_int {
     var ap = @cVaStart();
     defer @cVaEnd(&ap);
     return vsprintf(buf, format, ap);
 }
-export fn vsscanf(s: [*:0]const u8, format: [*:0]const u8, ap: fmt.VaList) c_int {
+fn vsscanf(s: [*:0]const u8, format: [*:0]const u8, ap: fmt.VaList) callconv(.c) c_int {
     var a = ap;
     return fmt.vscan(s, format, &a);
 }
-export fn sscanf(s: [*:0]const u8, format: [*:0]const u8, ...) c_int {
+fn sscanf(s: [*:0]const u8, format: [*:0]const u8, ...) callconv(.c) c_int {
     var ap = @cVaStart();
     defer @cVaEnd(&ap);
     return vsscanf(s, format, ap);
+}
+
+// The variadic entry points. i386: these Zig functions (Zig's C varargs).
+// The 64-bit targets: src/libc_va.c defines them in C and calls the bm_*
+// functions below with a pointer to its va_list (fmt.zig, VaList).
+comptime {
+    if (arch.is_i386) {
+        @export(&open, .{ .name = "open" });
+        @export(&fcntl, .{ .name = "fcntl" });
+        @export(&vfprintf, .{ .name = "vfprintf" });
+        @export(&fprintf, .{ .name = "fprintf" });
+        @export(&vprintf, .{ .name = "vprintf" });
+        @export(&printf, .{ .name = "printf" });
+        @export(&vsnprintf, .{ .name = "vsnprintf" });
+        @export(&snprintf, .{ .name = "snprintf" });
+        @export(&vsprintf, .{ .name = "vsprintf" });
+        @export(&sprintf, .{ .name = "sprintf" });
+        @export(&vsscanf, .{ .name = "vsscanf" });
+        @export(&sscanf, .{ .name = "sscanf" });
+    } else {
+        @export(&bm_vfprintf, .{ .name = "bm_vfprintf" });
+        @export(&bm_vsnprintf, .{ .name = "bm_vsnprintf" });
+        @export(&bm_vsscanf, .{ .name = "bm_vsscanf" });
+        @export(&bm_open, .{ .name = "bm_open" });
+        @export(&bm_fcntl, .{ .name = "bm_fcntl" });
+    }
+}
+fn bm_vfprintf(f: *FILE, format: [*:0]const u8, ap: *fmt.VaList) callconv(.c) c_int {
+    var s = fmt.Sink{ .flush_ctx = f, .flush_fn = fileSink };
+    fmt.vformat(&s, format, ap);
+    return @intCast(s.count);
+}
+fn bm_vsnprintf(buf: ?[*]u8, n: usize, format: [*:0]const u8, ap: *fmt.VaList) callconv(.c) c_int {
+    var s = fmt.Sink{ .buf = buf, .cap = if (n > 0) n - 1 else 0 };
+    fmt.vformat(&s, format, ap);
+    if (n > 0) buf.?[s.len] = 0;
+    return @intCast(s.count);
+}
+fn bm_vsscanf(str: [*:0]const u8, format: [*:0]const u8, ap: *fmt.VaList) callconv(.c) c_int {
+    return fmt.vscan(str, format, ap);
+}
+fn bm_open(path: [*:0]const u8, flags: c_int) callconv(.c) c_int {
+    return openNode(path, flags);
+}
+fn bm_fcntl(fd: c_int, cmd: c_int, arg: c_int) callconv(.c) c_int {
+    if (cmd == F_DUPFD or cmd == F_DUPFD_CLOEXEC) return dupFd(fd, arg);
+    return if (fdGet(fd) != null or (fd >= 0 and fd < 3)) 0 else fail(E.BADF);
 }
 
 // ---- poll, pipes, sockets: nothing here ------------------------------------------------

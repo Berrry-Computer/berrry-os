@@ -6,9 +6,15 @@
 //! context (it pumps the fibers and halts until the next IRQ).
 //!
 //! The context switch is std/Io/fiber.zig's x86_64 one in i386 registers
-//! (std only covers aarch64/riscv64/x86_64): save esp/ebp/eip of the old
-//! context, load the new, every other register is a clobber. Topology is a
-//! star: fibers only ever switch to and from the main context.
+//! (std only covers aarch64/riscv64/x86_64): save sp/fp/pc of the old
+//! context, load the new, every other register is a clobber. On the 64-bit
+//! kernels it is a real function instead (`berrry_a64_switch`,
+//! `berrry_x64_switch`): on aarch64 std's clobber list leaves out x18, which
+//! LLVM allocates freely on freestanding targets, and LLVM kept a live
+//! value in x30 across the inline version. A call makes the C ABI say what
+//! survives, and the function saves the callee-saved rest itself
+//! (aarch64 x18-x30 + d8-d15; x86_64 rbx, r12-r15, MXCSR, x87 CW).
+//! Topology is a star: fibers only ever switch to and from the main context.
 //!
 //! IRQ handlers never touch fibers; a fiber waiting on hardware polls or is
 //! woken by the main loop.
@@ -19,10 +25,102 @@ const heap = @import("heap.zig");
 
 pub const stack_size = 64 * 1024;
 
-const Context = extern struct { esp: u32 = 0, ebp: u32 = 0, eip: u32 = 0 };
+const builtin = @import("builtin");
+/// Three words everywhere: stack pointer, frame pointer, resume address.
+const Context = switch (builtin.cpu.arch) {
+    .x86 => extern struct { esp: u32 = 0, ebp: u32 = 0, eip: u32 = 0 },
+    .x86_64 => extern struct { rsp: u64 = 0, rbp: u64 = 0, rip: u64 = 0 },
+    else => extern struct { sp: u64 = 0, fp: u64 = 0, pc: u64 = 0 },
+};
 const Switch = extern struct { old: *Context, new: *Context };
+const zero_ctx: Context = .{};
+
+extern fn berrry_a64_switch(s: *const Switch) callconv(.c) *const Switch;
+extern fn berrry_x64_switch(s: *const Switch) callconv(.c) *const Switch;
+const a64_switch_asm = if (builtin.cpu.arch == .aarch64)
+    \\.text
+    \\.global berrry_a64_switch
+    \\.type berrry_a64_switch, %function
+    \\berrry_a64_switch:
+    \\  sub sp, sp, #176
+    \\  stp x18, x19, [sp, #0]
+    \\  stp x20, x21, [sp, #16]
+    \\  stp x22, x23, [sp, #32]
+    \\  stp x24, x25, [sp, #48]
+    \\  stp x26, x27, [sp, #64]
+    \\  stp x28, x29, [sp, #80]
+    \\  str x30, [sp, #96]
+    \\  stp d8, d9, [sp, #112]
+    \\  stp d10, d11, [sp, #128]
+    \\  stp d12, d13, [sp, #144]
+    \\  stp d14, d15, [sp, #160]
+    \\  ldp x9, x10, [x0]
+    \\  mov x11, sp
+    \\  adr x12, 1f
+    \\  stp x11, x29, [x9]
+    \\  str x12, [x9, #16]
+    \\  ldp x11, x29, [x10]
+    \\  ldr x12, [x10, #16]
+    \\  mov sp, x11
+    \\  br x12
+    \\1:
+    \\  ldp x18, x19, [sp, #0]
+    \\  ldp x20, x21, [sp, #16]
+    \\  ldp x22, x23, [sp, #32]
+    \\  ldp x24, x25, [sp, #48]
+    \\  ldp x26, x27, [sp, #64]
+    \\  ldp x28, x29, [sp, #80]
+    \\  ldr x30, [sp, #96]
+    \\  ldp d8, d9, [sp, #112]
+    \\  ldp d10, d11, [sp, #128]
+    \\  ldp d12, d13, [sp, #144]
+    \\  ldp d14, d15, [sp, #160]
+    \\  add sp, sp, #176
+    \\  ret
+else if (builtin.cpu.arch == .x86_64)
+    // x86_64: the SysV callee-saved set (rbx, rbp, r12-r15) plus the x87
+    // control word and MXCSR, then the same three words as everywhere.
+    \\.text
+    \\.global berrry_x64_switch
+    \\.type berrry_x64_switch, @function
+    \\berrry_x64_switch:
+    \\  push %rbx
+    \\  push %r12
+    \\  push %r13
+    \\  push %r14
+    \\  push %r15
+    \\  sub $16, %rsp
+    \\  stmxcsr 8(%rsp)
+    \\  fnstcw (%rsp)
+    \\  mov 0(%rdi), %r8
+    \\  mov 8(%rdi), %r9
+    \\  lea 1f(%rip), %r10
+    \\  mov %rsp, 0(%r8)
+    \\  mov %rbp, 8(%r8)
+    \\  mov %r10, 16(%r8)
+    \\  mov 0(%r9), %rsp
+    \\  mov 8(%r9), %rbp
+    \\  jmp *16(%r9)
+    \\1:
+    \\  ldmxcsr 8(%rsp)
+    \\  fldcw (%rsp)
+    \\  add $16, %rsp
+    \\  pop %r15
+    \\  pop %r14
+    \\  pop %r13
+    \\  pop %r12
+    \\  pop %rbx
+    \\  mov %rdi, %rax
+    \\  ret
+else
+    "";
+comptime {
+    asm (a64_switch_asm);
+}
 
 inline fn contextSwitch(s: *const Switch) *const Switch {
+    if (comptime builtin.cpu.arch == .aarch64) return berrry_a64_switch(s);
+    if (comptime builtin.cpu.arch == .x86_64) return berrry_x64_switch(s);
     return asm volatile (
         \\ movl 0(%%esi), %%eax
         \\ movl 4(%%esi), %%ecx
@@ -42,7 +140,7 @@ inline fn contextSwitch(s: *const Switch) *const Switch {
 const State = enum { ready, waiting, done };
 
 pub const Fiber = struct {
-    ctx: Context = .{},
+    ctx: Context = zero_ctx,
     stack: []u8,
     state: State = .ready,
     start: ?*const fn (*const anyopaque, *anyopaque) void = null,
@@ -69,7 +167,7 @@ pub const Fiber = struct {
 
 var fibers: std.ArrayList(*Fiber) = .empty;
 var current: ?*Fiber = null; // null = the main context
-var main_ctx: Context = .{};
+var main_ctx: Context = zero_ctx;
 var main_cancel_pending = false;
 var main_protection: Io.CancelProtection = .unblocked;
 
@@ -106,7 +204,12 @@ fn createSized(stack_bytes: usize, arg: []const u8, arg_align: std.mem.Alignment
     f.* = .{ .stack = stack, .arg = a[0..arg.len], .result = r[0..result_len], .arg_align = arg_align, .result_align = result_align };
     // First switch "returns" into entry with esp at the stack top (16-aligned)
     // and ebp 0 (ends frame-pointer walks).
-    f.ctx = .{ .esp = (@intFromPtr(stack.ptr) + stack_bytes - 16) & ~@as(u32, 15), .ebp = 0, .eip = @intFromPtr(&entry) };
+    const top = (@intFromPtr(stack.ptr) + stack_bytes - 16) & ~@as(usize, 15);
+    f.ctx = switch (builtin.cpu.arch) {
+        .x86 => .{ .esp = top, .ebp = 0, .eip = @intFromPtr(&entry) },
+        .x86_64 => .{ .rsp = top, .rbp = 0, .rip = @intFromPtr(&entry) },
+        else => .{ .sp = top, .fp = 0, .pc = @intFromPtr(&entry) },
+    };
     fibers.append(gpa, f) catch {
         destroy(f);
         return null;
@@ -129,7 +232,11 @@ fn destroy(f: *Fiber) void {
 }
 
 fn entry() callconv(.naked) noreturn {
-    asm volatile ("call berrry_fiber_main");
+    if (comptime builtin.cpu.arch == .aarch64) {
+        asm volatile ("mov x30, xzr\nbl berrry_fiber_main");
+    } else {
+        asm volatile ("call berrry_fiber_main");
+    }
 }
 
 export fn berrry_fiber_main() callconv(.c) noreturn {
