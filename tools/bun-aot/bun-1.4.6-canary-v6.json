@@ -524,6 +524,7 @@
   "magic": 1146116419,
   "ranges": 68,
   "builtinCellsIndex": 59,
+  "builtinImports": { "bindings": 76, "statics": 99, "note": "named imports of Node builtin modules (`import { isAbsolute } from \"node:path\"`), one static word each, filled by the loader before any code runs: range 76 = 8-byte elements (flags << 24 | identifier, static offset; flags 3, or 7 for a few), range 99 = 12-byte static rows (owner, static offset, size) whose rows over the range-76 span split the bindings into one run per imported module, in Bun's builtin-module order (src/js/node file names with / -> .: dns.promises before dns, fs.promises before fs, path.posix before path); names sorted in a run. Static offsets count from x26 - base (m2-namedimports 0x110000, 2.1.339 0x2bc000; not in the tables: fitted as the page-aligned base that puts no binding on a stored word and the most on words loaded into x10, the call stubs' callee register). raise.mjs builtinImportStatics" },
     "globalBindingsIndex": 64,
   "dataIndex": 57,
   "requestsIndex": 58,
@@ -571,6 +572,7 @@
  },
  "cell": {
   "typeByte": 5,
+  "typedArray": { "mode": 40, "vector": 16, "length": 24, "note": "JSArrayBufferView: byte 0x28 = mode (tst #7: nonzero = wasteful / data view / resizable or detached: the slow path), word 0x10 = vector (elements at vector + i << size), word 0x18 = length; read only after the mode byte of the same register (2.1.339 asset check, m3-magicbytes)" },
   "collection": {
    "storage": 16,
    "liveCount": 12,
@@ -597,7 +599,7 @@
    "array": 48,
    "proxy": 76,
    "callable": [[37, 4], [98, 2]],
-   "promise": 89
+   "promise": 89, "typedArrays": [51, ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"]], "typedArraysNote": "JSType of the typed-array cells, in JSC order from Int8ArrayType (m3-magicbytes: a Uint8Array and a Buffer are 52)"
   },
   "note": "JSCell byte 5 = JSType",
   "layoutFlagsWord": 8, "layoutFlagsWordNote": "u32 at byte 8 of an object with a compiled layout: a field store's in-place fast path takes the slow path (PutById) when bit 29 is set; read as 0 for objects raised code laid out (p9-taskrunner Task.code)", "typeInfoFlagsByte": 15,
