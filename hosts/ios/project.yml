@@ -88,8 +88,10 @@ targets:
       - path: ../../engine
         # wine/: the wasm2c guest glue, linked only by BERRRY_WINE host builds
         # (docs/berrry-wine.md). rescue/: the rescue JS source, compiled in
-        # as engine/rescue_js.h (scripts/gen-rescue.sh).
-        excludes: ["hosts/**", "layers/tests/**", "rescue/**", "tests/**", "vendor/**", "wine/**", "claude_host/main_posix.c"]
+        # as engine/rescue_js.h (scripts/gen-rescue.sh). claude_host's
+        # net_tls_posix.c is the -DCLAUDE_POSIX_TLS half (Zig posix_tls.zig)
+        # of the Kindle/Mac claude-qjs; iOS builds platform_posix.c without it.
+        excludes: ["hosts/**", "layers/tests/**", "rescue/**", "tests/**", "vendor/**", "wine/**", "claude_host/main_posix.c", "claude_host/net_tls_posix.c"]
         compilerFlags: -O2
       # The Kindle host's scripted runner as a function (BERRRY_RUNNER_LIBRARY)
       # behind the `vibe-testbed` command (CommandTestbed.m).
