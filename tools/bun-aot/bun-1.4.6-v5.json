@@ -521,6 +521,7 @@
   "magic": 1146116419,
   "ranges": 68,
   "builtinCellsIndex": 59,
+    "globalBindingsIndex": 64,
   "dataIndex": 57,
   "requestsIndex": 58,
   "layoutsIndex": 2,
@@ -539,6 +540,7 @@
   "fields": {
    "16": "vm",
    "40": "stackLimit",
+   "48": "stackLimitOfBigFrames",
    "80": "closureTable",
    "88": "singleCharacterStrings",
    "128": "barrierThreshold"
@@ -571,6 +573,7 @@
    "firstObject": 34,
    "array": 48,
    "proxy": 76,
+   "callable": [[37, 4], [98, 2]],
    "promise": 89
   },
   "note": "JSCell byte 5 = JSType",
@@ -584,6 +587,9 @@
    "note": "JSString word 8 = impl (bit 0 = rope); impl+8 characters, u32 impl+4 length, u32 impl+0x10 flags (bit 2 = 8-bit)"
   },
   "typeInfoFlagsByte": 15,
+  "inlineFlagsByte": 6,
+  "inlineFlags": { "masqueradesAsUndefined": 0, "overridesGetCallData": 2 },
+  "inlineFlagsNote": "JSCell byte 6 = TypeInfo inline flags (JSTypeInfo.h: MasqueradesAsUndefined 1 << 0, OverridesGetCallData 1 << 2); a callable check reads it after the JSType ranges",
   "v5Note": "arrayHeaderWord, stringImpl, typeInfoFlagsByte and types copied from the v6 descriptor (same JSC; v5 code tests the same JSType numbers, e.g. 48 at array checks)",
   "typesNote": "JSType numbers (JSC JSType.h order: CellType 0, StructureType 1, StringType 2, HeapBigIntType 3, SymbolType 4, ...)"
  },

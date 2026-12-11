@@ -188,10 +188,16 @@ export class Image {
     return this._keyed.get(t) || null;
   }
 
-  /** NamesOfSites: identifier number of the property a site cache names (uint16) */
+  /** NamesOfSites: identifier number of the property a site cache names. u16 per site number; a name
+   *  past 0xFFFE is escaped (AOTImageBuilder encodeNamesOfSites): u16[i] = 0xFFFF, then the 32-bit name
+   *  as u16[i+1] (low) and u16[i+2] (high); such a site takes three site numbers */
   siteIdentifier(site) {
     const s = this.section('NamesOfSites');
-    return 2 * site + 2 <= s.size ? this.u16(s.at + 2 * site) : null;
+    if (2 * site + 2 > s.size) return null;
+    const v = this.u16(s.at + 2 * site);
+    if (v !== 0xffff) return v;
+    if (2 * site + 6 > s.size) return null;
+    return (this.u16(s.at + 2 * site + 2) | (this.u16(s.at + 2 * site + 4) << 16)) >>> 0;
   }
 
   codeBytes(off, n) {

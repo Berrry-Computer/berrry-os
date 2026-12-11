@@ -101,7 +101,10 @@ function jsConst(v, desc) {
 // unnamed v5 blob entries recognized by their first instructions (labels left out): name -> code
 const INLINE_SIGS = [
   // d0 -> x10 as a JS number: an int32 when d0 is integral (and not -0), else the boxed double
-  ['BoxNumber.DoubleToX10', ['fcvtns w10,d0', 'scvtf d31,w10', 'fcmp d0,d31', 'b.ne ', 'cbnz w10', 'fmov x17,d0', 'tbnz x17,#0x3f', 'add x10,x27,w10', 'ret ']],
+  ['BoxNumber.DoubleToX10', ['fcvtns w10,d0', 'scvtf d31,w10', 'fcmp d0,d31', 'b.ne ', 'cbnz w10', 'fmov x17,d0', 'tbnz x17,#63', 'add x10,x27,w10', 'ret ']],
+  // v5 only: the PutById fast path entered mid-blob (x0 = object, x1 = value, w9 = identifier): a cell
+  // test, the field-table row of the structure, column = the name, then the slot store
+  ['PutById', ['tst x0,x28', 'b.ne ', 'ldursw x11,', 'tst w11,w11', 'b.pl ', 'orr x11,x11,#8388608', 'ldr x12,', 'ldr w11,', 'add w11,w11,w9', 'ldr x13,', 'mov x17,#1', 'add x17,x17,x11', 'ldrb w17,', 'tbz w17,#7']],
 ];
 const numText = (x) => (Object.is(x, -0) ? '-0' : Number.isNaN(x) ? 'NaN' : x === Infinity ? 'Infinity' : x === -Infinity ? '-Infinity' : String(x));
 const f64bits = (v) => { const b = new DataView(new ArrayBuffer(8)); b.setBigUint64(0, v & M64); return b.getFloat64(0); };
@@ -454,6 +457,9 @@ export class Raiser {
           const stubArgs = br && br.kind === 'call' && !this.startSet.has(br.target) ? [...stubReads(this.stubName(br.target)), ...stubEntryReads(this, br.target), ...this.heap.stubReads(this.stubName(br.target))] : [];
           for (const r of [...i.sem.reads, ...stubArgs]) { const g = r.startsWith('v') ? 'd' + r.slice(1) : r; if (/^[xd]\d+$/.test(g) && !local.has(g) && !CALLEE_SAVED.has(g) && g !== 'x16' && g !== 'x17') use.add(g); }
           for (const r of i.sem.writes) { const g = r.startsWith('v') ? 'd' + r.slice(1) : r; if (/^[xd]\d+$/.test(g)) { local.add(g); if (!CALLEE_SAVED.has(g)) def.add(g); } }
+          // a stub's result (x0) may be what the function returns (a body that ends in a concatenation):
+          // defined, but not killed for the use set (a void stub leaves the caller's x0)
+          if (stubArgs && br && br.kind === 'call' && !this.startSet.has(br.target)) def.add('x0');
         }
         if (B.b === 0) for (const r of local) seen.add(r);
       }
@@ -577,6 +583,12 @@ export class Raiser {
             const base = F[rk(o[1])];
             if (base && base.k === 'sp') { const imm = o[2] ? Number(o[2].v) * (m === 'sub' ? -1 : 1) : 0; F[d] = { k: 'sp', off: base.off + imm }; continue; }
           }
+          // a frame past the 12-bit immediate: `mov x16, #-size; add x16, x29, x16` (the overflow check) and
+          // `mov x16, #size; sub sp, sp, x16` -- the stack pointer moved by a constant register
+          if ((m === 'add' || m === 'sub') && o[2] && o[2].t === 'reg' && !o[3] && F[rk(o[1])] && F[rk(o[1])].k === 'sp' && F[rk(o[2])] && F[rk(o[2])].k === 'c') {
+            const k = Number(BigInt.asIntN(64, BigInt(F[rk(o[2])].v)));
+            F[d] = { k: 'sp', off: F[rk(o[1])].off + (m === 'sub' ? -k : k) }; continue;
+          }
           if (m === 'mov' && d === 'sp') { F.sp = F[rk(o[1])]; continue; }
           if ((m === 'ldr' || m === 'ldur') && d === 'zr') continue;                    // safepoint poll
           if ((m === 'sub' || m === 'add') && rk(o[1]) !== 'x26' && F[rk(o[1])] && F[rk(o[1])].k === 'st' && o[2].t === 'imm') {
@@ -688,6 +700,8 @@ export class Raiser {
               continue;
             }
             if (isLoad && (m === 'ldurb' || m === 'ldrb') && mem.disp === this.desc.cell.typeByte && base && base.k === 'rt') { F[d] = { k: 'jt', of: br }; continue; }
+            // the cell's inline TypeInfo flags byte (tested bit by bit: OverridesGetCallData, MasqueradesAsUndefined)
+            if (isLoad && (m === 'ldurb' || m === 'ldrb') && this.desc.cell.inlineFlagsByte !== undefined && mem.disp === this.desc.cell.inlineFlagsByte && base && base.k === 'rt') { F[d] = { k: 'tif', of: br }; continue; }
             // the shape word of an object the compiled code laid out (-shape; 0 for any other value)
             if (isLoad && (m === 'ldur' || m === 'ldr') && isW(o[0]) && mem.disp === this.desc.jsvalue.shapeWordOffset && base && base.k === 'rt' && (base.t === 'v' || base.t === '?')) {
               if (typeof base.shape === 'number') { F[d] = { k: 'c', v: BigInt(-base.shape) & 0xffffffffn }; continue; }
@@ -1255,7 +1269,12 @@ export class Raiser {
       return { kind: 'bool', eqTrue: `(${v} === undefined || ${v} === ${Number(tags.undefined)})` };
     }
     // stack-limit check at a prologue (sp against the instance's limit word): raised code never overflows here
-    if (fa && fa.k === 'sp' && m === 'cmp' && F[rk(o[1])] && F[rk(o[1])].k === 'ifld' && F[rk(o[1])].name === 'stackLimit') return { kind: 'i', a: { c: 1n, e: '1' }, b: { c: 0n, e: '0' }, w: false };
+    if (fa && fa.k === 'sp' && m === 'cmp' && F[rk(o[1])] && F[rk(o[1])].k === 'ifld' && /^stackLimit/.test(F[rk(o[1])].name)) return { kind: 'i', a: { c: 1n, e: '1' }, b: { c: 0n, e: '0' }, w: false };
+    // two frame addresses (a big frame's wrap-around check, `cmp x29, x16`): compared by offset (the stack sits far from 0)
+    if (fa && fa.k === 'sp' && m === 'cmp' && !isW(o[0]) && o[1].t === 'reg' && F[rk(o[1])] && F[rk(o[1])].k === 'sp') {
+      const at = (q) => (1n << 40n) + BigInt(q.off);
+      return { kind: 'i', a: { c: at(fa), e: '0' }, b: { c: at(F[rk(o[1])]), e: '0' }, w: false };
+    }
     if (fa && fa.k === 'stop') {   // status word of a host call: never "stop" in raised code
       if (m === 'cmp' && o[1].t === 'imm' && BigInt(o[1].v) === BigInt(tags.undefined)) return { kind: 'const', eq: true };
       return null;
@@ -1311,6 +1330,12 @@ export class Raiser {
     if (m === 'tbz' || m === 'tbnz') {
       const r = rk(i.ops[0]), sf = F[r], bit = Number(i.ops[1].v);
       if (sf && sf.k === 'c') return (((sf.v >> BigInt(bit)) & 1n) === 0n) === (m === 'tbz');
+      if (sf && sf.k === 'tif') {   // inline TypeInfo flags: OverridesGetCallData = may be callable; MasqueradesAsUndefined never
+        const fl = this.desc.cell.inlineFlags || {};
+        if (bit === fl.overridesGetCallData) { const e = `typeof ${usedLocal(sf.of)} === "function"`; return m === 'tbz' ? `!(${e})` : e; }
+        if (bit === fl.masqueradesAsUndefined) return m === 'tbz';
+        return null;
+      }
       if (sf && sf.k === 'rt' && sf.t === 'bf' && sf.str && bit === 0) return m === 'tbz';
       if (sf && sf.k === 'rt' && sf.mapOf && bit === 0) return m === 'tbz';   // a string impl word, not a rope
       if (sf && sf.k === 'rt' && sf.t !== 'v' && bit === 63 && sf.t !== 'w') return `${usedLocal(r)} ${m === 'tbz' ? '>=' : '<'} 0`;
@@ -1342,10 +1367,13 @@ export class Raiser {
       if (flags.sub !== undefined) {
         // JSType - array < 2: an array or a derived array
         if (flags.sub === ty.array && flags.c === 2 && (cc === 'lo' || cc === 'hs')) return cc === 'lo' ? `Array.isArray(${t})` : `!Array.isArray(${t})`;
+        // a callable JSType range (JSFunction .. NullSetterFunction, the slim closures): a host function
+        const fr = (ty.callable || []).find(([a, n]) => a === flags.sub && n === flags.c);
+        if (fr && (cc === 'lo' || cc === 'hs')) return cc === 'lo' ? `typeof ${t} === "function"` : `typeof ${t} !== "function"`;
         return null;
       }
-      // a proxy object (Array.isArray looks through it): raised code never makes one
-      if (ty.proxy !== undefined && flags.c === ty.proxy && (cc === 'eq' || cc === 'ne')) return cc === 'ne';
+      // a proxy object (Array.isArray looks through it): one raised code made ($construct records them)
+      if (ty.proxy !== undefined && flags.c === ty.proxy && (cc === 'eq' || cc === 'ne')) return `${cc === 'eq' ? '' : '!'}$proxies.has(${t})`;
       if (flags.c === ty.string && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? isStr : `!(${isStr})`;
       // JSType <= HeapBigInt (string 2, bigint 3; 0 / 1 are not values): a string or a bigint
       if (ty.bigint !== undefined && flags.c === ty.bigint && (cc === 'ls' || cc === 'hi')) { const e = `(${isStr} || typeof ${t} === "bigint")`; return cc === 'ls' ? e : `!${e}`; }
@@ -1706,15 +1734,32 @@ export class Raiser {
     return t;
   }
 
-  /** the property name of an access site: x9 = sites.base + sites.stride * i, NamesOfSites[i] = identifier */
+  /** the property name of an access site: x9 = sites.base + sites.stride * i, NamesOfSites[i] = identifier (aotimage siteIdentifier) */
+  /** a global binding: its number from the entry's code (`mov w9, #n` before the branch into the
+   *  stub) or a constant register fact, then its name from ProgramTables.globalBindings */
+  globalBinding(target, fact) {
+    let n = null;   // the entry's own number first: x9 may still hold an earlier stub's immediate
+    if (target === null || target === undefined) n = fact && fact.k === 'c' ? Number(fact.v) : null;
+    else {
+      for (let a = target, k = 0; k < 8 && a + 4 <= this.img.codeSize; k++, a += 4) {
+        const i = decode(this.img.word(a), a);
+        if ((i.mnemonic === 'mov' || i.mnemonic === 'movz') && i.ops[0].r === 'w9' && i.ops[1].t === 'imm') { n = Number(i.ops[1].v); break; }
+        if (i.mnemonic === 'b' || i.mnemonic === 'bl') break;
+      }
+    }
+    const T = programTable(this.img, this.desc.programTables && this.desc.programTables.globalBindingsIndex);
+    if (n === null || !T || n >= T.n) return null;
+    const w = this.img.u32(T.at + 4 * n), name = this.ident(w & 0x0fffffff);
+    return name === null ? null : { name, forTypeOf: !!(w & (1 << 29)) };
+  }
+
   siteName(x9) {
     const S = siteTable(this);
     if (!S || x9 === null || x9 === undefined) return null;
     const i = (Number(x9) - S.base) / S.stride;
     if (!Number.isInteger(i) || i < 0) return null;
-    const sec = this.img.section('NamesOfSites');
-    if (2 * i + 2 > sec.size) return null;
-    return this.ident(this.img.u16(sec.at + 2 * i));
+    const n = this.img.siteIdentifier(i);   // wide names (past 0xFFFE) escaped over three site numbers
+    return n === null ? null : this.ident(n);
   }
 
   ident(n) {
@@ -1761,6 +1806,13 @@ export class Raiser {
       if (callee === null || thisv === null || args.includes(null)) return fail('stub:CallValue-args');
       return set('x0', 'v', `${callee}.call(${[thisv, ...args].join(', ')})`);
     }
+    // a host InternalFunction (Proxy, Boolean, Number, Object, ...): callee x10, this / new.target x8, arguments
+    // x0.. (AOTStubsCallHost.cpp generateCallInternalFunction: the CallValue convention)
+    if ((m = /^CallInternalFunction\.(Call|Construct)\.n(\d+)$/.exec(name))) {
+      const callee = val('x10'), thisv = val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[2]).map(val);
+      if (callee === null || thisv === null || args.includes(null)) return fail('stub:CallInternalFunction-args');
+      return set('x0', 'v', m[1] === 'Call' ? `${callee}.call(${[thisv, ...args].join(', ')})` : `$construct(${callee}, [${args.join(', ')}], ${thisv})`);
+    }
     // `new Set(iterable)` / `new Map(iterable)`: x1 = the iterable
     if ((m = /->New(Set|Map)FromIterable$/.exec(name))) {
       const it = val('x1');
@@ -1779,7 +1831,7 @@ export class Raiser {
       return;
     }
     // a compiled Array.prototype method on receiver x8, its arguments in x0.. (Filter.n1 = rs.filter(cb))
-    if ((m = /^CallCompiledMethodOfArray\.(\w+)\.n(\d)(?:\.\w+)?$/.exec(name))) {
+    if ((m = /^CallCompiledMethodOfArray(?:Lending)?\.(\w+)\.n(\d)(?:\.\w+)?$/.exec(name))) {
       const recv = val('x8'), args = Array.from({ length: +m[2] }, (_, k) => val('x' + k));
       if (recv === null || args.includes(null)) return fail('stub:CallCompiledMethodOfArray-args');
       return set('x0', 'v', `${recv}.${m[1][0].toLowerCase() + m[1].slice(1)}(${args.join(', ')})`);
@@ -1794,8 +1846,22 @@ export class Raiser {
       if (emitting) st(`[${slots.join(', ')}] = ${it};`);
       return;
     }
+    // ---- global bindings (AOTStubsConstants.cpp): a name the program does not declare. Each binding
+    // number has its own entry (load the record's constant word, else `mov w9, #number` into the stub);
+    // ProgramTables.globalBindings[number] = identifier | flags (bit 29 = asked by typeof)
+    if (/^GetGlobalBinding(\.|$)/.test(name)) {
+      const b = this.globalBinding(target, F.x9);
+      if (!b) return fail('stub:GetGlobalBinding-number');
+      return set('x0', 'v', b.forTypeOf ? `globalThis[${JSON.stringify(b.name)}]` : `$gget(${JSON.stringify(b.name)})`);
+    }
+    if (/->SetGlobalBinding(Sloppy)?$|^SetGlobalBinding(\.|$)/.test(name)) {
+      const b = this.globalBinding(null, F.x1), v = val('x2');
+      if (!b || v === null) return fail('stub:SetGlobalBinding-args');
+      if (emitting) st(`$gset(${JSON.stringify(b.name)}, ${v}, ${/Sloppy/.test(name) ? 'false' : 'true'});`);
+      return;
+    }
     // ---- a store by identifier: x0 = object, x1 = value, x9 = the identifier number (no access site)
-    if ((m = /^PutById(?:AtSite)?(?:\.(Strict|Sloppy|Define))?(?:\.n\d+)?$/.exec(name))) {
+    if ((m = /^PutById(?:AtSite|Once)?(?:\.(Strict|Sloppy|Define))?(?:\.n\d+)?$/.exec(name))) {
       const nm = this.ident(F.x9 && F.x9.k === 'c' ? Number(F.x9.v) : null), o = val('x0'), v = val('x1');
       if (nm === null || o === null || v === null) return fail('stub:PutById-args');
       if (emitting) st(m[1] === 'Define' ? `Object.defineProperty(${o}, ${JSON.stringify(nm)}, { value: ${v}, writable: true, enumerable: true, configurable: true });` : `${this.prop(o, nm)} = ${v};`);
@@ -1939,7 +2005,7 @@ export class Raiser {
     }
     // ---- a method called by name: the per-site thunk loads the identifier into w9; receiver x8, arguments x0..
     // a method call by a site's name: this = x8, arguments x0..
-    if ((m = /^CallMethodAtSite\w*\.\w*UnderName\w*\.n(\d+)$/.exec(name))) {
+    if ((m = /^CallMethodAtSite\w*\.\w*Under(?:Any)?Name\w*\.n(\d+)$/.exec(name))) {   // AnyName: the same site name, no column fast path
       const nm = this.siteName(F.x9 && F.x9.k === 'c' ? F.x9.v : null), thisv = val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[1]).map(val);
       if (nm === null || thisv === null || args.includes(null)) return fail('stub:CallMethodAtSite-args');
       return set('x0', 'v', `${thisv}[${JSON.stringify(nm)}](${args.join(', ')})`);
@@ -1980,6 +2046,12 @@ export class Raiser {
       if (!els) return fail('stub:NewFromData-request');
       set('x0', 'v', `new ${m[1]}([${els.join(', ')}])`); F0.x0.coll = true; return;
     }
+    // IsCallable(cell) (runtime-operations.def): x10 in the preserving-registers convention; nonzero = callable
+    if (/->IsCallable$/.test(name)) {
+      const v = val('x10');
+      if (v === null) return fail('stub:IsCallable-args');
+      return set('x10', 'w', `(typeof ${v} === "function" ? 1 : 0)`);
+    }
     // ---- errors: NewError(x1 = ErrorKind, x2 = message, x3 = options) -> x0
     if (/->NewError$/.test(name)) {
       const kind = F.x1 && F.x1.k === 'c' ? ['Error', 'EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError', 'URIError'][Number(F.x1.v)] : null;
@@ -1991,7 +2063,22 @@ export class Raiser {
     if (/->Catch$/.test(name)) return set('x0', 'v', '$exc');
     // ---- array allocation: an empty array (the fast path; its slow path is the same array)
     if (/^NewEmptyArray\./.test(name)) return set('x0', 'v', '[]');
-    if (/->NewArrayWithIndexingType$/.test(name)) return set('x10', 'v', '[]');
+    // NewArrayWithIndexingType(count, values, indexingType) (AOTBuiltinArrayAllocationOperations.cpp): the
+    // preserving-registers convention passes them in x10, x11, x13 (x13 set by the per-type thunk), values = a
+    // buffer of boxed elements in the frame; bit 8 of the type = raw doubles (not raised)
+    if (/->NewArrayWithIndexingType$/.test(name)) {
+      const n = F.x10 && F.x10.k === 'c' ? Number(F.x10.v) : null, buf = F.x11, ty = F.x13 && F.x13.k === 'c' ? Number(F.x13.v) : null;
+      if (n === 0) return set('x10', 'v', '[]');
+      if (n === null || !buf || buf.k !== 'sp' || ty === null || (ty & 0x100) || n > 100000) return fail('stub:NewArrayWithIndexingType-args');
+      const els = [];
+      for (let k = 0; k < n; k++) {
+        const off = buf.off + 8 * k, sl = `s${off < 0 ? 'm' + -off : off}`, fe = F['@' + sl];
+        if (fe && fe.k === 'c') { els.push(this.constAs(fe.v, 'v', sl)); continue; }
+        if (!fe || fe.k !== 'rt') return fail('stub:NewArrayWithIndexingType-args');
+        els.push(usedLocal(sl));
+      }
+      return set('x10', 'v', `[${els.join(', ')}]`);
+    }
     // a native result checked to be an int32 as the code expects: the host's result already is
     if (/->StopUnlessNativeResult/.test(name)) return;
     // ---- a method of a builtin class called by name (#N = identifier): receiver x8, arguments x0..
@@ -2138,6 +2225,17 @@ export class Raiser {
       if (!cell || (cell.kind !== 0 && cell.kind !== 3)) return fail('stub:CreateConstantAtSite-cell');
       return set(m[2], 'v', `$B(${JSON.stringify(cell.name)})`);
     }
+    // ---- array literal of int32 elements (AOTStubsArrayLiterals.cpp: areInt32): x1..xN are raw int32
+    if ((m = /^ArrayLiteralWithInt32\.n(\d+)(?:\.\w+)?$/.exec(name))) {
+      const els = Array.from({ length: +m[1] }, (_, k) => { const r = 'x' + (k + 1), fe = F[r];
+        if (fe && fe.k === 'c') return String(Number(BigInt.asIntN(32, fe.v)));
+        if (fe && fe.k === 'rt' && fe.t !== 'v' && fe.t !== 'f') return `(${usedLocal(fe.alias || r)} | 0)`;
+        return null; });
+      if (els.includes(null)) return fail('stub:ArrayLiteralWithInt32-args');
+      return set('x0', 'v', `[${els.join(', ')}]`);
+    }
+    // ---- typeof (AOTStubsValues.cpp): x0 -> the type string in x0
+    if (name === 'TypeOf') { const v = val('x0'); if (v === null) return fail('stub:TypeOf-args'); return set('x0', 'v', `typeof ${v}`); }
     // ---- array literal: elements x1..xN -> x0
     if ((m = /^ArrayLiteral\.n(\d+)(?:\.\w+)?$/.exec(name))) {
       const els = Array.from({ length: +m[1] }, (_, k) => val('x' + (k + 1)));
@@ -2236,6 +2334,10 @@ ${this.heap.prelude()}  const G = {};
   const $closure = (n, caps) => { const e = $CL[n]; if (!e) return function () { $fb("generic call of closure " + n); };
     const fn = function (...a) { G.x10 = fn; G.x8 = this; G.x9 = a.length; for (let i = 0; i < 8; i++) G["x" + i] = a[i]; e(); return G.x0; }; fn.$c = caps; return fn; };
   const $settlers = new WeakMap();
+  const $gget = (n) => { if (!(n in globalThis)) throw new ReferenceError(n + " is not defined"); return globalThis[n]; };
+const $gset = (n, v, strict) => { if (strict && !(n in globalThis)) throw new ReferenceError(n + " is not defined"); globalThis[n] = v; };
+const $proxies = new WeakSet();   // proxies made by raised code (a JSType test asks for them)
+  const $construct = (c, a, t) => { const o = Reflect.construct(c, a, t); if (c === Proxy) $proxies.add(o); return o; };
   const $newPromise = () => { let res, rej; const p = new Promise((r, j) => { res = r; rej = j; }); $settlers.set(p, [res, rej]); return p; };
   const $settle = (p, v) => { const r = p !== undefined && p !== null && $settlers.get(p); if (r) r[0](v); };
   const $inTry = (pc, r) => r.includes(pc);
