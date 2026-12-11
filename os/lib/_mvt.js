@@ -16,6 +16,7 @@
 //         rings: Uint32Array(n + 1),         // feature i owns rings rings[i] .. rings[i+1]-1
 //         at:    Uint32Array(R + 1),         // ring j is pts[at[j] .. at[j+1]] (x,y pairs)
 //         hole:  Uint8Array(R) | null,       // 1 = polygon ring j is a hole
+//         rbox:  Int16Array(4R) | null,      // polygon ring j's x0, y0, x1, y1 (else 0, 0, -1, -1)
 //         pts:   Int16Array,                 // every coordinate of the layer
 //         props: { key: Array(n) } }         // l.props.name[i]
 //   mvt.ring(l, j) -> Int16Array view of ring j
@@ -104,19 +105,34 @@ Grow.prototype.done = function () { return this.a.slice(0, this.n); };
 // Appends the geometry at r.pos..end to the layer under construction `b`:
 // points to b.pts, a ring start to b.at per ring. Returns the ring count.
 function readGeometry(r, end, b) {
-  var pts = b.pts, x = 0, y = 0, rings = 0, ring0 = -1;
-  while (r.pos < end) {
-    var cmd = r.varint(), id = cmd & 7, count = cmd >> 3;
+  // Hot loop (a z14 building feature is one multipolygon of 10k+ points):
+  // varints read inline, the points written straight into a buffer grown
+  // once up front. Every coordinate takes at least one byte and a ClosePath
+  // byte adds two values, so 2 values per byte is an upper bound.
+  var G = b.pts, need = G.n + 2 * (end - r.pos) + 2;
+  if (need > G.a.length) { var big = new G.T(Math.max(need, G.a.length * 2)); big.set(G.a.subarray(0, G.n)); G.a = big; }
+  var pts = G.a, n = G.n, buf = r.buf, pos = r.pos;
+  var x = 0, y = 0, rings = 0, ring0 = -1;
+  while (pos < end) {
+    var c = buf[pos++], cmd = c & 0x7f;
+    if (c & 0x80) { var sh = 7; do { c = buf[pos++]; cmd += (c & 0x7f) * Math.pow(2, sh); sh += 7; } while (c & 0x80); }
+    var id = cmd & 7, count = cmd >>> 3;
     if (id === 7) {
-      if (ring0 >= 0 && pts.n - ring0 >= 2) { var a = pts.a; pts.push(a[ring0]); pts.push(a[ring0 + 1]); }
+      if (ring0 >= 0 && n - ring0 >= 2) { pts[n] = pts[ring0]; pts[n + 1] = pts[ring0 + 1]; n += 2; }
       continue;
     }
     for (var i = 0; i < count; i++) {
-      x += r.zigzag(); y += r.zigzag();
-      if (id === 1) { ring0 = pts.n; b.at.push(ring0); rings++; }
-      pts.push(x); pts.push(y);
+      c = buf[pos++]; var v = c & 0x7f;
+      if (c & 0x80) { c = buf[pos++]; v |= (c & 0x7f) << 7; if (c & 0x80) { var s2 = 14; do { c = buf[pos++]; v += (c & 0x7f) * Math.pow(2, s2); s2 += 7; } while (c & 0x80); } }
+      x += v & 1 ? -(v + 1) / 2 : v / 2;
+      c = buf[pos++]; v = c & 0x7f;
+      if (c & 0x80) { c = buf[pos++]; v |= (c & 0x7f) << 7; if (c & 0x80) { var s3 = 14; do { c = buf[pos++]; v += (c & 0x7f) * Math.pow(2, s3); s3 += 7; } while (c & 0x80); } }
+      y += v & 1 ? -(v + 1) / 2 : v / 2;
+      if (id === 1) { ring0 = n; b.at.push(ring0); rings++; }
+      pts[n] = x; pts[n + 1] = y; n += 2;
     }
   }
+  r.pos = pos; G.n = n;
   return rings;
 }
 
@@ -154,14 +170,23 @@ function readFeature(r, end, keys, values, b) {
   var x0 = 32767, y0 = 32767, x1 = -32768, y1 = -32768;
   for (var j = at0; j < at0 + nr; j++) {
     var s = at[j], e = j + 1 < at0 + nr ? at[j + 1] : end1, area = 0;
+    var rx0 = 32767, ry0 = 32767, rx1 = -32768, ry1 = -32768;
     for (var q = s; q < e; q += 2) {
       var px = pts[q], py = pts[q + 1];
-      if (px < x0) x0 = px;
-      if (px > x1) x1 = px;
-      if (py < y0) y0 = py;
-      if (py > y1) y1 = py;
+      if (px < rx0) rx0 = px;
+      if (px > rx1) rx1 = px;
+      if (py < ry0) ry0 = py;
+      if (py > ry1) ry1 = py;
       if (poly && q + 3 < e) area += px * pts[q + 3] - pts[q + 2] * py;
     }
+    if (rx0 < x0) x0 = rx0;
+    if (rx1 > x1) x1 = rx1;
+    if (ry0 < y0) y0 = ry0;
+    if (ry1 > y1) y1 = ry1;
+    // Each ring's box too (polygons): a renderer draws a ring a few px
+    // across as a rect, or skips it, without walking its points.
+    if (poly) { var rb = b.rbox; rb.push(rx0); rb.push(ry0); rb.push(rx1); rb.push(ry1); b.rboxes = true; }
+    else { var rz = b.rbox; rz.push(0); rz.push(0); rz.push(-1); rz.push(-1); }
     // Polygon rings with negative area are holes (MVT 2.1 winding order).
     b.hole.push(poly && !(area > 0) ? 1 : 0);
     if (poly && !(area > 0)) b.holes = true;
@@ -182,7 +207,7 @@ function readFeature(r, end, keys, values, b) {
 function newLayer(spec) {
   var b = { n: 0, type: new Grow(Uint8Array, 64), box: new Grow(Int16Array, 256),
             rings: new Grow(Uint32Array, 64), at: new Grow(Uint32Array, 64),
-            hole: new Grow(Uint8Array, 64), holes: false,
+            hole: new Grow(Uint8Array, 64), holes: false, rbox: new Grow(Int16Array, 256), rboxes: false,
             pts: new Grow(Int16Array, 1024), props: {}, want: null, need: null, keep: null };
   b.rings.push(0);
   if (spec && typeof spec === 'object') {
@@ -200,6 +225,7 @@ function finishLayer(l, b) {
   b.at.push(b.pts.n);
   return { name: l.name, extent: l.extent, n: b.n, type: b.type.done(), box: b.box.done(),
            rings: b.rings.done(), at: b.at.done(), hole: b.holes ? b.hole.done() : null,
+           rbox: b.rboxes ? b.rbox.done() : null,
            pts: b.pts.done(), props: b.props };
 }
 
@@ -225,7 +251,7 @@ function scanLayer(r, l, only, until) {
     else if (field === 4) { var vend = r.varint() + r.pos; l.values.push(readValue(r, vend)); }
     else if (field === 5) l.extent = r.varint();
     else r.skip(wire);
-    if ((++n & 255) === 0 && Date.now() >= until) { l.pos = r.pos; return null; }
+    if ((++n & 31) === 0 && Date.now() >= until) { l.pos = r.pos; return null; }
   }
   return true;
 }
@@ -259,9 +285,13 @@ function decoder(bytes, only) {
       }
       while (fi < layer.spans.length) {
         r.pos = layer.spans[fi];
+        var flen = layer.spans[fi + 1] - layer.spans[fi];
         readFeature(r, layer.spans[fi + 1], layer.keys, layer.values, b);
         fi += 2;
-        if ((++n & 31) === 0 && Date.now() >= until) return null;
+        // Weighed by size: 32 small features, or one big one (a z14 tile's
+        // buildings come as a few multipolygons of 10-40 KB each).
+        n += 1 + (flen >> 6);
+        if (n >= 32) { n = 0; if (Date.now() >= until) return null; }
       }
       if (b.n) tile[layer.name] = finishLayer(layer, b);
       layer = null; b = null; li += 2;

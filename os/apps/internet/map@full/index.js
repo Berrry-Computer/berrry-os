@@ -1357,6 +1357,12 @@ function labelNodes(env) {
 // the view. INK, a turned view and the risk overlay keep the one texture
 // (a turned square would not meet its neighbours).
 var CHUNK = 512, CHUNK_FRAME_MS = 30;
+// Right after a zoom, while the old zoom's squares stand in scaled (the
+// backdrop) and no finger is down: a bigger share per frame, so the mix of
+// old (stretched or shrunk) and new line widths lasts a few frames, not ~1 s.
+// A shrunk backdrop (zoom out) is faded toward the paper: its dense streets
+// at half size read as a dark patch next to the new squares otherwise.
+var CHUNK_SWAP_MS = 60, BACKDROP_OUT_OPACITY = 0.5;
 var _zg = null;          // the zoom's group {zk, zoom, cx, cy, list, full}
 var _zb = null;          // the backdrop group, same shape, or null
 var _zbTo = null;        // the backdrop's last transform
@@ -1366,7 +1372,7 @@ var _chunkDone = {};     // key -> the square as last painted
 var CHUNK_SPARE = 16, _chunkSeen = {}, _chunkTick = 0;
 var _chunkMs = {};       // whole zoom -> running mean paint per square
 var _chunkProf = { n: 0, ms: 0, tree: 0 };
-function chunkSpecs(env, tv, texW, texH, m, W, viewH, labelBottom, backdrop) {
+function chunkSpecs(env, tv, texW, texH, m, W, viewH, labelBottom, backdrop, cover) {
   var C = CHUNK, wx0 = tv.cx - texW / 2, wy0 = tv.cy - texH / 2;
   var i0 = Math.floor(wx0 / C), i1 = Math.floor((wx0 + texW - 1) / C);
   var j0 = Math.floor(wy0 / C), j1 = Math.floor((wy0 + texH - 1) / C);
@@ -1412,16 +1418,22 @@ function chunkSpecs(env, tv, texW, texH, m, W, viewH, labelBottom, backdrop) {
       var dx = x + C / 2 - (m + W / 2), dy = y + C / 2 - (m + viewH / 2);
       c.vis = x < m + W && x + C > m && y < m + viewH && y + C > m;
       c.d = dx * dx + dy * dy;
+      // Under no backdrop (cover: the view rect it fills): the paper shows
+      // there, so it goes first.
+      c.bare = !!cover && (x - m < cover.x0 || x - m + C > cover.x1 || y - m < cover.y0 || y - m + C > cover.y1);
       todo.push(c);
     }
   }
-  todo.sort(function (a, b) { return (b.vis ? 1 : 0) - (a.vis ? 1 : 0) || a.d - b.d; });
+  todo.sort(function (a, b) {
+    return (b.vis ? 1 : 0) - (a.vis ? 1 : 0) || (b.vis && b.bare ? 1 : 0) - (a.vis && a.bare ? 1 : 0) || a.d - b.d;
+  });
+  var budget = backdrop && !_gest ? CHUNK_SWAP_MS : CHUNK_FRAME_MS;
   // Nothing under the view: its squares all paint now. A square painted
   // before (a tile has landed since, a pin moved) shows that until its turn.
   var spent = 0, deferred = false, visLeft = false;
   for (var t = 0; t < todo.length; t++) {
     var q = todo[t], must = q.vis && !backdrop && !q.was;
-    if (!must && t > 0 && spent + est > CHUNK_FRAME_MS) {
+    if (!must && t > 0 && spent + est > budget) {
       deferred = true;
       if (q.was) out.push({ key: q.key, sig: q.was.sig, deps: q.was.deps, x: q.x, y: q.y, sv: q.was.sv, pins: q.was.pins });
       else if (q.vis) visLeft = true;
@@ -1434,7 +1446,7 @@ function chunkSpecs(env, tv, texW, texH, m, W, viewH, labelBottom, backdrop) {
 }
 function chunkGroup(env, g, W, viewH) {
   return ui.group({ key: 'zg' + g.zk, parent: MAP_BODY, x: 0, y: 0, w: W, h: viewH,
-                    driven: ['cx', 'cy', 'scale'], transition: _UI_CUT }, [])
+                    driven: ['cx', 'cy', 'scale', 'opacity'], transition: _UI_CUT }, [])
          .enter({ opacity: 1, scale: 1 });
 }
 function chunkNode(env, c, gk) {
@@ -1469,17 +1481,23 @@ function chunkNodes(env, tv, texW, texH, m, W, viewH, labelBottom, repaint) {
       _zg = null;
     }
     if (_zb && _zb.zk === zk) _zb = null;
-    var cs = chunkSpecs(env, tv, texW, texH, m, W, viewH, labelBottom, !!_zb);
+    // The backdrop's scale and the part of the view it fills (its squares
+    // cover its own view plus the margin m).
+    var bk = _zb ? Math.pow(2, tv.zoom - _zb.zoom) : 1, cover = null, bcx = 0, bcy = 0;
+    if (_zb) {
+      bcx = W / 2 + _zb.cx * bk - tv.cx; bcy = viewH / 2 + _zb.cy * bk - tv.cy;
+      cover = { x0: bcx - (W / 2 + m) * bk, x1: bcx + (W / 2 + m) * bk, y0: bcy - (viewH / 2 + m) * bk, y1: bcy + (viewH / 2 + m) * bk };
+    }
+    var cs = chunkSpecs(env, tv, texW, texH, m, W, viewH, labelBottom, !!_zb, cover);
     var was = _zg;
     _zg = { zk: zk, zoom: tv.zoom, cx: tv.cx, cy: tv.cy, list: cs.list, full: cs.full };
     if (cs.full) _zb = null;
     if (cs.deferred) env.timeout(16);
     // A group that was the backdrop before goes back to rest.
-    if (!was && _zbTo && _zbTo.zk === zk) ui.to(env, 'zg' + zk, { cx: W / 2, cy: viewH / 2, scale: 1, duration: 0 });
+    if (!was && _zbTo && _zbTo.zk === zk) ui.to(env, 'zg' + zk, { cx: W / 2, cy: viewH / 2, scale: 1, opacity: 1, duration: 0 });
     _zbTo = null;
     if (_zb) {
-      var k = Math.pow(2, tv.zoom - _zb.zoom);
-      _zbTo = { zk: _zb.zk, cx: W / 2 + _zb.cx * k - tv.cx, cy: viewH / 2 + _zb.cy * k - tv.cy, scale: k, duration: 0 };
+      _zbTo = { zk: _zb.zk, cx: bcx, cy: bcy, scale: bk, opacity: bk < 0.99 ? BACKDROP_OUT_OPACITY : 1, duration: 0 };
       ui.to(env, 'zg' + _zb.zk, _zbTo);
     }
     _texDrawnAt = Date.now();
@@ -1502,6 +1520,13 @@ function chunkNodes(env, tv, texW, texH, m, W, viewH, labelBottom, repaint) {
   return nodes;
 }
 
+// PROFILE: ms per mapTree phase, logged for a slow frame.
+var _phase = null;
+function phase(k) {
+  if (!_phase) return;
+  var n = Date.now();
+  _phase[k] = (_phase[k] || 0) + n - _phase.t; _phase.t = n;
+}
 var _labelLayer = false;  // names on the label layer (tree mode), not in the texture
 function mapTree(env) {
   var W = env.w, s = env.state;
@@ -1510,7 +1535,9 @@ function mapTree(env) {
     _chunkProf = { n: 0, ms: 0, tree: 0 };
   }
   var tree0 = Date.now();
+  _phase = PROFILE ? { t: tree0 } : null;
   mapFrameStart(env);
+  phase('start');
   _labelLayer = true;
   var live = mapLive(env);
   // Decoding is the slow part (100ms+ for a downtown tile on a phone). On a
@@ -1565,8 +1592,9 @@ function mapTree(env) {
     maptiles.reserve(tileCount(env, tv, texW, texH) + (nb ? tileCount(env, nb, texW, texH) : 0));
     _frameTiles.reserved = true;
     var miss = drawTiles(null, env, tv, texW, texH, 0, 0, null);
+    phase('decode');
     var ready = _frameTiles.ready;
-    if (nb) drawTiles(null, env, nb, texW, texH, 0, 0, null);
+    if (nb) { drawTiles(null, env, nb, texW, texH, 0, 0, null); phase('decodeNext'); }
   }
   if (repaint) {
     _lastMissing = miss;
@@ -1601,6 +1629,7 @@ function mapTree(env) {
       layoutLabels(env, _labelView, labelC, _labelBand, obst);
       mc.restore();
       labelsLaid = true;
+      phase('labels');
       if (PROFILE) env.log('map prof labels layout ' + (Date.now() - lt0) + 'ms n=' + _labels.length + ' z' + tv.zoom);
     }
   }
@@ -1619,7 +1648,7 @@ function mapTree(env) {
                         clip: { x: 0, y: 0, w: W, h: L.viewH }, transition: _UI_CUT }, [])
              .enter({ opacity: 1, scale: 1 }));
   nodes.push(ui.group({ key: 'body', parent: MAP_VIEW, x: 0, y: 0, w: W, h: L.viewH,
-                        driven: ['cx', 'cy', 'scale'], transition: _UI_CUT }, [])
+                        driven: ['cx', 'cy', 'scale', 'opacity'], transition: _UI_CUT }, [])
              .enter({ opacity: 1, scale: 1 }));
   // The body sits at rest unless a gesture holds it (moveBody); a gesture
   // that ended, or a new rest (rotation, inset), goes straight back.
@@ -1636,6 +1665,7 @@ function mapTree(env) {
   if (chunked) {
     // A gesture holding the view keeps the squares it started on.
     nodes = nodes.concat(chunkNodes(env, tv, texW, texH, m, W, L.viewH, texLabelBottom, repaint));
+    phase('squares');
   } else {
   _zg = _zb = _zbTo = null;
   nodes.push(ui.canvas({
@@ -1675,6 +1705,7 @@ function mapTree(env) {
     // right after, in the same instant, not before a 100-300 ms paint.
     var pw0 = Date.now();
     uiPrewarm(env, tree);
+    phase('prewarm');
     if (PROFILE) env.log('map prof prewarm ' + (Date.now() - pw0) + 'ms (draw ' + _texPaintMs + 'ms) ' + texW + 'x' + texH);
     bodyAfter();
   }
@@ -1683,6 +1714,7 @@ function mapTree(env) {
   if (labelsLaid) moveLabels(env, labelC, 0);
   trackDeclare(env, L);
   _chunkProf.tree = Date.now() - tree0;
+  if (PROFILE) { phase('end'); if (Date.now() - tree0 > 30) env.log('map prof phases ' + JSON.stringify(_phase) + ' tiles ' + JSON.stringify(maptiles.stats())); }
   return tree;
 }
 
@@ -2247,26 +2279,45 @@ function drawRiskCard(ctx, env, rc, L) {
                         mk ? 'risk_mark_clear' : 'risk_mark_close');
 }
 
+// The place card over the keys: name, distance and kind, coordinates, then
+// Details and Directions as Round 4 keys (square, 2 dp edge). Text and
+// spacing in dp and the FONT scale, like the rest of the chrome: literal px
+// came out half size on a 420 dpi phone.
 function drawPlaceCard(ctx, env, p, L) {
-  var W = env.w, H = env.h, K = L.btnSz, I = L.inset, x = PAD, w = W - PAD * 2;
-  var coords = p.lat.toFixed(5) + ', ' + p.lon.toFixed(5), cH = mapLineH(FONT.small);
-  var top = L.controlY - GAP - 96 - cH;
-  ctx.setColor(THEME.bg); ctx.fillRect(0, top, W, H - top);
-  ctx.setColor(THEME.ink); ctx.fillRect(0, top, W, RULE);
-  ctx.setFont(24, 'bold'); ctx.fillText(p.name || 'Place', x, top + 14, w);
-  ctx.setFont(FONT.body);
+  var W = env.w, H = env.h, K = L.btnSz, I = L.inset, x = I, w = W - I * 2;
+  var tS = Math.round(FONT.body * 4 / 3), sp = uiPx(env, 12), edge = uiLine(env, 2);
+  var coords = p.lat.toFixed(5) + ', ' + p.lon.toFixed(5);
   var line = p.label || '';
   if (_gps.valid) {
     var dm = metresBetween(_gps.lat, _gps.lon, p.lat, p.lon);
     line = route.fmtDist(dm) + (line ? ' · ' + line : '');
   }
-  if (line) ctx.fillText(line, x, top + 50, w);
-  ctx.setFont(FONT.small);
-  ctx.fillText(coords, x, top + (line ? 50 + mapLineH(FONT.body) + 4 : 50), w);
-  var bw = Math.floor((W - 2 * I - GAP) / 2);
-  drawMapFloatingButton(ctx, env, 'Details', I, L.controlY, bw, K, 'card_info');
-  mapFloatingPlate(ctx, env, I + bw + GAP, L.controlY, W - 2 * I - bw - GAP, K);
-  drawButton(ctx, env, 'Directions', I + bw + GAP, L.controlY, W - 2 * I - bw - GAP, K, 'card_dir', { size: FONT.body, filled: true });
+  var textH = mapLineH(tS) + (line ? uiPx(env, 4) + mapLineH(FONT.body) : 0) + uiPx(env, 4) + mapLineH(FONT.small);
+  var top = L.controlY - sp - textH - uiPx(env, 16);
+  ctx.setColor(THEME.bg); ctx.fillRect(0, top, W, H - top);
+  ctx.setColor(THEME.ink); ctx.fillRect(0, top, W, edge);
+  var y = top + uiPx(env, 16);
+  ctx.setFont(tS, 'bold'); ctx.fillText(p.name || 'Place', x, y, w);
+  y += mapLineH(tS) + uiPx(env, 4);
+  if (line) { ctx.setFont(FONT.body); ctx.fillText(line, x, y, w); y += mapLineH(FONT.body) + uiPx(env, 4); }
+  ctx.setFont(FONT.small); ctx.fillText(coords, x, y, w);
+  var bw = Math.floor((W - 2 * I - GAP) / 2), bx = I + bw + GAP, bw2 = W - 2 * I - bw - GAP;
+  placeKey(ctx, env, 'Details', I, L.controlY, bw, K, 'card_info', false, edge);
+  placeKey(ctx, env, 'Directions', bx, L.controlY, bw2, K, 'card_dir', true, edge);
+}
+
+// A card key: square, a 2 dp ink edge on the paper plate (filled: ink, the
+// card's main action), inverted while pressed.
+function placeKey(ctx, env, label, x, y, w, h, id, filled, edge) {
+  var on = mapPressed(env, x, y, w, h, id), dark = filled ? !on : on;
+  ctx.setColor(THEME.ink); ctx.fillRect(x, y, w, h);
+  if (!dark) { ctx.setColor(THEME.bg); ctx.fillRect(x + edge, y + edge, w - 2 * edge, h - 2 * edge); }
+  ctx.setColor(dark ? THEME.bg : THEME.ink);
+  ctx.setFont(FONT.body, 'bold');
+  var tw = ctx.measureText(label).width;
+  ctx.fillText(label, Math.round(x + (w - tw) / 2), Math.round(y + (h - FONT.body) / 2), w - 2 * edge);
+  ctx.setColor(THEME.ink);
+  env.hitZone(x, y, w, h, id);
 }
 
 function metresBetween(a1, o1, a2, o2) {
