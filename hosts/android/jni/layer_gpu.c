@@ -858,6 +858,26 @@ static int gpu_draw(LayerEngine* e, int include_layers) {
                         LAYER_FILTER_NONE, 0, 0);
         float incoming_x = e->swipe_x + e->swipe_direction * e->fb->w;
         gpu_draw_scene(e, incoming_x, include_layers, 0);
+    } else if (swipe_visible && include_layers && e->swipe_dragging && e->swipe_commit_pending &&
+               e->swipe_snapshot_valid && e->gpu_swipe_texture && !layer_ink(e)) {
+        /* A page drag between its reveal and the incoming page's first
+         * presented frame: JS is re-declaring the band's cards for the
+         * neighbour, so the live scene is half old, half new (a home-screen
+         * tile vanished for one frame as the drag began, 5X 2026-12-11). Slide
+         * the snapshot the reveal took, which is what was on screen, and move
+         * the new page's textures to the GPU under the budget meanwhile. */
+        GLfloat old_pos[8];
+        full_scene_vertices(e, e->swipe_x, old_pos);
+        static const GLfloat snap_uv[8] = { 0,1, 0,0, 1,1, 1,0 };
+        draw_texture_uv(e, e->gpu_swipe_texture, old_pos, snap_uv, 1.0f, 0,
+                        LAYER_FILTER_NONE, 0, 0);
+        int n = layer_order(e);
+        for (int oi = 0; oi < n; oi++) {
+            LayerTexture* t = e->layers[e->order[oi]].content;
+            if (!t || !t->pixels || !(t->gpu_dirty || !t->gpu_texture)) continue;
+            if (!upload_fits(t)) break;
+            upload_counted(e, t);
+        }
     } else if (swipe_visible) {
         gpu_draw_scene(e, e->swipe_x, include_layers, 0);
     } else {
@@ -1069,7 +1089,7 @@ static void render_frame(long frame_time_nanos, void* data) {
         if (probe) {
             int64_t t_end = probe_us();
             if (t_end - t_enter > 12000 || frame_probe_level() > 1)
-                LOGI("frameprobe total=%lldus late=%lldus base=%lldus/%lldrows cap=%lldus lock=%lldus patch=%lldus adv=%lldus draw=%lldus (prep=%lldus swap=%lldus up=%lldus/%d/%lldkpx calls=%d) layers=%d swipe=%d x=%.0f",
+                LOGI("frameprobe total=%lldus late=%lldus base=%lldus/%lldrows cap=%lldus lock=%lldus patch=%lldus adv=%lldus draw=%lldus (prep=%lldus swap=%lldus up=%lldus/%d/%lldkpx calls=%d) layers=%d swipe=%d x=%.0f age=%lldms native=%d pend=%d",
                      (long long)(t_end - t_enter),
                      (long long)(t_enter - frame_time_nanos / 1000),
                      (long long)e->probe_base_us, (long long)e->probe_base_rows,
@@ -1080,7 +1100,9 @@ static void render_frame(long frame_time_nanos, void* data) {
                      (long long)e->probe_swap_us, (long long)e->probe_upload_us,
                      e->probe_uploads, (long long)(e->probe_upload_px / 1000),
                      e->gpu_draw_calls, e->count,
-                     e->swipe_dragging || e->swipe_transition_active, e->swipe_x);
+                     e->swipe_dragging || e->swipe_transition_active, e->swipe_x,
+                     (long long)(e->swipe_has_sample ? now_ms - e->swipe_sample_ms : -1),
+                     e->swipe_native, e->swipe_commit_pending);
         }
     }
     int running = e->render_thread_running;

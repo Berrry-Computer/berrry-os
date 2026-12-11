@@ -1240,19 +1240,29 @@ int render_feedback_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueCo
 int dispatch_synthetic_press(JSContext *ctx, Runner *r, JSValueConst mod,
                                     JSValueConst ctx_obj, JSValueConst env_obj,
                                     int x, int y) {
-    GestureTarget target;
-    memset(&target, 0, sizeof(target));
     set_env_input(ctx, env_obj, NULL, 0, 0, 0);
     if (render_frame(ctx, r, mod, ctx_obj, env_obj) != 0) {
         return -1;
     }
+    dispatch_press_feedback(ctx, r, env_obj, x, y);
+    return 0;
+}
+
+/* The press half of dispatch_synthetic_press, for a live host whose screen is
+ * already the current frame: the one-shot runner renders the scene first, but
+ * a host calling that from its tick rendered the whole screen twice for one
+ * press (~25 ms of a 5X's JS thread just as a slow-starting drag begins). The
+ * caller renders once afterwards, with the press input set. */
+void dispatch_press_feedback(JSContext *ctx, Runner *r, JSValueConst env_obj, int x, int y) {
+    GestureTarget target;
+    memset(&target, 0, sizeof(target));
+    set_env_input(ctx, env_obj, NULL, 0, 0, 0);
     gesture_target_at(r, x, y, &target);
     begin_input_dispatch(ctx, r, target.hit[0] ? target.hit : NULL, 1, x, y, &target, "press");
     set_env_press_feedback_input(ctx, env_obj, x, y,
                                  target.hit[0] ? target.hit : NULL);
     printf("input_press=%d,%d hit=%s\n", x, y,
            target.hit[0] ? target.hit : "(none)");
-    return 0;
 }
 
 /* The owner of the zone an event is aimed at -- MECHANISM only: the zone the
