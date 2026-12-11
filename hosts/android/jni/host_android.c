@@ -2839,7 +2839,7 @@ static int js_tick(void) {
     long long now = monotonic_ms();
     if (g_touching && g_press_at && now >= g_press_at) {
         g_press_at = 0;
-        dispatch_synthetic_press(g_ctx, &engine, g_module, g_drawing, g_env, g_down_x, g_down_y);
+        dispatch_press_feedback(g_ctx, &engine, g_env, g_down_x, g_down_y);
         set_env_input(g_ctx, g_env, NULL, 0, 0, 0);
         drain_jobs(g_ctx);
         engine.pending_render = 1;

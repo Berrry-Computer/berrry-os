@@ -1090,6 +1090,7 @@ int render_feedback_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueCo
 int dispatch_synthetic_press(JSContext *ctx, Runner *r, JSValueConst mod,
                                     JSValueConst ctx_obj, JSValueConst env_obj,
                                     int x, int y);
+void dispatch_press_feedback(JSContext *ctx, Runner *r, JSValueConst env_obj, int x, int y);
 void begin_input_dispatch(JSContext *ctx, Runner *r, const char *hit, int touch_active,
                           int x, int y, const GestureTarget *target, const char *kind);
 int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,

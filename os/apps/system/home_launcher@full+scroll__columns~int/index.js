@@ -1353,6 +1353,23 @@ module.exports = {
     ctx.restore();
   },
 
+  // Tell the engine where the page band is (every frame, as stdlib pageList
+  // does), so a finger moving sideways in it starts the slide on the frame
+  // clock. Without it the page sat still until JS reached the drag event,
+  // and a slow-starting finger's press feedback render (~50 ms on a 5X) was
+  // queued ahead of it: the drag began with a stall, then a jump. INK and
+  // narrow (embedded) launchers keep the JS path, same as pageSwipeInput.
+  _declareSwipeBand(env, m) {
+    var L = env.layers;
+    if (!L || typeof L.swipeBand !== 'function' || !layersAnimate(env)) return;
+    if (env.screen && env.screen.w && env.w < env.screen.w) return;
+    var band = env.cache('pageBand');
+    if (!band) return;
+    var page = env.state.page || 0;
+    var dirs = (page < m.maxPage ? 1 : 0) | (page > m.minPage ? 2 : 0);
+    if (dirs) L.swipeBand(band.y, band.h, dirs, typeof _swipeFar === 'function' ? _swipeFar(env) : Math.round(env.w / 2));
+  },
+
   render(ctx, env) {
     this._searchReturn(env);
     var s = env.state;
@@ -1403,6 +1420,7 @@ module.exports = {
     this._drawNav(ctx, env, s.page, m.minPage, m.maxPage, m.navTop, m.STRIP_H);
 
     if (tree) this._prewarmNeighbours(env, ctx, m);
+    this._declareSwipeBand(env, m);
     if (_androidHome.pending()) env.timer(500);
     if (_androidHome.error()) {
       ctx.setColor(THEME.bg); ctx.fillRect(0, m.navTop - FONT.small - GAP * 2, env.w, FONT.small + GAP * 2);
