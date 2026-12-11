@@ -540,6 +540,7 @@
   "classRequest": { "base": 4, "stride": 4, "note": "NewClass request word (x1) = base + stride * class number; an Instance layout's LayoutData word 1 is its class number, which also indexes the per-class prototype cache (checked on p4, p7, p8)" },
   "classDataSize": 56,
   "classDataMethods": 16,
+  "modules": { "indexIndex": 101, "programIndex": 102, "note": "module programs (the StartModule stub: [x26+0x1a78] = ProgramTables, ranges +0x36c / +0x374): range 101 = per module the word index of its program in range 102; a word is op4 | flag1 << 4 | arg << 5. Ops (the stub's dispatch): 4 begin module arg (already done: return; else mark it evaluating), 1 start dependency module arg, 2 call function arg (x0 = undefined), 9 mark arg done and return, 5 mark done, 3 begin (done: go on), 8 return; 6, 7, 10, 11 = top-level await bookkeeping. State bytes per module: > 2 done. The program starts the entry module ([x26+0x25a0] - 1; 2.1.339: the module whose program calls header.entry)" },
   "layoutNote": "layouts[shape] = offset of LayoutData (32 bytes; word 0 bits 0-3 kind, 28 hasExtraPropertiesSlot, 29 hasExtensionData; u16 numberOfFields at 16, numberOfFieldOperands at 18), then FieldData[12 bytes: name24, flags, type, SlotData offset24|rep8], u32 field operands, MethodData[8 bytes: name, FunctionID]; Instance layouts have ClassData (56 bytes, numberOfMethods at 16) before it",
   "note": "ProgramTables: magic, ..., TableRange ranges[] at +68; builtinCells = FOR_EACH_AOT_PROGRAM_TABLE index 59 (27 object + 18 function + 14)"
  },

@@ -104,6 +104,11 @@ function jsConst(v, desc) {
 }
 // unnamed v5 blob entries recognized by their first instructions (labels left out): name -> code
 const INLINE_SIGS = [
+  // (a pattern ending in '#' matches any immediate)
+  // the register-free string constant (x9 = its number, the string in x0: the cached cell, else the slow path);
+  // v5's CreateConstant.String(xN) entries call it with x9 = xN. The canary map names the same body
+  // CreateConstant.String; its cache offset is a single mov there, mov + movk in v5
+  ['CreateConstant.String', ['mov w12,w9', 'add x11,x26,x12', 'mov x17,#', 'movk x17,#', 'ldr w0,', 'cbz w0', 'add x0,x25,x0', 'ret ']],
   // d0 -> x10 as a JS number: an int32 when d0 is integral (and not -0), else the boxed double
   ['BoxNumber.DoubleToX10', ['fcvtns w10,d0', 'scvtf d31,w10', 'fcmp d0,d31', 'b.ne ', 'cbnz w10', 'fmov x17,d0', 'tbnz x17,#63', 'add x10,x27,w10', 'ret ']],
   // v5 only: the PutById fast path entered mid-blob (x0 = object, x1 = value, w9 = identifier): a cell
@@ -292,7 +297,7 @@ export class Raiser {
         if (a < 0 || this.img.codeFile + a + 4 > this.img.data.length) { ok = false; break; }
         const i = decode(this.img.word(a), a);
         const txt = i.mnemonic + ' ' + (i.ops || []).filter((o) => o.t !== 'label').map((o) => o.r || (o.t === 'imm' ? '#' + o.v : '')).join(',');
-        if (txt !== sig[k]) ok = false;
+        if (sig[k].endsWith('#') ? !txt.startsWith(sig[k]) : txt !== sig[k]) ok = false;
       }
       if (ok && check === 'foundReturnsTrue' && !this.foundReturnsTrue(t)) ok = false;
       if (ok) { name = nm; break; }
@@ -2751,7 +2756,21 @@ export class Raiser {
    *  an ESM program keeps its modules as units, dependencies first) are its first ClosureWords entries */
   entryFunctions() {
     const h = this.desc.header.entry;
-    if (h) { const o = this.img.u32(this.img.off + h), f = this.startSet.get(o); if (o && f !== undefined) return [f]; }
+    if (h) { const o = this.img.u32(this.img.off + h), f = this.startSet.get(o);
+      if (o && f !== undefined) {
+        // a v5 image with module programs: the program starts the module whose program calls the entry
+        // function; the roots are the bodies of the modules it starts (statically: every dependency)
+        const mods = this.modulePrograms();
+        if (mods) {
+          for (let n = 0; n < mods.n; n++) if (mods.prog(n).some(([op, arg]) => op === 2 && arg === f)) {
+            this.startModule = n;
+            const seen = new Set(), fns = [], walk = (m) => { if (seen.has(m)) return; seen.add(m); for (const [op, arg] of mods.prog(m)) { if (op === 1) walk(arg); else if (op === 2) fns.push(arg); } };
+            walk(n); this.modulesUsed = seen;
+            return fns;
+          }
+        }
+        return [f];
+      } }
     if (this.map && this.map.functions.length) {
       // a unit's body: its lowest id (ids are numbered across units: m1-cliversion's second module body is id 2)
       const low = new Map();
@@ -2760,6 +2779,19 @@ export class Raiser {
       if (b.length) return b;
     }
     return [0];
+  }
+
+  /** v5 module programs (descriptor programTables.modules): {n, prog(m) -> [[op, arg, flag], ...]}, or null */
+  modulePrograms() {
+    const md = this.desc.programTables && this.desc.programTables.modules;
+    const idx = md && programTable(this.img, md.indexIndex), ins = md && programTable(this.img, md.programIndex);
+    if (!idx || !ins || !idx.n || !ins.n) return null;
+    const img = this.img;
+    return { n: idx.n, prog: (m) => { const out = []; let k = img.u32(idx.at + 4 * m);
+      for (let j = 0; k < ins.n && j < 1 << 16; j++, k++) { const w = img.u32(ins.at + 4 * k), op = w & 15, arg = w >>> 5;
+        if (op === 0 || (op === 4 && j > 0)) break;   // 0: no program; the next module's begin
+        out.push([op, arg, (w >>> 4) & 1]); if (op === 9 || op === 8) break; }
+      return out; } };
   }
 
   program(entries = this.entryFunctions()) {
@@ -2943,8 +2975,21 @@ ${this.heap.prelude()}  const G = {};
   const $toInt64 = (x) => (x !== x ? 0 : x >= 9223372036854775807 ? 9223372036854775807 : x <= -9223372036854775808 ? -9223372036854775808 : Math.trunc(x));
   // a closure is a host function that enters its generic call entry: x10 callee, x8 this, x9 count, x0.. arguments
   const $CL = { ${closures} };
+  const $MF = { ${this.startModule !== undefined ? entries.filter((g) => srcOf.has(g)).map((g) => `${g}: f${g}`).join(', ') : ''} };
   const $closure = (n, caps) => { const e = $CL[n]; if (!e) return function () { $fb("generic call of closure " + n); };
     const fn = function (...a) { G.x10 = fn; G.x8 = this; G.x9 = a.length; for (let i = 0; i < 8; i++) G["x" + i] = a[i]; e(); return G.x0; }; fn.$c = caps; $raisedFns.add(fn); return fn; };
+  // module programs (v5): op 4 begin, 1 dependency, 2 call the body, 9 done, 5 mark done, 3 begin-if-needed, 8 return
+  const $MODS = ${JSON.stringify(this.modulesUsed ? Object.fromEntries([...this.modulesUsed].map((m) => [m, this.modulePrograms().prog(m)])) : {})}, $modState = new Map();
+  const $startModule = (n) => { if (($modState.get(n) || 0) > 2) return; const p = $MODS[n]; if (!p) $fb("module " + n + " not raised");
+    for (const [op, a, fl] of p) switch (op) {
+      case 1: if (($modState.get(a) || 0) <= 2 && !($modState.get(a) === 1)) $startModule(a); break;
+      case 2: { const f = $MF[a]; if (!f) $fb("unraised f" + a); G.x0 = undefined; f(); break; }
+      case 4: if (($modState.get(a) || 0) > 2) return; $modState.set(a, 1); break;
+      case 3: if (($modState.get(a) || 0) > 2) break; $modState.set(a, 1); break;
+      case 5: $modState.set(a, 3); break;
+      case 9: $modState.set(a, 3); return;
+      case 8: return;
+      default: $fb("module program op " + op); } };
   const $raisedFns = new WeakSet(), $raisedFn = (f) => $raisedFns.has(f);
   const $settlers = new WeakMap();
   const $gget = (n) => { if (!(n in globalThis)) throw new ReferenceError(n + " is not defined"); return globalThis[n]; };
@@ -2959,7 +3004,7 @@ const $proxies = new WeakSet();   // proxies made by raised code (a JSType test 
   const $then = (p, f, r, d) => { const q = Promise.resolve(p).then(f, r); if (d) q.then((v) => $settle(d, v), (e) => $reject(d, e)); };
   ${statics.length ? 'let ' + statics.join(', ') + ';' : ''}
 ${fns.join('')}
-  ${this.opts.lib ? `return f${entry};\n}` : `${entries.map((e) => `f${e}();`).join(' ')}\n})();`}
+  ${this.opts.lib ? `return f${entry};\n}` : `${this.startModule !== undefined ? `$startModule(${this.startModule});` : entries.map((e) => `f${e}();`).join(' ')}\n})();`}
 `;
   }
 }
