@@ -149,7 +149,7 @@ static id call_native(NSString *operation, NSArray *arguments) {
     STALL_END("js.native-sync", operation.UTF8String);
     return result;
 }
-#if !BERRRY_MAC   // the Mac terminal (forkpty) is M2
+#if !BERRRY_MAC   // the Mac terminal is forkpty (ios_term_start below)
 /* Terminal sessions (TerminalSession.m: line discipline, command-line
  * parsing, job start, output pumping) touch no UIKit, so they run on their
  * own serial queue, never on main: a flood of output or a long command line
@@ -363,11 +363,17 @@ void berrry_set_widget_root(const char *path) {
     free(widget_root_override);
     widget_root_override = path && *path ? strdup(path) : NULL;
 }
+static char *root_widget_override;
+void berrry_set_root_widget(const char *relative_path) {
+    free(root_widget_override);
+    root_widget_override = relative_path && *relative_path ? strdup(relative_path) : NULL;
+}
 static void set_widget_root(char *root) {
     free((char *)options.module_root_path); free((char *)options.stdlib_path); free((char *)options.widget_path);
     options.module_root_path = root;
     options.stdlib_path = join_path(root, "lib/_stdlib.js");
-    options.widget_path = join_path(root, "apps/system/home_launcher@full+scroll__columns~int/index.js");
+    options.widget_path = join_path(root, root_widget_override ? root_widget_override
+                                              : "apps/system/home_launcher@full+scroll__columns~int/index.js");
 }
 static char *resources_dir, *documents_dir;
 static int from_checkout;
@@ -483,9 +489,17 @@ static int start_impl(const char *resources, const char *documents, int width, i
     options.interactive = 1;
     // Library/Application Support/berrry: this app only, not the Files app.
     // The boot guard and the control protocol's token live there.
+#if BERRRY_MAC
+    // The Mac host is not sandboxed: Application Support would be the
+    // person's own ~/Library. Its private files sit in the data root it was
+    // given (hosts/mac/MacMain.m: build/mac/home for a dev build, the app's
+    // own Application Support dir for an export).
+    NSString *privateDir = [[NSString stringWithUTF8String:documents] stringByAppendingPathComponent:@"private"];
+#else
     NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,
                                                             NSUserDomainMask, YES).firstObject;
     NSString *privateDir = [support stringByAppendingPathComponent:@"berrry"];
+#endif
     [[NSFileManager defaultManager] createDirectoryAtPath:privateDir withIntermediateDirectories:YES
                                                attributes:nil error:nil];
     {
@@ -535,7 +549,7 @@ static int start_impl(const char *resources, const char *documents, int width, i
             setenv("BERRRY_BRIDGE_PORT", "8765", 0);
             started = berrry_bridge_net_start(options.data_root_path, privateDir.fileSystemRepresentation, 1);
         }
-        if (started > 0) NSLog(@"berrry: control protocol listening (token in Library/Application Support/berrry)");
+        if (started > 0) NSLog(@"berrry: control protocol listening (token in %@)", privateDir);
     }
     if (boot_context_or_rescue() != 0) return -1;
     return repaint();
@@ -544,11 +558,14 @@ static int start_impl(const char *resources, const char *documents, int width, i
 // Hot reload for the checkout: poll the .js tree (iOS has no inotify) and
 // reload the whole JS context on a change, as Android's reload_context does:
 // env.state, the nav stack and terminals survive, env.scratch does not.
+static atomic_int reload_requested;
+void berrry_request_reload(void) { atomic_store(&reload_requested, 1); berrry_tick(); }
 static void maybe_hot_reload(void) {
-    if (!hot_reload_at || monotonic_ms() < hot_reload_at) return;
+    int forced = atomic_exchange(&reload_requested, 0) && hot_reload_at;
+    if (!forced && (!hot_reload_at || monotonic_ms() < hot_reload_at)) return;
     hot_reload_at = monotonic_ms() + HOT_RELOAD_POLL_MS;
     JsTreeStamp stamp = js_tree_stamp_for(&options, &engine);
-    if (js_tree_stamp_equal(stamp, hot_reload_stamp)) return;
+    if (!forced && js_tree_stamp_equal(stamp, hot_reload_stamp)) return;
     hot_reload_stamp = stamp;
     if (options.rescue) {
         // The code tree is not running: only a rescue a failed load opened
@@ -1374,6 +1391,24 @@ __attribute__((weak)) void berrry_wine_install(JSContext *ctx, JSValue env) {
     (void)ctx; (void)env;
 }
 
+#if BERRRY_MAC
+#include "../pty_posix.h"
+#include "../../engine/posix_run.h"
+#include <pwd.h>
+static char mac_shell[256] = "/bin/zsh";
+static char mac_term_dir[1024];
+static void mac_term_setup(void) {
+    const char *sh = getenv("SHELL");
+    struct passwd *pw = getpwuid(getuid());
+    if ((!sh || !*sh) && pw && pw->pw_shell) sh = pw->pw_shell;
+    if (sh && *sh && access(sh, X_OK) == 0) snprintf(mac_shell, sizeof(mac_shell), "%s", sh);
+    id dir = call_native(@"terminal.directory", @[]);
+    const char *d = [dir isKindOfClass:NSString.class] ? [dir UTF8String] : NULL;
+    if (!d || !*d) d = pw && pw->pw_dir ? pw->pw_dir : "/";
+    snprintf(mac_term_dir, sizeof(mac_term_dir), "%s", d);
+}
+#endif
+
 void berrry_ios_install_services(JSContext *ctx, JSValue env) {
     berrry_wine_install(ctx, env);
     if (!native_handler) return;
@@ -1396,8 +1431,24 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
         native_method(ctx, clipboard, "set", @"clipboard.set");
         JS_SetPropertyStr(ctx, env, "clipboard", clipboard);
         native_method(ctx, env, "openUrl", @"openUrl");
+        native_method(ctx, env, "share", @"share");
+        JSValue apps = JS_NewObject(ctx);
+        native_method(ctx, apps, "list", @"apps.list");
+        native_method(ctx, apps, "open", @"apps.open");
+        JS_SetPropertyStr(ctx, env, "apps", apps);
+        mac_term_setup();
+        JSValue sys = JS_GetPropertyStr(ctx, env, "system");
+        // terminal@full starts this instead of the Android bootstrap bash.
+        JS_SetPropertyStr(ctx, sys, "shell", JS_NewString(ctx, mac_shell));
+        JS_SetPropertyStr(ctx, sys, "terminalDirectory", JS_NewString(ctx, mac_term_dir));
+        JS_FreeValue(ctx, sys);
         JSValue caps = JS_GetPropertyStr(ctx, env, "capabilities");
         JS_SetPropertyStr(ctx, caps, "openUrl", JS_TRUE);
+        JS_SetPropertyStr(ctx, caps, "share", JS_TRUE);
+        JS_SetPropertyStr(ctx, caps, "appList", JS_TRUE);    // /Applications (MacServices.m)
+        JS_SetPropertyStr(ctx, caps, "appLaunch", JS_TRUE);
+        JS_SetPropertyStr(ctx, caps, "pty", JS_TRUE);
+        JS_SetPropertyStr(ctx, caps, "terminal", JS_TRUE);
         JS_FreeValue(ctx, caps);
         return;
     }
@@ -1545,8 +1596,9 @@ static void ios_describe(JSContext *ctx, Runner *r, JSValue system, JSValue caps
             " licenses in the app's legal/ folder."));
     }
 #if BERRRY_MAC
-    // M1 of docs/mac-berrry-os.md: a window, mouse and keys, http. No PTY,
-    // no app GL, no Core Animation presenter, no AV/location services yet.
+    // docs/mac-berrry-os.md M2: a window, mouse/trackpad and keys, http, a
+    // Core Animation presenter; pty/terminal/share/apps are set with their
+    // services in berrry_ios_install_services. No app GL, no AV/location.
     JS_SetPropertyStr(ctx, caps, "mac", JS_NewBool(ctx, 1));
     JS_SetPropertyStr(ctx, caps, "framebuffer", JS_NewBool(ctx, 1));
     JS_SetPropertyStr(ctx, caps, "network", JS_NewBool(ctx, 1));
@@ -1625,6 +1677,56 @@ static void ios_term_resize(BerrryTerminal *t, int cols, int rows) {
 static int ios_term_execute(BerrryTerminal *t, const char *argv_json) {
     return berrry_ios_term_execute(t->master_fd, argv_json);
 }
+#else
+/* The Mac terminal: a real forkpty and the person's login shell
+ * (hosts/pty_posix.c, shared with the Kindle runner). The engine reads
+ * master_fd and keeps the VT state; this owns the child. Started in the
+ * directory MacServices names (the repo checkout for a dev build). */
+static int ios_term_start(BerrryTerminal *t, const char *shell) {
+    (void)shell;   // terminal@full asks for env.system.shell; always the login shell
+    pid_t pid = berrry_pty_fork(t);
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        setenv("TERM", "xterm-256color", 1);
+        setenv("COLORTERM", "truecolor", 1);
+        setenv("BERRRY_OS", "mac", 1);
+        if (!getenv("LANG")) setenv("LANG", "en_US.UTF-8", 1);
+        unsetenv("BERRRY_MAC_DRIVE");   // the test driver is this process's, not the shell's
+        if (chdir(mac_term_dir) != 0) (void)chdir("/");
+        const char *base = strrchr(mac_shell, '/');
+        char argv0[128];
+        snprintf(argv0, sizeof(argv0), "-%s", base ? base + 1 : mac_shell);   // a login shell
+        execl(mac_shell, argv0, (char *)NULL);
+        execl("/bin/zsh", "-zsh", (char *)NULL);
+        _exit(127);
+    }
+    return 0;
+}
+static int ios_term_alive(BerrryTerminal *t) { return berrry_pty_alive(t); }
+static void ios_term_stop(BerrryTerminal *t) { berrry_pty_stop(t); }
+static int ios_term_write(BerrryTerminal *t, const char *data, size_t len) {
+    return berrry_pty_write(t, data, len);
+}
+static void ios_term_reply(BerrryTerminal *t, const char *data, size_t len) {
+    (void)berrry_pty_write(t, data, len);
+}
+static void ios_term_resize(BerrryTerminal *t, int cols, int rows) {
+    (void)cols; (void)rows;
+    berrry_pty_resize(t);
+}
+/* terminal.run (vibe-data run): one command as the app, no tab. */
+static int mac_run_command(const BerrryRunRequest *req, BerrryRunResult *res) {
+    BerrryEnvp env;
+    memset(&env, 0, sizeof(env));
+    berrry_envp_inherit(&env);
+    berrry_envp_set(&env, "BERRRY_OS", "mac", 1);
+    berrry_envp_set(&env, "TERM", "dumb", 1);
+    berrry_envp_set(&env, "PAGER", "cat", 1);
+    berrry_envp_unset(&env, "BERRRY_MAC_DRIVE");
+    int rc = berrry_posix_run(req, res, "/bin/sh", &env, mac_term_dir[0] ? mac_term_dir : "/");
+    berrry_envp_free(&env);
+    return rc;
+}
 #endif
 /* Threaded (the default), JS belongs on berrry.js; BERRRY_JS_THREAD=0 puts
  * it on main on purpose, so there is nothing to check. */
@@ -1661,6 +1763,9 @@ static int ios_touches(BerrryTouch *out, int max) {
     return n;
 }
 
+#if BERRRY_MAC
+void berrry_mac_background(uint32_t abgr);   // BerrryMacView.m, any thread
+#endif
 static const BerrryHost *ios_host(void) {
     static const BerrryHost host = {
 #if BERRRY_MAC
@@ -1675,9 +1780,7 @@ static const BerrryHost *ios_host(void) {
         .install_env = berrry_ios_install_services,
         .env_layers = 1, // retained layers: Core Animation, software fallback
         .layer_cadence = LAYER_CADENCE_VSYNC, // an LCD: animate at the display link
-#if !BERRRY_MAC   // M1 on the Mac: the engine composites layers in software
-        .layers_present = ios_layers_present,
-#endif
+        .layers_present = ios_layers_present, // Mac too: CALayers on the NSView (M2)
         .app_gl_ready = ios_app_gl_ready, // ES3 on its own thread, IOSurface contents
         .app_gl_kick = ios_app_gl_kick,
         .app_gl_read = berrry_gl_read, // a shader page's last frame, for a swipe snapshot
@@ -1695,7 +1798,19 @@ static const BerrryHost *ios_host(void) {
         .touches = ios_touches,
         .keyboard_request = berrry_ios_keyboard_request,
         .http = berrry_ios_http,
-#if !BERRRY_MAC   // the Mac's forkpty terminal is M2 (docs/mac-berrry-os.md)
+#if BERRRY_MAC
+        .background = berrry_mac_background,  // the window behind the canvas (BerrryMacView.m)
+#endif
+#if BERRRY_MAC   // forkpty + the login shell (hosts/pty_posix.c)
+        .term_start = ios_term_start,
+        .term_alive = ios_term_alive,
+        .term_stop = ios_term_stop,
+        .term_write = ios_term_write,
+        .term_reply = ios_term_reply,
+        .term_resize = ios_term_resize,
+        .term_write_returns_status = 1,
+        .run_command = mac_run_command,
+#else
         .term_start = ios_term_start,
         .term_alive = ios_term_alive,
         .term_stop = ios_term_stop,

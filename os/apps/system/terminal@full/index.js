@@ -264,6 +264,15 @@ function isKindleTerminal(env) {
 function hasLocalCommands(env) {
     return !!(env && env.capabilities && env.capabilities.localCommands);
 }
+// A host with its own login shell (the Mac: env.system.shell, a real PTY).
+// No bootstrap to install, no Android bash to fall back to.
+function hostShell(env) {
+    var sh = env && env.system && env.system.shell;
+    return sh && env.capabilities && env.capabilities.pty ? String(sh) : '';
+}
+function ownShell(env) {
+    return isKindleTerminal(env) || hasLocalCommands(env) || !!hostShell(env);
+}
 
 function terminalProfile(env) {
     return env && env.system && env.system.terminalProfile ? String(env.system.terminalProfile) : '';
@@ -1176,7 +1185,7 @@ function rescueBlankShell(env, s, tabId, screen, frame) {
 
     var now = Date.now();
     if (!s.blankSince[key]) s.blankSince[key] = now;
-    if (isKindleTerminal(env) || hasLocalCommands(env)) {
+    if (ownShell(env)) {
         s.blankRescue[key] = s.blankRescue[key] || now;
         return true;
     }
@@ -1279,7 +1288,7 @@ function headerActions(env, s) {
     // Always there in skip mode: it is the only way back to the full install
     // (without the archive it opens the setup screen, which says where to
     // put it).
-    if (!isKindleTerminal(env) && (s.setupMode === 'skip' || fileExists(env, BOOTSTRAP_SD))) acts.push({ label: 'Reinstall', id: 'reinstall_bs' });
+    if (!ownShell(env) && (s.setupMode === 'skip' || fileExists(env, BOOTSTRAP_SD))) acts.push({ label: 'Reinstall', id: 'reinstall_bs' });
     if (bell.soundSupported(env)) acts.push({ label: bell.soundOn(env) ? 'Mute alerts' : 'Alert sound', id: 'bell_sound' });
     acts.push({ label: 'Info', id: 'info_btn' });
     return acts;
@@ -1522,6 +1531,7 @@ function drawExtractingScreen(ctx, env) {
 
 function getShell(s, env) {
     if (hasLocalCommands(env)) return 'berrry-local';
+    if (hostShell(env)) return hostShell(env);
     if (isKindleTerminal(env)) {
         if (terminalProfile(env) === 'codex' && fileExists(env, KINDLE_CODEX_SHELL)) {
             return KINDLE_CODEX_SHELL;
@@ -1908,7 +1918,7 @@ function handleTerminalInput(env, frame, ev) {
     var s = env.state;
     if (!s || !inputHasValue(env.input)) return false;
     if (s.setupMode === null) {
-        s.setupMode = (isKindleTerminal(env) || hasLocalCommands(env)) ? 'done' : (fileExists(env, BASH_PATH) ? 'done' : 'setup');
+        s.setupMode = ownShell(env) ? 'done' : (fileExists(env, BASH_PATH) ? 'done' : 'setup');
     }
 
     var key = env.input.key;
@@ -2097,7 +2107,7 @@ function handleTerminalInput(env, frame, ev) {
 function termMode(env) {
     var s = env.state;
     if (s.setupMode === null) {
-        s.setupMode = (isKindleTerminal(env) || hasLocalCommands(env)) ? 'done' : (fileExists(env, BASH_PATH) ? 'done' : 'setup');
+        s.setupMode = ownShell(env) ? 'done' : (fileExists(env, BASH_PATH) ? 'done' : 'setup');
     }
     if (s.setupMode === 'setup' || s.setupMode === 'extracting') return s.setupMode;
     return s.showInfo ? 'info' : 'term';

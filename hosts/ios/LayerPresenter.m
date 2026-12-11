@@ -1,4 +1,9 @@
+#import <TargetConditionals.h>
+#if TARGET_OS_IPHONE
 #import <UIKit/UIKit.h>
+#else
+#import <AppKit/AppKit.h>   /* the Mac host (hosts/mac/BerrryMacView.m) */
+#endif
 #import "LayerPresenter.h"
 #import "LayerGL.h"
 
@@ -37,7 +42,7 @@
 @end
 
 @interface BerrryLayerPresenter ()
-@property(nonatomic, weak) UIView *view;
+@property(nonatomic, weak) BerrryLayerHostView *view;
 @property(nonatomic, strong) CALayer *container;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, BerrryHolder *> *holders;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, BerrryImage *> *images;
@@ -47,12 +52,23 @@
 @end
 
 @implementation BerrryLayerPresenter
-- (instancetype)initWithView:(UIView *)view {
+/* Raster pixels per point: UIKit's contentScaleFactor, AppKit's backing
+ * scale. The Mac view is flipped (y down), so its layer's geometry is too
+ * and the sublayers below are placed exactly as on iOS. */
+static CGFloat view_scale(BerrryLayerHostView *view) {
+#if TARGET_OS_IPHONE
+    return view.contentScaleFactor;
+#else
+    return view.window.backingScaleFactor;
+#endif
+}
+
+- (instancetype)initWithView:(BerrryLayerHostView *)view {
     if ((self = [super init])) {
         _view = view;
         _holders = [NSMutableDictionary dictionary];
         _images = [NSMutableDictionary dictionary];
-        _pixelsPerPoint = view.contentScaleFactor > 0 ? view.contentScaleFactor : 1;
+        _pixelsPerPoint = view_scale(view) > 0 ? view_scale(view) : 1;
         _container = [CALayer layer];
         _container.anchorPoint = CGPointZero;
         _container.frame = view.bounds;
@@ -145,7 +161,7 @@ static CGImageRef image_from_item(const LayerSceneItem *it) {
 }
 
 - (int)present:(const LayerSceneItem *)items count:(int)count {
-    UIView *view = self.view;
+    BerrryLayerHostView *view = self.view;
     if (!view) return 0;
     [CATransaction begin];
     // The engine's clock drives every in-between frame; CA must not tween.

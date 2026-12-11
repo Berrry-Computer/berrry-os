@@ -69,7 +69,7 @@ target. A host is a thin layer for display, input and platform services
 | **iPad / iPhone** (iOS 16+) | Native app, JS off the main thread, terminal with in-app git, Claude Code re-hosted, rescue mode. Developer builds, not in the App Store | [build](#build-for-ipad--iphone) | [`docs/ios-berrry-os.md`](docs/ios-berrry-os.md) |
 | **Kindle** (PW5/KT5/KT4/PW4, jailbroken) | Daily use: launcher, touch, PTY terminal, Alpine userland for Codex and Claude Code. ~34 apps; no telephony, camera, audio or browser | [build](#build-for-the-kindle) | [`docs/kindle-berrry-os.md`](docs/kindle-berrry-os.md) |
 | **Bare-metal PC** (x86, no OS) | Boots in QEMU, DOSBox-X or on a PC BIOS: Zig kernel, own drivers, FAT32, SB16/AC'97, NE2000 + TLS 1.3. Launcher, apps, Windows programs, Claude Code | [build](#boot-on-a-pc-with-no-os) | [`docs/baremetal-berrry-os.md`](docs/baremetal-berrry-os.md) |
-| **Mac** | `Berrry.app`, widgets run in place from the repo with hot reload, resizable window. No terminal yet | [build](#run-on-the-mac) | [`docs/mac-berrry-os.md`](docs/mac-berrry-os.md) |
+| **Mac** | `Berrry.app`, widgets run in place from the repo with hot reload, resizable window, Core Animation layers, trackpad pinch/scroll, a real zsh terminal; one app exports as its own `.app` (`scripts/export-mac-app.sh --dev`) | [build](#run-on-the-mac) | [`docs/mac-berrry-os.md`](docs/mac-berrry-os.md) |
 | **Web** | Early: the widget contract in browser JS, checked pixel-for-pixel against the C engine. Clock, canvas, notes, calculator, launcher. No layers, HTTP or PTY yet | [serve](#in-the-browser) | [`docs/web-berrry-os.md`](docs/web-berrry-os.md) |
 
 Not every app makes sense everywhere. Apps declare what they need
@@ -242,7 +242,13 @@ open build/mac/Berrry.app
 ```
 
 Widgets load straight from `os/`, so editing a file in the repo changes the
-open window. State lives in `build/mac/home/`.
+open window (Develop > Reload JS forces it). State lives in `build/mac/home/`.
+The Terminal app runs your login shell in the checkout. One app as its own
+Mac app, ad-hoc signed for this Mac:
+
+```sh
+bash scripts/export-mac-app.sh 'app.orrery@full()'   # build/export/Orrery.app
+```
 
 ## Boot on a PC with no OS
 
@@ -350,7 +356,7 @@ behavior at that one switch.
 | | E-ink: Minimal Phone, Kindle (INK) | LCD: Android touch phones, iPad/iPhone, Mac (VSYNC) |
 | --- | --- | --- |
 | Gets | Grayscale, ~200ms full refresh, one frame per gesture, nav is a cut | Color (black/white drawn as the warm paper palette; `ctx.setPaper(false)` opts out), frames at vsync, pages follow the finger, nav slides |
-| Compositing | Android: GLES; Kindle: CPU | Android: GLES on its own render thread; iOS: Core Animation; Mac: CPU |
+| Compositing | Android: GLES; Kindle: CPU | Android: GLES on its own render thread; iOS and Mac: Core Animation |
 | Avoid | Gray as information, 1px lines (use 2px rules, 3px icon strokes), scrolling (it smears: page instead), animation, gradients, shadows | Nothing panel-specific; keep the e-ink rules if the app should also look right on e-ink |
 
 Both: 72px minimum touch targets, 14px minimum text. Widgets write

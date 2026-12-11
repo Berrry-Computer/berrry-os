@@ -27,6 +27,12 @@ WEAK void berrry_gl_kick(void) {}
 WEAK int berrry_gl_read(int surface, uint32_t serial, uint32_t *dst, int w, int h) {
     (void)surface; (void)serial; (void)dst; (void)w; (void)h; return 0;
 }
+/* LayerPresenter.m on the Mac (no GL thread before M5): no GL frames. */
+typedef struct __CVBuffer *CVPixelBufferRef;
+WEAK CVPixelBufferRef berrry_gl_copy_frame(int surface, uint32_t serial, uint32_t *frame) {
+    (void)surface; (void)serial; if (frame) *frame = 0; return NULL;
+}
+WEAK void berrry_gl_set_frame_handler(void (^handler)(void)) { (void)handler; }
 WEAK void berrry_gl_worker_post(void (*fn)(void *arg), void *arg) {
     static dispatch_queue_t queue;
     static dispatch_once_t once;

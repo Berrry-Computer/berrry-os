@@ -1,6 +1,7 @@
 # Berrry OS on macOS (design)
 
-Status: M0 and M1 built (2026-11-29). M2 onward is design. Written 2026-11-29.
+Status: M0, M1 (2026-11-29), M2 and M3 `--dev` (2026-12-11) built. M4
+onward is design. Written 2026-11-29.
 
 **Built so far:**
 
@@ -17,26 +18,89 @@ Status: M0 and M1 built (2026-11-29). M2 onward is design. Written 2026-11-29.
   itself, compiled with `-DBERRRY_MAC=1`.
   - **Why `BERRRY_MAC`, not `TARGET_OS_OSX`:** the macOS-built tools still run
     the iOS flavor.
-  - **Shell files:** `hosts/mac/{MacMain,BerrryMacView,MacServices,AppleHostStubs}.m`.
+  - **Shell files:** `hosts/mac/{MacMain,BerrryMacView,MacServices,MacDriver,AppleHostStubs}.m`.
   - **Display and input:** the view shows the committed frame as its layer's
-    contents and ticks from `NSView.displayLink`. Mouse is one finger, trackpad
-    magnify is pinch, keys go through `berrry_key`, Retina comes from
+    contents and ticks from `NSView.displayLink` (plus a 10 Hz stand-in timer
+    while the link is quiet: window hidden, display asleep). Mouse is one
+    finger, keys go through `berrry_key`, Retina comes from
     `backingScaleFactor`, and live resize goes through `berrry_resize`.
-  - **Layers:** composited in software, because `.layers_present` is off
-    under `BERRRY_MAC`.
-  - **Capabilities:** `mac`, `hardwareKeyboard`, `network`, `maps`,
-    `openUrl`, clipboard. No `pty`, no `appGl`, no `ios`. The terminal hooks
-    are compiled out.
-  - **Paths:** widgets run in place from the repo's
-    `os` with hot reload. Data and state live in
-    `build/mac/home/`. `BERRRY_WIDGET_ROOT`, `BERRRY_DOCUMENTS` and
-    `BERRRY_WINDOW=WxH` override them.
-  - **Verified on this Mac:** welcome screen, then launcher; a click opens
-    Calculator; typed `12*3` + Enter gives 36; Escape goes Back. Resizing to
-    1000x640 relays out the app and the launcher grid. Cmd-Q saves state and
-    the route.
-  - **Not yet (M2):** CA presenter, PTY/terminal, scroll-to-drag, share and
-    apps.list, hover cursor.
+  - **Paths:** widgets run in place from the repo's `os` with hot reload.
+    Data, state and the private files (boot guard, bridge token) live in
+    `build/mac/home/` (`private/` there, not `~/Library`).
+    `BERRRY_WIDGET_ROOT`, `BERRRY_DOCUMENTS` and `BERRRY_WINDOW=WxH` override
+    them.
+- **M2 (2026-12-11).**
+  - **Layers on Core Animation:** `.layers_present` is on for the Mac too:
+    `hosts/ios/LayerPresenter.m` (now AppKit or UIKit) puts one CALayer per
+    layer in a sublayer of the view's layer, scaled by `pixelsPerPoint`, at
+    VSYNC. Nav push/pop slides and page swipes run off the JS thread;
+    `env.layers.stats().compositor` is `"host"`.
+  - **Pointer:** trackpad magnify is `berrry_pinch`. A two-finger scroll
+    (or a mouse wheel, 40 pt a line, ended after 150 ms idle) is a
+    synthesized one-finger drag at the pointer; momentum is ignored and a
+    scroll that moved under 6 pt is cancelled, so it never taps.
+  - **Terminal:** `hosts/pty_posix.c` (forkpty, alive/stop/write/resize,
+    lifted out of `hosts/kindle/kindle.c`, which now uses it too) backs the
+    Mac term hooks in `Runtime.m`: the login shell (`$SHELL`, else the
+    passwd entry, else `/bin/zsh`, argv0 `-zsh`), `TERM=xterm-256color`,
+    `COLORTERM=truecolor`, real `HOME`, started in the checkout the widgets
+    run from. `env.system.shell` tells `terminal@full` to start it instead of
+    the Android bootstrap bash. `terminal.run` (`vibe-data run`) uses
+    `engine/posix_run.h` with `/bin/sh` in the same directory.
+  - **Services (`MacServices.m`):** clipboard, `openUrl` (web and mail
+    schemes only), `share` (NSSharingServicePicker), `apps.list` /
+    `apps.open` (the `.app` bundles in `/Applications`,
+    `/System/Applications`, their `Utilities`, `~/Applications`; open only
+    takes a path from those), battery (IOKit), `terminal.directory`.
+  - **Background:** `BerrryHost.background` paints the window and the view's
+    layer in THEME.bg (paper on this LCD) before the first frame and under a
+    live resize.
+  - **Develop menu:** Reload JS (Cmd-R, `berrry_request_reload`), Show
+    Widget Root, Choose Widget Root... (stored in the user defaults, used
+    from the next launch; a checkout root is taken as its `os/`), Use
+    Built-in Widget Root, Show Data Folder. Not in an exported app.
+  - **Capabilities:** `mac`, `framebuffer`, `hardwareKeyboard`, `network`,
+    `maps`, `openUrl`, `share`, `appList`, `appLaunch`, `pty`, `terminal`,
+    clipboard. Still no `appGl`, `audio`, `camera`, `gps`, `webview`.
+  - **Test driver:** `BERRRY_MAC_DRIVE=<file>` (`hosts/mac/MacDriver.m`)
+    plays click/drag/type/key/scroll/pinch/resize/open and takes
+    `layershot`s: the view's layer tree rendered in process (sublayers put
+    in z order first, since `renderInContext` ignores `zPosition`). A shell
+    without the Screen Recording grant gets no window pixels from
+    `screencapture` or `CGWindowListCreateImage`, so this is the proof
+    path. `BERRRY_BOOT_GUARD=0` keeps repeated short runs out of rescue.
+  - **Verified on this Mac (macOS 14.8, Retina 2x):** launcher, Calculator
+    `12*3` Enter = 36, Back, resize to 1000x640, relaunch keeps state and
+    route; push and pop slide (mid-slide frames captured, no sliver left at
+    the edge); Terminal runs zsh in the checkout, `git status`, and finds
+    `claude` and `codex`; `app.map@full` pinch zooms out and in and a
+    scroll pans it; Agent and Terminal tiles show on the launcher; the
+    Kindle host runner still builds and renders with the shared
+    `pty_posix.c`; the app drawer lists `/Applications`.
+  - **Not yet:** app icons in the drawer (it lists the apps as lettered
+    tiles; `apps.open` was not exercised by the tests), hover cursor, `term_paste`/`term_control`/`term_execute`
+    (the engine falls back to plain writes; agent hand-off into a new tab is
+    untested), AV and location services, app GL (ANGLE, M5), WKWebView.
+- **M3 `--dev` (2026-12-11).** `scripts/export-mac-app.sh <spec> --dev`
+  makes one app a Mac app: the `build-mac.sh` binary, renamed, plus
+  `Resources/{widgets,fonts}` from `tools/export/app-closure.mjs --strict`,
+  `AppIcon.icns` from `render-icon.sh`, `berrry-app.json` (root, entry,
+  name, window), an Info.plist from the closure (name, bundle id, version,
+  category), ad-hoc signed. `MacMain.m` reads `berrry-app.json`: the root is
+  that entry (`berrry_set_root_widget`), the menu and window take its name
+  and size, there is no Develop menu, and data lives in
+  `~/Library/Application Support/<bundle id>`. `export-mac-app.sh
+  'app.orrery@full()'` gives `build/export/Orrery.app`, 7.4 MB, which opens
+  straight into Orrery (no ANGLE: Orrery sees `appGl` false and uses its
+  software path). Still open from section 3: the Back chevron at the root
+  (`env.system.standalone` + nav depth), a universal binary, `Assets.car`.
+- **M4/M6 need the owner's accounts** (not done): a Developer ID
+  Application certificate in the keychain and `APPLE_TEAM`; notarytool
+  credentials (`xcrun notarytool store-credentials`, an app-specific
+  password or an App Store Connect API key); for the Store, an App Store
+  Connect app record per bundle id, a Mac App Distribution + Mac Installer
+  Distribution certificate, a provisioning profile, and the sandboxed
+  (`BERRRY_STORE`) runtime flavor.
 
 Two goals:
 

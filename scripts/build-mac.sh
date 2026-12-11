@@ -33,14 +33,14 @@ if [[ ! -f "$fonts/fallback.conf" || tools/ios/prepare-font-resources.mjs -nt "$
 fi
 
 # The shell + the shared runtime. BERRRY_MAC selects the Mac branches in
-# Runtime.m (identity, capabilities, no terminal yet, mouse thresholds).
+# Runtime.m (identity, capabilities, the forkpty terminal, mouse thresholds).
 CFLAGS=(-target "$ARCH-apple-macos$MIN_MACOS" -O2 -g -fobjc-arc -fblocks -fwrapv -D_GNU_SOURCE
   '-DCONFIG_VERSION="2026-06-04"' -DBERRRY_MAC=1
   -iquote "$QJS" -Iengine -Iengine/layers -Ihosts/android/jni -Wall -Wno-unused-function)
 xcrun clang "${CFLAGS[@]}" \
-  hosts/mac/MacMain.m hosts/mac/BerrryMacView.m hosts/mac/MacServices.m hosts/mac/AppleHostStubs.m \
-  hosts/ios/Runtime.m hosts/ios/RescueHost.m "$engine" \
-  -framework AppKit -framework QuartzCore -framework IOKit -framework Foundation \
+  hosts/mac/MacMain.m hosts/mac/BerrryMacView.m hosts/mac/MacServices.m hosts/mac/MacDriver.m hosts/mac/AppleHostStubs.m \
+  hosts/ios/Runtime.m hosts/ios/RescueHost.m hosts/ios/LayerPresenter.m hosts/pty_posix.c "$engine" \
+  -framework AppKit -framework QuartzCore -framework CoreVideo -framework IOKit -framework Foundation \
   -o "$APP/Contents/MacOS/Berrry"
 
 plist="$APP/Contents/Info.plist"

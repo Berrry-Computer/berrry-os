@@ -705,7 +705,7 @@ See `docs/design-system.md` for the full visual language used by widgets (palett
 **LCD (Android touch phones, iPad/iPhone, Mac; VSYNC cadence):**
 
 - **Color:** neutral grays from `setColor`/`clear` draw on the warm paper palette (`env.screen.paper`); other hues pass through. `ctx.setPaper(false)` for a widget that owns its palette. Color must not be the only carrier of meaning if the widget also ships on e-ink.
-- **Motion comes from the layer engine:** layer animations interpolate at vsync, nav push/pop slides, and `pageList` pages follow the finger (`pageSwipeInput`). On Android the layers are composited by GLES on a render thread that runs independently of the JS thread (`hosts/android/jni/layer_gpu.c`); iOS uses a Core Animation presenter, the Mac the CPU compositor. Use `env.layers` for motion rather than an `env.timer` repaint loop.
+- **Motion comes from the layer engine:** layer animations interpolate at vsync, nav push/pop slides, and `pageList` pages follow the finger (`pageSwipeInput`). On Android the layers are composited by GLES on a render thread that runs independently of the JS thread (`hosts/android/jni/layer_gpu.c`); iOS and the Mac use a Core Animation presenter. Use `env.layers` for motion rather than an `env.timer` repaint loop.
 - **Scrolling is still row-stepped:** `scrollList` does not follow the finger on any panel. A swipe (≥70px in <300ms, `_runtime.js` defaults) moves it one row and JS re-renders the list; a slow drag does nothing. There is no compositor-driven scroll, so `pageList` remains the default for lists on LCD too.
 
 ## Device
