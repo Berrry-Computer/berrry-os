@@ -18,7 +18,8 @@
 #   a smaller one a fresh volume with the files copied over by mtools.
 #
 #   tools/baremetal/mk-image.sh [--demo] [--boot SPEC] [--overlay-keyboard] [--tiny]
-#                               [--tz +HHMM] [--rtc-local] [--cpu pentium|pentiumpro|pentium4]
+#                               [--tz +HHMM] [--rtc-local | --rtc-none] [--ntp HOST|off]
+#                               [--cpu pentium|pentiumpro|pentium4]
 #                               [--fbdump SEC] [--fresh-data] [--data-mb N] [--no-accel] [--perf]
 #                               [--project | --no-project] [--refresh-project]
 #                               [--inputtest FILE]
@@ -33,10 +34,13 @@
 # --arch x86_64: the same disk layout in build/baremetal-x86_64/, the kernel
 # booted by Limine's own protocol (long mode), from BIOS or UEFI
 # (/EFI/BOOT/BOOTX64.EFI on the boot partition).
-# --arch aarch64: no disk image. The ramfs is linked into the kernel
-# (-Droot_tar) and the result lands in build/baremetal-aarch64-<board>/
-# zig-out/bin/: berrry.elf (virt, QEMU -kernel) or kernel8.img (Pi). Disk
-# options (--data-mb, --project, --wine, soundfont) do not apply.
+# --arch aarch64: the ramfs is linked into the kernel (-Droot_tar) and the
+# result lands in build/baremetal-aarch64-<board>/zig-out/bin/: berrry.elf
+# (virt, QEMU -kernel) or kernel8.img (Pi). --board virt also gets a
+# disk.img with the PC layout but no boot volume (partition 1 left
+# unformatted): partition 2 is the same data partition, a virtio-blk disk
+# for the kernel (run-qemu-aarch64.sh attaches it), so claude/install.sh
+# --arch aarch64 works on it. The Pi boards get no disk.
 #
 # --net-test URL: list URL in /vibe/nettest for app.nettest@full (dev/),
 # which fetches each with env.http once DHCP is up and logs the results.
@@ -100,6 +104,9 @@
 # --tz: the display timezone written to /vibe/clock.conf (default: this
 # host's `date +%z`). --rtc-local: the machine's RTC keeps local time
 # (DOSBox-X, a PC that dual-boots Windows); default UTC (QEMU).
+# --rtc-none: ignore the RTC (the clock starts at the epoch, as on a Pi):
+# tests that sntp.zig sets it after DHCP. --ntp HOST|off: the SNTP server
+# (default pool.ntp.org) or no network time (/vibe/clock.conf ntp=).
 # --tiny leaves the widget tree out of the ramfs (fonts only): a fast-loading
 # image for debugging the boot path in slow emulators (DOSBox-X int13).
 #
@@ -148,6 +155,8 @@ while [ $# -gt 0 ]; do
     --tiny) TINY=true ;;
     --tz) TZ_OFF="$2"; shift ;;
     --rtc-local) RTC=local ;;
+    --rtc-none) RTC=none ;;
+    --ntp) NTP="$2"; shift ;;
     --cpu) CPU="$2"; shift ;;
     --fresh-data) FRESH_DATA=true ;;
     --data-mb) DATA_MB="$2"; shift ;;
@@ -191,7 +200,7 @@ case "$ARCH" in
     # kernel8.img directly, with the ramfs linked in (-Droot_tar).
     BOARD="${BOARD:-virt}"
     OUT="$ROOT/build/baremetal-aarch64-$BOARD"
-    if [ "$WINE" = true ]; then echo "--wine: i386 only" >&2; exit 2; fi ;;
+    if [ "$WINE" = true ] && [ "$BOARD" != virt ]; then echo "--wine: i386 and aarch64 virt only" >&2; exit 2; fi ;;
   *) echo "--arch: x86, x86_64 or aarch64" >&2; exit 2 ;;
 esac
 mkdir -p "$OUT"
@@ -323,6 +332,7 @@ if [ -n "$BOOT_SPEC" ]; then printf '%s\n' "$BOOT_SPEC" > "$STAGE/vibe/boot"; fi
 if [ -n "$BOOT_PARAMS" ]; then printf '%s\n' "$BOOT_PARAMS" > "$STAGE/vibe/boot-params"; fi
 if [ "$OVERLAY_KBD" = true ]; then : > "$STAGE/vibe/overlay-keyboard"; fi
 printf 'tz=%s\nrtc=%s\n' "$TZ_OFF" "$RTC" > "$STAGE/vibe/clock.conf"
+if [ -n "${NTP:-}" ]; then printf 'ntp=%s\n' "$NTP" >> "$STAGE/vibe/clock.conf"; fi
 if [ -n "${PERF:-}" ]; then echo on > "$STAGE/vibe/perf.conf"; fi
 if [ -n "$FBDUMP" ]; then printf '%s\n' "$FBDUMP" > "$STAGE/vibe/fbdump"; fi
 if [ -n "${INPUTTEST:-}" ]; then cp "$INPUTTEST" "$STAGE/vibe/inputtest"; fi
@@ -348,11 +358,12 @@ rm -f "$ROOTTAR"
 
 # ---- aarch64: the kernel with the ramfs inside, no disk -----------------------------
 if [ "$ARCH" = aarch64 ]; then
-  ( cd "$ROOT/hosts/baremetal" && "$ZIG" build -Darch=aarch64 -Dboard="$BOARD" -Ddemo="$DEMO" -Droot_tar="$ROOTTAR" -p "$OUT/zig-out" )
+  ( cd "$ROOT/hosts/baremetal" && "$ZIG" build -Darch=aarch64 -Dboard="$BOARD" -Ddemo="$DEMO" -Dwine="$WINE" -Droot_tar="$ROOTTAR" -p "$OUT/zig-out" )
   K="$OUT/zig-out/bin/berrry.elf"
   [ -f "$OUT/zig-out/bin/kernel8.img" ] && K="$OUT/zig-out/bin/kernel8.img"
   echo "kernel: $K ($(du -h "$K" | cut -f1), ramfs $(du -h "$ROOTTAR" | cut -f1) inside)"
-  exit 0
+  [ "$BOARD" = virt ] || exit 0
+  KERNEL="$K"
 fi
 
 # ---- disk image ----------------------------------------------------------------------
@@ -434,6 +445,7 @@ le32 $DSTART | dd of="$IMG" bs=1 seek=470 conv=notrunc 2>/dev/null
 le32 $DSIZE | dd of="$IMG" bs=1 seek=474 conv=notrunc 2>/dev/null
 printf '\125\252' | dd of="$IMG" bs=1 seek=510 conv=notrunc 2>/dev/null
 P="$IMG@@$((PSTART * 512))"
+if [ "$ARCH" != aarch64 ]; then
 mformat -i "$P" -F -T $PSIZE -v BERRRY ::
 mmd -i "$P" ::/boot ::/boot/limine
 cat > "$OUT/limine.conf" <<EOF
@@ -456,6 +468,7 @@ fi
 mcopy -i "$P" "$KERNEL" ::/boot/berrry.elf
 mcopy -i "$P" "$ROOTTAR" ::/boot/
 "$LIMINE_DIR/limine" bios-install "$IMG" >/dev/null
+fi
 D="$IMG@@$((DSTART * 512))"
 if [ -f "$NEW_DATA" ]; then
   dd if="$NEW_DATA" of="$IMG" bs=1048576 seek=$((DSTART / 2048)) conv=notrunc 2>/dev/null
