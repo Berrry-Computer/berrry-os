@@ -142,6 +142,10 @@ static LayerEngine *layers_get(Runner *r) {
     /* The host knows its panel; the env vars mirror Android's debug.vibe.*
      * properties for A/B runs. */
     layer_engine_set_cadence(r->layers, berrry_layers_cadence(r));
+    /* Until the first frame publishes THEME.bg (render_frame_contents), the
+     * GL clear is the panel's blank page: paper on an LCD, white on e-ink.
+     * The engine's own default is white, which flashed on every cold start. */
+    layer_engine_set_background(r->layers, paper_color(runner_paper(r), 0xffffffffu));
     const char *ev = getenv("BERRRY_LAYER_DAMAGE");
     if (ev && !strcmp(ev, "0")) layer_engine_set_damage_tracking(r->layers, 0);
     ev = getenv("BERRRY_LAYER_FAST");
