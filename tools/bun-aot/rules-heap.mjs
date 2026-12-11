@@ -85,7 +85,7 @@ export class HeapRules {
     const obj = usedLocal(br);
     for (const p of plan) {
       this.usedOffs.add(p.off);
-      if (isLoad) setRt(p.r, p.t, `$heapGet(${obj}, ${p.off})`); else st(`$heapSet(${obj}, ${p.off}, ${p.e});`);
+      if (isLoad) { setRt(p.r, p.t, `$heapGet(${obj}, ${p.off})`); F[p.r].field = true; } else st(`$heapSet(${obj}, ${p.off}, ${p.e});`);
     }
     return this.hit(isLoad ? 'heap:get' : 'heap:set');
   }
@@ -151,9 +151,20 @@ export class HeapRules {
     if (!this.usedOffs.size) return '';
     const tab = {};
     for (const off of [...this.usedOffs].sort((a, b) => a - b)) tab[off] = this.fieldsAt(off).by;
+    // every field name of each candidate layout, to recognise an object the host made by its keys
+    const lay = {};
+    for (const by of Object.values(tab)) for (const sh of Object.keys(by)) if (!(sh in lay)) { const fs = this.R.layoutFields(+sh); lay[sh] = fs ? [...new Set([...fs.values()].map((f) => f.name))] : []; }
     return `  // a field word of an object whose shape the code did not know: the name by the object's own shape
   const $FLD = ${JSON.stringify(tab)};
-  const $heapName = (o, off) => { const s = $shapes.get(o), n = s === undefined ? undefined : $FLD[off][s]; if (n === undefined) $fb("heap word " + off + " of an object with no field there"); return n; };
+  const $LAYN = ${JSON.stringify(lay)};
+  // an object the host made (a builtin's result the compiler knew the layout of): the one candidate name it has
+  const $heapName = (o, off) => { const s = $shapes.get(o); let n = s === undefined ? undefined : $FLD[off][s];
+    if (s === undefined && o !== null && typeof o === "object") { let c = [...new Set(Object.values($FLD[off]))].filter((k) => k in o);
+      // several: the name from the layouts the object's keys match best (most of its fields present, then the largest share)
+      if (c.length > 1) { const sc = Object.entries($FLD[off]).filter(([, k]) => k in o).map(([sh, k]) => { const h = $LAYN[sh].filter((q) => q in o).length; return [k, h + h / ($LAYN[sh].length + 1)]; });
+        const top = Math.max(...sc.map((x) => x[1])); c = [...new Set(sc.filter((x) => x[1] === top).map((x) => x[0]))]; }
+      if (c.length === 1) n = c[0]; }
+    if (n === undefined) $fb("heap word " + off + " of an object with no field there"); return n; };
   const $heapGet = (o, off) => o[$heapName(o, off)];
   const $heapSet = (o, off, v) => { o[$heapName(o, off)] = v; };
 `;
@@ -318,7 +329,7 @@ export class HeapRules {
     if (m === 'orr' && !isW(o[0]) && o[2] && o[2].t === 'imm' && BigInt(o[2].v) === 6n && !this.off('box-bool')) {
       const a = F[rk(o[1])];
       if (a && a.k === 'rt' && ['w', 'i', '?'].includes(a.t)) {
-        c.setRt(d, 'v', `!!${c.usedLocal(rk(o[1]))}`);
+        c.setRt(d, 'v', `!!${c.usedLocal(rk(o[1]))}`); F[d].bool = true;
         return this.hit('nanbox:box-bool');
       }
     }

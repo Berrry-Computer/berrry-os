@@ -1,0 +1,5 @@
+Base(2) twice=4 iter=0,1
+Child:a/Base(2) twice=4 iter=0,1
+Base(3) twice=6 iter=0,1,2
+Child:undefined/Base(5) twice=10 iter=0,1,2,3,4
+5 base child 4
