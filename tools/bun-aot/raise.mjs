@@ -4,6 +4,10 @@
 //
 // --lib emits `function () { ...; return main; }` (a factory, for benchmarks);
 // --sample K raises every K-th function for --stats only (no output);
+// --reach [N,...] raises only what the entry (and functions N) reach through direct calls and closures,
+//   breadth-first, up to --reach-max K functions or --budget SEC seconds; every other function referenced is a
+//   body that throws "raise fallback: unraised fN" (add N with --reach N). --progress prints one line per function.
+// --no-records ignores the map's function records (stub names only), as for a v5 image: closures from ClosureWords.
 // --count adds `$C.n += k` per block (k = arm64 instructions in it).
 // Control flow is structured (structure.mjs: loops, if/else, labeled blocks; irreducible parts stay a
 // switch); --no-structure keeps the `for(;;) switch(pc)` form. Structured bodies declare locals with
@@ -208,6 +212,22 @@ export class Raiser {
     // closure number (FunctionID) -> index of its GenericCallEntry
     this.closureEntry = new Map();
     if (this.map) this.map.functions.forEach((r, f) => { if (r.kind === 'GenericCallEntry' && !this.hostFns.has(f)) this.closureEntry.set(r.id, f); });
+    // an image with no function records (a v5 image: stubmatch names its stubs only): closure number k is
+    // ClosureWords entry k, whose low word is its entry's code offset / 4 (checked against the map on the
+    // corpus: 818 of 823 program closures enter at that offset; the other 5 at a ParameterGuard, whose Body
+    // follows it). An entry inside a function (a ParameterGuard's inner entry) enters the next function.
+    this.noRecords = !this.map || !this.map.functions.length || !!opts.noRecords;
+    this.cwEntries = new Set();
+    if (this.noRecords) {
+      if (this.map && opts.noRecords) { this.map.functions = []; this.hostFns.clear(); this.hostModuleFns.clear(); this.closureEntry.clear(); }
+      const cw = img.sections.ClosureWords;
+      for (let k = 1; cw && 8 * k + 8 <= cw[1]; k++) {
+        const o = img.u32(img.off + cw[0] + 8 * k) * 4;
+        let g = this.startSet.get(o);
+        if (g === undefined) { const h = img.functionAt(o); if (h < 0 || h + 1 >= this.starts.length) continue; g = h + 1; this.stats.closureMidEntries = (this.stats.closureMidEntries || 0) + 1; }
+        this.closureEntry.set(k, g); this.cwEntries.add(g);
+      }
+    }
   }
 
   /** does function f call a stub whose name matches re */
@@ -232,7 +252,7 @@ export class Raiser {
 
   isGenericEntry(f) { const r = this.rec(f); return !!r && r.kind === 'GenericCallEntry'; }
   /** the code a closure-table entry with no generic entry is entered at (its body, called like a generic entry) */
-  isClosureEntry(f) { const r = this.rec(f); return !!r && !!this.map && r.kind !== 'GenericCallEntry' && this.closureTable(r.unit).includes(r.id) && this.closureEntry.get(r.id) === f; }
+  isClosureEntry(f) { if (this.noRecords) return this.cwEntries.has(f); const r = this.rec(f); return !!r && !!this.map && r.kind !== 'GenericCallEntry' && this.closureTable(r.unit).includes(r.id) && this.closureEntry.get(r.id) === f; }
 
   /** function index of a Bun JS builtin that code offset t enters (at its start or an inner entry), else -1 */
   hostFnAt(t) {
@@ -2239,6 +2259,12 @@ export class Raiser {
       if (!fe || fe.k !== 'c') return fail('stub:CreateConstant.String-runtime-index');
       set(m[1], 'v', this.strConst(Number(fe.v))); F[m[1]].isStr = true; return;
     }
+    // the canary's register-free form: x9 = the string constant's number, the string in x0 (an ESM module body)
+    if (name === 'CreateConstant.String') {
+      const n = F.x9 && F.x9.k === 'c' ? Number(F.x9.v) : null;
+      if (n === null) return fail('stub:CreateConstant.String-runtime-index');
+      set('x0', 'v', this.strConst(n)); F.x0.isStr = true; return;
+    }
     if ((m = /^BuiltinCell#(\d+)$/.exec(name))) {
       const cell = this.cellName(+m[1]);
       if (!cell) return fail('stub:BuiltinCell-unknown');
@@ -2720,7 +2746,24 @@ export class Raiser {
     for (const r of ['x0', 'x1', 'd0']) F0[r] = RT('?');
   }
 
-  program(entry = 0) {
+  /** the functions the runtime starts the program with, in order. A v5 image names its entry code in the header
+   *  (descriptor header.entry); a canary image's module bodies (FunctionID 0 of each raised unit, in unit order:
+   *  an ESM program keeps its modules as units, dependencies first) are its first ClosureWords entries */
+  entryFunctions() {
+    const h = this.desc.header.entry;
+    if (h) { const o = this.img.u32(this.img.off + h), f = this.startSet.get(o); if (o && f !== undefined) return [f]; }
+    if (this.map && this.map.functions.length) {
+      // a unit's body: its lowest id (ids are numbered across units: m1-cliversion's second module body is id 2)
+      const low = new Map();
+      for (const r of this.map.functions) if (r && !this.hostFns.has(r.index) && !this.hostModuleFns.has(r.index) && (!low.has(r.unit) || r.id < low.get(r.unit).id)) low.set(r.unit, r);
+      const b = [...low.values()].filter((r) => r.role === 0 && r.kind === 'Body').sort((a, c) => a.unit - c.unit).map((r) => r.index);
+      if (b.length) return b;
+    }
+    return [0];
+  }
+
+  program(entries = this.entryFunctions()) {
+    const entry = entries[0];
     this.summaries();
     const fns = [];
     if (this.opts.sample) {   // statistics only: every k-th function, nothing emitted
@@ -2731,10 +2774,55 @@ export class Raiser {
       return '';
     }
     const srcOf = new Map();
-    for (let f = 0; f < this.starts.length; f++) {
+    // the functions a raised body refers to: direct calls f<N>() and closures $closure(N[, captures])
+    const refsOf = (src) => [...src.matchAll(/\bf(\d+)\(\)/g)].map((m) => +m[1]).concat([...src.matchAll(/\$closure\((\d+)[,)]/g)].map((m) => this.closureEntry.get(+m[1])).filter((g) => g !== undefined))
+      // a class's constructor and members ($MT: installed by $newClass)
+      .concat([...src.matchAll(/\$newClass\((\d+),/g)].flatMap((m) => { const ci = this.classInfo(+m[1]); if (!ci) return [];
+        for (const u of new Set([ci.unit, ...ci.members.map((q) => q.unit)])) if (u !== undefined) this.closureTable(u);
+        return [ci.ctorId, ...ci.members.map((q) => q.id)].filter((id) => id !== undefined).map((id) => this.closureEntry.get(id)).filter((g) => g !== undefined); }));
+    const t0 = Date.now(), O = this.opts, progress = (msg) => { if (O.progress) process.stderr.write(`[${((Date.now() - t0) / 1000).toFixed(1)}s] ${msg}\n`); };
+    const raiseOne = (f) => {
+      const t1 = Date.now(), src = this.raiseFunction(f), p = this.stats.perFn[this.stats.perFn.length - 1];
+      progress(`f${f} #${srcOf.size + 1} ins ${p.insIn} ${Date.now() - t1}ms${Object.keys(p.fallbacks).length ? ' fb ' + Object.keys(p.fallbacks).join(',') : ''}`);
+      return src;
+    };
+    if (O.reach) {
+      // reach-limited: breadth-first from the entry (and --reach extras) along direct calls and closures, up to
+      // --reach-max functions or --budget seconds; every other function is left to the runtime fallback
+      // (a body that throws "raise fallback: unraised fN": rerun with --reach N to add it)
+      const roots = [...entries, ...O.reach.filter((g) => !entries.includes(g))], seenQ = new Set(roots), queue = [...roots];
+      const max = O.reachMax || Infinity, budget = O.budget ? O.budget * 1000 : Infinity;
+      let stop = null;
+      const bfs = () => { while (queue.length) {
+        if (srcOf.size >= max) { stop = 'reach-max'; break; }
+        if (Date.now() - t0 > budget) { stop = 'budget'; break; }
+        const f = queue.shift();
+        if (this.hostModuleFns.has(f) || this.hostFns.has(f)) continue;
+        let src;
+        try { src = raiseOne(f); } catch (e) { progress(`f${f} crash ${e.message}`); const k = 'crash:' + String(e.message).slice(0, 40); this.stats.fallbacks[k] = (this.stats.fallbacks[k] || 0) + 1; src = `  function f${f}() { $fb(${JSON.stringify('raiser crash in f' + f)}); }\n`; }
+        srcOf.set(f, src); fns.push(src);
+        for (const g of refsOf(src)) if (!seenQ.has(g)) { seenQ.add(g); queue.push(g); }
+      } };
+      bfs();
+      // again over the same functions: facts a later function supplied (return and static-slot shapes, captured
+      // scope cells) reach the functions raised before it, as in a whole-image raise; what the new bodies refer
+      // to that the first pass did not is raised next, until nothing new turns up
+      for (let pass = 2; !stop && srcOf.size > 1 && O.reachPasses !== 1 && pass <= 6; pass++) {
+        const order = [...srcOf.keys()];
+        Object.assign(this.stats, { insIn: 0, opsOut: 0, functions: 0, raised: 0, fallbacks: {}, perFn: [], structured: 0 });
+        fns.length = 0; srcOf.clear();
+        for (const f of order) { let src; try { src = this.raiseFunction(f); } catch (e) { src = `  function f${f}() { $fb(${JSON.stringify('raiser crash in f' + f)}); }\n`; } srcOf.set(f, src); fns.push(src);
+          for (const g of refsOf(src)) if (!seenQ.has(g)) { seenQ.add(g); queue.push(g); } }
+        progress(`pass ${pass}: ${order.length} functions, ${queue.length} new`);
+        if (!queue.length) break;
+        bfs();
+      }
+      if (stop) progress(`stopped (${stop}): ${srcOf.size} raised, ${queue.length} queued`);
+      this.stats.reachStop = stop; this.stats.reachQueued = queue.length;
+    } else for (let f = 0; f < this.starts.length; f++) {
       if (this.hostModuleFns.has(f)) { this.stats.hostModules = (this.stats.hostModules || 0) + 1; continue; }   // the host's Node layer
       if (this.hostFns.has(f)) { this.stats.hostBuiltins = (this.stats.hostBuiltins || 0) + 1; continue; }   // runs as the host's builtin
-      const src = this.raiseFunction(f);
+      const src = raiseOne(f);
       srcOf.set(f, src); fns.push(src);
     }
     // a closure raised before the function that makes it (its captured scope cell's shape was not known yet): again
@@ -2749,10 +2837,10 @@ export class Raiser {
       fns[fns.indexOf(srcOf.get(f))] = src; srcOf.set(f, src);
     }
     // functions reachable from the entry (direct calls f<N>(), closures $closure(N) -> their generic entry)
-    const seen = new Set([entry]), work = [entry];
+    const seen = new Set(entries), work = [...entries];
     while (work.length) {
       const src = srcOf.get(work.pop()) || '';
-      const next = [...src.matchAll(/\bf(\d+)\(\)/g)].map((m) => +m[1]).concat([...src.matchAll(/\$closure\((\d+)\)/g)].map((m) => this.closureEntry.get(+m[1])).filter((g) => g !== undefined));
+      const next = refsOf(src);
       for (const g of next) if (!seen.has(g) && srcOf.has(g)) { seen.add(g); work.push(g); }
     }
     this.stats.reach = seen.size;
@@ -2768,7 +2856,12 @@ export class Raiser {
       const ms = ci.members.filter((m) => m.id !== undefined).map((m) => { if (this.closureTable(m.unit)) { /* fills closureEntry */ } const k = this.keyExpr(m.nameId); return k === null ? null : `[${k}, ${m.flags & 3}, ${m.isStatic ? 1 : 0}, ${m.id}]`; }).filter((x) => x !== null);
       mt.push(`${cls}: [${ci.ctorId ?? -1}, [${ms.join(', ')}]]`);
     }
-    const closures = [...this.closureEntry].map(([n, g]) => `${n}: f${g}`).join(', ');
+    if (O.reach) {   // referenced but not raised: a body that says so
+      const want = new Set([...srcOf.values()].flatMap(refsOf));
+      for (const [, g] of this.closureEntry) if (srcOf.has(g)) want.add(g);
+      for (const g of want) if (!srcOf.has(g)) { const src = `  function f${g}() { $fb("unraised f${g}"); }\n`; srcOf.set(g, src); fns.push(src); }
+    }
+    const closures = [...this.closureEntry].filter(([, g]) => !O.reach || srcOf.has(g)).map(([n, g]) => `${n}: f${g}`).join(', ');
     const statics = [...this.statics].map((s) => `${s} = 0`);
     return `"use strict";
 // raised by tools/bun-aot/raise.mjs
@@ -2866,7 +2959,7 @@ const $proxies = new WeakSet();   // proxies made by raised code (a JSType test 
   const $then = (p, f, r, d) => { const q = Promise.resolve(p).then(f, r); if (d) q.then((v) => $settle(d, v), (e) => $reject(d, e)); };
   ${statics.length ? 'let ' + statics.join(', ') + ';' : ''}
 ${fns.join('')}
-  ${this.opts.lib ? `return f${entry};\n}` : `f${entry}();\n})();`}
+  ${this.opts.lib ? `return f${entry};\n}` : `${entries.map((e) => `f${e}();`).join(' ')}\n})();`}
 `;
   }
 }
@@ -2876,7 +2969,7 @@ export function raise(binPath, builtinsPath, opts = {}) {
   const img = Image.open(binPath, opts.map || binPath + '.map');
   const builtins = builtinsPath ? JSON.parse(fs.readFileSync(builtinsPath, 'utf8')) : null;
   const R = new Raiser(img, builtins, opts);
-  const code = R.program(0);
+  const code = R.program();
   if (Object.keys(R.heap.counts).length) R.stats.heapRules = R.heap.counts;   // rules-heap.mjs hits (corpus coverage)
   return { code, stats: R.stats };
 }
@@ -2884,7 +2977,7 @@ export function raise(binPath, builtinsPath, opts = {}) {
 if (process.argv[1] && process.argv[1].endsWith('raise.mjs')) {
   const args = process.argv.slice(2);
   const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
-  const { code, stats } = raise(args[0], opt('--builtins', null), { count: args.includes('--count'), lib: args.includes('--lib'), sample: +opt('--sample', 0), map: opt('--map', null), structure: !args.includes('--no-structure'), letLocals: args.includes('--let'), alias: !args.includes('--no-alias'), ssa: args.includes('--ssa') });
+  const { code, stats } = raise(args[0], opt('--builtins', null), { count: args.includes('--count'), lib: args.includes('--lib'), sample: +opt('--sample', 0), map: opt('--map', null), structure: !args.includes('--no-structure'), reach: args.includes('--reach') ? (opt('--reach', '') || '').split(',').filter((x) => /^\d+$/.test(x)).map(Number) : null, reachMax: +opt('--reach-max', 0), budget: +opt('--budget', 0), progress: args.includes('--progress'), noRecords: args.includes('--no-records'), letLocals: args.includes('--let'), alias: !args.includes('--no-alias'), ssa: args.includes('--ssa') });
   if (opt('--out', null)) fs.writeFileSync(opt('--out'), code); else process.stdout.write(code);
   if (args.includes('--stats')) {
     const s = { ...stats }; delete s.perFn;

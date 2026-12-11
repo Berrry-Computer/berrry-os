@@ -19,6 +19,8 @@
   "formatVersion": 72,
   "sections": 112,
   "functionsEnd": 344,
+  "entry": 76,
+  "entryNote": "v5 header word +76: code offset of the program entry function (v6 keeps 0 there and starts its module bodies, ClosureWords 0..; a v5 image has no module body in ClosureWords 0)",
   "numbers": 548
  },
  "sections": [
