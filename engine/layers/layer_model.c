@@ -1000,10 +1000,35 @@ int layer_engine_texture_update_rgba(LayerEngine* e, int texture_id,
     LayerTexture* t = layer_texture_by_id(e, texture_id);
     if (!t || t->gl_surface_handle) return 0;
     size_t bytes = (size_t)w*h*4;
-    uint32_t* next = (uint32_t*)realloc(t->pixels, bytes);
-    if (!next) return 0;
-    memcpy(next, pixels, bytes);
-    t->pixels = next; t->w = w; t->h = h; t->gpu_dirty = 1;
+    /* Same size: find the rows the repaint changed, so the GPU upload (a
+     * 2 MPx overlay is 13-26 ms of glTexImage2D on a phone) sends only
+     * those. Nothing changed: nothing to upload or damage. */
+    int same = t->pixels && t->w == w && t->h == h;
+    int y0 = 0, y1 = h;
+    if (same) {
+        size_t row = (size_t)w * 4;
+        const uint8_t* src = (const uint8_t*)pixels;
+        const uint8_t* old = (const uint8_t*)t->pixels;
+        while (y0 < h && !memcmp(src + y0 * row, old + y0 * row, row)) y0++;
+        if (y0 == h) return texture_id;
+        while (y1 > y0 && !memcmp(src + (y1 - 1) * row, old + (y1 - 1) * row, row)) y1--;
+        memcpy(t->pixels + (size_t)y0 * w, src + y0 * row, (size_t)(y1 - y0) * row);
+    } else {
+        uint32_t* next = (uint32_t*)realloc(t->pixels, bytes);
+        if (!next) return 0;
+        memcpy(next, pixels, bytes);
+        t->pixels = next; t->w = w; t->h = h;
+    }
+    if (!t->gpu_dirty) {
+        t->rows_partial = same;
+        t->up_y0 = y0; t->up_y1 = y1;
+    } else if (t->rows_partial && same) {
+        if (y0 < t->up_y0) t->up_y0 = y0;
+        if (y1 > t->up_y1) t->up_y1 = y1;
+    } else {
+        t->rows_partial = 0;
+    }
+    t->gpu_dirty = 1;
     t->version++;
     e->dirty = 1;
     return texture_id;

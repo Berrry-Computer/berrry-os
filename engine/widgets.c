@@ -1412,7 +1412,7 @@ int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
         JS_FreeValue(ctx, req);
         /* The screen on display now becomes the outgoing half of a page
          * slide; the route change below renders the incoming one. */
-        if (ok && slide && !changed) layers_nav_transition(r, slide);
+        int sliding = ok && slide && !changed && layers_nav_transition(r, slide);
 
         int step = 0;
         if (op && strcmp(op, "pop") == 0) {
@@ -1431,6 +1431,16 @@ int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
             step = apply_route_push(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                     active_specp, active_widget_pathp, route_stack,
                                     spec, params);
+        }
+        /* The slide waits for the incoming screen's first presented frame.
+         * A push has rendered it (apply_route_push), a pop has not: draw and
+         * present it now, before the route session write and the follow-up
+         * render that used to come first (~30-60 ms on the Nexus 5X). */
+        if (sliding && step > 0) {
+            int frame_rc = 0;
+            if (op && strcmp(op, "pop") == 0)
+                frame_rc = render_frame(ctx, r, *modp, ctx_obj, env_obj);
+            if (frame_rc == 0) berrry_present(r);
         }
         free(op);
         free(spec);

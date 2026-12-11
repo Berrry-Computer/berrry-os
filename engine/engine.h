@@ -1389,7 +1389,8 @@ int berrry_layers_cadence(Runner *r);
 /* Kernel nav policy (navNext().slide): slide the next screen in, 1 from the
  * right (push) or -1 from the left (pop). A no-op off VSYNC, while another
  * transition runs, or with BERRRY_NAV_SLIDE=0. */
-void layers_nav_transition(Runner *r, int direction);
+/* 1 = a slide started: the next presented frame is its incoming screen. */
+int layers_nav_transition(Runner *r, int direction);
 /* Also used by the iOS host tests (tools/ios/http-smoke.m). */
 int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_obj);
 /* env.system.version = {name, code} for a host's describe(): the build the

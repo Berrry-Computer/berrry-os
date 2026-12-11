@@ -1765,13 +1765,14 @@ struct LayerEngine *berrry_layers_engine(Runner *r) { return layers_get(r); }
  * engine settles the pair in C (layer_engine_swipe_end), so a transition
  * costs one JS render like a cut does. VSYNC only: an e-ink panel would
  * show every intermediate frame as a smeared refresh. */
-static void nav_transition_held(Runner *r, int direction) {
-    if (!r || !direction || !r->base || r->width <= 0 || r->height <= 0) return;
-    if (berrry_layers_cadence(r) != LAYER_CADENCE_VSYNC) return;
+static int nav_transition_held(Runner *r, int direction) {
+    if (!r || !direction || !r->base || r->width <= 0 || r->height <= 0) return 0;
+    if (berrry_layers_cadence(r) != LAYER_CADENCE_VSYNC) return 0;
     const char *ev = getenv("BERRRY_NAV_SLIDE");
-    if (ev && !strcmp(ev, "0")) return;
+    if (ev && !strcmp(ev, "0")) return 0;
     LayerEngine *e = layers_get(r);
-    if (!e || layer_engine_settling(e)) return;
+    if (!e || layer_engine_settling(e)) return 0;
+    int started = 0;
     long long now = monotonic_ms();
     int locked = lock_outside_frame(e);
     /* The snapshot is read from the framebuffer. A host compositor (iOS Core
@@ -1784,13 +1785,15 @@ static void nav_transition_held(Runner *r, int direction) {
     PERF_T0();
     if (layer_engine_swipe(e, 0, 0, r->height, now, 0, now)) {
         if (r->layers_external ? layer_engine_swipe_reveal_composited(e, direction)
-                               : layer_engine_swipe_reveal(e, direction))
+                               : layer_engine_swipe_reveal(e, direction)) {
             layer_engine_swipe_end(e, direction, now);
-        else
+            started = 1;
+        } else
             layer_engine_swipe_end(e, 0, now);
     }
     PERF_T1();
     if (locked) app_leave(e);
+    return started;
 }
 
 static int wait_ms_held(Runner *r) {
@@ -1892,10 +1895,11 @@ void layers_frame_begin(Runner *r) { layers_lock(); frame_begin_held(r); layers_
 void layers_frame_end(Runner *r) { layers_lock(); frame_end_held(r); layers_unlock(); }
 void layers_reset(Runner *r) { layers_lock(); reset_held(r); layers_unlock(); }
 
-void layers_nav_transition(Runner *r, int direction) {
+int layers_nav_transition(Runner *r, int direction) {
     layers_lock();
-    nav_transition_held(r, direction);
+    int started = nav_transition_held(r, direction);
     layers_unlock();
+    return started;
 }
 
 int berrry_layers_wait_ms(Runner *r) {
