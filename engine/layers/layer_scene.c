@@ -141,7 +141,10 @@ static int swipe_scene(LayerEngine* e, LayerSceneItem* items, int max) {
         e->swipe_y < 0 || e->swipe_y + h > e->fb->h) return -1;
     int outgoing = e->swipe_transition_active && e->swipe_snapshot_valid &&
                    e->swipe_snapshot_cpu && e->swipe_cpu_w == w && e->swipe_cpu_h == h;
-    int band[3] = { e->swipe_y, e->swipe_y + h, e->swipe_snapshot_cards };
+    /* Before a reveal (a band drag the engine started, or a cancel) the
+     * page on display slides by itself, and its own cards are on it: they
+     * ride it like the incoming page's. */
+    int band[3] = { e->swipe_y, e->swipe_y + h, e->swipe_snapshot_cards || !outgoing };
     float x = (float)lrintf(e->swipe_x);
     float incoming_x = outgoing ? x + (float)(e->swipe_direction * w) : x;
     /* Chrome cards (a pager's arrows) sit outside the band, over the pages. */

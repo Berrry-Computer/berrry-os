@@ -1809,6 +1809,10 @@ int layer_engine_swipe_tracking(LayerEngine* e) {
     return e->swipe_native_result || e->swipe_orphan_ms || e->swipe_native_dropped;
 }
 
+void layer_engine_swipe_needs_scene(LayerEngine* e, int on) {
+    if (e) e->swipe_needs_scene = on != 0;
+}
+
 void layer_engine_swipe_slop(LayerEngine* e, int slop_px) {
     if (!e || !e->swipe_native || e->swipe_native_joined) return;
     e->swipe_native_slop = slop_px > 0 ? slop_px : 0;
@@ -1858,6 +1862,16 @@ static void swipe_native_start(LayerEngine* e) {
         e->base_version++;
     }
     if (!layer_engine_swipe(e, dx, e->swipe_band_y, e->swipe_band_h, t.ms, dx, t.ms)) return;
+    /* A page whose cards cannot ride a bare slide (no reveal has baked them
+     * yet) would need a software frame per vsync from the JS thread, which
+     * on iOS left the page frozen for the whole drag. Leave it to JS. */
+    if (e->swipe_needs_scene && layer_engine_scene(e, NULL, 0) < 0) {
+        e->swipe_dragging = 0;
+        e->swipe_has_sample = 0;
+        e->swipe_x = 0;
+        e->dirty = 1;
+        return;
+    }
     e->swipe_native = 1;
     e->swipe_native_pre = 1;
     e->swipe_native_slop = 0;

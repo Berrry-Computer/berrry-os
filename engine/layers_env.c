@@ -2020,7 +2020,10 @@ int berrry_layers_host_frame(Runner *r, int (*present)(const LayerSceneItem *ite
     LayerEngine *e = r->layers;
     /* The display link watches the touch mailbox for a drag in a pager band
      * (layer_engine_swipe_poll), so it starts without the JS thread. */
-    if (e && r->layers_external) layer_engine_swipe_poll(e, monotonic_ms());
+    if (e && r->layers_external) {
+        layer_engine_swipe_needs_scene(e, 1);
+        layer_engine_swipe_poll(e, monotonic_ms());
+    }
     if (e && r->layers_external && !g_software_pending &&
         (g_scene_pending || layer_engine_needs_frame(e))) {
         if (animating) *animating = 1;

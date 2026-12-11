@@ -1283,6 +1283,33 @@ network access on the physical iPad.
 The native test also checks the 2x framebuffer and samples actual pager pixels
 to verify that only the selected dot is filled after changing pages.
 
+## Page drag start trace (2026-12-11, iPad Air 5, iOS 27.2)
+
+`BERRRY_SWIPE_TRACE=1` logs every touch, JS job, publish, presented scene
+(swipe slot offsets) and drawRect to `Documents/swipe-trace.log` on the
+engine's clock. `BERRRY_TEST_DRAGS="x0,y0,x1,y1,moveMs,holdMs,gapMs;..."`
+(Debug, fractions of the view) plays drags through `berrry_touch` 6 s after
+boot, for when XCUITest cannot start (iOS 17+ asks for the passcode on the
+device to enable UI automation); `HomeDragTraceTests` drives the same drags
+through XCUITest. Run, pull, read:
+
+```sh
+xcrun devicectl device process launch --device <id> --terminate-existing \
+  --environment-variables '{"BERRRY_TEST_RUN":"<uuid>","BERRRY_BUNDLED_WIDGETS":"1","BERRRY_SWIPE_TRACE":"1","BERRRY_TEST_DRAGS":"0.85,0.5,0.15,0.5,1900,200,2000"}' com.berrry.os
+xcrun devicectl device copy from --device <id> --domain-type appDataContainer \
+  --domain-identifier com.berrry.os --source Documents/swipe-trace.log --destination trace.log
+```
+
+What it found on the home pager (slow drags, 150-300 pt/s): the page sat
+still until JS's drag start (dragStart 24 pt = 48 px, ~90 ms at 300 pt/s,
+~185 ms at 150 pt/s), then jumped 56-60 px in one frame; the reveal then held
+main ~30 ms in the CA commit (straight-alpha page bands premultiplied there),
+dropping 1-2 vsyncs. Fixed by: the page trails the finger by the start slop
+(no jump), swipe bands opaque (commit ~10 ms), the band drag starting on the
+display link at 10 px (home's swipeBand) with a page's own cards riding the
+pre-reveal slide (they made the scene inexpressible, and the software
+fallback froze the page for the whole drag).
+
 ## Physical iPad bring-up (2026-10-15)
 
 The iPad Air 5 on iPadOS 16.5.1 is paired, Developer Mode is enabled, and
