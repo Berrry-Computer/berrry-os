@@ -5,7 +5,7 @@
 #                                       [--no-build] [--demo] [--boot SPEC]
 #                                       [--headless] [--bg] [--shot OUT.png --after SEC]
 #                                       [--net none|user] [--mem MB] [--gic 2|3] [--mouse]
-#                                       [--no-disk]
+#                                       [--no-disk] [--no-sd] [--no-usb]
 #
 # --board virt (default): QEMU `virt`, the kernel ELF by -kernel, ramfb for the
 #   screen, virtio-mmio keyboard + tablet (+ virtio-net with --net user).
@@ -18,8 +18,11 @@
 #   the monitor's `mouse_move dx dy` only sends relative motion, which an
 #   absolute tablet ignores. Start from mouse_move -2000 -2000 (top-left).
 # --board raspi3|raspi4: QEMU `raspi3b`/`raspi4b` with kernel8.img (the Pi
-#   firmware path: loaded at 0x80000), the mailbox framebuffer, PL011 serial.
-#   Always TCG. No input on these (USB HID is not written).
+#   firmware path: loaded at 0x80000), the mailbox framebuffer, PL011 serial,
+#   sd.img as the SD card (--no-sd: none), and on the DWC2 USB port a hub
+#   with a usb-kbd and a usb-tablet (--no-usb: none; --net user adds a
+#   usb-net; --mouse: a usb-mouse instead of the tablet). The serial port
+#   types too. Always TCG.
 # --bg / --shot / --after / --headless: as run-qemu.sh; the monitor socket is
 #   /tmp/berrry-qemu-a64-UID.sock (QEMU_SOCK overrides), so the i386 script's
 #   qmon.sh drives it: QEMU_SOCK=/tmp/berrry-qemu-a64-$(id -u).sock qmon.sh 'sendkey a'
@@ -39,6 +42,8 @@ MEM=1024
 GIC=2
 POINTER=virtio-tablet-device
 DISK=1
+SD=1
+USB=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --board) BOARD="$2"; shift ;;
@@ -55,6 +60,8 @@ while [ $# -gt 0 ]; do
     --gic) GIC="$2"; shift ;;
     --mouse) POINTER=virtio-mouse-device ;;
     --no-disk) DISK=0 ;;
+    --no-sd) SD=0 ;;
+    --no-usb) USB=0 ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -89,8 +96,17 @@ case "$BOARD" in
       user) QEMU_ARGS="$QEMU_ARGS -netdev user,id=n0 -device virtio-net-device,netdev=n0" ;;
       *) echo "unknown --net $NET" >&2; exit 2 ;;
     esac ;;
-  raspi3) QEMU_ARGS="-M raspi3b -kernel $OUT/zig-out/bin/kernel8.img" ;;
-  raspi4) QEMU_ARGS="-M raspi4b -kernel $OUT/zig-out/bin/kernel8.img" ;;
+  raspi3|raspi4)
+    QEMU_ARGS="-M ${BOARD}b -kernel $OUT/zig-out/bin/kernel8.img"
+    # The SD card (mk-image.sh's sd.img): partition 2 is /vibe/state + /vibe/data.
+    [ "$SD" = 1 ] && [ -f "$OUT/sd.img" ] && QEMU_ARGS="$QEMU_ARGS -drive if=sd,format=raw,file=$OUT/sd.img"
+    # USB on the DWC2 (usb_dwc2.zig): a hub like a real Pi 3B's LAN9514,
+    # then keyboard + tablet (+ usb-net with --net user) behind it.
+    if [ "$USB" = 1 ]; then
+      USBPTR=usb-tablet; [ "$POINTER" = virtio-mouse-device ] && USBPTR=usb-mouse
+      QEMU_ARGS="$QEMU_ARGS -device usb-hub,bus=usb-bus.0,port=1 -device usb-kbd,bus=usb-bus.0,port=1.1 -device $USBPTR,bus=usb-bus.0,port=1.2"
+      [ "$NET" = user ] && QEMU_ARGS="$QEMU_ARGS -netdev user,id=n0 -device usb-net,netdev=n0,bus=usb-bus.0,port=1.3"
+    fi ;;
   *) echo "unknown --board $BOARD" >&2; exit 2 ;;
 esac
 QEMU_ARGS="$QEMU_ARGS -no-reboot"
@@ -100,11 +116,17 @@ if [ "$BG" = 0 ]; then
   exec "$QEMU" $QEMU_ARGS $DISPLAY_ARG -serial stdio -monitor unix:"$SOCK",server,nowait
 fi
 
-rm -f "$SOCK" "$RUN/serial.log"
+# The serial port is also a socket ($SSOCK) so a script can type into it
+# (a Pi's keyboard without USB): printf '42\r' | nc -U "$SSOCK".
+SSOCK="${SOCK%.sock}.serial.sock"
+# QMP ($QSOCK) for what HMP cannot do, e.g. an absolute tablet tap:
+# input-send-event with abs axes 0..32767 (build/bm-pi style scripts).
+QSOCK="${SOCK%.sock}.qmp.sock"
+rm -f "$SOCK" "$SSOCK" "$QSOCK" "$RUN/serial.log"
 # shellcheck disable=SC2086
-"$QEMU" $QEMU_ARGS $DISPLAY_ARG -serial file:"$RUN/serial.log" \
-  -monitor unix:"$SOCK",server,nowait -daemonize -pidfile "$RUN/qemu.pid"
-echo "qemu pid $(cat "$RUN/qemu.pid"), monitor $SOCK, serial $RUN/serial.log"
+"$QEMU" $QEMU_ARGS $DISPLAY_ARG -chardev socket,id=ser0,path="$SSOCK",server=on,wait=off,logfile="$RUN/serial.log" -serial chardev:ser0 \
+  -monitor unix:"$SOCK",server,nowait -qmp unix:"$QSOCK",server,nowait -daemonize -pidfile "$RUN/qemu.pid"
+echo "qemu pid $(cat "$RUN/qemu.pid"), monitor $SOCK, serial $RUN/serial.log (input: $SSOCK)"
 
 if [ -n "$SHOT" ]; then
   case "$SHOT" in /*) ;; *) SHOT="$PWD/$SHOT" ;; esac  # qemu -daemonize runs in /
