@@ -29,7 +29,7 @@ int main(int argc, char **argv) {
     char *environment[] = { "TERM=dumb", "NO_COLOR=1", NULL };
     char *help[] = { "fx", "help", NULL };
     char *version[] = { "fx", "--version", NULL };
-    char *invalid[] = { "fx", "help", "--record", NULL };
+    char *invalid[] = { "fx", "--record", NULL };
     char *replay_error[] = { "fx", "replay", NULL };
     char *replay_json[] = { "fx", "replay", "--json", NULL };
     // Every sentinel must be present: a process-wide exit would truncate the log.
@@ -40,8 +40,8 @@ int main(int argc, char **argv) {
         status = run(2, version, environment);
         if (status != 0) return 4;
         fprintf(stderr, "version attempt %d returned status %d\n", i, status);
-        status = run(3, invalid, environment);
-        if (status != 1) return 6;
+        status = run(2, invalid, environment);
+        if (status != 2) return 6;
         fprintf(stderr, "invalid attempt %d returned status %d\n", i, status);
     }
     if (run(-1, help, environment) != 2) return 5;
@@ -51,12 +51,12 @@ int main(int argc, char **argv) {
         int in_fd = fileno(input), out_fd = fileno(output), err_fd = fileno(error);
         if (run_streams(2, help, environment, in_fd, out_fd, err_fd) != 0) return 8;
         if (run_streams(2, version, environment, in_fd, out_fd, err_fd) != 0) return 9;
-        if (run_streams(3, invalid, environment, in_fd, out_fd, err_fd) != 1) return 10;
-        if (run_streams(2, replay_error, environment, in_fd, out_fd, err_fd) != 1) return 16;
-        if (run_streams(3, replay_json, environment, in_fd, out_fd, err_fd) != 1) return 17;
-        if (!contains(output, "Learn more") || !contains(output, "0.0.14")) return 11;
-        if (contains(output, "usage: fx --record")) return 12;
-        if (!contains(error, "usage: fx --record") || contains(error, "Learn more")) return 13;
+        if (run_streams(2, invalid, environment, in_fd, out_fd, err_fd) != 2) return 10;
+        if (run_streams(2, replay_error, environment, in_fd, out_fd, err_fd) != 2) return 16;
+        if (run_streams(3, replay_json, environment, in_fd, out_fd, err_fd) != 2) return 17;
+        if (!contains(output, "Learn more") || !contains(output, "0.0.20")) return 11;
+        if (contains(output, "unknown flag --record")) return 12;
+        if (!contains(error, "fx: unknown flag --record") || contains(error, "Learn more")) return 13;
         if (!contains(output, "MissingTapePath") || !contains(error, "fx replay: missing tape path")) return 18;
         // Host still owns all three descriptors after command completion.
         if (write(in_fd, "i", 1) != 1 || write(out_fd, "o", 1) != 1 || write(err_fd, "e", 1) != 1) return 14;

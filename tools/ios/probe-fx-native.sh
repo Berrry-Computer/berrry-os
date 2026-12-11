@@ -2,15 +2,15 @@
 # Compile feasibility only: this does not produce an embedded, runnable iOS command.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-FX_REV=1a070af32cdfaf8cd0da6de3dc7f053302828b17
+FX_REV=1da8221cafc4df7893d5afd78ede6b93f1413837
 FX_SOURCE="$ROOT/hosts/kindle/artifacts/fx-src"
-FX_ZIG="$ROOT/hosts/kindle/artifacts/zig-aarch64-macos-0.17.0/zig"
+FX_ZIG="$ROOT/hosts/kindle/artifacts/zig-aarch64-macos-0.17.1/zig"
 if [[ ! -x "$FX_ZIG" || ! -d "$FX_SOURCE" ]]; then
   echo 'First fetch the pinned Fx source and Zig with hosts/kindle/build-fx-armv7.sh fetch.' >&2
   exit 1
 fi
 [[ "$(git -C "$FX_SOURCE" rev-parse HEAD)" == "$FX_REV" ]]
-[[ "$("$FX_ZIG" version)" == 0.17.0 ]]
+[[ "$("$FX_ZIG" version)" == 0.17.1 ]]
 mkdir -p "$ROOT/build"
 # Preserve the Kindle checkout and its platform patches: Fx is patched in its own
 # tree under build/. One fixed tree per mode, rebuilt only when an input below

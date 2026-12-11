@@ -1,8 +1,27 @@
+diff --git a/src/core/agent/runtime/closer.zig b/src/core/agent/runtime/closer.zig
+index cbe5678..ef4c72c 100644
+--- a/src/core/agent/runtime/closer.zig
++++ b/src/core/agent/runtime/closer.zig
+@@ -252,6 +252,14 @@ fn holdBeforeFinish() void {
+     while (!test_markers.pathExists(release) and io_mod.milliTimestamp() < deadline) io_mod.sleep(std.time.ns_per_ms);
+ }
+ 
++/// An embedded library run (Berrry iOS) starts with the end of fx open
++/// again: the library starts no closer and installs no close signals, so
++/// only an earlier run's exit or hang-up claim can be left behind.
++pub fn reopenForEmbeddedRun() void {
++    if (comptime builtin.output_mode != .Lib) return;
++    end_claim.store(open, .seq_cst);
++}
++
+ /// Test-only: ends the closer thread, forgets the host's `Finish`, and gives
+ /// back any claim on the end of fx, so the next `start` begins again.
+ pub fn resetForTest() void {
 diff --git a/src/core/cli/cli_ask.zig b/src/core/cli/cli_ask.zig
-index 8420285..f6c2f14 100644
+index 0bfdbe2..8595e4b 100644
 --- a/src/core/cli/cli_ask.zig
 +++ b/src/core/cli/cli_ask.zig
-@@ -121,6 +121,44 @@ const supports_headless_interrupt = switch (std_builtin.target.os.tag) {
+@@ -141,6 +141,46 @@ const supports_headless_interrupt = switch (std_builtin.target.os.tag) {
      else => true,
  };
  
@@ -14,9 +33,11 @@ index 8420285..f6c2f14 100644
 +    embedded_exit_code = null;
 +    embedded_invocation = true;
 +    if (comptime supports_headless_interrupt) {
-+        headless_interrupt.requested_signal.store(0, .seq_cst);
 +        headless_interrupt.cancel_requested.store(false, .seq_cst);
 +    }
++    // A run in the same process may have claimed the end of fx; this one
++    // starts open (the library installs no close signals).
++    if (comptime std_builtin.output_mode == .Lib) closer.reopenForEmbeddedRun();
 +}
 +
 +pub fn endEmbeddedInvocation() void {
@@ -46,51 +67,89 @@ index 8420285..f6c2f14 100644
 +
  const HeadlessInterruptInstallError = error{HeadlessInterruptBusy};
  const headless_interrupt_exit_code: u8 = 130;
- const headless_termination_exit_code: u8 = 143;
-@@ -169,13 +207,19 @@ const headless_interrupt = if (supports_headless_interrupt) struct {
+ 
+@@ -198,29 +238,35 @@ const headless_interrupt = if (supports_headless_interrupt) struct {
+                 .mask = std.posix.sigemptyset(),
                  .flags = 0,
              };
+-            // Without the closer thread, fx still stops the hook groups and
+-            // ends by the signal, but saves nothing marked clean.
+-            const finish: closer.Finish = closeFinish;
+-            const close_action: std.posix.Sigaction = .{
+-                .handler = .{ .handler = if (closer.start(finish)) closer.handler else finish },
+-                .mask = std.posix.sigemptyset(),
+-                .flags = 0,
+-            };
              var scope = Scope{};
--            requested_signal.store(0, .seq_cst);
 -            cancel_requested.store(false, .seq_cst);
 +            // The borrowed-stream entry already reset cancellation before startup.
 +            // Never erase a host request arriving between entry and scope install.
-+            if (!embedded_invocation) {
-+                requested_signal.store(0, .seq_cst);
-+                cancel_requested.store(false, .seq_cst);
-+            }
++            if (!embedded_invocation) cancel_requested.store(false, .seq_cst);
              if (std_builtin.is_test) {
                  if (test_after_reset_before_install) |hook| hook();
              }
--            std.posix.sigaction(std.posix.SIG.INT, &action, &scope.old_sigint_action);
--            std.posix.sigaction(std.posix.SIG.TERM, &action, &scope.old_sigterm_action);
+-            std.posix.sigaction(std.posix.SIG.INT, &cancel_action, &scope.old_sigint_action);
+-            std.posix.sigaction(std.posix.SIG.TERM, &close_action, &scope.old_sigterm_action);
+-            // A parent that starts fx with SIGHUP ignored, as `nohup` does,
+-            // expects fx not to take it.
+-            var hup: std.posix.Sigaction = undefined;
+-            std.posix.sigaction(std.posix.SIG.HUP, null, &hup);
+-            if (hup.handler.handler != std.posix.SIG.IGN) {
+-                var old_hup: std.posix.Sigaction = undefined;
+-                std.posix.sigaction(std.posix.SIG.HUP, &close_action, &old_hup);
+-                scope.old_sighup_action = old_hup;
++            // A library never installs app-wide signal handlers or the closer
++            // thread; the host cancels through cancelEmbeddedAsk.
 +            if (comptime std_builtin.output_mode != .Lib) {
-+                std.posix.sigaction(std.posix.SIG.INT, &action, &scope.old_sigint_action);
-+                std.posix.sigaction(std.posix.SIG.TERM, &action, &scope.old_sigterm_action);
-+            }
++                // Without the closer thread, fx still stops the hook groups and
++                // ends by the signal, but saves nothing marked clean.
++                const finish: closer.Finish = closeFinish;
++                const close_action: std.posix.Sigaction = .{
++                    .handler = .{ .handler = if (closer.start(finish)) closer.handler else finish },
++                    .mask = std.posix.sigemptyset(),
++                    .flags = 0,
++                };
++                std.posix.sigaction(std.posix.SIG.INT, &cancel_action, &scope.old_sigint_action);
++                std.posix.sigaction(std.posix.SIG.TERM, &close_action, &scope.old_sigterm_action);
++                // A parent that starts fx with SIGHUP ignored, as `nohup` does,
++                // expects fx not to take it.
++                var hup: std.posix.Sigaction = undefined;
++                std.posix.sigaction(std.posix.SIG.HUP, null, &hup);
++                if (hup.handler.handler != std.posix.SIG.IGN) {
++                    var old_hup: std.posix.Sigaction = undefined;
++                    std.posix.sigaction(std.posix.SIG.HUP, &close_action, &old_hup);
++                    scope.old_sighup_action = old_hup;
++                }
+             }
              coordinator_active = true;
              scope.installed = true;
-             return scope;
-@@ -186,12 +230,14 @@ const headless_interrupt = if (supports_headless_interrupt) struct {
+@@ -234,17 +280,19 @@ const headless_interrupt = if (supports_headless_interrupt) struct {
+             // sign-in helper the closer stopped, waits here for the closer to
+             // end fx by the signal (`tests/tla/recovery/HeadlessClose.tla`
+             // OneEnd).
+-            closer.claimExit();
++            if (comptime std_builtin.output_mode != .Lib) closer.claimExit();
              coordinator_mutex.lockUncancelable(io_mod.getIo());
              defer coordinator_mutex.unlock(io_mod.getIo());
              std.debug.assert(coordinator_active);
 -            std.posix.sigaction(std.posix.SIG.INT, &self.old_sigint_action, null);
 -            std.posix.sigaction(std.posix.SIG.TERM, &self.old_sigterm_action, null);
+-            if (self.old_sighup_action) |old| std.posix.sigaction(std.posix.SIG.HUP, &old, null);
 +            if (comptime std_builtin.output_mode != .Lib) {
 +                std.posix.sigaction(std.posix.SIG.INT, &self.old_sigint_action, null);
 +                std.posix.sigaction(std.posix.SIG.TERM, &self.old_sigterm_action, null);
++                if (self.old_sighup_action) |old| std.posix.sigaction(std.posix.SIG.HUP, &old, null);
 +            }
              if (std_builtin.is_test) {
                  if (test_after_restore) |hook| hook();
              }
 -            if (redeliver and cancel_requested.load(.seq_cst)) {
 +            if (std_builtin.output_mode != .Lib and redeliver and cancel_requested.load(.seq_cst)) {
-                 const signal: std.posix.SIG = @fromBackingInt(@intCast(requested_signal.load(.seq_cst)));
-                 _ = std.c.raise(signal);
-             }
-@@ -1344,7 +1390,7 @@ fn freshAskState(
- }
+                 // A cancelled sign-in helper may still be stopping in its own
+                 // process group (`tests/tla/process_group/ProcessGroup.tla`
+                 // `OwnerStop`).
+@@ -1489,13 +1537,15 @@ const AskContext = struct {
+ };
  
  pub fn run(alloc: Allocator, args: []const [:0]const u8, cfg: Config, context_registry: context_contract.Registry, tool_set: tool_set_contract.ToolSet) !u8 {
 -    return runWithDeps(alloc, args, cfg, .{
@@ -98,7 +157,6 @@ index 8420285..f6c2f14 100644
          .load_startup_state = loadStartupStateDefault,
          .context_registry = context_registry,
          .tool_set = tool_set,
-@@ -1352,6 +1398,8 @@ pub fn run(alloc: Allocator, args: []const [:0]const u8, cfg: Config, context_re
          .load_mcp_host = cfg.load_mcp_host,
          .install_headless_interrupt = true,
      });
@@ -108,10 +166,10 @@ index 8420285..f6c2f14 100644
  
  fn selectOutputMode(quiet: bool, json: bool, stdout_is_tty: bool, no_color: bool) OutputMode {
 diff --git a/src/main.zig b/src/main.zig
-index e6361e1..77885fc 100644
+index 13e5bdd..f5ee935 100644
 --- a/src/main.zig
 +++ b/src/main.zig
-@@ -3455,6 +3455,9 @@ comptime {
+@@ -4996,6 +4996,9 @@ comptime {
          @export(&main, .{ .name = if (builtin.output_mode == .Lib) "berrry_fx_main" else "main" });
          if (builtin.output_mode == .Lib) {
              @export(&runEmbedded, .{ .name = "berrry_fx_run" });
@@ -121,7 +179,7 @@ index e6361e1..77885fc 100644
              @export(&embedded_process.configure, .{ .name = "berrry_fx_set_process_api" });
              @export(&embedded_process.probe, .{ .name = "berrry_fx_process_probe" });
              @export(&embedded_process.configurePipeline, .{ .name = "berrry_fx_set_pipeline_start" });
-@@ -3514,12 +3517,26 @@ pub fn main(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char)
+@@ -5064,12 +5067,26 @@ pub fn main(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char)
  }
  
  fn runEmbedded(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char, input: c_int, output: c_int, err: c_int) callconv(.c) c_int {

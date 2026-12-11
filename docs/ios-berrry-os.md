@@ -538,7 +538,12 @@ empty input, legacy text, and limits on both JS execution paths.
 `build/ios-js-binary-child-fixed.xcresult` passes; the signed device build
 passes in `build/ios-js-binary-child-device.log`. Device execution is unverified.
 
-Release check (2026-10-26): the embedded source is Fx v0.0.14, commit
+Update (2026-12-11): the embedded source is now Fx v0.0.20, commit
+`1da8221cafc4df7893d5afd78ede6b93f1413837`, the revision the Kindle/Android
+build (`hosts/kindle/build-fx-armv7.sh`) uses, so both share one
+`hosts/kindle/artifacts/fx-src` checkout. See "Fx v0.0.20 on iOS" below.
+
+Release check (2026-10-26): the embedded source was Fx v0.0.14, commit
 `1a070af32cdfaf8cd0da6de3dc7f053302828b17` (tagged 2026-10-16). Upstream reset
 its version numbers: v0.0.14 is newer than the v0.4.5 (`14f00f6b`) this app
 shipped before, although it sorts lower; compare tag dates, not version
@@ -590,6 +595,26 @@ title requests, idle preconnects, and schema 4 (resume progress is counted in
 `events.jsonl`). `tools/ios/tests/fx-sessions.cjs` passes against the session
 records the run attached. The `iphoneos` framework builds but has not run on
 hardware.
+
+### Fx v0.0.20 on iOS (2026-12-11)
+
+- Zig 0.17.1 (`minimum_zig_version` of v0.0.20). `zig-ios-embedded-io.patch`
+  was regenerated against its std (0.17.1 already drops `.ios` from the
+  `NullFile` list, so that hunk is gone) and `prepare-fx-zig-library.mjs`
+  checks the 0.17.1 `Io/Threaded.zig` SHA-256.
+- The eight `fx-*.patch` files were rebased onto v0.0.20 (3-way, one commit
+  per patch). Upstream changes they now follow: a closer thread ends fx on
+  SIGINT/SIGTERM/SIGHUP (`agent/runtime/closer.zig`), so the library build
+  starts no closer, installs no signal handlers and reopens the closer's claim
+  per run (`closer.reopenForEmbeddedRun`); terminal hang-up checks
+  (`terminal_hangup.zig`) read the borrowed descriptors; `FX_HOME` is reset
+  with the other borrowed state; `useFxHomeFromEnv` returns an error instead
+  of exiting the process.
+- CLI semantics the probes now expect: an unknown flag (`fx --record`) and
+  `fx replay` with no tape exit 2 (usage), not 1; `fx help --record` is help.
+  An ACP session that is created and closed with no turn writes nothing
+  (the pristine session is discarded), so `probe-fx-acp.mjs` checks only that
+  anything written stays under the job HOME's `.fx`.
 
 ### Fx login on iOS
 

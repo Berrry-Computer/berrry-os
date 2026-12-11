@@ -1,8 +1,18 @@
 diff --git a/src/core/execution/process_tree.zig b/src/core/execution/process_tree.zig
-index 27d7ca6..966ceca 100644
+index 451bde0..8757604 100644
 --- a/src/core/execution/process_tree.zig
 +++ b/src/core/execution/process_tree.zig
-@@ -1133,7 +1133,8 @@ fn captureSnapshot(alloc: Allocator, pid: std.posix.pid_t) !ProcessSnapshot {
+@@ -1502,7 +1502,8 @@ fn listProcessIds(alloc: Allocator, out: *std.ArrayList(std.posix.pid_t)) !void
+     switch (builtin.target.os.tag) {
+         .linux => try listLinuxProcessIds(alloc, out),
+         .macos => try listMacOSProcessIds(alloc, out),
+-        else => return error.ProcessTreeUnsupported,
++        // Keep callers' OutOfMemory arms valid on other targets.
++        else => return @as(error{ ProcessTreeUnsupported, OutOfMemory }!void, error.ProcessTreeUnsupported),
+     }
+ }
+ 
+@@ -3404,7 +3405,8 @@ fn captureSnapshot(alloc: Allocator, pid: std.posix.pid_t) !ProcessSnapshot {
      return switch (builtin.target.os.tag) {
          .linux => try captureLinuxSnapshot(alloc, pid),
          .macos => try captureMacOSSnapshot(pid),
@@ -13,10 +23,10 @@ index 27d7ca6..966ceca 100644
  }
  
 diff --git a/src/core/permissions/direct_command.zig b/src/core/permissions/direct_command.zig
-index bf594cd..df25e5d 100644
+index 24cfbd6..3cf78e1 100644
 --- a/src/core/permissions/direct_command.zig
 +++ b/src/core/permissions/direct_command.zig
-@@ -9,6 +9,7 @@ const debug_trace = @import("../shared/debug_trace.zig");
+@@ -12,6 +12,7 @@ const debug_trace = @import("../shared/debug_trace.zig");
  const io_mod = @import("../shared/io.zig");
  const mem_utils = @import("../shared/mem_utils.zig");
  const types = @import("../shared/types.zig");
@@ -24,9 +34,9 @@ index bf594cd..df25e5d 100644
  
  pub const direct_output_limit_bytes: usize = 65_536;
  const direct_output_read_chunk_bytes: usize = 4096;
-@@ -197,7 +198,9 @@ fn executeDirectReadOnlyWithLimitAndTestControls(
+@@ -256,7 +257,9 @@ fn runDirectReadOnly(
      }
-     try checkControl(execution_cfg);
+     try checkControl(execution_cfg, 0);
  
 -    if (builtin.target.os.tag != .macos and builtin.target.os.tag != .linux) {
 +    const embedded_mode = builtin.target.os.tag == .ios and builtin.output_mode == .Lib and embedded_process.available();
@@ -35,13 +45,13 @@ index bf594cd..df25e5d 100644
          return error.UnsupportedDirectPlatform;
      }
  
-@@ -205,7 +208,17 @@ fn executeDirectReadOnlyWithLimitAndTestControls(
+@@ -264,9 +267,19 @@ fn runDirectReadOnly(
      defer mem_utils.deinit_arena(scratch_state);
      const scratch = scratch_state.allocator();
  
 -    var children = try scratch.alloc(std.process.Child, plan.stages.len);
 +    var output = DirectOutput.init(alloc, execution_cfg);
-+    defer output.deinit();
++    errdefer output.deinit();
 +    var shared: SharedExecution = .{
 +        .cfg = execution_cfg,
 +        .budget = .{ .limit = output_limit },
@@ -51,23 +61,27 @@ index bf594cd..df25e5d 100644
 +    // The embedded host runs every stage as one job with its own relays.
 +    const process_count = if (embedded_mode) 1 else plan.stages.len;
 +    var children = try scratch.alloc(std.process.Child, process_count);
+     // Each stage's entry in the process door, released just before its reap.
+-    var slots = try scratch.alloc(process_group.Slot, plan.stages.len);
++    var slots = try scratch.alloc(process_group.Slot, process_count);
      var child_count: usize = 0;
      var group_id: ?std.posix.pid_t = null;
-     var pre_worker_cleanup_pending = true;
-@@ -214,14 +227,28 @@ fn executeDirectReadOnlyWithLimitAndTestControls(
+     var process_notified = false;
+@@ -277,7 +290,7 @@ fn runDirectReadOnly(
      };
      const started_ms = io_mod.milliTimestamp();
  
 -    while (child_count < plan.stages.len) : (child_count += 1) {
 +    while (child_count < process_count) : (child_count += 1) {
-         try checkControl(execution_cfg);
+         try checkControl(execution_cfg, child_count);
          const stage = plan.stages[child_count];
          var environment = try environmentForProfile(scratch, stage.environment_profile);
-         defer environment.deinit();
-         try command_runner.applyAgentEnvironment(&environment);
+@@ -286,7 +299,18 @@ fn runDirectReadOnly(
  
--        const child = std.process.spawn(io_mod.getIo(), .{
-+        const child = (if (embedded_mode) blk: {
+         // The first stage leads the pipeline's group; the door stops a later
+         // stage, which joins that group, by its pid alone.
+-        const spawned = process_group.spawn(io_mod.getIo(), .{
++        const spawned = (if (embedded_mode) blk: {
 +            const stages = try scratch.alloc([]const []const u8, plan.stages.len);
 +            for (plan.stages, 0..) |item, index| {
 +                if (item.environment_profile != stage.environment_profile) return error.UnsupportedDirectEnvironment;
@@ -77,37 +91,35 @@ index bf594cd..df25e5d 100644
 +                arguments[0] = name;
 +                stages[index] = arguments;
 +            }
-+            break :blk if (stages.len > 1)
-+                embedded_process.spawnMeteredPipeline(stages, plan.cwd, &environment, chargeEmbeddedRelay, &shared)
-+            else
-+                embedded_process.spawnPipeline(stages, plan.cwd, &environment);
-+        } else std.process.spawn(io_mod.getIo(), .{
++            break :blk spawnEmbedded(stages, plan.cwd, &environment, &shared);
++        } else process_group.spawn(io_mod.getIo(), .{
              .argv = stage.argv,
              .cwd = .{ .path = plan.cwd },
              .environ_map = &environment,
-@@ -232,14 +259,14 @@ fn executeDirectReadOnlyWithLimitAndTestControls(
+@@ -297,7 +321,7 @@ fn runDirectReadOnly(
                  (if (child_count == 0) 0 else group_id)
              else
                  null,
--        }) catch |err| {
-+        })) catch |err| {
+-        }, .{}) catch |err| {
++        }, .{})) catch |err| {
              return switch (err) {
                  error.FileNotFound => error.DirectExecutableUnavailable,
                  else => err,
-             };
-         };
+@@ -306,7 +330,7 @@ fn runDirectReadOnly(
+         const child = spawned.child;
          children[child_count] = child;
+         slots[child_count] = spawned.slot;
 -        if (child_count == 0 and builtin.target.os.tag != .windows and builtin.target.os.tag != .wasi) {
 +        if (!embedded_mode and child_count == 0 and builtin.target.os.tag != .windows and builtin.target.os.tag != .wasi) {
              group_id = child.id;
-         }
-         if (test_controls.after_spawn) |after_spawn| {
-@@ -247,19 +274,11 @@ fn executeDirectReadOnlyWithLimitAndTestControls(
+             if (child.id) |pid| {
+                 if (execution_cfg.on_process_started) |cb| {
+@@ -320,19 +344,11 @@ fn runDirectReadOnly(
          }
      }
  
 -    var output = DirectOutput.init(alloc, execution_cfg);
--    defer output.deinit();
+-    errdefer output.deinit();
 -    var shared: SharedExecution = .{
 -        .cfg = execution_cfg,
 -        .budget = .{ .limit = output_limit },
@@ -124,7 +136,7 @@ index bf594cd..df25e5d 100644
          workers[initialized_workers] = .{
              .shared = &shared,
              .source = children[index].stdout.?,
-@@ -273,10 +292,10 @@ fn executeDirectReadOnlyWithLimitAndTestControls(
+@@ -346,10 +362,10 @@ fn runDirectReadOnly(
  
      workers[initialized_workers] = .{
          .shared = &shared,
@@ -137,7 +149,7 @@ index bf594cd..df25e5d 100644
      initialized_workers += 1;
  
      for (children[0..child_count]) |*child| {
-@@ -299,7 +318,7 @@ fn executeDirectReadOnlyWithLimitAndTestControls(
+@@ -372,7 +388,7 @@ fn runDirectReadOnly(
              .{&workers[started_workers]},
          ) catch |err| {
              shared.commit(.output_failure, err);
@@ -145,8 +157,8 @@ index bf594cd..df25e5d 100644
 +            stopChildren(children[0..child_count], group_id, true);
              for (workers[started_workers..]) |*worker| worker.closeUnstarted();
              for (workers[0..started_workers]) |*worker| worker.thread.?.join();
-             waitChildren(children[0..child_count]);
-@@ -334,10 +353,10 @@ fn executeDirectReadOnlyWithLimitAndTestControls(
+             waitChildren(children[0..child_count], slots[0..child_count]);
+@@ -408,10 +424,10 @@ fn runDirectReadOnly(
          if (shared.isStopping()) {
              const now = io_mod.milliTimestamp();
              if (termination_started_ms == null) {
@@ -159,7 +171,7 @@ index bf594cd..df25e5d 100644
                  force_kill_sent = true;
              }
          }
-@@ -742,6 +761,21 @@ fn deadlineExpired(cfg: command_runner.Config) bool {
+@@ -839,6 +855,36 @@ fn deadlineExpired(cfg: command_runner.Config) bool {
      return io_mod.milliTimestamp() - started_ms >= @as(i64, @intCast(timeout_ms));
  }
  
@@ -172,6 +184,21 @@ index bf594cd..df25e5d 100644
 +    return if (charge.admit_chunk) 1 else 0;
 +}
 +
++/// The embedded host's job for every stage. It never enters the process
++/// door: the host cancels it by job, so its slot names no entry.
++fn spawnEmbedded(
++    stages: []const []const []const u8,
++    cwd: []const u8,
++    environment: *const std.process.Environ.Map,
++    shared: *SharedExecution,
++) !process_group.Spawned {
++    const child = try (if (stages.len > 1)
++        embedded_process.spawnMeteredPipeline(stages, cwd, environment, chargeEmbeddedRelay, shared)
++    else
++        embedded_process.spawnPipeline(stages, cwd, environment));
++    return .{ .child = child, .slot = .{ .index = 0, .value = 0 } };
++}
++
 +fn stopChildren(children: []std.process.Child, group_id: ?std.posix.pid_t, force: bool) void {
 +    if (builtin.target.os.tag == .ios and builtin.output_mode == .Lib and embedded_process.available()) {
 +        for (children) |*child| embedded_process.cancelChild(child);
@@ -181,20 +208,20 @@ index bf594cd..df25e5d 100644
  fn signalGroup(group_id: ?std.posix.pid_t, force: bool) void {
      if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return;
      const pid = group_id orelse return;
-@@ -761,7 +795,7 @@ fn closeChildPipes(child: *std.process.Child) void {
+@@ -858,7 +904,7 @@ fn closeChildPipes(child: *std.process.Child) void {
  }
  
- fn cleanupChildren(children: []std.process.Child, group_id: ?std.posix.pid_t) void {
+ fn cleanupChildren(children: []std.process.Child, slots: []const process_group.Slot, group_id: ?std.posix.pid_t) void {
 -    signalGroup(group_id, true);
 +    stopChildren(children, group_id, true);
      for (children) |*child| closeChildPipes(child);
-     waitChildren(children);
+     waitChildren(children, slots);
  }
 diff --git a/src/core/shell_command/command_effect.zig b/src/core/shell_command/command_effect.zig
-index 8f4b6c8..334acbc 100644
+index e2f2aa8..9c47cbb 100644
 --- a/src/core/shell_command/command_effect.zig
 +++ b/src/core/shell_command/command_effect.zig
-@@ -347,7 +347,8 @@ fn planWithGit(
+@@ -585,7 +585,8 @@ fn planWithGit(
      git_source: GitSource,
  ) std.mem.Allocator.Error!Admission {
      if (background) return .{ .approval_required = .background_process };
@@ -204,7 +231,7 @@ index 8f4b6c8..334acbc 100644
          return .{ .approval_required = .unsupported_platform };
      }
  
-@@ -367,6 +368,8 @@ fn planWithGit(
+@@ -605,6 +606,8 @@ fn planWithGit(
          else => return .{ .approval_required = .unsupported_shell },
      };
      if (segments.len == 0) return .{ .approval_required = .unknown_command };
@@ -213,7 +240,7 @@ index 8f4b6c8..334acbc 100644
      if (segments.len > max_direct_pipeline_stages) {
          return .{ .approval_required = .process_or_system };
      }
-@@ -383,7 +386,13 @@ fn planWithGit(
+@@ -621,7 +624,13 @@ fn planWithGit(
          const parsed = try parseStage(scratch, argv.tokens, target_os, &git);
          switch (parsed) {
              .approval_required => |reason| return .{ .approval_required = reason },
@@ -228,7 +255,7 @@ index 8f4b6c8..334acbc 100644
          }
      }
  
-@@ -545,9 +554,23 @@ fn planPrintf(
+@@ -782,9 +791,23 @@ fn planPrintf(
      } };
  }
  
@@ -253,7 +280,7 @@ index 8f4b6c8..334acbc 100644
          else => unreachable,
      };
  }
-@@ -649,7 +672,7 @@ fn planLs(
+@@ -897,7 +920,7 @@ fn planLs(
  
  fn lsPolicy(target_os: std.Target.Os.Tag) LsPolicy {
      return switch (target_os) {
@@ -263,10 +290,10 @@ index 8f4b6c8..334acbc 100644
              .forced_argv = &.{"-q"},
          },
 diff --git a/src/core/terminal/shell_resolver.zig b/src/core/terminal/shell_resolver.zig
-index f45dac5..761cb55 100644
+index e1aed94..ba2d37f 100644
 --- a/src/core/terminal/shell_resolver.zig
 +++ b/src/core/terminal/shell_resolver.zig
-@@ -130,6 +130,12 @@ pub fn environment(
+@@ -186,6 +186,12 @@ pub fn environment(
      configured_login_shell: ?[]const u8,
      profile: ?Profile,
  ) (ResolveError || Allocator.Error)!Environment {
