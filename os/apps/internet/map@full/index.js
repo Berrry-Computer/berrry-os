@@ -115,8 +115,43 @@ function pinchView(env, s, g, n) {
   return v;
 }
 
+// Native pinch (env.layers.track, a VSYNC host whose frame clock runs off
+// JS): every frame the engine scales the body and moves the labels' anchors
+// from the fingers itself, so a busy JS thread (a square painting, a tile
+// decoding) no longer stalls the map under them. JS still gets the pinch
+// events: they decide the mid-pinch redraws and the zoom it lands on. A pose
+// JS sets mid-pinch (a redraw at the pinch's zoom, a label layout) is made
+// for the gesture as JS last saw it: trackSync tells the engine which, and it
+// carries on from there with no jump. Elsewhere moveBody follows the events.
+var _trackSeen = 0;      // the last native pinch the engine reported
+function trackDeclare(env, L) {
+  var LY = env.layers;
+  if (!LY || !LY.track || !mapLive(env)) return;
+  var anchor = [], offs = [];
+  for (var i = 0; i < _labels.length; i++) {
+    var lb = _labels[i];
+    anchor.push('root/map/' + lb.node);
+    offs.push(lb.ax - lb.w / 2, lb.ay - lb.h / 2);
+  }
+  LY.track({ x: 0, y: L.viewTop, w: env.w, h: L.viewH, originX: 0, originY: L.viewTop,
+             scale: [MAP_BODY], anchor: anchor, anchorOffsets: offs });
+}
+// Is the engine moving this pinch? Asked on its first event (the engine has
+// already claimed it: the host posts the pinch before queueing it for JS).
+function trackClaim(env) {
+  var st = env.layers && env.layers.trackState ? env.layers.trackState() : null;
+  if (!st || st.gesture === _trackSeen) return false;
+  _trackSeen = st.gesture;
+  return true;
+}
+function trackSync(env) {
+  if (_gest && _gest.pinch && _gest.native && env.layers && env.layers.trackRebase)
+    env.layers.trackRebase(_gest.fx, _gest.fy, _gest.k);
+}
+
 // Put the body's center at screen point c (view-local in ui.to).
 function moveBody(env, c, duration) {
+  trackSync(env);
   _bodyOff = true;
   ui.to(env, 'body', { cx: c.x, cy: c.y - _mapRect.top, scale: c.k, duration: duration });
   if (_labelLayer) {
@@ -138,8 +173,10 @@ function syncLatLon(s) {
 // fingers where it is.
 function mapPinch(env, p, layered) {
   var s = env.state;
-  if (p.began || !_gest || !_gest.pinch)
+  if (p.began || !_gest || !_gest.pinch) {
     _gest = { pinch: true, f0x: p.x, f0y: p.y, k: 1, fx: p.x, fy: p.y, moveAt: Date.now(), at: { k: 1, x: p.x, y: p.y } };
+    if (layered && trackClaim(env)) { _gest.native = true; _bodyOff = true; }
+  }
   // Still: within 2% of scale and a few px of where it was when it last
   // moved (a slow pinch creeps under any per-event threshold).
   var ga = _gest.at;
@@ -161,7 +198,7 @@ function mapPinch(env, p, layered) {
   }
   if (!p.ended) {
     if (!layered) return false;
-    moveBody(env, gestureCardCenter(env, _gest), 0);
+    if (!_gest.native) moveBody(env, gestureCardCenter(env, _gest), 0);
     // Far enough from the texture's zoom: a frame redraws it there once the
     // fingers pause (mapTree, which keeps a timer for it from then on).
     var far = Math.abs(pinchStep(s, _gest.k) - (_gest.tex ? _gest.tex.n : 0)) > PINCH_REBASE_DZ;
@@ -172,6 +209,9 @@ function mapPinch(env, p, layered) {
   }
   var g = _gest;
   _gest = null;
+  // The engine stops at this same sample (the host posted it first); reading
+  // its state ends the tracking before the release moves the body itself.
+  if (g.native) env.layers.trackState();
   if (p.cancelled) return true;
   var n = layered ? pinchStep(s, p.scale) : pinchLevel(s, p.scale);
   if (!_mapRect) { s.zoom += n; return true; }
@@ -1261,6 +1301,7 @@ function layoutLabels(env, v, c, band, obstacles) {
 // part). No paint: one to() per label.
 function moveLabels(env, c, duration) {
   if (!_labelView || !_labels.length) return;
+  trackSync(env);
   _labelC = c;
   var B = _labelBand, shown = [], top = B.viewTop;
   for (var i = 0; i < _labels.length; i++) {
@@ -1640,6 +1681,7 @@ function mapTree(env) {
   // Labels kept from the last layout go where the new one put them (new
   // ones are created there by the reconcile).
   if (labelsLaid) moveLabels(env, labelC, 0);
+  trackDeclare(env, L);
   _chunkProf.tree = Date.now() - tree0;
   return tree;
 }
