@@ -1336,6 +1336,12 @@ int berrry_layers_frame(Runner *r);
  * settles on the UP without JS (env.layers.swipeArm). Never blocks. */
 int berrry_layers_touch(int phase, int x, int y);
 void berrry_layers_touch_handled(int gesture);
+/* The host's input thread, for every two-finger pinch sample (0 began, 1 move,
+ * 2 end, 3 cancel; midpoint on screen, scale relative to the began spread),
+ * the same values it queues for JS, before it queues them: a view JS declared
+ * with env.layers.track follows them on the frame clock. Never blocks. Only
+ * hosts with BerrryHost.layers_view_track call it. */
+void berrry_layers_pinch(int phase, int x, int y, double scale);
 /* Threaded hosts (JS on its own thread, docs/threading.md): set before the
  * first env.layers call. The JS thread then never presents; the host's display
  * thread calls berrry_layers_host_frame() each vsync to advance the clock and

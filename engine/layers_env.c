@@ -1331,6 +1331,132 @@ LAYERS_FN(js_layers_swipe_result_fn) {
     return JS_NewInt32(ctx, result);
 }
 
+/* track({x, y, w, h, originX, originY, scale: [keys], anchor: [keys],
+ * anchorOffsets: [dx, dy, ...]}) -> bool: the native view tracker for the
+ * next pinch (layer_engine_view_declare). A pinch whose first midpoint lands
+ * in the widget-local rect moves the layers named by full layer key (all
+ * children of one parent whose (0, 0) sits at originX/Y, widget-local) on the
+ * frame clock: `scale` keys scale and move with the fingers, `anchor` keys
+ * only move their anchor point (centre + offset) and keep their size.
+ * Declare it every render; false (and nothing armed) where the host has no
+ * such clock (BerrryHost.layers_view_track) or on INK. track(null) clears. */
+static int track_keys(JSContext *ctx, JSValueConst o, const char *name, int mode,
+                      char **keys, int *modes, float *offs, JSValueConst offv, int n, int cap) {
+    JSValue arr = JS_GetPropertyStr(ctx, o, name);
+    int32_t len = 0;
+    if (JS_IsArray(ctx, arr)) {
+        JSValue lv = JS_GetPropertyStr(ctx, arr, "length");
+        JS_ToInt32(ctx, &len, lv);
+        JS_FreeValue(ctx, lv);
+    }
+    if (len > 0) {
+        for (int64_t i = 0; i < len && n < cap; i++) {
+            JSValue v = JS_GetPropertyUint32(ctx, arr, (uint32_t)i);
+            char *k = dup_cstring(ctx, v);
+            JS_FreeValue(ctx, v);
+            if (!k) continue;
+            keys[n] = k;
+            modes[n] = mode;
+            offs[2 * n] = offs[2 * n + 1] = 0;
+            if (mode == 2 && JS_IsArray(ctx, offv)) {
+                for (int c = 0; c < 2; c++) {
+                    JSValue d = JS_GetPropertyUint32(ctx, offv, (uint32_t)(2 * i + c));
+                    double dv = 0;
+                    if (JS_IsNumber(d)) JS_ToFloat64(ctx, &dv, d);
+                    JS_FreeValue(ctx, d);
+                    offs[2 * n + c] = (float)dv;
+                }
+            }
+            n++;
+        }
+    }
+    JS_FreeValue(ctx, arr);
+    return n;
+}
+
+LAYERS_FN(js_layers_track) {
+    LAYERS_ENGINE();
+    if (!e) return JS_NewBool(ctx, 0);
+    if (!berrry_engine_host()->layers_view_track) layer_engine_set_view_track(e, 0);
+    else layer_engine_set_view_track(e, 1);
+    if (argc < 1 || !JS_IsObject(argv[0])) {
+        int locked = lock_outside_frame(e);
+        layer_engine_view_declare(e, NULL, 0, 0, 0, 0, 0, 0, NULL, NULL, NULL, 0);
+        if (locked) app_leave(e);
+        return JS_NewBool(ctx, 0);
+    }
+    JSValueConst o = argv[0];
+    enum { CAP = 1024 };
+    char **keys = (char **)calloc(CAP, sizeof(char *));
+    int *modes = (int *)calloc(CAP, sizeof(int));
+    float *offs = (float *)calloc(2 * CAP, sizeof(float));
+    if (!keys || !modes || !offs) {
+        free(keys); free(modes); free(offs);
+        return JS_NewBool(ctx, 0);
+    }
+    JSValue offv = JS_GetPropertyStr(ctx, o, "anchorOffsets");
+    int n = track_keys(ctx, o, "scale", 1, keys, modes, offs, JS_UNDEFINED, 0, CAP);
+    n = track_keys(ctx, o, "anchor", 2, keys, modes, offs, offv, n, CAP);
+    JS_FreeValue(ctx, offv);
+    int x = (int)obj_num(ctx, o, "x", 0, NULL) + r->draw_offset_x;
+    int y = (int)obj_num(ctx, o, "y", 0, NULL) + r->draw_offset_y;
+    int w = (int)obj_num(ctx, o, "w", 0, NULL);
+    int h = (int)obj_num(ctx, o, "h", 0, NULL);
+    /* Targets' values are layer space (to() adds LAYER_OX to widget-local). */
+    float ox = (float)obj_num(ctx, o, "originX", 0, NULL) + r->draw_offset_x - LAYER_OX(r);
+    float oy = (float)obj_num(ctx, o, "originY", 0, NULL) + r->draw_offset_y - LAYER_OY(r);
+    int locked = lock_outside_frame(e);
+    int ok = layer_engine_view_declare(e, layer_owner(r), x, y, w, h, ox, oy,
+                                       (const char *const *)keys, modes, offs, n);
+    if (locked) app_leave(e);
+    for (int i = 0; i < n; i++) free(keys[i]);
+    free(keys); free(modes); free(offs);
+    return JS_NewBool(ctx, ok);
+}
+
+/* trackState() -> null (no pinch tracked yet) or the last pinch the tracker
+ * took: {gesture, active, cancelled, k, x, y, x0, y0, frames, samples,
+ * maxGapMs, ms}, x/y widget-local. Reading it also steps the tracker, so a
+ * JS thread that reaches the release first sees it ended. */
+LAYERS_FN(js_layers_track_state) {
+    LAYERS_ENGINE();
+    if (!e) return JS_NULL;
+    LayerViewState st;
+    int locked = lock_outside_frame(e);
+    int ok = layer_engine_view_state(e, monotonic_ms(), &st);
+    if (locked) app_leave(e);
+    if (!ok) return JS_NULL;
+    JSValue out = JS_NewObject(ctx);
+    set_int(ctx, out, "gesture", st.gesture);
+    JS_SetPropertyStr(ctx, out, "active", JS_NewBool(ctx, st.active));
+    JS_SetPropertyStr(ctx, out, "cancelled", JS_NewBool(ctx, st.cancelled));
+    set_num(ctx, out, "k", st.k);
+    set_num(ctx, out, "x", st.x - r->draw_offset_x);
+    set_num(ctx, out, "y", st.y - r->draw_offset_y);
+    set_num(ctx, out, "x0", st.x0 - r->draw_offset_x);
+    set_num(ctx, out, "y0", st.y0 - r->draw_offset_y);
+    set_int(ctx, out, "frames", st.frames);
+    set_int(ctx, out, "samples", st.samples);
+    set_int(ctx, out, "maxGapMs", st.max_gap_ms);
+    set_int(ctx, out, "ms", st.ms);
+    return out;
+}
+
+/* trackRebase(fx, fy, k) -> bool: the content JS is about to show (and the
+ * poses it sets with to() from here) were made for the pinch at midpoint
+ * (fx, fy), widget-local, and scale k; the tracker carries on from there. */
+LAYERS_FN(js_layers_track_rebase) {
+    LAYERS_ENGINE();
+    if (!e || argc < 3) return JS_NewBool(ctx, 0);
+    float fx = (float)arg_num(ctx, argc, argv, 0, 0) + r->draw_offset_x;
+    float fy = (float)arg_num(ctx, argc, argv, 1, 0) + r->draw_offset_y;
+    float k = (float)arg_num(ctx, argc, argv, 2, 1);
+    int locked = lock_outside_frame(e);
+    int ok = layer_engine_view_rebase(e, fx, fy, k);
+    if (locked) app_leave(e);
+    return JS_NewBool(ctx, ok);
+}
+
 LAYERS_FN(js_layers_swipe_header) {
     LAYERS_ENGINE();
     if (!e || argc < 4) return JS_NewBool(ctx, 0);
@@ -1512,6 +1638,9 @@ void install_env_layers(JSContext *ctx, Runner *r, JSValue env) {
     put_fn(ctx, layers, "swipeArm", js_layers_swipe_arm, 4);
     put_fn(ctx, layers, "swipeResult", js_layers_swipe_result_fn, 0);
     put_fn(ctx, layers, "swipeBand", js_layers_swipe_band, 4);
+    put_fn(ctx, layers, "track", js_layers_track, 1);
+    put_fn(ctx, layers, "trackState", js_layers_track_state, 0);
+    put_fn(ctx, layers, "trackRebase", js_layers_track_rebase, 3);
     put_fn(ctx, layers, "swipeHeader", js_layers_swipe_header, 4);
     put_fn(ctx, layers, "swipeMove", js_layers_swipe_move, 9);
     put_fn(ctx, layers, "discard", js_layers_discard, 1);
@@ -1776,6 +1905,10 @@ int berrry_layers_wait_ms(Runner *r) {
  * primary-finger touch before it queues it for JS. */
 int berrry_layers_touch(int phase, int x, int y) {
     return layer_touch_post(phase, x, y, monotonic_ms());
+}
+
+void berrry_layers_pinch(int phase, int x, int y, double scale) {
+    layer_pinch_post(phase, x, y, (float)scale, monotonic_ms());
 }
 
 /* JS thread, after the input pass for that gesture's UP or cancel. */

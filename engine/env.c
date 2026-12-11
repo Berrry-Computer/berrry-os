@@ -466,6 +466,10 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     /* env.layers exists (BerrryHost.env_layers). Derived from the host table,
      * not guessed: Android leaves capabilities unset and always has them. */
     JS_SetPropertyStr(ctx, caps, "layers", JS_NewBool(ctx, berrry_engine_host()->env_layers ? 1 : 0));
+    /* env.layers.track moves a pinched view off the JS thread
+     * (BerrryHost.layers_view_track). Android, unset, has it on its GL worker. */
+    JS_SetPropertyStr(ctx, caps, "viewTrack",
+                      JS_NewBool(ctx, berrry_engine_host()->env_layers && host->layers_view_track ? 1 : 0));
     /* env.layers.gl really executes (BerrryHost.app_gl_ready): a GL context
      * came up. Android, unset, always has it through its GLES worker. */
     JS_SetPropertyStr(ctx, caps, "appGl",

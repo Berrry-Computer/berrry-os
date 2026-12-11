@@ -22,10 +22,15 @@
 //       (default: the moment the motion stops, i.e. mid-hold)
 //   touch.mjs ... --dump        print the uinput JSON instead of running it
 //
+// No `uinput` tool (Android 8.1, e.g. the Nexus 5X): on a userdebug build the
+// shell uid can write the real touchscreen node, so the same frames are played
+// into it by evplay (tools/android/evplay.c, built once with the NDK into
+// build/tools/ and pushed to /data/local/tmp).
+//
 // Device: ANDROID_SERIAL or -s SERIAL. Coordinates are screen pixels; the axis
 // range comes from `wm size`.
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, openSync, closeSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, openSync, closeSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -36,6 +41,9 @@ const INPUT_PROP_DIRECT = 1;
 const FRAME_MS = 8;       // ~120 Hz, like a real panel
 const SETUP_MS = 1200;    // InputReader needs the device added before the first frame
 const REMOTE = '/data/local/tmp/berrry-touch.jsonl';
+const ABS_MT_TOUCH_MAJOR = 48, ABS_MT_PRESSURE = 58;
+const EVPLAY = '/data/local/tmp/berrry-evplay';
+const HERE = new URL('.', import.meta.url).pathname;
 
 function die(msg) {
   process.stderr.write('touch.mjs: ' + msg + '\n');
@@ -181,14 +189,72 @@ function build(a, w, h) {
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// The device's own touchscreen node: the first with INPUT_PROP_DIRECT and MT X.
+function touchNode(serial) {
+  const out = adb(serial, ['shell', 'getevent', '-pl'], { encoding: 'utf8' }).stdout || '';
+  let dev = null;
+  for (const block of out.split(/^add device \d+: /m).slice(1)) {
+    if (/ABS_MT_POSITION_X/.test(block) && /INPUT_PROP_DIRECT/.test(block)) { dev = block.split(/\s/)[0]; break; }
+  }
+  return dev;
+}
+
+function evplayBinary() {
+  const out = join(HERE, '../../build/tools/evplay');
+  try { if (statSync(out).mtimeMs >= statSync(join(HERE, 'evplay.c')).mtimeMs) return out; } catch (e) {}
+  const sdk = process.env.ANDROID_HOME || join(process.env.HOME, 'Library/Android/sdk');
+  const ndk = process.env.ANDROID_NDK_HOME || join(sdk, 'ndk/28.0.13004108');
+  const cc = join(ndk, 'toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android27-clang');
+  mkdirSync(join(HERE, '../../build/tools'), { recursive: true });
+  const r = spawnSync(cc, ['-O2', '-o', out, join(HERE, 'evplay.c')], { stdio: 'inherit' });
+  if (r.status !== 0) die('cannot build evplay with ' + cc);
+  return out;
+}
+
+// uinput JSONL -> evplay script for a real node: drop the register, add the
+// pressure/size a panel reports with each new finger.
+function evplayScript(lines) {
+  const out = [];
+  for (const l of lines) {
+    const o = JSON.parse(l);
+    if (o.command === 'delay') out.push('d ' + o.duration);
+    if (o.command !== 'inject') continue;
+    for (let i = 0; i < o.events.length; i += 3) {
+      const [t, c, v] = o.events.slice(i, i + 3);
+      out.push('e ' + t + ' ' + c + ' ' + v);
+      if (t === EV_ABS && c === ABS_MT_TRACKING_ID && v >= 0)
+        out.push('e 3 ' + ABS_MT_PRESSURE + ' 60', 'e 3 ' + ABS_MT_TOUCH_MAJOR + ' 6');
+    }
+  }
+  return out.join('\n') + '\n';
+}
+
+let movedAtShift = 0;
+
 async function main() {
   const a = parseArgs(process.argv.slice(2));
   const [w, h] = a.dump ? [1084, 2412] : screenSize(a.serial);
   const { script, movedAt } = build(a, w, h);
-  const text = script.lines.join('\n') + '\n';
+  let text = script.lines.join('\n') + '\n';
   if (a.dump) {
     process.stdout.write(text);
     return;
+  }
+  let remoteCmd = 'uinput - < ' + REMOTE;
+  const hasUinput = (adb(a.serial, ['shell', 'command -v uinput'], { encoding: 'utf8' }).stdout || '').trim();
+  if (!hasUinput) {
+    const node = touchNode(a.serial);
+    if (!node) die('no uinput tool and no writable touchscreen node on the device');
+    const bin = evplayBinary();
+    if (adb(a.serial, ['push', bin, EVPLAY], { stdio: ['ignore', 'ignore', 'inherit'] }).status !== 0) die('adb push evplay failed');
+    adb(a.serial, ['shell', 'chmod 755 ' + EVPLAY]);
+    // The uinput timeline starts with SETUP_MS of device registration; a real node needs none.
+    script.lines = script.lines.filter(l => !l.includes('"register"'));
+    script.lines.shift();
+    script.touchAt = 0;
+    movedAtShift = SETUP_MS;
+    text = evplayScript(script.lines);
+    remoteCmd = EVPLAY + ' ' + node + ' < ' + REMOTE;
   }
   const dir = mkdtempSync(join(tmpdir(), 'berrry-touch-'));
   const local = join(dir, 'touch.jsonl');
@@ -199,12 +265,12 @@ async function main() {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  const proc = spawn('adb', (a.serial ? ['-s', a.serial] : []).concat(['shell', 'uinput - < ' + REMOTE]),
+  const proc = spawn('adb', (a.serial ? ['-s', a.serial] : []).concat(['shell', remoteCmd]),
                      { stdio: 'inherit' });
   const done = new Promise(r => proc.on('exit', code => r(code == null ? 1 : code)));
   if (a.shot) {
     const at = script.touchAt + (a.shotAt != null ? a.shotAt
-                                 : movedAt - script.touchAt + Math.min(a.holdMs, 400) / 2);
+                                 : movedAt - movedAtShift - script.touchAt + Math.min(a.holdMs, 400) / 2);
     await sleep(at);
     const fd = openSync(a.shot, 'w');
     try {

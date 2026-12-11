@@ -267,7 +267,7 @@ int advance_layer(Layer* l, int64_t now_ms) {
 
 int any_active(const LayerEngine* e) {
     if (e->swipe_dragging || e->swipe_anim.active || e->swipe_commit_pending ||
-        e->swipe_transition_active)
+        e->swipe_transition_active || e->view_active)
         return 1;
     if (e->field_anim_count > 0) return 1;
     if (e->shared_control &&
@@ -475,6 +475,7 @@ void layer_engine_destroy(LayerEngine* e) {
         free(e->gl_programs[i].vertex_source);
         free(e->gl_programs[i].fragment_source);
     }
+    free(e->view_targets);
     free(e->layers);
     free(e->active_slots);
     free(e->free_slots);
@@ -609,6 +610,14 @@ void layer_engine_end_render(LayerEngine* e) {
         release_layer_slot(e, slot);
     }
     if (e->swipe_band_h && e->swipe_band_generation != e->generation) e->swipe_band_h = 0;
+    /* A tracked view lives as long as its owner keeps layers: a retained
+     * tree's render that skips layout() re-declares nothing and keeps it. */
+    if (e->view_count && !e->view_active && e->view_generation != e->generation) {
+        int alive = 0;
+        for (int i = 0; i < e->count && !alive; i++)
+            alive = !strcmp(e->layers[e->active_slots[i]].owner, e->view_owner);
+        if (!alive) e->view_count = 0;
+    }
     e->in_render = 0;
     /* A page swipe is a scene of its own: with no layers it still needs base
      * kept and composed until it settles. */
@@ -751,6 +760,10 @@ static int card_impl(LayerEngine* e, const char* owner, const char* key,
     return 1;
 }
 
+static ViewTarget* view_target_for(LayerEngine* e, int slot);
+static int view_resolve(LayerEngine* e, ViewTarget* t);
+static void view_apply(LayerEngine* e, ViewTarget* t);
+
 int layer_engine_to(LayerEngine* e, const char* owner, const char* key,
                     const LayerTarget* t, int64_t now_ms) {
     if (!e || !t) return 0;
@@ -760,8 +773,21 @@ int layer_engine_to(LayerEngine* e, const char* owner, const char* key,
     advance_layer(l, now_ms);
     int duration_ms = layer_ink(e) ? 0 : t->duration_ms;
     float vals[5] = { t->cx, t->cy, t->scale, t->rotation, t->opacity };
+    /* A layer the view tracker is moving: JS's pose is where it belongs at
+     * the tracker's reference state (layer_engine_view_rebase), and the
+     * pinch keeps moving it from there. */
+    ViewTarget* vt = e->view_active ? view_target_for(e, idx) : NULL;
+    int vn = vt ? (vt->mode == 1 ? 3 : 2) : 0;
+    if (vt && view_resolve(e, vt)) {
+        for (int f = 0; f < vn; f++)
+            if (t->mask & (1u << f)) vt->base[f] = vals[f];
+    } else {
+        vt = NULL;
+        vn = 0;
+    }
     for (int f = 0; f < 5; f++) {
         if (!(t->mask & (1u << f))) continue;
+        if (f < vn) continue;
         clear_soa_owner(l, f);
         /* This field now belongs to whoever calls to(); card() declarations
          * stop re-seeding it. */
@@ -776,6 +802,7 @@ int layer_engine_to(LayerEngine* e, const char* owner, const char* key,
         }
     }
     sync_legacy_fields(e, idx);
+    if (vt) view_apply(e, vt);
     e->dirty = 1;
     return 1;
 }
@@ -1627,8 +1654,12 @@ static void* g_touch_kick_arg;
 
 void layer_touch_set_kick(void (*kick)(void* arg), void* arg) {
     pthread_mutex_lock(&g_touch_mutex);
-    g_touch_kick = kick;
-    g_touch_kick_arg = arg;
+    /* (NULL, arg) clears only arg's own hook: a replaced engine's thread
+     * exits after the new one registered, and must not unhook it. */
+    if (kick || !arg || arg == g_touch_kick_arg) {
+        g_touch_kick = kick;
+        g_touch_kick_arg = kick ? arg : NULL;
+    }
     pthread_mutex_unlock(&g_touch_mutex);
 }
 
@@ -1830,6 +1861,268 @@ int layer_engine_swipe_result(LayerEngine* e, int64_t now_ms) {
     int result = e->swipe_native_result;
     e->swipe_native_result = 0;
     return result;
+}
+
+/* ---- View tracker: two fingers move a declared layer group, not JS -------
+ * The pinch mailbox is the touch mailbox's twin: the host's input thread
+ * posts every pinch sample (the same midpoint and scale it queues for JS)
+ * under its own small lock and never waits on the engine. The frame clock
+ * claims a pinch that began in the declared rect and, every frame until the
+ * fingers lift, puts each target where the latest sample says: a pinch of k
+ * about the midpoint f maps a point p (parent space) to f + (p - f_ref) * k /
+ * k_ref. JS keeps getting the pinch events for its redraw decisions and its
+ * final state; it no longer sets a transform per event. */
+typedef struct {
+    int gesture;                /* bumped by every began */
+    int phase;                  /* the latest: 0 began, 1 move, 2 end, 3 cancel */
+    int x0, y0, x, y;
+    float scale;
+    int seq;                    /* bumped by every sample */
+    int64_t ms;
+    int64_t post_gap;           /* the longest the input side went quiet */
+} PinchBox;
+static PinchBox g_pinch;
+static pthread_mutex_t g_pinch_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+void layer_pinch_post(int phase, int x, int y, float scale, int64_t ms) {
+    pthread_mutex_lock(&g_pinch_mutex);
+    if (phase == 0) {
+        g_pinch.gesture++;
+        g_pinch.x0 = x; g_pinch.y0 = y;
+    }
+    /* Nothing after the end counts (a lifted pinch's leftover finger). */
+    if (phase == 0 || g_pinch.phase < 2) {
+        if (phase == 0) g_pinch.post_gap = 0;
+        else if (ms - g_pinch.ms > g_pinch.post_gap) g_pinch.post_gap = ms - g_pinch.ms;
+        g_pinch.phase = phase;
+        g_pinch.x = x; g_pinch.y = y;
+        g_pinch.scale = scale > 0 ? scale : 1;
+        g_pinch.ms = ms;
+        g_pinch.seq++;
+    }
+    pthread_mutex_unlock(&g_pinch_mutex);
+    /* The parked frame clock must run to see it (touch_kick). */
+    pthread_mutex_lock(&g_touch_mutex);
+    if (g_touch_kick) g_touch_kick(g_touch_kick_arg);
+    pthread_mutex_unlock(&g_touch_mutex);
+}
+
+static PinchBox pinch_snapshot(void) {
+    pthread_mutex_lock(&g_pinch_mutex);
+    PinchBox p = g_pinch;
+    pthread_mutex_unlock(&g_pinch_mutex);
+    return p;
+}
+
+void layer_engine_set_view_track(LayerEngine* e, int on) {
+    if (e) e->view_ok = on != 0;
+}
+
+int layer_engine_view_supported(const LayerEngine* e) {
+    return e && e->view_ok && !layer_ink(e);
+}
+
+/* Write a tracked pose the way to() with no duration does. */
+static void view_put(LayerEngine* e, int slot, float cx, float cy, float scale, int with_scale) {
+    Layer* l = &e->layers[slot];
+    float v[3] = { cx, cy, scale };
+    int changed = 0;
+    for (int f = 0; f < (with_scale ? 3 : 2); f++) {
+        if (l->present[f] == v[f] && l->model[f] == v[f] && !l->anim[f].active) continue;
+        clear_soa_owner(l, f);
+        l->moved_mask |= (uint8_t)(1u << f);
+        l->model[f] = l->present[f] = v[f];
+        l->anim[f].active = 0;
+        changed = 1;
+    }
+    if (changed) {
+        sync_legacy_fields(e, slot);
+        e->dirty = 1;
+    }
+}
+
+/* Find the target's layer; a layer seen for the first time (or remade)
+ * starts from the pose it has: JS made it for the current reference. */
+static int view_resolve(LayerEngine* e, ViewTarget* t) {
+    int slot = find_layer(e, e->view_owner, t->key);
+    if (slot != t->slot) { t->slot = slot; t->has_base = 0; }
+    if (slot < 0) return 0;
+    if (!t->has_base) {
+        Layer* l = &e->layers[slot];
+        t->base[0] = l->model[0]; t->base[1] = l->model[1]; t->base[2] = l->model[2];
+        t->has_base = 1;
+    }
+    return 1;
+}
+
+/* The pose of t with the fingers at (fx, fy) and scale q relative to the
+ * reference state. */
+static void view_pose(const LayerEngine* e, const ViewTarget* t, float fx, float fy,
+                      float q, float out[3]) {
+    float px = t->base[0] + t->dx, py = t->base[1] + t->dy;
+    out[0] = fx + (px - e->view_rfx) * q - t->dx;
+    out[1] = fy + (py - e->view_rfy) * q - t->dy;
+    out[2] = t->mode == 1 ? t->base[2] * q : t->base[2];
+}
+
+static void view_apply(LayerEngine* e, ViewTarget* t) {
+    if (!view_resolve(e, t)) return;
+    float pose[3];
+    view_pose(e, t, e->view_fx, e->view_fy, e->view_k / e->view_rk, pose);
+    view_put(e, t->slot, pose[0], pose[1], pose[2], t->mode == 1);
+}
+
+static ViewTarget* view_target_for(LayerEngine* e, int slot) {
+    const Layer* l = &e->layers[slot];
+    if (strcmp(l->owner, e->view_owner)) return NULL;
+    for (int i = 0; i < e->view_count; i++)
+        if (!strcmp(e->view_targets[i].key, l->key)) return &e->view_targets[i];
+    return NULL;
+}
+
+int layer_engine_view_declare(LayerEngine* e, const char* owner, int x, int y, int w, int h,
+                              float ox, float oy, const char* const* keys, const int* modes,
+                              const float* offs, int n) {
+    if (!e) return 0;
+    if (n <= 0 || !owner || !keys || !layer_engine_view_supported(e)) {
+        if (!e->view_active) e->view_count = 0;
+        return 0;
+    }
+    /* An active pinch keeps its own frame of reference: the same owner and
+     * origin, or its targets stay as they are until it ends. */
+    if (e->view_active && (strcmp(owner, e->view_owner) ||
+                           fabsf(ox - e->view_ox) > .5f || fabsf(oy - e->view_oy) > .5f)) {
+        e->view_generation = e->generation;
+        return 1;
+    }
+    ViewTarget* next = (ViewTarget*)calloc((size_t)n, sizeof(ViewTarget));
+    if (!next) return 0;
+    for (int i = 0; i < n; i++) {
+        ViewTarget* t = &next[i];
+        snprintf(t->key, sizeof(t->key), "%s", keys[i] ? keys[i] : "");
+        t->mode = modes && modes[i] == 2 ? 2 : 1;
+        t->dx = offs && t->mode == 2 ? offs[2 * i] : 0;
+        t->dy = offs && t->mode == 2 ? offs[2 * i + 1] : 0;
+        t->slot = -1;
+        if (!e->view_active) continue;
+        /* Mid-pinch: a target it already moves keeps its base. */
+        for (int j = 0; j < e->view_count; j++) {
+            ViewTarget* o = &e->view_targets[j];
+            if (strcmp(o->key, t->key)) continue;
+            t->slot = o->slot; t->has_base = o->has_base;
+            memcpy(t->base, o->base, sizeof(t->base));
+            break;
+        }
+    }
+    free(e->view_targets);
+    e->view_targets = next;
+    e->view_count = e->view_cap = n;
+    snprintf(e->view_owner, sizeof(e->view_owner), "%s", owner);
+    e->view_rect[0] = x; e->view_rect[1] = y; e->view_rect[2] = w; e->view_rect[3] = h;
+    e->view_ox = ox; e->view_oy = oy;
+    e->view_generation = e->generation;
+    return 1;
+}
+
+static void view_end(LayerEngine* e, int phase, int64_t now_ms) {
+    e->view_active = 0;
+    e->view_phase = phase;
+    /* max gap: between frames that applied a new sample; frame gap: between
+     * any two frames of the clock; input gap: between two samples posted. */
+    LOGI("view track: %d frames %d samples in %lld ms, max gap %lld ms, "
+         "frame gap %lld ms, input gap %lld ms, k=%.3f%s",
+         e->view_frames, e->view_samples, (long long)(now_ms - e->view_start_ms),
+         (long long)e->view_max_gap_ms, (long long)e->view_max_poll_gap_ms,
+         (long long)pinch_snapshot().post_gap, e->view_k,
+         phase == 3 ? " (cancelled)" : "");
+}
+
+int layer_engine_view_poll(LayerEngine* e, int64_t now_ms) {
+    if (!e) return 0;
+    PinchBox p = pinch_snapshot();
+    if (!e->view_active) {
+        if (!p.gesture || p.gesture == e->view_seen) return 0;
+        /* Only at first sight: a pinch JS has been moving itself is not
+         * taken over halfway. */
+        e->view_seen = p.gesture;
+        if (!e->view_count || !layer_engine_view_supported(e) || p.phase >= 2) return 0;
+        const int* r = e->view_rect;
+        if (p.x0 < r[0] || p.x0 >= r[0] + r[2] || p.y0 < r[1] || p.y0 >= r[1] + r[3]) return 0;
+        e->view_active = 1;
+        e->view_claimed = e->view_gesture = p.gesture;
+        e->view_rfx = (float)p.x0 - e->view_ox;
+        e->view_rfy = (float)p.y0 - e->view_oy;
+        e->view_rk = 1;
+        e->view_fx = e->view_rfx; e->view_fy = e->view_rfy; e->view_k = 1;
+        e->view_seq = p.seq - 1;
+        e->view_frames = e->view_samples = 0;
+        e->view_start_ms = e->view_last_ms = now_ms;
+        e->view_max_gap_ms = 0;
+        e->view_poll_ms = now_ms;
+        e->view_max_poll_gap_ms = 0;
+        e->view_phase = 0;
+        for (int i = 0; i < e->view_count; i++) {
+            e->view_targets[i].slot = -1;
+            e->view_targets[i].has_base = 0;
+        }
+    }
+    if (now_ms - e->view_poll_ms > e->view_max_poll_gap_ms)
+        e->view_max_poll_gap_ms = now_ms - e->view_poll_ms;
+    e->view_poll_ms = now_ms;
+    if (p.gesture != e->view_gesture) {
+        /* Another pinch began before this one's end reached us. */
+        view_end(e, 2, now_ms);
+        return 0;
+    }
+    if (p.seq != e->view_seq) {
+        e->view_seq = p.seq;
+        e->view_fx = (float)p.x - e->view_ox;
+        e->view_fy = (float)p.y - e->view_oy;
+        e->view_k = p.scale;
+        e->view_samples++;
+        if (e->view_samples > 1 && now_ms - e->view_last_ms > e->view_max_gap_ms)
+            e->view_max_gap_ms = now_ms - e->view_last_ms;
+        e->view_last_ms = now_ms;
+        e->view_frames++;
+    }
+    /* Every frame, not only on a new sample: a to() or a layer JS just made
+     * goes back where the pinch has it. */
+    for (int i = 0; i < e->view_count; i++) view_apply(e, &e->view_targets[i]);
+    if (p.phase >= 2) view_end(e, p.phase, now_ms);
+    return e->view_active;
+}
+
+int layer_engine_view_rebase(LayerEngine* e, float fx, float fy, float k) {
+    if (!e || !e->view_active || !(k > 0)) return 0;
+    fx -= e->view_ox; fy -= e->view_oy;
+    float q = k / e->view_rk;
+    for (int i = 0; i < e->view_count; i++) {
+        ViewTarget* t = &e->view_targets[i];
+        if (!t->has_base) continue;
+        /* Its pose at the new reference state, under the old one. */
+        float pose[3];
+        view_pose(e, t, fx, fy, q, pose);
+        memcpy(t->base, pose, sizeof(pose));
+    }
+    e->view_rfx = fx; e->view_rfy = fy; e->view_rk = k;
+    return 1;
+}
+
+int layer_engine_view_state(LayerEngine* e, int64_t now_ms, LayerViewState* out) {
+    if (!e || !out) return 0;
+    layer_engine_view_poll(e, now_ms);
+    memset(out, 0, sizeof(*out));
+    if (!e->view_claimed) return 0;
+    out->gesture = e->view_claimed;
+    out->active = e->view_active;
+    out->cancelled = !e->view_active && e->view_phase == 3;
+    out->k = e->view_k;
+    out->x = e->view_fx + e->view_ox; out->y = e->view_fy + e->view_oy;
+    out->x0 = e->view_rfx + e->view_ox; out->y0 = e->view_rfy + e->view_oy;
+    out->frames = e->view_frames; out->samples = e->view_samples;
+    out->max_gap_ms = (int)e->view_max_gap_ms;
+    out->ms = (int)(e->view_last_ms - e->view_start_ms);
+    return 1;
 }
 
 void advance_swipe(LayerEngine* e, int64_t now_ms) {

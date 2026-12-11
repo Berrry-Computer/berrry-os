@@ -944,6 +944,107 @@ static void owned_card(LayerEngine* e, const char* owner, const char* key, int w
     layer_engine_card(e, owner, key, &spec, &init);
 }
 
+/* ---- view tracker: two fingers move a declared group while JS is busy ----
+ * JS declares the view while it renders and then says nothing: the host's
+ * pinch samples alone must scale the body about the fingers and move the
+ * label's anchor (keeping its size). A to() after a rebase sets the pose
+ * at the rebased state, and the pinch carries on from there. */
+static void view_cards(LayerEngine* e, FrameBuffer* fb, int declare_view, int64_t t) {
+    layer_engine_restore_base(e);
+    layer_engine_begin_render(e);
+    base(fb);
+    owned_card(e, "v", "body", 20, 20, RED, "body", 50, 50);
+    owned_card(e, "v", "lbl", 10, 6, RED, "lbl", 70, 50);
+    if (declare_view) {
+        const char* keys[2] = { "body", "lbl" };
+        int modes[2] = { 1, 2 };
+        float offs[4] = { 0, 0, -2, 0 };
+        layer_engine_view_declare(e, "v", 0, 0, W, H, 0, 0, keys, modes, offs, 2);
+    }
+    layer_engine_end_render(e);
+    layer_engine_capture_and_composite(e, t);
+}
+static int near(float a, float b) { return fabsf(a - b) < 0.01f; }
+static void view_track(void) {
+    FrameBuffer fb;
+    memset(&fb, 0, sizeof(fb));
+    fb.w = W; fb.h = H;
+    fb.pixels = (uint32_t*)calloc(W * H, sizeof(uint32_t));
+    LayerEngine* e = layer_engine_create(&fb, NULL);
+    layer_engine_set_cadence(e, LAYER_CADENCE_VSYNC);
+    view_cards(e, &fb, 0, 1000);
+    const char* keys[1] = { "body" };
+    int modes[1] = { 1 };
+    check("view: a host without the clock declines",
+          !layer_engine_view_declare(e, "v", 0, 0, W, H, 0, 0, keys, modes, NULL, 1));
+    layer_engine_set_view_track(e, 1);
+    view_cards(e, &fb, 1, 1100);
+
+    LayerTarget b, l;
+    LayerViewState st;
+    layer_pinch_post(0, 50, 50, 1, 1200);
+    layer_pinch_post(1, 50, 50, 2, 1208);
+    layer_engine_animate_and_composite(e, 1210);
+    layer_engine_present(e, "v", "body", &b);
+    layer_engine_present(e, "v", "lbl", &l);
+    check("view: the body scales about the fingers with no JS", near(b.scale, 2) && near(b.cx, 50));
+    /* Anchor point 68: 50 + 18 * 2 = 86, the centre 2 px right of it. */
+    check("view: the label's anchor moves, its size stays", near(l.cx, 88) && near(l.scale, 1));
+    layer_pinch_post(1, 60, 50, 2, 1216);
+    layer_engine_animate_and_composite(e, 1218);
+    layer_engine_present(e, "v", "body", &b);
+    check("view: the midpoint pans", near(b.cx, 60) && near(b.cy, 50));
+    check("view: JS sees it tracked", layer_engine_view_state(e, 1219, &st) && st.active && near(st.k, 2));
+
+    /* JS publishes content for the state it saw (60, 50, 2) and sets the
+     * label's pose there; nothing on screen jumps. */
+    check("view: rebase", layer_engine_view_rebase(e, 60, 50, 2));
+    layer_engine_animate_and_composite(e, 1220);
+    layer_engine_present(e, "v", "body", &b);
+    check("view: a rebase is continuous", near(b.cx, 60) && near(b.scale, 2));
+    LayerTarget to;
+    memset(&to, 0, sizeof(to));
+    to.cx = 95; to.mask = LAYER_CX;
+    layer_engine_to(e, "v", "lbl", &to, 1221);
+    layer_engine_present(e, "v", "lbl", &l);
+    check("view: a to() lands at the current state", near(l.cx, 95));
+    layer_pinch_post(1, 60, 50, 4, 1230);
+    layer_engine_animate_and_composite(e, 1232);
+    layer_engine_present(e, "v", "body", &b);
+    layer_engine_present(e, "v", "lbl", &l);
+    check("view: the pinch carries on from the rebase", near(b.scale, 4) && near(b.cx, 60));
+    /* Anchor 93: 60 + 33 * 2 = 126, centre 128. */
+    check("view: and from JS's label pose", near(l.cx, 128));
+    /* A JS render mid-pinch re-declares; the tracker keeps its bases. */
+    view_cards(e, &fb, 1, 1240);
+    layer_engine_animate_and_composite(e, 1242);
+    layer_engine_present(e, "v", "body", &b);
+    check("view: a render mid-pinch does not move it", near(b.scale, 4) && near(b.cx, 60));
+
+    layer_pinch_post(2, 60, 50, 4, 1250);
+    check("view: the end reaches JS first", layer_engine_view_state(e, 1251, &st) && !st.active &&
+          near(st.k, 4) && near(st.x, 60) && st.samples >= 3);
+    layer_engine_present(e, "v", "body", &b);
+    check("view: the last pose stays for JS to rebase onto", near(b.scale, 4));
+    check("view: then nothing more needs frames", !layer_engine_view_poll(e, 1260));
+
+    /* INK never tracks. */
+    layer_engine_set_cadence(e, LAYER_CADENCE_INK);
+    view_cards(e, &fb, 1, 1400);
+    LayerTarget rest;
+    memset(&rest, 0, sizeof(rest));
+    rest.cx = 50; rest.scale = 1; rest.mask = LAYER_CX | LAYER_SCALE;
+    layer_engine_to(e, "v", "body", &rest, 1401);
+    layer_pinch_post(0, 50, 50, 1, 1402);
+    layer_pinch_post(1, 50, 50, 3, 1408);
+    layer_engine_animate_and_composite(e, 1410);
+    layer_engine_present(e, "v", "body", &b);
+    check("view: INK never tracks", near(b.scale, 1) && !layer_engine_view_poll(e, 1411));
+    layer_pinch_post(2, 50, 50, 3, 1420);
+    layer_engine_destroy(e);
+    free(fb.pixels);
+}
+
 static void parent_to(LayerEngine* e, const char* owner, const char* key,
                       const char* parent, const char* parent_owner, float ty) {
     LayerNodeConfig c;
@@ -1183,6 +1284,7 @@ int main(void) {
     zero_layer_swipe(LAYER_CADENCE_INK);
     native_swipe();
     band_swipe();
+    view_track();
     scene_equivalence();
     rotated_texture_equivalence();
     parent_across_owners();

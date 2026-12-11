@@ -132,6 +132,13 @@ typedef struct BerrryHost {
      * to its compositor. Re-read every frame, so the host can drop back to
      * software (return 0) at any time. NULL -> 0. */
     int (*layers_native)(struct Runner *r);
+    /* 1: the host posts every two-finger pinch sample to the engine from its
+     * input thread (berrry_layers_pinch) and steps the layer engine on a
+     * frame clock off the JS thread, so env.layers.track (the native view
+     * tracker) can move a declared layer group while JS is busy. VSYNC only.
+     * Sets env.capabilities.viewTrack. 0: track() declines and widgets keep
+     * moving layers from their pinch events (iOS, Kindle, the Mac). */
+    int layers_view_track;
     /* App shader layers (env.layers.gl) execute on this host: its own GL
      * backend came up (iOS: hosts/ios/LayerGL.m, an ES3 context on a GL thread
      * running engine/layers/gles/). Sets env.capabilities.appGl and

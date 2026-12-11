@@ -12,8 +12,10 @@ moves, with the JS thread asleep (`render_thread_main`/`render_frame` in
 `hosts/android/jni/layer_gpu.c`). iOS presents through Core Animation, Kindle and the Mac composite
 on the CPU; there C steps the scene without calling JS, but on the JS
 thread's tick, so a busy JS thread stalls motion on those hosts. Paging
-and pinch are fed by JS per touch sample on every host. Both gaps and the
-fix: "Never block on JS" below.
+is fed by JS per touch sample on every host, and so is pinch except on
+Android, where a layer group opted in with `env.layers.track` is pinched by
+the render thread ("Built: the pinch half of `view`" below). The gaps and
+the fix: "Never block on JS" below.
 
 Status: the usable non-Vulkan engine is implemented (August 2026): 16,384 slots, the
 24-field SoA MODEL/PRESENT schema, a 65,536-entry no-copy JS patch ring,
@@ -953,6 +955,41 @@ UP      engine settles (page / fling / snap) on its own clock, then
         JS updates env.state and renders once after the settle
         (whenIdle).
 ```
+
+#### Built: the pinch half of `view` (December 2026)
+
+Two fingers only; one-finger pan, snap, fling and double tap are still JS.
+
+```
+capability   env.capabilities.viewTrack (BerrryHost.layers_view_track):
+             Android only; iOS, Kindle, the Mac leave it 0 and keep the
+             JS path. Never on INK. setprop debug.vibe.view_track 0 = off
+declare      env.layers.track({x, y, w, h, originX, originY,
+               scale: [full keys],      pinch scales + moves them
+               anchor: [full keys],     only their anchor moves (labels
+               anchorOffsets: [dx, dy, ...]})   stay screen-size)
+             each layout; null clears. Kept while the owner has layers.
+feed         host_android.c post_pinch -> berrry_layers_pinch -> a mailbox
+             (layer_pinch_post) + touch kick, before the event is queued
+             for JS. The render thread (layer_engine_view_poll, every
+             frame in render_frame) claims a pinch that began in the rect
+             and sets each target to f + (base - f_ref) * k / k_ref.
+JS           trackState() -> {gesture, active, k, x, y, ...}: a new
+             gesture id = the engine has it. Mid-pinch a JS pose (a redraw
+             at the pinch's zoom, a label layout) is made for the gesture
+             as JS last saw it: trackRebase(fx, fy, k) first, then to();
+             to() on a tracked layer sets its base, the pinch carries on
+             from there. On release JS reads trackState() (ends tracking
+             at the same sample) and rebases as before.
+log          "view track: N frames N samples in T ms, max gap, frame gap,
+             input gap" per pinch (VibeLayers).
+```
+
+The map (`trackDeclare`/`trackClaim`/`trackSync` in map@full/index.js) is
+the first user. A142, pinch with JS spinning 50 ms per pinch event: JS-fed
+15-17 transform updates per second (gaps 66-84 ms), tracked 70-90 frames
+per second (frame gap 12-23 ms). Unit test: `view_track` in
+`engine/layers/tests/layer_model_test.c`.
 
 ### Content ahead of the finger
 
