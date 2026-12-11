@@ -1426,7 +1426,8 @@ export class Raiser {
       // (header word, ..., the promise at +0x28): pass functions that settle that promise
       else if (fe && fe.k === 'sp' && (r === 'x0' || r === 'x1') && this.inlinePromise && (F['@' + spSlot(fe.off)] || {}).k === 'cellhdr' && (F['@' + spSlot(fe.off + 0x28)] || {}).k === 'rt')
         sets.push(`G.${r} = $settler(${usedLocal(spSlot(fe.off + 0x28))}, ${r === 'x0' ? 0 : 1});`);
-      else if (!fe || fe.k === 'conflict') { /* never defined here, or defined differently on merging paths: native code would read garbage, so the callee's read is dead (a stub summary's conservative use) */ }
+      // a nullish-test word (value & ~8) left in an argument register: compare scratch, never a value a callee reads
+      else if (!fe || fe.k === 'conflict' || fe.k === 'nullish') { /* never defined here, or defined differently on merging paths: native code would read garbage, so the callee's read is dead (a stub summary's conservative use) */ }
       else { fail('call:symbolic-arg'); if (process.env.RAISE_DEBUG) console.error('  symbolic', r, JSON.stringify(fe), 'callee f' + g, [...C.use].join(',')); }
     }
     // a coroutine body returns its promise (what the arm64 code finds in x0 once the body first suspends)
@@ -2008,6 +2009,23 @@ export class Raiser {
     if ((m = /^CallMethodAtSite\w*\.\w*Under(?:Any)?Name\w*\.n(\d+)$/.exec(name))) {   // AnyName: the same site name, no column fast path
       const nm = this.siteName(F.x9 && F.x9.k === 'c' ? F.x9.v : null), thisv = val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[1]).map(val);
       if (nm === null || thisv === null || args.includes(null)) return fail('stub:CallMethodAtSite-args');
+      return set('x0', 'v', `${thisv}[${JSON.stringify(nm)}](${args.join(', ')})`);
+    }
+    // a builtin class's method at a site (AOTStubsBoxedCalls.cpp: the callMethodAtSite signature, x8 = this,
+    // x9 = site, arguments x0..): the same call by the site's name. v5 keys carry the count, not the name
+    if (/^CallMethodOfBuiltinClassAtSite(WithSharedPattern)?(\.|$)/.test(name)) {
+      // the key may sit past a per-site thunk (`mov w9, #site; b stub`): follow its jump
+      let st0 = this.img.stubAt(target);
+      for (let a = target, n = 0; !st0 && n < 4 && a + 4 <= this.img.codeSize; n++, a += 4) {
+        const i = decode(this.img.word(a), a);
+        if (i.sem.br && i.sem.br.kind === 'jump') { st0 = this.img.stubAt(i.sem.br.target); break; }
+        if (i.sem.br) break;
+      }
+      const k = /\.n(\d+)/.exec(name), cnt = k ? +k[1] : st0 ? st0.count : null;
+      const nm = this.siteName(F.x9 && F.x9.k === 'c' ? F.x9.v : null), thisv = val('x8');
+      if (cnt === null || cnt > 6) return fail('stub:CallMethodOfBuiltinClassAtSite-count');
+      const args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, cnt).map(val);
+      if (nm === null || thisv === null || args.includes(null)) return fail('stub:CallMethodOfBuiltinClassAtSite-args');
       return set('x0', 'v', `${thisv}[${JSON.stringify(nm)}](${args.join(', ')})`);
     }
     // Object.keys: the fast path (ListOwnKeys, x1 = object) and the thunk that moves the object into x1 first

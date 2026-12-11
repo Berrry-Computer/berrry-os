@@ -1040,6 +1040,56 @@ What blocks next:
 
 Time: about 3 agent-hours.
 
+### 7.z5 Round 7: wide site names, global bindings, callable checks (measured)
+
+Same sample as 7.z4: `--sample 500 --stats --per-fn`, 573 functions. The stubmatch map was rebuilt from 45 corpus images plus TypeScript 5.9.3 and rollup builds; with it the round-6 code measures 239 instead of 244. Only aggregate counts were kept; the scratchpad was deleted.
+
+| step | raised without fallback |
+| --- | ---: |
+| round-6 code, rebuilt map (baseline) | 239 = 41.7% |
+| + wide site names, callable JSType ranges + TypeInfo flags byte + `IsCallable`, `CallInternalFunction` (`new Proxy`), big-frame stack checks, UnderAnyName call sites, `NewArrayWithIndexingType` elements | 245 = 42.8% |
+| + `GetGlobalBinding` / `SetGlobalBinding` (ProgramTables.globalBindings), `TypeOf`, `ArrayLiteralWithInt32`, `PutByIdOnce`, stub results counted as function results, v5 inline signatures (PutById fast path, `BoxNumber.DoubleToX10`) | 253 = 44.2% |
+| + nullish-test scratch words dropped as call arguments, `CallMethodOfBuiltinClassAtSite` by site name | **257 = 44.9%** |
+
+What changed:
+
+- **Wide site names.** WebKit `encodeNamesOfSites`: a name >= 0xFFFF is stored as 0xFFFF and then the low and high u16 halves, so that site takes three site numbers (`Image.siteIdentifier`). In Claude, 24,942 of 1,082,721 slots are escapes; every decoded name is below the identifier count (105,795). ReadAtSite argument failures fell from 37 to 9 functions. The remaining 9 fail on the object register, not on the name.
+  - Corpus: `corpus/gen-r7-widenames.mjs` generates `stubs/r7-widenames.js` (70,000 identifiers, 0.5 MB, git-ignored; `corpus-check.sh` regenerates it). Its canary image has 4,676 escaped sites.
+- **Global bindings.** ProgramTables index 64 is `globalBindings`: per binding, `identifier | flags`, where bit 29 means typeof. The v5 and canary layouts agree. Each binding has its own entry (`load the record's constant; else mov w9, #number; b stub`), so the number is read from the entry and not from x9, which can still hold an earlier stub's immediate. The raised code is `$gget(name)` (ReferenceError when missing), `globalThis[name]` under typeof, and `$gset`. Corpus: `r7-globals`. GetGlobalBinding went from 25 functions to 0.
+- **Callable checks.** JSType ranges 37..40 (functions) and 98..99 (slim closures), then TypeInfo inline flags byte 6 bit 2 (OverridesGetCallData), then `IsCallable`, are all raised as `typeof v === "function"`. Proxies made by raised code are tracked, so the proxy JSType test is no longer hard-coded false. Corpus: r7-widenames (a reduce over a Proxy).
+- **Summaries.** A function whose last write to x0 is a stub's result (a body ending in a concatenation) now exports x0. Before this, the caller silently kept its old x0.
+- **v5 inline signatures.** The round-6 `BoxNumber.DoubleToX10` signature never matched: the decoder prints `#63`, not `#0x3f`. The PutById fast path (x0 object, x1 value, w9 identifier) is now named by its code. These two cleared `inline@7e497c0` (22 functions) and `inline@7dc5d28` (21). v5 only.
+- **Corpus.** 44/46 pass on node. All 43 that have a qjs run pass on qjs (p6, p8 and p9 have no qjs run). New programs: r7-widenames and r7-globals.
+  - p8-filestats still fails at run time. A getter's class check reads `$shape(this)`, but the instance was built by unraised code (the constructor has PutKnownField.Define / GetClassPrototype fallbacks), so it has no shape.
+  - p9-taskrunner still fails in its main body: untyped compares and heap loads, plus ChangedClosureHasNumber.
+  - Both are long tails, not a single rule.
+- **Whole-program run.** Not attempted. The gate was a sample past about 50% and the sample is at 44.9%. ProgramTables (builtin cells, data, requests, global bindings) and wide names now decode on Claude, so those two preconditions hold.
+
+Fallbacks left (functions; sole blockers in brackets):
+
+- untyped branch conditions 132 (4)
+- heap loads 75 (2)
+- `cmp:untyped` 45
+- runtime-table slot thunks with no name 52 (6)
+- heap stores 35 (3)
+- ConvertAndConcatenate 25 (4)
+- unnamed blob entries: 145 functions in total, but now a flat tail of about 40 addresses, none above 16 functions
+- CallMethodOfBuiltinClassAtSite 20 (5)
+- call:symbolic-arg 19 (5)
+- CallValue arguments 13 (6)
+- PrivateGet 13 (3)
+- ReadAtSite object register 9 (5)
+- AwaitBySavingFrame 5 (4)
+
+What blocks next:
+
+- **Slot thunks.** Their runtime-table slots (e.g. 45 and 464) appear in no reference image. A name needs the v5 `Entry` order (`runtime/AOTRuntimeTable.h`: schema operations, then the outside-schema list). The canary order is a guess for v5.
+- **CallMethodOfBuiltinClassAtSite in v5.** stubmatch names the family but not the count, and the blob entry has no key. The count has to come from the stub body or from a reference build with the same form.
+- **Untyped branches and compares.** These are now the largest blockers by functions (132 and 45), but each one is sole for only a few. They come from facts lost across merges and need the type facts carried through joins.
+- **Regex string-method entries** (`inline@7e0d334`, 16 functions): a string receiver with a RegExp in x8 and a flags test of 0x8080. Which method each entry is (replace, match, split) is not identified yet.
+
+Time: about 4 agent-hours.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).

@@ -549,7 +549,7 @@
    "60": 0
   },
   "constantsNote": "InstanceHeader byte 0x3c = mutatorShouldBeFenced: 0, raised code runs on one thread with no concurrent marker",
-  "fieldsNote": "InstanceHeader words (runtime/AOTInstance.h), byte offset from x26: 0x28 stack limit (stackMirror; prologues compare sp with it), 0x58 singleCharacterStrings (one JSString* per char code); 0x10 vm, 0x50 closureTable (as v6: `ldr wN, [table, id, lsl #2]; cbz`); 0x80 barrierThreshold: a cell's 64-bit header word is compared unsigned with it (b.lo = the cell needs a write barrier; the cell-state byte is the top byte)",
+  "fieldsNote": "InstanceHeader words (runtime/AOTInstance.h), byte offset from x26: 0x28 stack limit (stackMirror; prologues compare sp with it), 0x30 stack limit of big frames (a prologue that drops sp by more than an immediate compares the new frame bottom with it), 0x58 singleCharacterStrings (one JSString* per char code); 0x10 vm, 0x50 closureTable (as v6: `ldr wN, [table, id, lsl #2]; cbz`); 0x80 barrierThreshold: a cell's 64-bit header word is compared unsigned with it (b.lo = the cell needs a write barrier; the cell-state byte is the top byte)",
   "staticValues": {
    "-8": ""
   },

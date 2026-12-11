@@ -552,7 +552,7 @@
    "60": 0
   },
   "constantsNote": "InstanceHeader byte 0x3c = mutatorShouldBeFenced: 0, raised code runs on one thread with no concurrent marker",
-  "fieldsNote": "InstanceHeader words (runtime/AOTInstance.h), byte offset from x26: 0x28 stack limit (stackMirror; prologues compare sp with it), 0x58 singleCharacterStrings (one JSString* per char code); 0x50 closureTable (u32 per function-table entry, 1-based: the constant-cell index of its function object minus 1, 0 = not made yet)",
+  "fieldsNote": "InstanceHeader words (runtime/AOTInstance.h), byte offset from x26: 0x28 stack limit (stackMirror; prologues compare sp with it), 0x30 stack limit of big frames (a prologue that drops sp by more than an immediate compares the new frame bottom with it), 0x58 singleCharacterStrings (one JSString* per char code); 0x50 closureTable (u32 per function-table entry, 1-based: the constant-cell index of its function object minus 1, 0 = not made yet)",
   "staticValues": {
    "-8": ""
   },
