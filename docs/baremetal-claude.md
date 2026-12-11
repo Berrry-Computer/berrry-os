@@ -640,6 +640,113 @@ splits wrong but stays correct (more cold loads). A cold function becomes
 `f=function f(){}`, so code that reassigns `f` from inside it would
 differ (none found on iOS since 2.1.310).
 
+## Startup baseline: 2.1.337 on the Mac (2026-12-11)
+
+These runs compare the production bytecode, the same bundle from source,
+and node, on one machine, with one driver and one host build.
+`tools/claude-bench/bench.py`: the mock API, a fake key, a throwaway
+HOME and TMPDIR per run under `build/claude-qjs-bench/`, 5 interleaved
+runs, best/median. `load` = `--version` or `--help`; `session` = an
+interactive `claude` under a pty, measured until the first `❯`, then the
+ping round trip and the Bash turn. Configs:
+
+```text
+prod-mmap  the Kindle install (build/claude-qjs-kindle/split): hot cli.qbc + cli.cold.qbc
+           + cli.bunfs.json, --strip 2, ROM atoms, CLAUDE_QBC_MMAP=1
+prod       the same files, read into the heap (no mmap)
+qjs-qbc    unsplit cli.qbc, --strip 1 (the bare-metal install)
+qjs-src    cli.chunks: the bundle from source, as 7 global scripts (split-bundle.mjs)
+node       node 24.21 + agents/claude-node (launch.cjs, bun-shim.js) over the unpacked bundle/
+```
+
+The Mac was heavily loaded: other agents were running QEMU, zig and
+node, and the load average was 9 at the start, 46-82 during the runs and
+117 at the end, on 8 cores. Wall times are 1.5-3x CPU. The CPU columns
+are inflated as well: prod-mmap's CPU to the prompt was 570 ms in the quiet
+run above (Hot/cold split), and here it is 1,530. Compare the configs
+with each other, not with earlier tables.
+
+```text
+best / median               prod-mmap      prod         qjs-qbc       qjs-src         node
+--version wall (ms)         1450/1467      547/1054     1431/1694     11624/12324     110/164 *
+--version CPU (ms)          610/637        486/621      852/975       7406/7865       84/90 *
+--version peak RSS (MiB)    166/169        155/173      271/272       390/406         52/52 *
+--help wall (ms)            1900/2892      1353/2792    1585/3066     14121/19868     2276/2827
+--help CPU (ms)             1039/1081      990/1052     1091/1103     8467/8658       1134/1261
+--help peak RSS (MiB)       239/249        211/252      279/284       424/437         194/233
+  bundle parse/read (ms)    704/819        208/370      1088/1246     11318/12048     -
+  top-level run (ms)        130/182        92/188       211/268       130/170         -
+TUI: top level done (ms)    599/1057       -            1192/1884     9134/18269      -
+TUI: first output (ms)      -              -            -             -               3734/5042
+TUI: to the prompt (ms)     1871/3548      -            2089/3825     10171/20702     5026/7354
+  CPU to the prompt (ms)    1530/1910      -            1770/2150     7880/9870       4080/4210
+ping round trip (ms)        632/1267       -            590/860       514/1005        915/2664
+Bash turn (ms)              538/1414       -            815/1065      961/1267        678/1720
+session CPU (ms)            3957/4378      -            4956/5570     11363/13894     7715/8232
+session peak RSS (MiB)      268/287        -            258/309       382/450         417/468
+JS heap at the prompt (MiB) -              -            221           359             -
+```
+
+`*` launch.cjs answers `--version` without loading the bundle. `--help`
+is node's real startup cost.
+
+Where the time goes (qjs, `--timing`; `bench.py` now sums the per-chunk
+lines):
+
+- From source, parsing is the whole cost: about 11.3 s wall (7.4 s CPU)
+  to compile 78 MB in 7 scripts. The top level then runs in 130 ms.
+  Bytecode removes nearly all of it: reading 98 MB of `--strip 1`
+  bytecode takes ~1.1 s, and the hot 52.5 MB of `--strip 2` takes
+  0.2-0.7 s. The source config also costs +140 MiB of heap at the prompt
+  (359 vs 221 MiB), because it keeps the source and line tables.
+- prod before the bundle: loading the ROM atom table (12 MB, 430k atoms)
+  takes 290-350 ms. It is the `compiled` line, after the bootstrap.
+- prod's bytecode read: the mapped config (prod-mmap) reads more slowly
+  and costs more CPU than reading into the heap (prod). With ROM data,
+  `JS_ReadObject` walks every function's bytecode in the map to take its
+  atom references, so each first touch is a page fault. That is the price
+  of the 51 MiB of file-backed instead of anonymous memory that the
+  Kindle needs.
+- After the top level, the entry takes ~1.3 s wall (~0.9 s CPU) to reach
+  the first `❯` on every qjs config: settings, git probes, and Ink's
+  first render. It is the largest piece of prod's startup and the next
+  thing to look at (`CLAUDE_HOST_PROFILE`).
+- `--help` is not in the hot trace (`hot-2.1.337.txt`). It loads
+  `cli.cold.qbc` (18.7 MB, ~400 ms, +53 MiB), so prod's `--help` lands at
+  the unsplit figure.
+
+The flat `cli.js` does not run on claude-qjs, either wrapped in a
+function or as one global script. QuickJS keeps a function's locals,
+and also a global script's top-level bindings (closure variables of the
+script function), behind 16-bit indexes (`JS_MAX_LOCAL_VARS` 65,534),
+and 2.1.337 has 146,863 top-level names. The two forms fail with "too
+many local variables" and "too many closure variables". An ES module
+keeps its bindings as locals, so it hits the same limit. `cli.chunks` is
+the global-script form: chunks of fewer than 60,000 names that share one
+global scope. `H.compileFile(path, true)` (a `flatten --program` file)
+now evaluates the file as a global script in claude-qjs, as it does in
+the JSC host. Before this change it returned the program wrapped in a
+function that nobody called.
+
+Repeat: stage the inputs as in "Install and run". Then:
+
+```sh
+python3 -I tools/claude-bench/bench.py --work build/claude-qjs-bench/run \
+  --cli-js build/claude-ios/2.1.337/cli.js --cli-qbc build/claude-qjs-bench/cli-s1.qbc \
+  --cli-chunks build/claude-qjs/2.1.337/cli.chunks --host-dir build/claude-qjs-bench/host \
+  --jsc /usr/bin/false --qjs build/claude-qjs/claude-qjs --node-dir build/claude-qjs-bench/node \
+  --qbc prod-mmap=build/claude-qjs-kindle/split/cli.qbc --qbc prod=build/claude-qjs-kindle/split/cli.qbc \
+  --configs prod-mmap,prod,qjs-qbc,qjs-src,node --session-configs prod-mmap,qjs-qbc,qjs-src,node \
+  [--load-cmd=--help --phases load]
+```
+
+`--node-dir` holds copies of `launch.cjs`, `bun-shim.js`, `bun-ant.js` and
+`vendor/` next to a copy of the unpacked `bundle/`
+(`build/claude-ios/2.1.337/raw/bundle`). It must be a copy because
+launch.cjs rewrites the bundle in place on its first run. Note that
+`build/claude-qjs/cli.chunks` and `cli.qbc` are still 2.1.310; the
+2.1.337 chunks are in `build/claude-qjs/2.1.337/`.
+
 ## Not done / limits
 
 - Bash: no processes on bare metal (the POSIX hosts, Mac and Kindle, have real ones: `engine/claude_host/proc_posix.c`, docs/kindle-claude-code.md). Bash runs in-process on just-bash (`/claude/host/just-bash`); everything else that spawns gets ENOSYS. The only programs are just-bash's builtins plus the `bin/` commands (`node`, `git`) and its `curl`/`wget`.
