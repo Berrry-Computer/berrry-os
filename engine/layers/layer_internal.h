@@ -380,6 +380,17 @@ struct LayerEngine {
     int swipe_native_far;
     int swipe_native_result;
     int64_t swipe_native_ms;
+    /* The drag start's slop (layer_engine_swipe_slop): JS starts a drag
+     * once the finger is dragStart px out (48 on an iPad), so the page would
+     * jump that far on its first frame; it trails the finger by this much
+     * instead (a dead zone around the down point). 0 for a drag the engine
+     * started on the band itself (10 px). joined: armed over such a drag. */
+    int swipe_native_slop;
+    int swipe_native_joined;
+    /* Set by a host whose presenter draws the scene (iOS): a band drag the
+     * engine would start must be expressible as presenter layers, or it is
+     * left to JS (whose reveal bakes the cards). */
+    int swipe_needs_scene;
     /* The pager band JS declared this frame (layer_engine_swipe_band): a
      * finger that lands in it and moves sideways starts the drag on the frame
      * clock before JS has seen it. pre: started that way, JS not armed yet.

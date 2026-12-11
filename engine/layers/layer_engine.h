@@ -210,6 +210,13 @@ void layer_touch_handled(int gesture);
 void layer_touch_set_kick(void (*kick)(void* arg), void* arg);
 int layer_engine_swipe_arm(LayerEngine* engine, int direction,
                            int start_x, int start_y, int far_px);
+/* After swipe_arm: the page trails the finger by slop_px (the |dx| at which
+ * JS recognised the drag), so it starts from rest instead of jumping there.
+ * Ignored over a drag the engine started itself (it began at its own 10 px). */
+void layer_engine_swipe_slop(LayerEngine* engine, int slop_px);
+/* The host presents the scene itself (iOS): a band drag starts on the frame
+ * clock only when that scene is expressible (layer_engine_scene >= 0). */
+void layer_engine_swipe_needs_scene(LayerEngine* engine, int on);
 int layer_engine_swipe_tracking(LayerEngine* engine);
 /* The pager band this frame draws (fb rows y..y+h), dirs bit 1 = a next page
  * (finger moving left), bit 2 = a previous one, far = the commit distance.

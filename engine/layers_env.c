@@ -1285,9 +1285,11 @@ LAYERS_FN(js_layers_swipe_end) {
     return swipe_result(e, locked, layer_engine_swipe_end(e, dir, monotonic_ms()), ctx);
 }
 
-/* swipeArm(dir, startX, startY, farPx) -> bool: after a reveal, let the engine
- * move the page from the host's touch samples and settle it on the finger's
- * UP (layer_engine_swipe_arm). startX/Y: where the drag began, widget-local. */
+/* swipeArm(dir, startX, startY, farPx[, slopPx]) -> bool: after a reveal, let
+ * the engine move the page from the host's touch samples and settle it on the
+ * finger's UP (layer_engine_swipe_arm). startX/Y: where the drag began,
+ * widget-local. slopPx: how far the finger had gone when JS took the drag;
+ * the page trails it by that much (layer_engine_swipe_slop). */
 LAYERS_FN(js_layers_swipe_arm) {
     LAYERS_ENGINE();
     if (!e || argc < 3) return JS_NewBool(ctx, 0);
@@ -1298,6 +1300,7 @@ LAYERS_FN(js_layers_swipe_arm) {
     layers_lock();
     int locked = lock_outside_frame(e);
     int ok = layer_engine_swipe_arm(e, dir, x, y, far);
+    if (ok && argc >= 5) layer_engine_swipe_slop(e, (int)arg_num(ctx, argc, argv, 4, 0));
     if (locked) app_leave(e);
     layers_unlock();
     return JS_NewBool(ctx, ok);
@@ -2017,7 +2020,10 @@ int berrry_layers_host_frame(Runner *r, int (*present)(const LayerSceneItem *ite
     LayerEngine *e = r->layers;
     /* The display link watches the touch mailbox for a drag in a pager band
      * (layer_engine_swipe_poll), so it starts without the JS thread. */
-    if (e && r->layers_external) layer_engine_swipe_poll(e, monotonic_ms());
+    if (e && r->layers_external) {
+        layer_engine_swipe_needs_scene(e, 1);
+        layer_engine_swipe_poll(e, monotonic_ms());
+    }
     if (e && r->layers_external && !g_software_pending &&
         (g_scene_pending || layer_engine_needs_frame(e))) {
         if (animating) *animating = 1;

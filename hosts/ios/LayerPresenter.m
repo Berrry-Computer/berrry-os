@@ -101,9 +101,15 @@ static CGImageRef image_from_item(const LayerSceneItem *it) {
     CFRelease(data);
     CGColorSpaceRef colors = CGColorSpaceCreateDeviceRGB();
     // 0xAABBGGRR in memory is bytes R,G,B,A: straight (not premultiplied) alpha.
+    // A page swipe's slots (negative: backdrop, outgoing, incoming page) are
+    // whole page bands, drawn opaque like the view's own frame (drawRect
+    // skips alpha too). Straight alpha made Core Animation premultiply two
+    // 12 MB bands on main in the commit after the reveal: ~30 ms there, the
+    // dropped frames at the start of a drag on an iPad Air; opaque, ~10 ms.
+    CGBitmapInfo alpha = it->slot < 0 ? kCGImageAlphaNoneSkipLast : kCGImageAlphaLast;
     CGImageRef image = CGImageCreate((size_t)it->tex_w, (size_t)it->tex_h, 8, 32,
         (size_t)it->tex_w * 4, colors,
-        (CGBitmapInfo)kCGImageAlphaLast | kCGBitmapByteOrderDefault,
+        (CGBitmapInfo)alpha | kCGBitmapByteOrderDefault,
         provider, NULL, false, kCGRenderingIntentDefault);
     CGColorSpaceRelease(colors);
     CGDataProviderRelease(provider);
