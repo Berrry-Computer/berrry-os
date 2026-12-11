@@ -1458,7 +1458,7 @@ var _chunkDone = {};     // key -> the square as last painted
 var CHUNK_SPARE = 16, _chunkSeen = {}, _chunkTick = 0;
 var _chunkMs = {};       // whole zoom -> running mean paint per square
 var _chunkProf = { n: 0, ms: 0, tree: 0 };
-function chunkSpecs(env, tv, texW, texH, m, W, viewH, labelBottom, backdrop, cover) {
+function chunkSpecs(env, tv, texW, texH, m, W, viewH, labelBottom, backdrop, cover, fresh) {
   var C = CHUNK, wx0 = tv.cx - texW / 2, wy0 = tv.cy - texH / 2;
   var i0 = Math.floor(wx0 / C), i1 = Math.floor((wx0 + texW - 1) / C);
   var j0 = Math.floor(wy0 / C), j1 = Math.floor((wy0 + texH - 1) / C);
@@ -1520,13 +1520,17 @@ function chunkSpecs(env, tv, texW, texH, m, W, viewH, labelBottom, backdrop, cov
   todo.sort(function (a, b) {
     return (b.vis ? 1 : 0) - (a.vis ? 1 : 0) || (b.vis && b.bare ? 1 : 0) - (a.vis && a.bare ? 1 : 0) || a.d - b.d;
   });
-  var budget = backdrop && !_gest ? CHUNK_SWAP_MS : CHUNK_FRAME_MS;
+  // fresh: the first frame of a zoom that lands with a backdrop under the
+  // whole view (a pinch release, a -/+ step). That frame shows exactly what
+  // the gesture left on screen, so it paints nothing new: it presents at
+  // once, and the squares come from the next frame on.
+  var budget = fresh ? 0 : backdrop && !_gest ? CHUNK_SWAP_MS : CHUNK_FRAME_MS;
   // Nothing under the view: its squares all paint now. A square painted
   // before (a tile has landed since, a pin moved) shows that until its turn.
   var spent = 0, deferred = false, visLeft = false;
   for (var t = 0; t < todo.length; t++) {
     var q = todo[t], must = q.vis && !backdrop && !q.was;
-    if (!must && t > 0 && spent + est > budget) {
+    if (!must && (t > 0 || fresh) && spent + est > budget) {
       deferred = true;
       if (q.was) out.push({ key: q.key, sig: q.was.sig, deps: q.was.deps, x: q.x, y: q.y, sv: q.was.sv, pins: q.was.pins });
       else if (q.vis) visLeft = true;
@@ -1581,7 +1585,7 @@ function chunkNodes(env, tv, texW, texH, m, W, viewH, labelBottom, repaint) {
       bcx = W / 2 + _zb.cx * bk - tv.cx; bcy = viewH / 2 + _zb.cy * bk - tv.cy;
       cover = { x0: bcx - (W / 2 + m) * bk, x1: bcx + (W / 2 + m) * bk, y0: bcy - (viewH / 2 + m) * bk, y1: bcy + (viewH / 2 + m) * bk };
     }
-    var cs = chunkSpecs(env, tv, texW, texH, m, W, viewH, labelBottom, !!_zb, cover);
+    var cs = chunkSpecs(env, tv, texW, texH, m, W, viewH, labelBottom, !!_zb, cover, !_zg && !!_zb && !_gest);
     var was = _zg;
     _zg = { zk: zk, zoom: tv.zoom, cx: tv.cx, cy: tv.cy, list: cs.list, full: cs.full };
     if (cs.full) _zb = null;
