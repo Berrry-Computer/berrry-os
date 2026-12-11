@@ -37,11 +37,29 @@ fi
 CFLAGS=(-target "$ARCH-apple-macos$MIN_MACOS" -O2 -g -fobjc-arc -fblocks -fwrapv -D_GNU_SOURCE
   '-DCONFIG_VERSION="2026-06-04"' -DBERRRY_MAC=1
   -iquote "$QJS" -Iengine -Iengine/layers -Ihosts/android/jni -Wall -Wno-unused-function)
+# App GL (env.layers.gl, M5): ANGLE from scripts/build-angle.sh, weak-linked so
+# the same binary runs in an export that leaves the dylibs out (appGl false
+# there). Without a built ANGLE the app has no GL at all (AppleHostStubs.m).
+ANGLE="$ROOT/build/angle/current"
+GL_SRC=() GL_LINK=()
+if [[ "${BERRRY_ANGLE:-1}" != 0 && -f "$ANGLE/$ARCH/libGLESv2.dylib" && -f "$ANGLE/include/GLES3/gl3.h" ]]; then
+  GL_SRC=(hosts/mac/LayerGLAngle.m engine/layers/gles/layer_app_gl.c)
+  CFLAGS+=(-I"$ANGLE/include")
+  GL_LINK=(-Wl,-weak_library,"$ANGLE/$ARCH/libEGL.dylib" -Wl,-weak_library,"$ANGLE/$ARCH/libGLESv2.dylib"
+    -Wl,-rpath,@executable_path/../Frameworks)
+else
+  echo "build-mac: no ANGLE in build/angle (scripts/build-angle.sh): env.layers.gl off" >&2
+fi
 xcrun clang "${CFLAGS[@]}" \
   hosts/mac/MacMain.m hosts/mac/BerrryMacView.m hosts/mac/MacServices.m hosts/mac/MacDriver.m hosts/mac/AppleHostStubs.m \
-  hosts/ios/Runtime.m hosts/ios/RescueHost.m hosts/ios/LayerPresenter.m hosts/pty_posix.c "$engine" \
-  -framework AppKit -framework QuartzCore -framework CoreVideo -framework IOKit -framework Foundation \
-  -o "$APP/Contents/MacOS/Berrry"
+  hosts/ios/Runtime.m hosts/ios/RescueHost.m hosts/ios/LayerPresenter.m hosts/pty_posix.c ${GL_SRC[@]+"${GL_SRC[@]}"} "$engine" \
+  -framework AppKit -framework QuartzCore -framework CoreVideo -framework IOKit -framework IOSurface -framework Foundation \
+  ${GL_LINK[@]+"${GL_LINK[@]}"} -o "$APP/Contents/MacOS/Berrry"
+rm -rf "$APP/Contents/Frameworks"
+if (( ${#GL_SRC[@]} )); then
+  mkdir -p "$APP/Contents/Frameworks"
+  cp "$ANGLE/$ARCH/libEGL.dylib" "$ANGLE/$ARCH/libGLESv2.dylib" "$APP/Contents/Frameworks/"
+fi
 
 plist="$APP/Contents/Info.plist"
 cat > "$plist" <<'EOF'
