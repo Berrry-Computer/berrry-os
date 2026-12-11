@@ -19,7 +19,7 @@ var _people = null, _peopleLoading = false;   // [{name, phone, rawId}]
 var _notes = null, _notesAt = 0;              // [{id, title}]
 
 function loadDroid(env) {
-  if (_droid || _droidLoading || !hasJni(env)) return;
+  if (_droid || _droidLoading || !android || !hasJni(env)) return;
   _droidLoading = true;
   android.listApps(env, function(err, apps) {
     _droidLoading = false;
@@ -28,7 +28,8 @@ function loadDroid(env) {
 }
 
 function loadPeople(env) {
-  if (_people || _peopleLoading || !contacts.available(env)) return;
+  // An exported app (Berrry Agent) leaves the contacts provider out: undefined.
+  if (_people || _peopleLoading || !contacts || !contacts.available(env)) return;
   _peopleLoading = true;
   contacts.checkAccess(env, function(granted) {
     if (!granted) { _peopleLoading = false; _people = []; return; }

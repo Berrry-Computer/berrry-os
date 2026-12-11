@@ -51,9 +51,9 @@ else
   echo "build-mac: no ANGLE in build/angle (scripts/build-angle.sh): env.layers.gl off" >&2
 fi
 xcrun clang "${CFLAGS[@]}" \
-  hosts/mac/MacMain.m hosts/mac/BerrryMacView.m hosts/mac/MacServices.m hosts/mac/MacDriver.m hosts/mac/AppleHostStubs.m \
+  hosts/mac/MacMain.m hosts/mac/BerrryMacView.m hosts/mac/MacServices.m hosts/mac/MacDriver.m hosts/mac/AppleHostStubs.m hosts/mac/MacAgents.m \
   hosts/ios/Runtime.m hosts/ios/RescueHost.m hosts/ios/LayerPresenter.m hosts/pty_posix.c ${GL_SRC[@]+"${GL_SRC[@]}"} "$engine" \
-  -framework AppKit -framework QuartzCore -framework CoreVideo -framework IOKit -framework IOSurface -framework Foundation \
+  -framework AppKit -framework QuartzCore -framework CoreVideo -framework IOKit -framework IOSurface -framework Foundation -lsqlite3 \
   ${GL_LINK[@]+"${GL_LINK[@]}"} -o "$APP/Contents/MacOS/Berrry"
 rm -rf "$APP/Contents/Frameworks"
 if (( ${#GL_SRC[@]} )); then

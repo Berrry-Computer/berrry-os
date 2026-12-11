@@ -77,6 +77,7 @@ module.exports = {
     });
     // Field focus is per visit: never reopen a keyboard from a saved state.
     env.state.focus = null;
+    env.state.showProjects = false;
     _listCache = null;
     // The provider picker moved to Settings > Agent: carry an old pick over once.
     if (env.state.provider) {
@@ -135,10 +136,18 @@ module.exports = {
         s.query = ''; s.scroll = 0;
         return claimed();
       }
+      // The project list closes before Back leaves the screen.
+      if (s.showProjects && env.input && (env.input.key === 'Escape' || env.input.key === 'Back')) {
+        s.showProjects = false;
+        return claimed();
+      }
       // Back: header tap / Escape / hardware back.
       if (handleBack(env)) return true;
 
       var input = env.input || {};
+
+      // The Mac: project, missing CLI and sign-in buttons (macPanel).
+      if (typeof input.hit === 'string' && _macHit(env, s, input.hit)) return true;
 
       // The launcher opened an app match from our search.
       if (input.hit === 'clear_query') { s.query = ''; s.scroll = 0; s.focus = null; return true; }
@@ -319,6 +328,21 @@ module.exports = {
   _codexSessions: function(env) {
     var CODEX_SESSIONS_DIR = AGENTS.sessionsDir(env, 'codex');
     if (!CODEX_SESSIONS_DIR) return [];
+    // The Mac: Codex's own thread index (state_5.sqlite, read only by the
+    // host), filtered to this window's project; the rollout walk below when
+    // there is no index. No project: nothing to list.
+    var cwdOnly = null;
+    if (AGENTS.platformOf(env) === 'mac') {
+      cwdOnly = AGENTS.agentCwd(env, 'codex');
+      if (!cwdOnly) return [];
+      var threads = env.agentHost && env.agentHost.codexThreads
+        ? env.agentHost.codexThreads(AGENTS.codexHome(env), cwdOnly) : null;
+      if (threads && threads.length !== undefined) {
+        return threads.map(function(t) {
+          return { provider: 'codex', id: t.id, title: t.title || '(codex session)', mtime: t.mtime || 0 };
+        });
+      }
+    }
     var out = [];
     var base = env.fs.stat(CODEX_SESSIONS_DIR);
     if (!base || !base.isDir) {
@@ -365,6 +389,15 @@ module.exports = {
             var path = ddir + '/' + fn;
             var mtime = e.mtime || 0;
             var c = CODEX_TITLES.title(env, path, mtime, titles[id]);
+            if (cwdOnly) {
+              // session_meta, the rollout's first line, names its cwd.
+              if (c.cwd === undefined) {
+                var m0 = /"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec((env.fs.readHead(path, 16384) || '').split('\n')[0]);
+                try { c.cwd = m0 ? JSON.parse('"' + m0[1] + '"') : null; } catch (_) { c.cwd = null; }
+              }
+              titles[id] = c;
+              if (c.cwd !== cwdOnly) continue;
+            }
             titles[id] = c;
             out.push({ provider: 'codex', id: id, title: c.title, mtime: mtime });
           }
@@ -477,12 +510,21 @@ function agentTree(self, env) {
   if (compact) {
     ly = layoutY(GAP * 2);
   } else {
-    ly = layoutY(uiHeaderHeight(env));
+    ly = layoutY(uiHeaderHeight(env, _headerOpts(env)));
     ly.gap();
   }
-  var hintTop = uiHeaderHeight(env);
+  var hintTop = uiHeaderHeight(env, _headerOpts(env));
+  // The Mac: no project / no CLI / the project list take the whole body.
+  var panel = compact ? null : macPanel(env, s);
+  if (panel && panel.full) {
+    return ui.zstack({ key: 'agent' }, [
+      ui.header(env, 'Agent', _headerOpts(env)),
+      _panelCard(env, panel, hintTop, H - hintTop)
+    ]);
+  }
   mc.setFont(FONT.small);
-  var hintLines = compact ? [] : wrapText(mc, HINT, W - PAD * 2).slice(0, 2);
+  var hintText = panel && panel.line ? panel.line : HINT;
+  var hintLines = compact ? [] : wrapText(mc, hintText, W - PAD * 2).slice(0, 2);
   var hintLH = textHeight(mc) + 4;
   var hintY = ly.y;
   if (!compact) {
@@ -517,7 +559,8 @@ function agentTree(self, env) {
   // Search results: matching apps (Berrry, then Android) as an icon strip
   // like the dashboard's recents, then contact / note groups, then sessions.
   var q = (fs.query || '').toLowerCase();
-  var found = SEARCH.results(env, q);
+  // The Mac app searches its sessions only (no launcher, contacts or notes).
+  var found = env.projects ? { strip: [], iconSize: 72, groups: [] } : SEARCH.results(env, q);
   var appMatches = found.strip;
   var stripY = ly.y, stripH = 0, iconSize = 0, slotW = 0;
   if (appMatches.length) {
@@ -578,15 +621,17 @@ function agentTree(self, env) {
   if (focused && env.showKeyboard) env.showKeyboard('prose');
 
   var kids = [];
-  if (!compact) kids.push(ui.header(env, 'Agent'));
+  if (!compact) kids.push(ui.header(env, 'Agent', _headerOpts(env)));
   if (!compact) kids.push(ui.canvas({
     key: 'hint', x: 0, y: hintTop, w: W, h: Math.max(1, fieldY - hintTop), origin: 'widget', zones: true,
-    deps: [W, hintTop, hintY, fieldY, hintLines], transition: _UI_CUT,
+    deps: [W, hintTop, hintY, fieldY, hintLines, panel ? panel.lineHit || '' : ''], transition: _UI_CUT,
     draw: function(ctx) {
       ctx.setColor(THEME.bg); ctx.fillRect(0, hintTop, W, fieldY - hintTop);   // opaque card
       ctx.setColor(THEME.ink);
-      ctx.setFont(FONT.small);
+      ctx.setFont(FONT.small, panel && panel.line ? 'bold' : undefined);
       for (var hi = 0; hi < hintLines.length; hi++) ctx.fillText(hintLines[hi], PAD, hintY + hi * hintLH);
+      // A one-line notice (not signed in) is the hint itself: tap = its action.
+      if (panel && panel.line && panel.lineHit) env.hitZone(0, hintTop, W, fieldY - hintTop, panel.lineHit);
     }
   }).enter({ opacity: 1, scale: 1 }));
 
@@ -719,6 +764,134 @@ function _droidTile(ctx, env, a, x, y, size) {
   ctx.setFont(FONT.title, 'bold');
   var ch = String(a.title || '?').charAt(0).toUpperCase();
   ctx.fillText(ch, x + Math.floor((size - ctx.measureText(ch).width) / 2), y + Math.floor((size - FONT.title) / 2));
+}
+
+// ---- the Mac (Berrry Agent.app): project, missing CLI, sign-in ------------
+// docs/mac-berrry-os.md section 6. One window = one project; the header
+// names it and opens the project list. Gated on env.projects (the Mac host).
+
+function _headerOpts(env) {
+  if (!env.projects || isEmbedded(env)) return undefined;
+  var i = AGENTS.macInfo(env);
+  return { subtitle: i && i.project ? _tildePath(i.project, i.home) : 'No project',
+           action: { id: 'proj_menu', label: 'Projects' } };
+}
+
+function _tildePath(p, home) {
+  return home && p.indexOf(home + '/') === 0 ? '~' + p.slice(home.length) : p;
+}
+
+// null, or {full: true, title, body, buttons: [{label, id, filled}],
+// rows: [{label, meta, id}], hint} for the whole body, or {line, lineHit}
+// for a one-line notice above the prompt.
+function macPanel(env, s) {
+  if (!env.projects || AGENTS.platformOf(env) !== 'mac') return null;
+  var i = AGENTS.macInfo(env) || {};
+  var recent = (s.showProjects || !i.project) ? (env.projects.recent() || []) : [];
+  var rows = recent.filter(function(r) { return r.path !== i.project; }).slice(0, 8).map(function(r, k) {
+    return { label: r.name, meta: (r.open ? 'open · ' : '') + _tildePath(r.path, i.home), id: 'proj:' + k, path: r.path };
+  });
+  if (s.showProjects || !i.project) {
+    env.scratch('projRows', rows);
+    return { full: true, title: i.project ? 'Projects' : 'Open a project',
+      body: 'Each project opens in its own window. The agent works in that folder, and its sessions are listed there.',
+      buttons: [{ label: 'Open Folder…', id: 'proj_pick', filled: true }].concat(
+        i.project ? [{ label: 'Back to ' + i.projectName, id: 'proj_close' }] : []),
+      rows: rows, rowsLabel: rows.length ? 'Recent' : null };
+  }
+  if (!i.probed && i.probing) {
+    env.timeout(500);
+    return { line: 'Looking for claude and codex in your login shell…' };
+  }
+  var have = AGENTS.launchable(env);
+  if (!have.length) {
+    var c = AGENTS.INSTALL.claude, x = AGENTS.INSTALL.codex;
+    return { full: true, title: 'Claude Code is not installed',
+      body: 'Berrry Agent runs the claude or codex command you install yourself, with your own login. Install one in Terminal, then re-detect.',
+      buttons: [{ label: 'Copy install command', id: 'cli_copy:claude', filled: true },
+                { label: 'Open install page', id: 'cli_page:claude' },
+                { label: 'Copy Codex install', id: 'cli_copy:codex' },
+                { label: 'I installed it: re-detect', id: 'cli_redetect' }],
+      hint: c.cmd + '   ·   ' + x.cmd };
+  }
+  var p = _newProvider(env), st = AGENTS.loginState(env, p);
+  if (st === 'checking') env.timeout(1000);   // the CLI's status command is running
+  if (st === 'out') {
+    return { line: AGENTS.INSTALL[p].name + ' is not signed in. Tap here to sign in in a terminal tab.',
+             lineHit: 'login:' + p };
+  }
+  return null;
+}
+
+function _macHit(env, s, hit) {
+  var i = AGENTS.macInfo(env) || {};
+  if (hit === 'proj_menu') { s.showProjects = !s.showProjects || !i.project ? true : false; return true; }
+  if (hit === 'proj_close') { s.showProjects = false; return true; }
+  if (hit === 'proj_pick') { env.projects.pick(); return true; }
+  if (hit.indexOf('proj:') === 0) {
+    var row = (env.scratch('projRows') || [])[parseInt(hit.slice(5), 10)];
+    if (row) { env.projects.open(row.path); s.showProjects = false; }
+    return true;
+  }
+  var inst = AGENTS.INSTALL[hit.slice(hit.indexOf(':') + 1)];
+  if (hit.indexOf('cli_copy:') === 0 && inst) { if (env.clipboard) env.clipboard.set(inst.cmd); return true; }
+  if (hit.indexOf('cli_page:') === 0 && inst) { if (env.openUrl) env.openUrl(inst.url); return true; }
+  if (hit === 'cli_redetect') { if (env.agentHost) env.agentHost.redetect(); AGENTS.macRefresh(); _listCache = null; env.timer(1000); return true; }
+  if (hit.indexOf('login:') === 0 && inst) {
+    // The CLI's own login, typed into a tab for the person to drive.
+    var p = hit.slice(6), bin = (AGENTS.descriptor(env, p) || {}).bin || p;
+    AGENTS.handoff(env, { provider: 'shell', action: 'new', command: "'" + bin.replace(/'/g, "'\\''") + "' " + inst.login });
+    env.navigate('app.terminal@full()');
+    return true;
+  }
+  return false;
+}
+
+function _panelCard(env, panel, top, h) {
+  var W = env.w;
+  return ui.canvas({
+    key: 'macpanel', x: 0, y: top, w: W, h: Math.max(1, h), origin: 'widget', zones: true,
+    deps: [W, top, h, JSON.stringify(panel), _pressSig(env, 0, top, W, h)], transition: _UI_CUT,
+    draw: function(ctx) {
+      ctx.setColor(THEME.bg); ctx.fillRect(0, top, W, h);
+      ctx.setColor(THEME.ink);
+      var y = drawEmptyState(ctx, env, top, { title: panel.title, body: panel.body });
+      var bh = Math.max(48, uiMinTouchPx(env));
+      ctx.setFont(FONT.body);
+      var bw = 0;
+      for (var b = 0; b < panel.buttons.length; b++) bw = Math.max(bw, buttonWidth(ctx, panel.buttons[b].label) + PAD * 2);
+      bw = Math.min(W - PAD * 2, Math.max(bw, 260));
+      y += PAD;
+      for (b = 0; b < panel.buttons.length; b++) {
+        drawButton(ctx, env, panel.buttons[b].label, Math.floor((W - bw) / 2), y, bw, bh, panel.buttons[b].id,
+                   { filled: !!panel.buttons[b].filled });
+        y += bh + GAP;
+      }
+      if (panel.hint) {
+        ctx.setFont(FONT.small, 'mono');
+        y = drawWrapped(ctx, panel.hint, PAD, y + GAP, W - PAD * 2, FONT.small + 6);
+      }
+      if (panel.rows && panel.rows.length) {
+        y += PAD;
+        ctx.setFont(FONT.small);
+        sectionLabel(ctx, env, panel.rowsLabel || '', y);
+        y += textHeight(ctx) + GAP;
+        var rh = Math.max(56, uiMinTouchPx(env));
+        for (var r = 0; r < panel.rows.length && y + rh <= top + h; r++) {
+          var row = panel.rows[r];
+          var down = pressing(env, 0, y, W, rh) || pressedId(env, row.id);
+          if (down) { ctx.fillRect(0, y, W, rh); ctx.setColor(THEME.bg); }
+          ctx.setFont(FONT.body);
+          ctx.fillText(truncateText(ctx, row.label, W - PAD * 2), PAD, y + 6);
+          ctx.setFont(FONT.small);
+          ctx.fillText(truncateText(ctx, row.meta, W - PAD * 2), PAD, y + 8 + FONT.body + 2);
+          if (down) ctx.setColor(THEME.ink);
+          env.hitZone(0, y, W, rh, row.id);
+          y += rh;
+        }
+      }
+    }
+  }).enter({ opacity: 1, scale: 1 });
 }
 
 function drawSessionList(ctx, env, o) {
