@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "spec": "app.home.launcher@full+scroll",
+  "about": "W4 gate: home launcher pages follow the finger on VSYNC (layer swipe): one finger = one page forward, one back, then a finger held mid-drag (the last frame shows both pages)",
+  "cadence": "vsync",
+  "state": {"welcomeShown": true},
+  "events": [
+    {"t": 0},
+    {"t": 100, "drag": [500, 400, 80, 400], "steps": 10},
+    {"t": 600, "settle": true},
+    {"t": 900, "drag": [100, 400, 520, 400], "steps": 10},
+    {"t": 1400, "settle": true},
+    {"t": 1700, "drag": [500, 400, 260, 400], "steps": 8, "dragEnd": false},
+    {"t": 1760}
+  ],
+  "compare": ["api", "calls", "zones", "scene", "state", "errors", "pixels"],
+  "frames": "each"
+}
