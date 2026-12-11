@@ -106,17 +106,27 @@ function zoomStep(z, dir) {
 
 // One whole zoom level in (dir 1) or out (-1), keeping the map point under
 // screen (sx, sy) where it is: a double-tap or a two-finger tap.
-function zoomAbout(env, sx, sy, dir) {
+// Live (VSYNC, layered) the texture on screen scales about the point to the
+// new zoom over ZOOM_ANIM_MS, held there (_holdUntil) until the frame after
+// repaints at that zoom and puts the body back at rest, as a pinch release
+// does. Elsewhere, and while one zoom is still settling, it is a cut.
+var ZOOM_ANIM_MS = 220;
+function zoomAbout(env, sx, sy, dir, layered) {
   var s = env.state, z = zoomStep(s.zoom, dir);
   if (z === s.zoom) return false;
   var K = Math.pow(2, z - s.zoom), R = _mapRect || { top: 0, h: env.h };
-  var wd = worldDelta(sx - env.w / 2, sy - (R.top + R.h / 2));
+  var vx = env.w / 2, vy = R.top + R.h / 2;
+  var wd = worldDelta(sx - vx, sy - vy);
   s.cx = K * s.cx + (K - 1) * wd[0];
   s.cy = K * s.cy + (K - 1) * wd[1];
   s.zoom = z;
   syncLatLon(s);
   _gest = null;
-  return true;
+  if (!layered || !_mapRect || _holdUntil) return true;
+  moveBody(env, { x: sx + (vx - sx) * K, y: sy + (vy - sy) * K, k: K }, ZOOM_ANIM_MS);
+  _holdUntil = Date.now() + ZOOM_ANIM_MS + 10;
+  env.timeout(ZOOM_ANIM_MS + 20);
+  return false;
 }
 
 // The view at s.zoom + n that the pinch shows with the fingers where they
@@ -781,11 +791,11 @@ function handleMapInput(env, ev) {
   var tg = tapGesture(env, ev);
   if (tg && tg.kind === 'twotap') {
     mapPinch(env, { ended: true, cancelled: true, scale: 1, x: tg.x, y: tg.y }, layered);
-    return zoomAbout(env, tg.x, tg.y, -1);
+    return zoomAbout(env, tg.x, tg.y, -1, layered);
   }
   if (tg && !inp.hit && _L) {
     _riskCard = null;
-    return zoomAbout(env, tg.x, tg.y, 1);
+    return zoomAbout(env, tg.x, tg.y, 1, layered);
   }
   if (ev && ev.kind === 'pinch' && ev.pinch) return mapPinch(env, ev.pinch, layered);
   var drag = inp.drag;
@@ -872,7 +882,14 @@ function handleMapInput(env, ev) {
   if (inp.key === 'd' || inp.key === 'D') { s.cx += PAN_PX; moved = true; }
 
   // Zoom
-  if (inp.key === 'e' || inp.key === '=' || inp.key === '+' || inp.hit === 'zoom_in') {
+  // Live: the same animated zoom as a double tap, about the view's centre.
+  var zin = inp.key === 'e' || inp.key === '=' || inp.key === '+' || inp.hit === 'zoom_in';
+  var zout = inp.key === 'q' || inp.key === '-' || inp.hit === 'zoom_out';
+  if ((zin || zout) && layered) {
+    zoomAbout(env, env.w / 2, _mapRect.top + _mapRect.h / 2, zin ? 1 : -1, true);
+    return true;
+  }
+  if (zin) {
     if (s.zoom < MAX_ZOOM) {
       var cLon = x2lon(s.cx, s.zoom);
       var cLat = y2lat(s.cy, s.zoom);
@@ -882,7 +899,7 @@ function handleMapInput(env, ev) {
       moved = true;
     }
   }
-  if (inp.key === 'q' || inp.key === '-' || inp.hit === 'zoom_out') {
+  if (zout) {
     if (s.zoom > MIN_ZOOM) {
       var cLon = x2lon(s.cx, s.zoom);
       var cLat = y2lat(s.cy, s.zoom);
