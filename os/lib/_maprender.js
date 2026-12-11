@@ -27,24 +27,51 @@ var GRAY = { water: WATER, park: PARK, shore: INK, major: BG, arterial: BG };
 var COLOR = { water: '#A9CBEA', park: '#CDE5BD', shore: '#5F8FC0', major: '#F7DC8E', arterial: '#FCEFC4' };
 var _pal = GRAY;
 
-// px at zoom 17; other zooms scale by ZOOM_SCALE.
-var ROAD_W = { motorway: 12, trunk: 10, primary: 10, secondary: 8, tertiary: 7, minor: 6,
-               service: 4, track: 3, path: 2, rail: 2, transit: 2 };
+// Text and label spacing scale with zoom by ZOOM_SCALE (1 at zoom 17).
+var ZOOM_SCALE = { 11: 0.3, 12: 0.32, 13: 0.38, 14: 0.45, 15: 0.6, 16: 0.78, 17: 1, 18: 1.25, 19: 1.6, 20: 2 };
 var ROAD_RANK = { path: 0, track: 1, service: 2, rail: 3, transit: 3, minor: 4, tertiary: 5,
                   secondary: 6, primary: 7, trunk: 8, motorway: 9 };
-var ZOOM_SCALE = { 11: 0.3, 12: 0.32, 13: 0.38, 14: 0.45, 15: 0.6, 16: 0.78, 17: 1, 18: 1.25, 19: 1.6, 20: 2 };
+// Road widths in dp (px at scale 1) by class, zoom 11..20, geometric between
+// whole zooms (roadDp): one curve per class, so a fractional zoom has its own
+// width and no class jumps in weight between neighbouring zooms. FILL is the
+// road's inside, CASE the outline on each side. Close to OpenMapTiles
+// "bright" (GL zoom + 1: its 512 px tiles), side streets a little lighter.
+// Widths grow 1.3-1.6x a zoom (the ground 2x): a pinch's stretched texture
+// is a little heavier than the repaint that replaces it, not 2x.
+//                  z11  12   13   14   15   16   17   18   19   20
+var ROAD_FILL = {
+  motorway:  [2.6, 3.2, 4.0, 5.0, 6.2, 7.6, 9.4, 12.5, 16.5, 21],
+  trunk:     [2.4, 3.0, 3.7, 4.6, 5.8, 7.2, 9.0, 12,  16,  20.5],
+  primary:   [2.0, 2.6, 3.3, 4.2, 5.3, 6.7, 8.5, 11.3, 15, 19.5],
+  secondary: [1.6, 2.1, 2.8, 3.6, 4.6, 6.0, 7.6, 10.2, 13.6, 18],
+  tertiary:  [1.1, 1.5, 2.0, 2.7, 3.6, 4.8, 6.4, 8.6, 11.6, 15.5],
+  minor:     [0.5, 0.7, 1.0, 1.5, 2.2, 3.3, 4.8, 6.8, 9.4, 13],
+  service:   [0.35, 0.4, 0.5, 0.7, 1.0, 1.6, 2.5, 3.6, 5.1, 7]
+};
+var ROAD_CASE = {
+  major:   [0.9, 0.9, 0.95, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6],
+  minor:   [0.6, 0.6, 0.6, 0.65, 0.7, 0.75, 0.85, 0.95, 1.05, 1.15]
+};
 // The zoom each road class shows from, on every screen (a dense one shows no
 // more roads than its ground scale carries: the grid only gets thinner).
 // Monotonic by rank, so zooming in never takes a road away. The tiles carry
 // minor streets from data zoom 12 and service roads from 13 (OpenMapTiles).
+// A class fades in from the land color over ROAD_FADE zooms from there.
 var ROAD_MINZ = { motorway: 0, trunk: 0, primary: 8, secondary: 9, tertiary: 11, minor: 12,
                   service: 14, rail: 15, transit: 15, track: 15, path: 15 };
-// Side streets, service roads and paths thin out by ROAD_BASE per zoom below
-// 17 (no steps), down to a hairline; arterials keep ZOOM_SCALE.
-var ROAD_BASE = 1.45;
-// Minor streets fade from this (a light rule under the arterials) at zoom 13
-// to ink at 15.
-var MINOR_LIGHT = { lcd: '#D8D2C4', ink: '#A0A0A0' };
+var ROAD_FADE = 1;
+// Colors by class, LCD (light streets, warm arterials, outlines a shade
+// darker than the fill, as Google and Apple draw them) and e-ink (white
+// roads, black outlines on the arterials, side streets a single gray line
+// that darkens to ink, outlined from detail zoom 17). LCD road whites are
+// off-neutral so the paper palette leaves them white on the paper land.
+var ROAD_LCD = {
+  motorway: ['#F5CB6A', '#B98A35'], trunk: ['#F6D47E', '#BE9140'], primary: ['#F7DC8E', '#C49A4B'],
+  secondary: ['#FBEBB8', '#C8AC6E'], tertiary: ['#FFFFFE', '#B3A994'], minor: ['#FFFFFE', '#CCC3B1'],
+  service: ['#FFFFFE', '#CFC7B8']
+};
+var LCD_LAND = '#F5F0E6';
+var MINOR_LIGHT = '#A0A0A0';
 // Names: tertiary and up through detail zoom 15, side streets from 16.
 var MIN_NAME_RANK = { 11: 8, 12: 7, 13: 7, 14: 6, 15: 5, 16: 4, 17: 0, 18: 0, 19: 0, 20: 0 };
 // POIs by zoom: worst rank shown and how many labels to try.
@@ -171,12 +198,26 @@ function turnedRing(t, src, extent) {
 // ~15k building rings; this is most of a paint).
 // An engine older than the typed fillPolygon (function length 1) gets screen
 // coordinates in a plain array instead.
-function fillArea(ctx, env, t, l, f, extent, color) {
-  var k = t.size / extent, holes = l.hole, typed = ctx.fillPolygon.length >= 4;
+function fillArea(ctx, env, t, l, f, extent, color, lod) {
+  var k = t.size / extent, holes = l.hole, typed = ctx.fillPolygon.length >= 4, rb = lod ? l.rbox : null;
   for (var i = l.rings[f]; i < l.rings[f + 1]; i++) {
     if (l.at[i + 1] - l.at[i] < 6) continue;
+    var hole = holes && holes[i];
+    // lod (buildings): a ring under lod px both ways is its box, one rect
+    // and no polygon; a hole that small is left out. At zoom 15 a z14 tile's
+    // buildings are 7k rings, a quarter of them under 4 px.
+    if (rb && !_rot) {
+      var b = i * 4, bw = (rb[b + 2] - rb[b]) * k, bh = (rb[b + 3] - rb[b + 1]) * k;
+      if (bw < lod && bh < lod) {
+        if (hole) continue;
+        var rx = Math.round(t.ox + rb[b] * k), ry = Math.round(t.oy + rb[b + 1] * k);
+        setColor(ctx, color);
+        ctx.fillRect(rx, ry, Math.max(1, Math.round(t.ox + rb[b + 2] * k) - rx), Math.max(1, Math.round(t.oy + rb[b + 3] * k) - ry));
+        continue;
+      }
+    }
     var src = ringOf(l, i);
-    setColor(ctx, holes && holes[i] ? BG : color);
+    setColor(ctx, hole ? BG : color);
     if (_rot) {
       if (typed) ctx.fillPolygon(turnedRing(t, src, extent), 1, 0, 0);
       else ctx.fillPolygon(screenRing(t, src, extent));
@@ -271,16 +312,37 @@ function placeLabel(ctx, env, o, text, cx, cy, size, bold, nudge) {
   return true;
 }
 
-// Road hierarchy: arterials (secondary and up) wide with a heavy casing (and
-// a warm fill on color), tertiary cased, residential streets a single line
-// until detail zoom 17 (cased from there), service roads thinner and gray,
-// paths and tracks dotted. Class cut-offs (ROAD_MINZ) and the thin classes'
-// widths follow the view zoom z continuously.
+// row (zoom 11..20) at a fractional zoom: geometric between whole zooms,
+// extended past the ends by the end segment's growth.
+function roadDp(row, z) {
+  var u = z - 11, n = row.length - 1;
+  if (u <= 0) return row[0] * Math.pow(row[1] / row[0], u);
+  if (u >= n) return row[n] * Math.pow(row[n] / row[n - 1], u - n);
+  var a = Math.floor(u), f = u - a;
+  return row[a] * Math.pow(row[a + 1] / row[a], f);
+}
+
+// Class c's px widths at zoom z: fill (the inside) and out (the inside plus
+// an outline each side). E-ink outlines are 2-2.5x as heavy (a 1 px rule
+// fades on the panel).
+function roadWidths(c, z, rank) {
+  var side = Math.max(1, Math.round(roadDp(rank >= 6 ? ROAD_CASE.major : ROAD_CASE.minor, z) * _s * (_pal === COLOR ? 1 : rank >= 6 ? 2.5 : 2)));
+  var f = Math.round(roadDp(ROAD_FILL[c] || ROAD_FILL.service, z) * _s);
+  return { fill: f, out: Math.max(1, f) + 2 * side };
+}
+
+// Road hierarchy, one width curve per class (ROAD_FILL, ROAD_CASE): every
+// road an outline under a fill, drawn as all outlines then all fills, lower
+// classes first, so crossings join. LCD: light side streets (white, a pale
+// outline), warm arterials with a darker warm outline. E-ink: white roads
+// with black outlines from tertiary up; side and service streets one line
+// that darkens from gray to ink (outlined from detail zoom 17); paths
+// dotted. A road under 2 px inside is one line of its outline's color,
+// lightened a little. A class fades in from the land over ROAD_FADE zooms
+// from ROAD_MINZ.
 function drawRoads(ctx, env, tiles, z, zd) {
-  var scale = zlerp(ZOOM_SCALE, z);
-  var thin = Math.pow(ROAD_BASE, Math.min(0, z - 17)) * (z > 17 ? scale : 1);
-  var minorInk = mixHex(_pal === COLOR ? MINOR_LIGHT.lcd : MINOR_LIGHT.ink, INK, Math.max(0, Math.min(1, (z - 13) / 2)));
-  var roads = [], minCased = zd >= 17 ? 4 : 5;
+  var lcd = _pal === COLOR, roads = [], W = {};
+  var minorInk = mixHex(MINOR_LIGHT, INK, Math.max(0, Math.min(1, (z - 13) / 2)));
   forFeatures(tiles, 'transportation', function (t, l, f, e) {
     var c = prop(l, 'class', f), rank = ROAD_RANK[c];
     if (l.type[f] !== 2 || rank == null || z < ROAD_MINZ[c] || prop(l, 'brunnel', f) === 'tunnel') return;
@@ -289,55 +351,49 @@ function drawRoads(ctx, env, tiles, z, zd) {
     // Steps and platforms are short stubs that read as stray marks.
     var sc = prop(l, 'subclass', f);
     if (c === 'path' && (sc === 'footway' || sc === 'pedestrian' || sc === 'steps' || sc === 'platform')) return;
-    var w = rank >= 5 ? Math.max(px(2), Math.round(ROAD_W[c] * scale * _s * (rank >= 6 ? 1.15 : 1)))
-                      : Math.max(px(1), Math.round(ROAD_W[c] * thin * _s));
-    // Below 13 a tertiary is part of the grid (data zoom 12 has hundreds).
-    var grid = rank === 4 || (rank === 5 && z < 13);
-    roads.push({ t: t, l: l, f: f, e: e, rank: rank, w: w, grid: grid, cased: rank >= minCased && !grid });
+    var s = W[c] || (W[c] = roadStyle(c, rank, z, zd, lcd, minorInk));
+    roads.push({ t: t, l: l, f: f, e: e, rank: rank, s: s });
   });
   roads.sort(function (a, b) { return a.rank - b.rank; });
   pmark('roadSel');
-  // Single lines first: the cased roads crossing them cover them.
-  for (var k = 0; k < roads.length; k++) {
-    var g = roads[k];
-    if (g.cased) continue;
-    if (g.rank <= 1) {
-      // Paths and tracks: dotted.
-      setColor(ctx, INK);
+  for (var i = 0; i < roads.length; i++) {
+    var r = roads[i], st = r.s;
+    setColor(ctx, st.line);
+    if (st.dash) {
       if (ctx.setLineDash) ctx.setLineDash([px(2), px(4)]);
       var fast = _fast;
       if (fast) { _fast = false; roundJoins(ctx, false); }
-      strokeRings(ctx, env, g.t, g.l, g.f, g.e, px(2));
+      strokeRings(ctx, env, r.t, r.l, r.f, r.e, st.out);
       if (fast) { _fast = true; roundJoins(ctx, true); }
       if (ctx.setLineDash) ctx.setLineDash([]);
-    } else if (g.rank === 2) {
-      setColor(ctx, EDGE);
-      strokeRings(ctx, env, g.t, g.l, g.f, g.e, Math.max(px(1), Math.round(g.w * 0.4)));
-    } else if (g.grid && g.rank === 5) {
-      setColor(ctx, minorInk);
-      strokeRings(ctx, env, g.t, g.l, g.f, g.e, Math.max(px(1), Math.round(ROAD_W.minor * thin * _s * 0.5)));
-    } else if (g.rank === 3) {
-      setColor(ctx, INK);
-      strokeRings(ctx, env, g.t, g.l, g.f, g.e, px(2));
-    } else {
-      setColor(ctx, minorInk);
-      strokeRings(ctx, env, g.t, g.l, g.f, g.e, Math.max(px(1), Math.round(g.w * 0.4)));
-    }
-    if (_P) pmark('line' + g.rank);
-  }
-  // Casings under fills, so crossings join instead of overlapping outlines.
-  setColor(ctx, INK);
-  for (var i = 0; i < roads.length; i++) {
-    var r = roads[i];
-    if (r.cased) { strokeRings(ctx, env, r.t, r.l, r.f, r.e, r.w + px(r.rank >= 6 ? 6 : 4)); if (_P) pmark('case' + r.rank); }
+    } else strokeRings(ctx, env, r.t, r.l, r.f, r.e, st.out);
+    if (_P) pmark('case' + r.rank);
   }
   for (var j = 0; j < roads.length; j++) {
     var q = roads[j];
-    if (!q.cased) continue;
-    setColor(ctx, q.rank >= 7 ? _pal.major : q.rank === 6 ? _pal.arterial : BG);
-    strokeRings(ctx, env, q.t, q.l, q.f, q.e, q.w);
+    if (!q.s.fill) continue;
+    setColor(ctx, q.s.fillC);
+    strokeRings(ctx, env, q.t, q.l, q.f, q.e, q.s.fill);
     if (_P) pmark('fill' + q.rank);
   }
+}
+
+// {line, out, fill, fillC, dash} for class c at zoom z (detail zd).
+function roadStyle(c, rank, z, zd, lcd, minorInk) {
+  if (rank <= 1) return { line: lcd ? '#A39A88' : INK, out: px(2), fill: 0, dash: true };
+  if (rank === 3) return { line: lcd ? '#A8A29A' : INK, out: px(lcd ? 1 : 2), fill: 0 };
+  var s = roadWidths(c, z, rank), fade = Math.max(0, Math.min(1, (z - ROAD_MINZ[c]) / ROAD_FADE));
+  if (lcd) {
+    var pal = ROAD_LCD[c] || ROAD_LCD.service;
+    s.fillC = mixHex(LCD_LAND, pal[0], fade); s.line = mixHex(LCD_LAND, pal[1], fade);
+    if (s.fill < 2) { s.line = mixHex(s.line, '#FFFFFE', s.fill / s.out * 0.6); s.fill = 0; }
+  } else if (rank >= 5 || zd >= 17) {
+    s.fillC = rank >= 7 ? _pal.major : rank === 6 ? _pal.arterial : BG; s.line = INK;
+  } else {
+    s.line = rank === 2 ? EDGE : minorInk;
+    s.out = Math.max(1, Math.round(s.out * 0.35)); s.fill = 0;
+  }
+  return s;
 }
 
 function drawLabels(ctx, env, tiles, z, zd, o) {
@@ -641,7 +697,9 @@ function draw(ctx, env, tiles, o) {
   });
   mark('green');
   if (zd >= 16) {
-    forFeatures(tiles, 'building', function (t, l, f, e) { fillArea(ctx, env, t, l, f, e, BLOCK); });
+    // Houses under 3 dp go in as their box (same pixels within a px or two).
+    var bLod = 3 * _s;
+    forFeatures(tiles, 'building', function (t, l, f, e) { fillArea(ctx, env, t, l, f, e, BLOCK, bLod); });
     mark('bldFill');
     // Outlines, or touching buildings melt into one gray block (the fill
     // alone barely survives the panel's dithering). Mid gray at z16 where a

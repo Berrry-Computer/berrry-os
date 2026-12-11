@@ -81,7 +81,24 @@ var _capacity = MAX_DECODED;
 
 function now() { return Date.now(); }
 // Decode time and tiles finished, since load (the map's PROFILE switch).
-var _stats = { decodeMs: 0, decoded: 0 };
+var _stats = { decodeMs: 0, decoded: 0, readMs: 0, maxOver: 0 };
+
+// What is on disk, by tile key: {size, mtime}, or {miss: true, at} for a
+// tile not there (asked again after DISK_MISS_MS: another process may have
+// written it). Our own writes and deletes update it.
+var _disk = {};
+var DISK_MISS_MS = 5000;
+function diskKnown(key) {
+  var d = _disk[key];
+  return !!d && (!d.miss || now() - d.at < DISK_MISS_MS);
+}
+function diskStat(env, key) {
+  var d = _disk[key];
+  if (d && (!d.miss || now() - d.at < DISK_MISS_MS)) return d.miss ? null : d;
+  var st = env.fs.stat(tilePath(key));
+  d = _disk[key] = st && !st.isDir && st.size > 0 ? { size: st.size, mtime: st.mtime } : { miss: true, at: now() };
+  return d.miss ? null : d;
+}
 
 function readJson(env, path) {
   var raw = env.fs.read(path);
@@ -159,6 +176,7 @@ function evictDisk(env) {
     total += files[i].size;
     if (total > MAX_DISK_BYTES) env.fs.unlink(DIR + '/' + files[i].name);
   }
+  _disk = {};
 }
 
 function fetchTile(env, src, z, x, y, key) {
@@ -175,6 +193,7 @@ function fetchTile(env, src, z, x, y, key) {
       delete _failed[key];
       _lastError = null;
       env.fs.writeBytes(tilePath(key), res.bytes);
+      _disk[key] = { size: res.bytes.length, mtime: now() };
       // A refetch replaces a stale decode, at every detail level.
       for (var d = 0; d < LAYERS_BY_DETAIL.length; d++) {
         var dk = d ? key + '+' + d : key;
@@ -210,22 +229,33 @@ function get(env, z, x, y, budget, detail) {
   var src = source(env);
   var job = _jobs[dkey];
   if (!job) {
-    var st = env.fs.stat(tilePath(key));
-    if (!st || st.isDir || !(st.size > 0)) {
+    // Past the frame's budget no disk call either: a stat on Android's
+    // /sdcard (FUSE) is ~1-3 ms, and a pinch prefetching the next zoom asks
+    // for 20-30 tiles a frame. A known tile (diskStat's memo) costs nothing.
+    var known = diskKnown(key);
+    if (!known && budget && now() >= budget.until) { budget.deferred = true; return null; }
+    var st = diskStat(env, key);
+    if (!st) {
       if (src) fetchTile(env, src, z, x, y, key);
       return null;
     }
     if (src && now() - st.mtime > TTL_MS) fetchTile(env, src, z, x, y, key);
     if (budget && now() >= budget.until) { budget.deferred = true; return null; }
-    var bytes = env.fs.readBytes(tilePath(key));
-    if (!bytes) { if (src) fetchTile(env, src, z, x, y, key); return null; }
+    var r0 = now(), bytes = env.fs.readBytes(tilePath(key));
+    _stats.readMs += now() - r0;
+    if (!bytes) { delete _disk[key]; if (src) fetchTile(env, src, z, x, y, key); return null; }
     job = _jobs[dkey] = { dec: mvt.decoder(bytes, LAYERS_BY_DETAIL[detail]), key: key };
   }
   job.frame = _frame;
   if (budget && now() >= budget.until) { budget.deferred = true; return null; }
   var tile;
   var t0 = now();
-  try { tile = job.dec.step(budget ? budget.until : Infinity); _stats.decodeMs += now() - t0; } catch (e) {
+  try {
+    tile = job.dec.step(budget ? budget.until : Infinity);
+    var t1 = now();
+    _stats.decodeMs += t1 - t0;
+    if (budget && t1 - budget.until > _stats.maxOver) _stats.maxOver = t1 - budget.until;
+  } catch (e) {
     // Let go of the half-decoded tile before allocating anything else.
     job = null;
     delete _jobs[dkey];
@@ -234,7 +264,7 @@ function get(env, z, x, y, budget, detail) {
     var oom = !(e instanceof Error) || String(e).indexOf('memory') >= 0;
     if (oom) release();
     env.log('maptiles: decode ' + key + ' failed: ' + e);
-    if (!oom) env.fs.unlink(tilePath(key));
+    if (!oom) { env.fs.unlink(tilePath(key)); delete _disk[key]; }
     return null;
   }
   if (!tile) { budget.deferred = true; return null; }
