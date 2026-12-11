@@ -5,9 +5,10 @@
 // bubbling, the onInput contract, navigation and save timing -- is NOT here:
 // it is lib/_runtime.js (the kernel), fed exactly the way the C host feeds it.
 
-import { Raster, makeCtx, drawPlaceholder } from './ctx.js';
+import { Raster, makeCtx, drawPlaceholder, paperColor } from './ctx.js';
 import { VFS } from './vfs.js';
 import { fetchTextSync } from './modules.js';
+import { LayersHost } from './layers_env.js';
 
 const ROUTE = 'route';                  // ROUTE_STATE_ID
 const ROOT_STATE_FILE = 'root';         // the runner's --state file (the first route)
@@ -102,6 +103,9 @@ export class Host {
     this.traceFrame = 0; this.traceSeq = 0; this.traceDepth = 0; this.traceSuspend = 0;
     this.calls = []; this.zoneRecs = []; this.sceneRecs = [];
     this.lastZones = null; this.lastScene = null;
+    // retained layers (layers_env.c); a retained child's layer origin
+    this.layerOriginX = 0; this.layerOriginY = 0;
+    this.L = new LayersHost(this);
     this.initMetrics();
   }
 
@@ -352,6 +356,8 @@ export class Host {
       self.log(parts.join(' '));
     };
     env.layer = function (key, rect, version, fn, o) { return self.envLayer(key, rect, version, fn, o); };
+    // env.c: env.layers unless the capability profile says layers: false.
+    if (!(isObj(this.o.caps) && this.o.caps.layers === false)) this.L.install(env);
     const LEN = { cache: 2, cacheShared: 2, scratch: 2, http: 3, image: 6, imageInfo: 1, imageLuma: 1, inkTune: 1,
       imagePixels: 2, timer: 1, timeout: 1, cancelTimers: 0, showKeyboard: 1, hideKeyboard: 0, fileExists: 1,
       hitZone: 5, hasFocus: 0, back: 0, navigate: 2, close: 2, render: 2, renderIcon: 2, termStart: 2, termWrite: 2,
@@ -424,7 +430,7 @@ export class Host {
       this.zones.map(q => '{"id":' + JSON.stringify(q.id) + ',"x":' + q.x + ',"y":' + q.y + ',"w":' + q.w +
         ',"h":' + q.h + ',"owner":' + JSON.stringify(q.owner) + '}').join(',') + ']';
     if (z !== this.lastZones) { this.lastZones = z; this.zoneRecs.push('{"f":' + this.traceFrame + ',' + z + '}'); }
-    const s = '"layers":[]';      // no retained layer engine on this host
+    const s = this.L.sceneJson();
     if (s !== this.lastScene) { this.lastScene = s; this.sceneRecs.push('{"f":' + this.traceFrame + ',' + s + '}'); }
   }
 
@@ -477,6 +483,9 @@ export class Host {
     const env = this.env, R = this.R, K = this.K;
     if (this.timerOnce && this.now() >= this.timerDue - 4) { this.timerMs = 0; this.timerOnce = false; }
     this.traceFrame++;
+    // Retained layers: put the layer-free base back, open a liveness
+    // generation; after JS, sweep undeclared layers and composite.
+    this.L.frameBegin();
     env.system.time = new Date();
     env.keyboardVisible = false;
     env.system.keyboardInset = 0;
@@ -497,14 +506,28 @@ export class Host {
     if (rc === 0) {
       this.backFallback();
       K.frameEnd();
+      this.L.background(this.screenBackground());
       this.traceSuspend++;
       try { this.renderKeyboardOverlay(); } finally { this.traceSuspend--; }
     }
     this.drainJobs();
+    this.L.frameEnd();
     this.traceFrameEnd();
     K.stateDirty(ROUTE, this.now());
     this.present();
     return rc;
+  }
+  // runtime.c screen_background: THEME.bg as the paper palette draws it.
+  screenBackground() {
+    let c = 0xffffffff;
+    const t = globalThis.THEME;
+    if (isObj(t) && typeof t.bg === 'string') c = (this.R.colorParse(t.bg) | 0xff000000) >>> 0;
+    return paperColor(this.paperDefault, c);
+  }
+  // The env.layer page (key) of the widget running now (layers_env.c page_owner).
+  findPage(key) {
+    const owner = (this.env.spec || '') + '#' + (this.env.instanceId || '') + '#' + this.stackTop();
+    return this.pages.find(p => p.key === key && p.owner === owner) || null;
   }
   // runtime.c render_back_fallback: a screen with no back zone this frame
   // gets the stdlib's floating Back key.
@@ -537,6 +560,7 @@ export class Host {
   // runtime.c render_keyboard_overlay
   renderKeyboardOverlay() {
     const env = this.env;
+    this.L.kbd = null;
     if (!env.keyboardVisible) { this.pendingKbd = null; env._keyboardRendered = false; return; }
     const s = this.uiScale > 0 ? this.uiScale : 1;
     const pad = clampI(roundD(14 * s), 10, 48);
@@ -555,6 +579,7 @@ export class Host {
     } catch (e) { this.dumpException(e); ok = false; }
     this.K.overlay(false);
     if (had) { this.setInput(null, 0, 0, 0); this.pendingKbd = null; }
+    if (ok) this.L.liftKeyboard(pad, this.H - kh - pad, kw, kh);
     env._keyboardRendered = ok;
   }
   captureKbd(hit, active, x, y, type) {
@@ -596,8 +621,12 @@ export class Host {
     }
     const saved = { w: env.w, h: env.h, params: env.params, state: env.state, embedded: env.embedded,
       retained: env.retained, layerParent: env.layerParent, spec: env.spec, instanceId: env.instanceId };
-    let layerParent;
-    if (retained && o && typeof o.parent === 'string') layerParent = { key: o.parent, owner: this.stackTop() };
+    let layerParent, originX = 0, originY = 0;
+    if (retained && o && typeof o.parent === 'string') {
+      layerParent = { key: o.parent, owner: this.stackTop() };
+      originX = R.offX + intProp(o, 'parentX', 0);
+      originY = R.offY + intProp(o, 'parentY', 0);
+    }
     env.w = w; env.h = h; env.params = params; env.state = childState; env.embedded = embedded;
     env.retained = retained; env.layerParent = layerParent; env.spec = spec || '';
     env.instanceId = Object.keys(params).length ? pj : undefined;
@@ -615,6 +644,8 @@ export class Host {
     }
     R.clipOn = true; R.clipX = cx; R.clipY = cy; R.clipW = cw; R.clipH = ch;
     R.offX = old.offX + x; R.offY = old.offY + y;
+    const oldOrigin = [this.layerOriginX, this.layerOriginY];
+    this.layerOriginX = originX; this.layerOriginY = originY;
     const touch = isObj(env.input) && isObj(env.input.touch) ? env.input.touch : null;
     const drag = isObj(env.input) && isObj(env.input.drag) ? env.input.drag : null;
     let ot, od;
@@ -650,6 +681,7 @@ export class Host {
     if (drag) { drag.startX = od[0]; drag.startY = od[1]; drag.x = od[2]; drag.y = od[3]; }
     R.clipOn = old.clipOn; R.clipX = old.clipX; R.clipY = old.clipY; R.clipW = old.clipW; R.clipH = old.clipH;
     R.offX = old.offX; R.offY = old.offY; R.antialias = old.antialias; R.paper = old.paper;
+    this.layerOriginX = oldOrigin[0]; this.layerOriginY = oldOrigin[1];
     R.tf = old.tf; R.style = old.style; R.saveBase = old.saveBase; R.saves.length = Math.min(R.saves.length, old.depth);
     for (const k in saved) env[k] = saved[k];
     if (rc !== 0) throw new Error('embedded render failed');
@@ -912,6 +944,8 @@ export class Host {
 
   // ---- zones (input.c) -----------------------------------------------------------
   zoneAt(x, y) {
+    const lh = this.L.hit(x, y);          // a retained layer with a hit id is above every zone
+    if (lh) return { id: lh.hit, owner: lh.owner };
     for (let i = this.zones.length - 1; i >= 0; i--) {
       const z = this.zones[i];
       if (z.w <= 0 || z.h <= 0 || !z.id) continue;
@@ -945,10 +979,16 @@ export class Host {
     for (;;) {
       const n = this.K.navNext(this.routeStack.length + 1);
       if (!n) break;
+      // The screen on display becomes the outgoing half of a page slide
+      // (layers_nav_transition); the route change renders the incoming one.
+      const sliding = !!n.ok && typeof n.slide === 'number' && (n.slide | 0) !== 0 && !changed && this.L.navTransition(n.slide | 0);
       if (n.op === 'pop') {
         if (!n.ok || !this.routeStack.length) continue;
         const prev = this.routeStack.pop();
-        if (this.switchRoute(prev.path, prev.spec, prev.paramsJson, 'pop', prev.stateFile)) changed++;
+        if (this.switchRoute(prev.path, prev.spec, prev.paramsJson, 'pop', prev.stateFile)) {
+          changed++;
+          if (sliding) this.renderFrame();
+        }
       } else if (n.op === 'push') {
         if (!n.ok) { if (n.why) this.log('nav_refused=' + n.why + ' spec=' + (n.spec || '')); continue; }
         if (this.routeStack.length >= MAX_ROUTE_STACK) continue;
@@ -1120,7 +1160,9 @@ export class Host {
   tick() {                                          // tl_tick
     this.drainJobs();
     if (this.nextTimer > 0 && this.now() >= this.nextTimer) this.pendingRender = true;
-    if (this.pendingRender) { this.pendingRender = false; this.tlRender(); }
+    let wait = this.L.waitMs();
+    if (this.pendingRender) { this.pendingRender = false; this.tlRender(); wait = this.L.waitMs(); }
+    if (wait === 0 && this.L.frame()) this.present();
   }
   tlRender() { this.setInput(null, 0, 0, 0); this.renderPersist(); this.armTimer(); }
 
@@ -1173,9 +1215,9 @@ export class Host {
     } else if (ev.settle) {
       const max = ev.settleMax !== undefined ? ev.settleMax | 0 : 5000;
       // kindle.c tl_event: always one step (a due timer fires in it), then
-      // more while a render is queued (no layer engine here: always idle).
+      // more while a render is queued or the layers are busy.
       const t0 = this.vnow;
-      while (this.vnow - t0 < max) { step(); if (!this.pendingRender) break; }
+      while (this.vnow - t0 < max) { step(); if (!this.pendingRender && this.L.waitMs() < 0) break; }
     }
   }
   hitSeqStep(s) {                                  // dispatch_hit_seq_step
@@ -1208,11 +1250,26 @@ export class Host {
     clearTimeout(this.liveTimer);
     this.armTimer();
     if (this.nextTimer > 0) this.liveTimer = setTimeout(() => this.liveTick(), Math.max(0, this.nextTimer - this.now()));
+    this.scheduleLayerFrame();
+  }
+  // A layer frame (an animation, a page settling) is composed without JS:
+  // on the next animation frame on VSYNC, after the INK frame gap on INK.
+  scheduleLayerFrame() {
+    if (this.virtual || this.layerFrameQueued) return;
+    const wait = this.L.waitMs();
+    if (wait < 0 && !this.pendingRender) return;
+    this.layerFrameQueued = true;
+    const run = () => { this.layerFrameQueued = false; this.liveTick(); };
+    if (wait > 0) setTimeout(run, wait);
+    else if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else setTimeout(run, 16);
   }
   liveTick() {
     this.drainJobs();
     if (this.nextTimer > 0 && this.now() >= this.nextTimer) this.pendingRender = true;
-    if (this.pendingRender) { this.pendingRender = false; this.tlRender(); }
+    let wait = this.L.waitMs();
+    if (this.pendingRender) { this.pendingRender = false; this.tlRender(); wait = this.L.waitMs(); }
+    if (wait === 0 && this.L.frame()) this.present();
     this.scheduleTimer();
   }
   afterInput() { this.persistIfDue(); this.scheduleTimer(); }

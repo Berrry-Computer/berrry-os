@@ -20,8 +20,9 @@ const json = (s, d) => { if (s == null || s === '') return d; try { return JSON.
 function capsProfile(name) {
   if (name === 'host' || name == null) name = 'web';
   const c = typeof name === 'object' ? name : json(fetchTextSync('/hosts/web/conform/caps/' + name + '.json'), {});
-  // Honest: this host has no retained layer engine (env.layers is absent).
-  return Object.assign({}, c, { web: true, layers: false, appGl: false, opengl: false, midiSynth: false });
+  // Retained layers (layers.js + layers_env.js) follow the profile; no app GL
+  // or MIDI synth yet (W5+).
+  return Object.assign({ layers: true }, c, { web: true, appGl: false, opengl: false, midiSynth: false });
 }
 
 async function main() {
