@@ -331,6 +331,9 @@ static void composite_layer(LayerEngine* e, Layer* l, const int rect[4]) {
 }
 
 void layer_advance_model(LayerEngine* e, int64_t now_ms) {
+    /* A pinched view (layer_engine_view_poll). The hosts stepping the scene
+     * here do not enable the tracker today; the unit test does. */
+    layer_engine_view_poll(e, now_ms);
     sample_fps(e, now_ms);
     drain_field_patches(e, now_ms);
     advance_field_anims(e, now_ms);

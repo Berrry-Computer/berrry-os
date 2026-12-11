@@ -135,6 +135,20 @@ typedef struct {
     uint8_t damage_force;
 } Layer;
 
+/* A layer a view tracker moves (layer_engine_view_declare). mode 1 scale:
+ * the layer's centre and scale follow the pinch (a map body, a photo). mode 2
+ * anchor: only its anchor point (centre + dx, dy) follows, the layer keeps
+ * its size (a map label). base: the pose (cx, cy, scale) at the tracker's
+ * reference gesture state; slot: where it was found last (-1 not yet). */
+typedef struct {
+    char key[KEY_LEN];
+    int mode;
+    float dx, dy;
+    int slot;
+    int has_base;
+    float base[3];
+} ViewTarget;
+
 typedef struct {
     char owner[OWNER_LEN];
     char from_key[KEY_LEN];
@@ -371,6 +385,28 @@ struct LayerEngine {
     int swipe_band_seen;
     int swipe_native_pre;
     int swipe_native_dropped;
+    /* View tracker ("Never block on JS", docs/gpu-layer-engine.md): a pinch
+     * that begins in the declared rect moves the targets on the frame clock
+     * from the host's pinch mailbox (layer_pinch_post). Declared per render
+     * like the pager band; claimed and stepped by layer_engine_view_poll.
+     * Points are in the targets' parent space (screen minus origin); ref is
+     * the gesture state the targets' bases belong to. */
+    int view_ok;                 /* the host's frame clock runs off JS */
+    char view_owner[OWNER_LEN];
+    ViewTarget* view_targets;
+    int view_count, view_cap;
+    int view_rect[4];            /* screen x, y, w, h a pinch must begin in */
+    float view_ox, view_oy;      /* screen origin of the targets' parent */
+    int view_generation;
+    int view_active, view_gesture, view_seen, view_claimed;
+    float view_rfx, view_rfy, view_rk;
+    float view_fx, view_fy, view_k;
+    int view_phase;
+    /* Pacing, for the log at release and stats(): poses applied, distinct
+     * samples, the longest wait between two new poses. */
+    int view_frames, view_samples, view_seq;
+    int64_t view_start_ms, view_last_ms, view_max_gap_ms;
+    int64_t view_poll_ms, view_max_poll_gap_ms;
     int64_t swipe_orphan_ms;
     pthread_mutex_t mutex;
     pthread_cond_t render_cond;

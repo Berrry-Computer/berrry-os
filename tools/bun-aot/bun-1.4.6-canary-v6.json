@@ -517,6 +517,7 @@
   "magic": 1146116419,
   "ranges": 68,
   "builtinCellsIndex": 59,
+    "globalBindingsIndex": 64,
   "dataIndex": 57,
   "requestsIndex": 58,
   "staticDataBase": -1114112,
@@ -542,6 +543,7 @@
   "fields": {
    "16": "vm",
    "40": "stackLimit",
+   "48": "stackLimitOfBigFrames",
    "80": "closureTable",
    "88": "singleCharacterStrings",
    "128": "barrierThreshold"
@@ -550,7 +552,7 @@
    "60": 0
   },
   "constantsNote": "InstanceHeader byte 0x3c = mutatorShouldBeFenced: 0, raised code runs on one thread with no concurrent marker",
-  "fieldsNote": "InstanceHeader words (runtime/AOTInstance.h), byte offset from x26: 0x28 stack limit (stackMirror; prologues compare sp with it), 0x58 singleCharacterStrings (one JSString* per char code); 0x50 closureTable (u32 per function-table entry, 1-based: the constant-cell index of its function object minus 1, 0 = not made yet)",
+  "fieldsNote": "InstanceHeader words (runtime/AOTInstance.h), byte offset from x26: 0x28 stack limit (stackMirror; prologues compare sp with it), 0x30 stack limit of big frames (a prologue that drops sp by more than an immediate compares the new frame bottom with it), 0x58 singleCharacterStrings (one JSString* per char code); 0x50 closureTable (u32 per function-table entry, 1-based: the constant-cell index of its function object minus 1, 0 = not made yet)",
   "staticValues": {
    "-8": ""
   },
@@ -583,10 +585,14 @@
    "firstObject": 34,
    "array": 48,
    "proxy": 76,
+   "callable": [[37, 4], [98, 2]],
    "promise": 89
   },
   "note": "JSCell byte 5 = JSType",
   "typeInfoFlagsByte": 15,
+  "inlineFlagsByte": 6,
+  "inlineFlags": { "masqueradesAsUndefined": 0, "overridesGetCallData": 2 },
+  "inlineFlagsNote": "JSCell byte 6 = TypeInfo inline flags (JSTypeInfo.h: MasqueradesAsUndefined 1 << 0, OverridesGetCallData 1 << 2); a callable check reads it after the JSType ranges",
   "typesNote": "JSType numbers (JSC JSType.h order: CellType 0, StructureType 1, StringType 2, HeapBigIntType 3, SymbolType 4, ...)"
  },
  "jsBuiltins": {

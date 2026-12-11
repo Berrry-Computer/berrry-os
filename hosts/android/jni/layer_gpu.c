@@ -866,6 +866,9 @@ static void render_frame(long frame_time_nanos, void* data) {
     /* A finger moving sideways in a pager band starts its drag here, even
      * mid-render: the slide uses the base texture, not the framebuffer. */
     if (!skip) layer_engine_swipe_poll(e, now_ms);
+    /* Two fingers in a declared view move its layers here, from the pinch
+     * mailbox, also mid-render: JS only rebases and reads the result. */
+    if (!skip) layer_engine_view_poll(e, now_ms);
     int fresh_base = !skip && e->gpu_base_pending;
     if (fresh_base) {
         if (!upload_base(e)) {
@@ -989,7 +992,7 @@ static void* render_thread_main(void* data) {
         layer_engine_app_unlock(e);
         if (post) AChoreographer_postFrameCallback(choreographer, render_frame, e);
     }
-    layer_touch_set_kick(NULL, NULL);
+    layer_touch_set_kick(NULL, e);
     layer_engine_app_lock(e);
     e->frame_kick = NULL;
     e->frame_parked = 0;

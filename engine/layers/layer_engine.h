@@ -219,6 +219,46 @@ void layer_engine_swipe_band(LayerEngine* engine, int y, int h, int dirs, int fa
  * band (and gives up on a page JS never claimed). Returns swipe dragging. */
 int layer_engine_swipe_poll(LayerEngine* engine, int64_t now_ms);
 int layer_engine_swipe_result(LayerEngine* engine, int64_t now_ms);
+/* View tracker: native pan/pinch of a declared layer group (the "view" mode
+ * of docs/gpu-layer-engine.md, "Never block on JS"). The host posts every
+ * two-finger pinch sample from its input thread, before JS hears of it
+ * (phase 0 began, 1 move, 2 end, 3 cancel; x, y the midpoint on screen,
+ * scale the finger spread relative to the began one). Never waits on the
+ * engine. Shares the touch kick (layer_touch_set_kick). */
+void layer_pinch_post(int phase, int x, int y, float scale, int64_t ms);
+/* The host's frame clock runs off the JS thread and it posts pinches: only
+ * then does declare() arm anything (Android's GLES worker). VSYNC only. */
+void layer_engine_set_view_track(LayerEngine* engine, int on);
+int layer_engine_view_supported(const LayerEngine* engine);
+/* Declare, during a render, the tracker for the next pinch: a pinch whose
+ * first midpoint is in screen rect (x, y, w, h) moves the n layers keys[] of
+ * owner, all children of one parent whose origin is at screen (ox, oy):
+ * modes[i] 1 = centre and scale follow the fingers, 2 = only the anchor point
+ * (centre + offs[2i], offs[2i+1]) follows and the size stays. Lapses at the
+ * end of a render that does not declare it again (an active pinch keeps its
+ * targets until it ends). n = 0 clears it. Returns 1 when armed. */
+int layer_engine_view_declare(LayerEngine* engine, const char* owner,
+                              int x, int y, int w, int h, float ox, float oy,
+                              const char* const* keys, const int* modes,
+                              const float* offs, int n);
+/* The frame clock, each tick (also mid-render): claims a pinch that began in
+ * the declared rect and moves the targets to its latest sample. Returns 1
+ * while a pinch is tracked. JS calls it through view_state too. */
+int layer_engine_view_poll(LayerEngine* engine, int64_t now_ms);
+/* JS published content drawn for gesture state (fx, fy screen, k): from now
+ * on the targets' poses JS sets with to() are taken as poses at that state
+ * (the tracker keeps scaling them from there). Continuous: what is on screen
+ * does not move. 0 when no pinch is tracked. */
+int layer_engine_view_rebase(LayerEngine* engine, float fx, float fy, float k);
+typedef struct {
+    int gesture;        /* the last pinch the tracker claimed, 0 none */
+    int active;         /* still down */
+    int cancelled;
+    float k, x, y;      /* its latest state: scale, midpoint (screen) */
+    float x0, y0;       /* where it began */
+    int frames, samples, max_gap_ms, ms;
+} LayerViewState;
+int layer_engine_view_state(LayerEngine* engine, int64_t now_ms, LayerViewState* out);
 int layer_engine_swipe_header(LayerEngine* engine, const char* owner,
                               const char* from_key, const char* to_key,
                               int direction, float lift);

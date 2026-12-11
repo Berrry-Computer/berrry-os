@@ -20,6 +20,8 @@ R=${RAISED:-${TMPDIR:-/tmp}/bunaot-raised}; mkdir -p "$R"
 build=0 modes=node,qjs,cq
 while [ $# -gt 0 ]; do case $1 in -b) build=1; shift ;; -m) modes=$2; shift 2 ;; *) break ;; esac; done
 [ $# -eq 0 ] && set -- $(cd "$HERE/corpus" && ls ladder/*.js speed/*.js programs/*.js | sed 's#.*/##; s#\.js$##')
+# generated programs (corpus/gen-P.mjs writes corpus/<dir>/P.js; git-ignored)
+for g in "$HERE"/corpus/gen-*.mjs; do p=$(basename "$g" .mjs); p=${p#gen-}; ls "$HERE"/corpus/*/"$p".js >/dev/null 2>&1 || node "$g"; done
 rc=0
 for P in "$@"; do
   src=$(ls "$HERE"/corpus/*/"$P".js 2>/dev/null | head -1)
