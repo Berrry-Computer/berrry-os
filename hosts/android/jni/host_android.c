@@ -1775,6 +1775,14 @@ static const BerrryHost *android_host(void) {
         .rescue_action = hab_rescue_action,
     };
     if (!host.layer_cadence) host.layer_cadence = android_layer_cadence();
+    /* The GL thread moves a pinched view (env.layers.track); the property
+     * puts the map back on its JS-fed pinch for A/B. */
+    static int view_track_read;
+    if (!view_track_read) {
+        char v[PROP_VALUE_MAX];
+        view_track_read = 1;
+        host.layers_view_track = !(prop_get("debug.vibe.view_track", v, sizeof(v)) && !strcmp(v, "0"));
+    }
     return &host;
 }
 
@@ -3148,6 +3156,9 @@ static int g_pinch_x, g_pinch_y;
 
 static void post_pinch(int phase) {
     if (phase == 0) berrry_layers_touch(3, g_pinch_x, g_pinch_y);  /* a second finger ends a page drag */
+    /* Before JS hears of it: a declared view (env.layers.track) follows the
+     * pinch on the GL thread. */
+    berrry_layers_pinch(phase, g_pinch_x, g_pinch_y, g_pinch_scale);
     if (g_threaded) {
         q_touch_ex(4 + phase, g_pinch_x, g_pinch_y, g_pinch_scale, 0);
     } else {
