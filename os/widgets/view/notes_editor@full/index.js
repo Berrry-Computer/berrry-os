@@ -26,6 +26,8 @@ module.exports = {
       env.state.lines = content ? content.split('\n') : ['']
     }
     if (!env.state.lines) env.state.lines = ['']
+    // A state file from before Escape was declined may hold editing:false.
+    env.state.editing = true
   },
 
   // All input lives here; render() is draw-only.
@@ -67,15 +69,11 @@ module.exports = {
     }
     var historyAction = input.key === 'Undo' || input.key === 'Redo'
 
-    // Escape stops editing. This widget is embedded, so the nav pop is its
-    // host's business, not its own -- but the host cannot know the field was
-    // open. Handled here and left UNCLAIMED on purpose: notes@full owns the
-    // screen, so the same Escape must still reach it.
-    if (input.key === 'Escape') {
-      s.editing = false
-      if (env.hideKeyboard) env.hideKeyboard()
-      changed = true
-    }
+    // Escape is not ours: it closes the note, which is notes@full's business,
+    // so it is declined below and bubbles up there. (It used to set
+    // editing=false here as well, which the next open of the same note --
+    // same instance, persisted state -- inherited: typed keys went nowhere
+    // until a tap.)
 
     // Helper: delete selected text
     var _deleteSelection = function() {
@@ -347,6 +345,13 @@ module.exports = {
       env.fs.write('notes/' + noteId + '.txt', newBody)
     }
 
+    // notes@full seeds keyboard focus here ({focus:true}), so keys reach this
+    // editor and not the screen. The ones the screen acts on -- leaving the
+    // note (Escape / Back) and hiding the overlay keyboard -- are declined so
+    // they bubble up to it.
+    if (input.key === 'Escape' || input.key === 'Back' || input.hit === 'kbd:hide') {
+      return { handled: false, repaint: changed }
+    }
     return changed
   },
 

@@ -1,4 +1,5 @@
 // Web conformance micro-fixture for W3 keyboard focus (docs/web-berrry-os.md):
+// with nothing focused a key goes to the nav top only (neither child),
 // a tap focuses the child that owns the zone, a key goes to the focused
 // child, a declined key bubbles to the nav top, a tap on empty space blurs,
 // and Escape blurs user-set focus before it pops the screen.

@@ -17,7 +17,8 @@ function forwardResult(env) {
 
 function mermaidTree(env) {
   return ui.zstack({ key: 'mermaid' }, [ui.widget('app.pager@full()', {
-    key: 'pager', x: 0, y: 0, w: env.w, h: env.h, params: childParams(env)
+    key: 'pager', x: 0, y: 0, w: env.w, h: env.h, params: childParams(env),
+    focus: true  // arrow keys page with no tap first (no onInput here)
   })]);
 }
 

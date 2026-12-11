@@ -164,7 +164,7 @@ module.exports = {
       env.showKeyboard && env.showKeyboard('prose')
     }
 
-    // The editor child still reads env.input during its own render.
+    // The editor child gets the keys (it holds focus) during its render.
     return true
   },
 
@@ -326,9 +326,12 @@ module.exports = {
       actions: [{ label: 'Delete', id: 'del_note' }, { label: 'Keys', id: 'show_keyboard' }]
     }))
 
+    // focus: the editor owns the keyboard from the moment it opens, with or
+    // without a tap (the Minimal Phone types into it straight away). It
+    // declines Escape / Back / kbd:hide, which bubble back to _editInput.
     env.render('view.notes.editor@full()', {
       params: { noteId: s.activeId },
-      x: 0, y: ly.y, w: W, h: H - ly.y
+      x: 0, y: ly.y, w: W, h: H - ly.y, focus: true
     })
   },
 

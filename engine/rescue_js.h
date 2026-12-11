@@ -523,8 +523,9 @@
     "  // ------------------------------------------------------------ dispatch\n" \
     "  // One \"dispatch\" is one user-visible input event (or one batch of them,\n" \
     "  // drained together). Everything below is reset at begin().\n" \
-    "  var target = null;      // owner the event is addressed to; '' = nav top only,\n" \
-    "                          // null = unaddressed (every child may see it)\n" \
+    "  var target = null;      // owner the event is addressed to; '' = nav top only\n" \
+    "                          // (an unfocused key), null = unaddressed (every\n" \
+    "                          // child may see it: an injected hit with no owner)\n" \
     "  var skipTop = false;    // the nav top must not see it first (focused child)\n" \
     "  var sawBack = false;    // a Back/Escape is in this dispatch\n" \
     "  var backTapped = false; // ...and it was a tap on a Back zone, not a key\n" \
@@ -612,13 +613,16 @@
     "      }\n" \
     "      return;\n" \
     "    }\n" \
-    "    // A key follows focus. With nothing focused it goes to the nav top and,\n" \
-    "    // unaddressed, to every child -- exactly as before focus existed.\n" \
+    "    // A key follows focus. With nothing focused it goes to the nav top ONLY\n" \
+    "    // (target ''): a child the nav top renders sees a key when it holds focus\n" \
+    "    // (a tap, or a {focus:true} seed from its parent) or when the key bubbles\n" \
+    "    // up to it from a focused descendant that declined. It used to stay\n" \
+    "    // unaddressed here, so every unfocused child typed the key too.\n" \
     "    if (focus) {\n" \
     "      target = focus;\n" \
     "      skipTop = true;\n" \
     "    } else {\n" \
-    "      target = null;\n" \
+    "      target = '';\n" \
     "      skipTop = false;\n" \
     "    }\n" \
     "  }\n" \

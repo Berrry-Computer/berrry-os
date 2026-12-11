@@ -50,6 +50,7 @@ module.exports = {
       w: env.w,
       h: env.h,
       embedded: true,
+      focus: true,  // arrow keys page with no tap first
       params: {
         demoVersion: rev,
         controls: false,

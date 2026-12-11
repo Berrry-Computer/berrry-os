@@ -1172,8 +1172,10 @@ export class Host {
       if (end) this.dispatchDrag(sx, sy, ex, ey, 1, target);
     } else if (ev.settle) {
       const max = ev.settleMax !== undefined ? ev.settleMax | 0 : 5000;
+      // kindle.c tl_event: always one step (a due timer fires in it), then
+      // more while a render is queued (no layer engine here: always idle).
       const t0 = this.vnow;
-      while (this.pendingRender && this.vnow - t0 < max) step();
+      while (this.vnow - t0 < max) { step(); if (!this.pendingRender) break; }
     }
   }
   hitSeqStep(s) {                                  // dispatch_hit_seq_step

@@ -4,12 +4,16 @@
 //
 //   node tools/conform/diff.mjs <A> <B> [--html report.html] [--known file]
 //        [--not-on-web file] [--case glob] [--gate-pixels] [--quiet]
+//        [--cases dir]
 //
 //   A, B   out dirs holding <case>/ subdirs (out/c, out/web, a previous run)
 //   tiers  T0 api  T1 calls  T2 zones  T3 scene  T4 state  T5 errors gate;
 //          T6 pixels reports (gates only with --gate-pixels)
 //   known  hosts/web/conform/known-diffs.json: [{case, tier, why, until}]; a
 //          matching failure is "known", an entry past `until` fails the run
+//   expect a timeline's "expect": {"state": {...}} (cases dir, default
+//          hosts/web/conform/cases): each side's state.json must contain it
+//          (a subset match); a miss fails T4 state even when A == B
 //
 // Normalization happens here and nowhere else: floats to 1e-3, -0 to 0,
 // hex colors to lowercase #rrggbb (#rgb expanded, an opaque ff alpha
@@ -30,7 +34,8 @@ const CONTEXT = 5;
 const argv = process.argv.slice(2);
 const opt = { html: null, known: join(ROOT, 'hosts/web/conform/known-diffs.json'),
               notOnWeb: join(ROOT, 'hosts/web/conform/not-on-web.json'), caseGlob: null,
-              gatePixels: false, quiet: false, today: new Date().toISOString().slice(0, 10) };
+              gatePixels: false, quiet: false, today: new Date().toISOString().slice(0, 10),
+              cases: join(ROOT, 'hosts/web/conform/cases') };
 const dirs = [];
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -38,6 +43,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--known') opt.known = argv[++i];
   else if (a === '--not-on-web') opt.notOnWeb = argv[++i];
   else if (a === '--case') opt.caseGlob = argv[++i];
+  else if (a === '--cases') opt.cases = argv[++i];
   else if (a === '--gate-pixels') opt.gatePixels = true;
   else if (a === '--quiet') opt.quiet = true;
   else if (a === '--today') opt.today = argv[++i];
@@ -119,6 +125,26 @@ function firstPathDiff(a, b, path) {
   return { path, a: canon(a), b: canon(b) };
 }
 
+// The timeline's own expectations ("expect", hosts/web/conform/README.md).
+function expectFor(name) {
+  const p = join(opt.cases, name + '.timeline.json');
+  if (!name || !existsSync(p)) return null;
+  try { return readJson(p).expect || null; } catch (e) { return null; }
+}
+// First place `want` is not contained in `got`: objects match key by key
+// (extra keys in got are fine), anything else must be equal.
+function subsetMiss(want, got, path) {
+  if (want && typeof want === 'object' && !Array.isArray(want)) {
+    if (!got || typeof got !== 'object' || Array.isArray(got)) return { path, want: String(canon(want)), got: String(canon(got)) };
+    for (const k of Object.keys(want).sort()) {
+      const m = subsetMiss(want[k], got[k], path + '.' + k);
+      if (m) return m;
+    }
+    return null;
+  }
+  return canon(want) === canon(got) ? null : { path, want: String(canon(want)), got: String(canon(got)) };
+}
+
 // ---- tiers ---------------------------------------------------------------
 let notOnWeb = {};
 try { notOnWeb = existsSync(opt.notOnWeb) ? readJson(opt.notOnWeb) : {}; } catch (e) { notOnWeb = {}; }
@@ -150,9 +176,18 @@ const tier = {
   calls(a, b) { return firstDivergence(readLines(a), readLines(b), 'calls.jsonl'); },
   zones(a, b) { return firstDivergence(readRecords(a), readRecords(b), 'zones.json record'); },
   scene(a, b) { return firstDivergence(readRecords(a), readRecords(b), 'scene.json record'); },
-  state(a, b) {
-    const d = firstPathDiff(norm(readJson(a)), norm(readJson(b)), 'state.json');
-    return d && { summary: `${d.path}: A ${d.a.slice(0, 200)} B ${d.b.slice(0, 200)}`, a: [d.a], b: [d.b] };
+  state(a, b, c) {
+    const sa = norm(readJson(a)), sb = norm(readJson(b));
+    const d = firstPathDiff(sa, sb, 'state.json');
+    if (d) return { summary: `${d.path}: A ${d.a.slice(0, 200)} B ${d.b.slice(0, 200)}`, a: [d.a], b: [d.b] };
+    const exp = expectFor(c.name);
+    if (!exp || exp.state === undefined) return null;
+    for (const [side, got] of [['A', sa], ['B', sb]]) {
+      const m = subsetMiss(norm(exp.state), got, 'state.json');
+      if (m) return { summary: `expect: ${side} ${m.path}: want ${m.want.slice(0, 200)} got ${m.got.slice(0, 200)}`,
+                      a: [`want ${m.want}`], b: [`got  ${m.got}`] };
+    }
+    return null;
   },
   errors(a, b) {
     const ea = readJson(a), eb = readJson(b);
@@ -233,7 +268,7 @@ let failed = knownErrors.length > 0;
 for (const name of names) {
   const res = { name, tiers: {}, firsts: [] };
   const ca = join(A, name), cb = join(B, name);
-  const c = { diffPng: htmlDir ? join(htmlDir, name.replace(/[^\w.@+-]/g, '_') + '.diff.png') : null };
+  const c = { name, diffPng: htmlDir ? join(htmlDir, name.replace(/[^\w.@+-]/g, '_') + '.diff.png') : null };
   for (const t of TIERS) {
     const fa = join(ca, FILES[t]), fb = join(cb, FILES[t]);
     const ha = existsSync(fa), hb = existsSync(fb);

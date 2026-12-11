@@ -109,6 +109,7 @@ module.exports = {
       w: env.w,
       h: env.h - y,
       embedded: true,
+      focus: true,  // arrow keys page with no tap first (no onInput here)
       params: PAGER_PARAMS
     });
 
@@ -132,6 +133,6 @@ function structureTree(env) {
   return ui.zstack({ key: 'structure' }, [
     ui.header(env, structureTitle(env)),
     ui.widget('app.pager@full()', { key: 'pager', x: 0, y: y, w: env.w, h: env.h - y,
-                                    retained: true, params: PAGER_PARAMS })
+                                    retained: true, focus: true, params: PAGER_PARAMS })
   ]);
 }

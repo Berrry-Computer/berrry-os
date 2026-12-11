@@ -39,7 +39,9 @@ tools/conform/api-manifest.sh --check    # manifest matches the engine
 
 `diff.mjs A B` exits 0 when tiers 0-5 pass (or are known); pixels (tier 6)
 are reported and gate only with `--gate-pixels`. Other flags: `--case glob`,
-`--known file`, `--not-on-web file`, `--quiet`, `--today YYYY-MM-DD`.
+`--known file`, `--not-on-web file`, `--quiet`, `--today YYYY-MM-DD`,
+`--cases dir` (where the timelines' `expect` blocks are read; default
+`hosts/web/conform/cases`).
 
 ## Timeline (`v: 1`)
 
@@ -66,7 +68,11 @@ are reported and gate only with `--gate-pixels`. Other flags: `--case glob`,
   "cacheShared": {},
   "events": [ ... ],
   "compare": ["api","calls","zones","scene","state","errors","pixels"],
-  "frames": "last"                           "last" | "each"
+  "frames": "last",                          "last" | "each"
+  "expect": {"state": {...}}                 what state.json must contain (a
+                                             subset: objects match key by key);
+                                             diff.mjs checks both sides and a
+                                             miss fails T4 even when A == B
 }
 ```
 
@@ -93,9 +99,10 @@ Events, in order; `t` is virtual ms since the run began and never goes back:
                                              step apart; dragEnd (default true)
                                              lifts at x2,y2
   {"t": 100, "settle": true, "settleMax": 5000}
-                                             step until no render is queued and
-                                             the layers are idle, at most
-                                             settleMax ms (default 5000)
+                                             one step (a due timer fires in
+                                             it), then step until no render is
+                                             queued and the layers are idle, at
+                                             most settleMax ms (default 5000)
 ```
 
 `gesture` (from dev/testbed_runner@full) is not supported yet.
