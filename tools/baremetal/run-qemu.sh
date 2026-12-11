@@ -6,8 +6,12 @@
 #                               [--audio OUT.wav|none|coreaudio] [--ac97]
 #                               [--net ne2k-pci|ne2k-isa|e1000|none] [--net-dump F.pcap]
 #                               [--mem MB] [--gpu std|virtio-vga|virtio|virtio-vga-gl] [--qemu-cpu MODEL]
-#                               [--arch x86_64 [--uefi]]
+#                               [--arch x86_64 [--uefi]] [--disk ide|ahci|q35]
 #
+# --disk: where the image sits. ide (default): the i440FX's PIIX3 IDE
+#   (the kernel uses bus-master DMA). ahci: the same machine plus an ICH9
+#   AHCI controller (-device ahci) with the disk on SATA port 0. q35: the
+#   q35 machine (ICH9: AHCI built in, no IDE). docs/baremetal-berrry-os.md.
 # --arch x86_64: the x86_64 kernel (mk-image.sh --arch x86_64, Limine's own
 #   protocol) in qemu-system-x86_64, image in build/baremetal-x86_64/.
 #   --uefi boots it through QEMU's edk2 (OVMF) firmware instead of SeaBIOS.
@@ -67,6 +71,7 @@ GPU=std
 QCPU=pentium3
 ARCH=x86
 UEFI=0
+DISK=ide
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) MKARGS="$MKARGS --demo" ;;
@@ -85,6 +90,7 @@ while [ $# -gt 0 ]; do
     --qemu-cpu) QCPU="$2"; shift ;;
     --arch) ARCH="$2"; shift ;;
     --uefi) UEFI=1 ;;
+    --disk) DISK="$2"; shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -117,7 +123,13 @@ case "$GPU" in
   virtio-vga-gl) VGA="-vga none -device virtio-vga-gl"; DISPLAY_ARG="${QEMU_DISPLAY:--display cocoa,gl=es}" ;;
   *) echo "unknown --gpu $GPU" >&2; exit 2 ;;
 esac
-QEMU_ARGS="-machine pc -cpu $QCPU -m $MEM -drive file=$IMG,format=raw,if=ide $VGA -no-reboot"
+case "$DISK" in
+  ide) DRIVE="-machine pc -drive file=$IMG,format=raw,if=ide" ;;
+  ahci) DRIVE="-machine pc -drive file=$IMG,format=raw,if=none,id=d0 -device ahci,id=ahci0 -device ide-hd,drive=d0,bus=ahci0.0" ;;
+  q35) DRIVE="-machine q35 -drive file=$IMG,format=raw,if=none,id=d0 -device ide-hd,drive=d0,bus=ide.0" ;;
+  *) echo "unknown --disk $DISK" >&2; exit 2 ;;
+esac
+QEMU_ARGS="$DRIVE -cpu $QCPU -m $MEM $VGA -no-reboot"
 if [ "$UEFI" = 1 ]; then
   [ "$ARCH" = x86_64 ] || { echo "--uefi: with --arch x86_64" >&2; exit 2; }
   FW="$(dirname "$(dirname "$(command -v "$QEMU")")")/share/qemu/edk2-x86_64-code.fd"

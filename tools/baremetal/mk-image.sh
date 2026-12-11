@@ -23,7 +23,7 @@
 #                               [--project | --no-project] [--refresh-project]
 #                               [--inputtest FILE]
 #                               [--audiotest 'tone|js HZ MS'] [--blaster 'A220 I5 D1 H5']
-#                               [--net-test URL]... [--net-conf LINE]...
+#                               [--net-test URL]... [--net-conf LINE]... [--disk-conf LINE]...
 #                               [--extra-ca CA.pem] [--wine] [--wine-apps 'sol notepad']
 #                               [--boot-params JSON] [--no-soundfont]
 #                               [--gpu-size WxH|off] [--gpu-conf LINE]...
@@ -41,6 +41,8 @@
 # --net-test URL: list URL in /vibe/nettest for app.nettest@full (dev/),
 # which fetches each with env.http once DHCP is up and logs the results.
 # --net-conf LINE: a line of /vibe/net.conf (`off`, `ne2k=0x300,9`).
+# --disk-conf LINE: a line of /vibe/disk.conf: `pio` keeps IDE on PIO (no
+# bus-master DMA, no AHCI; A/B timing), `swap=off` (hosts/baremetal/src/vm.zig).
 # --extra-ca CA.pem: /vibe/ca-extra.pem, roots trusted for HTTPS on top of
 # the embedded Mozilla bundle. For local test servers only; never ship an
 # image built with it.
@@ -131,6 +133,7 @@ AUDIOTEST=""
 BLASTER=""
 NET_TEST=""
 NET_CONF=""
+DISK_CONF=""
 EXTRA_CA=""
 GPU_SIZE=""
 GPU_CONF=""
@@ -164,6 +167,8 @@ while [ $# -gt 0 ]; do
     --net-test) NET_TEST="$NET_TEST$2
 "; shift ;;
     --net-conf) NET_CONF="$NET_CONF$2
+"; shift ;;
+    --disk-conf) DISK_CONF="$DISK_CONF$2
 "; shift ;;
     --extra-ca) EXTRA_CA="$2"; shift ;;
     --gpu-size) GPU_SIZE="$2"; shift ;;
@@ -340,6 +345,7 @@ case "$GPU_SIZE" in
 esac
 if [ -n "$GPU_CONF" ]; then printf '%s' "$GPU_CONF" > "$STAGE/vibe/gpu.conf"; fi
 if [ -n "$NET_CONF" ]; then printf '%s' "$NET_CONF" > "$STAGE/vibe/net.conf"; fi
+if [ -n "$DISK_CONF" ]; then printf '%s' "$DISK_CONF" > "$STAGE/vibe/disk.conf"; fi
 if [ -n "$GPS" ]; then printf '%s\n' "$GPS" > "$STAGE/vibe/gps.conf"; fi
 if [ -n "$EXTRA_CA" ]; then cp "$EXTRA_CA" "$STAGE/vibe/ca-extra.pem"; echo "WARNING: test image: extra HTTPS root $EXTRA_CA"; fi
 ROOTTAR="$OUT/root.tar"
