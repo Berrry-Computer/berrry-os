@@ -115,6 +115,9 @@ module.exports = {
     });
     // Older builds opened on (and saved) the widget tree root; move them home.
     if (!p.path && env.state.path === VIBE_ROOT) env.state.path = homeDir(env);
+    // A saved place that is gone (iOS moves the container on every install,
+    // a linked folder was removed) opens home instead of an unreadable path.
+    if (!p.path && !isDirAt(env, env.state.path)) env.state.path = homeDir(env);
   },
 
   // Input is handled here; render() is draw-only. Row ids are page-relative
