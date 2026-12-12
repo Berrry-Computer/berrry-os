@@ -827,7 +827,7 @@ export class Raiser {
     const ncm = this.desc.registers.notCellMask;
     // a method's own body (direct calls: x0 = this) knows the layout of its receiver
     const fr = this.rec(f);
-    if (!gen && fr && fr.role === 0 && init.x0 && this.methodShapes().has(`${fr.unit}:${fr.id}`) && !this.privateLayout(this.methodShapes().get(`${fr.unit}:${fr.id}`))) init.x0 = { k: 'rt', t: 'v', shape: this.methodShapes().get(`${fr.unit}:${fr.id}`) };
+    if (!gen && fr && fr.role === 0 && init.x0 && this.methodShapes().has(`${fr.unit}:${fr.id}`)) { const msh = this.methodShapes().get(`${fr.unit}:${fr.id}`); init.x0 = { k: 'rt', t: 'v', shape: msh }; if (this.privateLayout(msh)) init.x0.priv = true; }
     init[ncm] = { k: 'c', v: (BigInt(this.desc.jsvalue.numberTag) | 2n) & M64 };
     if (process.env.RAISE_NTC !== "0") init[this.desc.registers.numberTag] = { k: "c", v: BigInt(this.desc.jsvalue.numberTag) & M64 };
     entryFacts[0] = init;
@@ -1004,6 +1004,7 @@ export class Raiser {
                   if (base.k === 'st') this.statics.add(slot);
                   F[d] = d.startsWith('d') ? RT('f') : base.k === 'sp' && sf ? { ...sf } : RT(sf ? sf.t : '?');
                   if (base.k === 'st' && !sf) F[d].staticOff = off;
+                  if (base.k === 'st' && !d.startsWith('d')) F[d].staticSlot = slot;
                   // a static every raised store filled with one kind of object (a module's `const x = require(..)`)
                   // what this body stored there (its layout: a lazily made object's fields are read after the store)
                   if (base.k === 'st' && sf && sf.k === 'rt' && !d.startsWith('d')) { if (sf.shape !== undefined) F[d].shape = sf.shape; if (sf.coll) F[d].coll = true; }
@@ -1063,6 +1064,10 @@ export class Raiser {
             if (isLoad && (m === 'ldurb' || m === 'ldrb') && !mem.index && base && base.k === 'rt' && typeof base.shape === 'number'
               && (mem.disp || 0) > this.desc.jsvalue.shapeWordOffset && (mem.disp || 0) < this.desc.jsvalue.shapeWordOffset + 4) {
               F[d] = { k: 'c', v: (BigInt(-base.shape) & 0xffffffffn) >> BigInt(8 * ((mem.disp || 0) - this.desc.jsvalue.shapeWordOffset)) & 0xffn }; continue;
+            }
+            if (isLoad && (m === 'ldurb' || m === 'ldrb') && !mem.index && base && base.k === 'rt' && (base.t === 'v' || base.t === '?') && !base.coll && !base.ta && !base.isStr
+              && (mem.disp || 0) === this.desc.jsvalue.shapeWordOffset + 2) {
+              setRt(d, 'w', `(($shape(${usedLocal(br)}) >>> 16) & 255)`); continue;
             }
             // the shape word of an object the compiled code laid out (-shape; 0 for any other value)
             if (isLoad && (m === 'ldur' || m === 'ldr') && isW(o[0]) && mem.disp === this.desc.jsvalue.shapeWordOffset && base && base.k === 'rt' && (base.t === 'v' || base.t === '?')) {
@@ -2085,6 +2090,16 @@ export class Raiser {
     this.privLayoutCache.set(shape, r);
     return r;
   }
+  /** slot offset -> {k: FieldData index, rep} of a private-field layout */
+  privateSlots(shape) {
+    this.privSlotCache ||= new Map();
+    if (this.privSlotCache.has(shape)) return this.privSlotCache.get(shape);
+    const T = this.desc.programTables || {}, lays = programTable(this.img, T.layoutsIndex), img = this.img, M = new Map();
+    const L = img.off + img.sections.ProgramTables[0] + img.u32(lays.at + 4 * shape), nf = img.dv.getUint16(L + 16, true);
+    for (let k = 0; k < nf; k++) { const w = img.u32(L + T.layoutDataSize + 12 * k + 8); M.set(w & 0xffffff, { k, rep: w >>> 24 }); }
+    this.privSlotCache.set(shape, M);
+    return M;
+  }
   layoutFields(shape) {
     this.layoutCache ||= new Map();
     if (this.layoutCache.has(shape)) return this.layoutCache.get(shape);
@@ -2294,6 +2309,27 @@ export class Raiser {
       if (!isLoad && off === this.desc.jsvalue.shapeWordOffset && ws[k] && F[regs[k]] && F[regs[k]].k === 'c' && BigInt.asIntN(32, F[regs[k]].v) < 0n) {
         plan.push({ shapeTo: -Number(BigInt.asIntN(32, F[regs[k]].v)) }); continue;
       }
+      // a private-field layout (privateLayout) the code laid out here: FieldData k at its slot is ($priv) index k
+      // of the class token; field 0 holds the token itself, so storing it names the token for the rest
+      if (typeof shape === 'number' && this.privateLayout(shape)) {
+        const ps = this.privateSlots(shape).get(off), r = regs[k], k2 = ps && ps.k, dbl = ps && [9, 10].includes(ps.rep);
+        // an int64 slot (rep 8, a whole word): the integer itself
+        if (ps && ps.rep === 8 && !ws[k] && !r.startsWith('d')) {
+          if (isLoad) { plan.push({ priv: k2, r, t: 'i' }); continue; }
+          const sf = F[r], e = r === 'zr' ? '0' : sf && sf.k === 'c' && BigInt.asIntN(64, sf.v) >= -(2n ** 53n) && BigInt.asIntN(64, sf.v) <= 2n ** 53n ? String(Number(BigInt.asIntN(64, sf.v))) : sf && sf.k === 'rt' && (sf.t === 'i' || sf.t === 'w') ? usedLocal(r) : null;
+          if (e === null) return false;
+          plan.push({ priv: k2, e }); continue;
+        }
+        // a value word (rep 0/1) or a double (9/10: raw bits; the raised value is the number)
+        if (!ps || (ws[k] && !(isLoad && ps.rep <= 1)) || (r.startsWith('d') && !dbl) || !(ps.rep <= 1 || dbl)) return false;
+        // a value slot read as 32 bits (a boolean's tag test): the low word of true / false / null / undefined
+        if (isLoad && ws[k]) { plan.push({ priv: k2, r, t: 'w', low: true }); continue; }
+        if (isLoad) { plan.push({ priv: k2, r, t: dbl ? (r.startsWith('d') ? 'f' : 'fb') : 'v' }); continue; }
+        const sf = F[r];
+        const e = r === 'zr' ? (dbl ? '0' : null) : sf && sf.k === 'c' ? (dbl ? numText(f64bits(sf.v)) : this.constAs(sf.v, 'v', r)) : sf && sf.k === 'rt' && !(dbl && sf.t !== 'fb' && sf.t !== 'f') ? usedLocal(r) : null;
+        if (e === null) return false;
+        plan.push({ priv: k2, e }); continue;
+      }
       const sf0 = off < 16 && typeof shape === 'number' ? this.layoutFields(shape) : null;
       if (off < 16 && !(sf0 && sf0.get(off)?.scope)) { if (isLoad || shape === undefined) return false; plan.push(null); continue; }   // header words of a new cell
       const f = this.fieldAt(off, shape);
@@ -2318,6 +2354,14 @@ export class Raiser {
       plan.push({ r, t, name: f.name, e });
     }
     const obj = usedLocal(br);
+    if (plan.some((p) => p && p.priv !== undefined)) {
+      if (plan.some((p) => p && p.priv === undefined)) return false;
+      // field 0 (the token) first: it names the token the object's other private slots are kept under
+      for (const p of [...plan.filter((q) => q.priv === 0), ...plan.filter((q) => q.priv !== 0)]) {
+        if (p.e === undefined) setRt(p.r, p.t, p.low ? `$vlow($privAt(${obj}, ${p.priv}))` : `$privAt(${obj}, ${p.priv})`); else st(`$privAt(${obj}, ${p.priv}, ${p.e});`);
+      }
+      return true;
+    }
     for (const p of plan) {
       if (!p) continue;
       if (p.shapeTo !== undefined) { if (base.shape !== p.shapeTo) st(`$shapes.set(${obj}, ${p.shapeTo});`); F[br] = { ...F[br], shape: p.shapeTo }; continue; }
@@ -2910,7 +2954,7 @@ export class Raiser {
       const n = F.x9 && F.x9.k === 'c' ? Number(F.x9.v) : null;
       if (n === null || this.allocationShape(n) === null) return fail('stub:AllocateCell-allocation');
       (this.allocShapes ||= new Set()).add(this.allocationShape(n));
-      if (this.privateLayout(this.allocationShape(n))) return set('x0', 'v', `$alloc(${this.allocationShape(n)}, 1)`);
+      if (this.privateLayout(this.allocationShape(n))) { set('x0', 'v', `$alloc(${this.allocationShape(n)}, 1)`); F0.x0.shape = this.allocationShape(n); F0.x0.priv = true; return; }
       set('x0', 'v', `$alloc(${this.allocationShape(n)})`); F0.x0.shape = this.allocationShape(n); return;
     }
     // ---- private names (#x): NewClassToken(w1) makes a class's token once per class evaluation; a private
@@ -3651,6 +3695,15 @@ ${this.heap.prelude()}  const G = {};
   const $privToken = () => [];
   const $privMap = (t, i) => t[i] || (t[i] = new WeakMap());
   const $privDefine = (o, t, i, v) => { const w = $privMap(t, i); if (w.has(o)) throw new TypeError("Cannot initialize private field twice on the same object"); w.set(o, v); };
+  const $privTok = new WeakMap(), $privPend = new WeakMap();
+  const $vlow = (v) => v === true ? 7 : v === false ? 6 : v === null ? 2 : v === undefined ? 10 : $fb("low word of a JS value");
+  const $privAt = (o, i, ...v) => {   // a private-field layout's slot i, the object's own token (slot 0) naming the class
+    if (i === 0 && v.length) { $privTok.set(o, v[0]); $privMap(v[0], 0).set(o, v[0]); for (const [j, w] of $privPend.get(o) || []) $privMap(v[0], j).set(o, w); $privPend.delete(o); return; }
+    const t = $privTok.get(o);
+    if (t === undefined && v.length) { let q = $privPend.get(o); if (!q) $privPend.set(o, q = []); q.push([i, v[0]]); return; }   // a field set before the token: kept until it lands
+    if (t === undefined) $fb("private slot " + i + " of an object with no token");
+    if (v.length) $privMap(t, i).set(o, v[0]); else return $privGet(o, t, i);
+  };
   const $privHas = (o, t, i) => (o !== null && (typeof o === "object" || typeof o === "function") && $privMap(t, i).has(o));
   const $privGet = (o, t, i) => { const w = $privMap(t, i); if (!w.has(o)) throw new TypeError("Cannot read private member from an object whose class did not declare it"); return w.get(o); };
   const $privSet = (o, t, i, v) => { const w = $privMap(t, i); if (!w.has(o)) throw new TypeError("Cannot write private member to an object whose class did not declare it"); w.set(o, v); };
