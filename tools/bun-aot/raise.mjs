@@ -827,7 +827,7 @@ export class Raiser {
     const ncm = this.desc.registers.notCellMask;
     // a method's own body (direct calls: x0 = this) knows the layout of its receiver
     const fr = this.rec(f);
-    if (!gen && fr && fr.role === 0 && init.x0 && this.methodShapes().has(`${fr.unit}:${fr.id}`)) init.x0 = { k: 'rt', t: 'v', shape: this.methodShapes().get(`${fr.unit}:${fr.id}`) };
+    if (!gen && fr && fr.role === 0 && init.x0 && this.methodShapes().has(`${fr.unit}:${fr.id}`) && !this.privateLayout(this.methodShapes().get(`${fr.unit}:${fr.id}`))) init.x0 = { k: 'rt', t: 'v', shape: this.methodShapes().get(`${fr.unit}:${fr.id}`) };
     init[ncm] = { k: 'c', v: (BigInt(this.desc.jsvalue.numberTag) | 2n) & M64 };
     if (process.env.RAISE_NTC !== "0") init[this.desc.registers.numberTag] = { k: "c", v: BigInt(this.desc.jsvalue.numberTag) & M64 };
     entryFacts[0] = init;
@@ -1362,7 +1362,12 @@ export class Raiser {
             if (e === null && !w && m === 'orr' && eb && eb.c === 0xff00000000000000n) { F[d] = { k: 'cellhdr' }; continue; }
             if (e === null) { fail('alu:' + m + (w ? '32' : '64')); F[d] = RT('?'); continue; }
             if (m === 'sxtw' && e === d) { const ex = F[rk(a)] && F[rk(a)].exact; F[d] = RT('i'); if (ex) F[d].exact = true; continue; }
-            setRt(d, w ? 'w' : 'i', e); continue;
+            const sa = F[rk(a)];
+            setRt(d, w ? 'w' : 'i', e);
+            // the shape word with bit 23 forced on (a transition flag; every -shape word has it set): still the
+            // object's shape for a following shape test
+            if (m === 'orr' && w && b && b.t === 'imm' && BigInt(b.v) === 0x800000n && sa && sa.shapeOf) { F[d].shapeOf = sa.shapeOf; F[d].ofFact = sa.ofFact; }
+            continue;
           }
           // ---- floating point select: both sides are doubles; the same JS number when both are views of
           // one boxed value (scvtf of its int32 payload / its decoded double bits), whatever the condition
@@ -2063,6 +2068,23 @@ export class Raiser {
   /** property-name identifier number -> JS text */
   /** the fields of the layout of a shape (ProgramTables.layouts -> LayoutData + FieldData[]):
    *  Map(byte offset in the cell -> {name, rep}) or null (aot/object/AOTLayoutData.h) */
+  /** a layout holding private fields (#x; FieldData name word bit 31): raised code keeps those in $priv maps by
+   *  (class token, index; index k = FieldData k, field 0 holds the class token itself), which the slot
+   *  offsets alone do not name. Raised objects of such a layout carry no shape ($alloc(sh, 1), $NOSH), so the
+   *  code's shape tests send them down the generic path ($priv*); a known-shape slot access falls back */
+  privateLayout(shape) {
+    if (typeof shape !== 'number') return false;
+    this.privLayoutCache ||= new Map();
+    if (this.privLayoutCache.has(shape)) return this.privLayoutCache.get(shape);
+    const T = this.desc.programTables || {}, lays = programTable(this.img, T.layoutsIndex), img = this.img;
+    let r = false;
+    if (lays && shape < lays.n && img.u32(lays.at + 4 * shape) && !(T.scopeLayout && (img.u32(img.off + img.sections.ProgramTables[0] + img.u32(lays.at + 4 * shape)) & 15) === T.scopeLayout.kind)) {
+      const L = img.off + img.sections.ProgramTables[0] + img.u32(lays.at + 4 * shape), nf = img.dv.getUint16(L + 16, true);
+      for (let k = 0; k < nf && !r; k++) if (img.u32(L + T.layoutDataSize + 12 * k) >>> 31) r = true;
+    }
+    this.privLayoutCache.set(shape, r);
+    return r;
+  }
   layoutFields(shape) {
     this.layoutCache ||= new Map();
     if (this.layoutCache.has(shape)) return this.layoutCache.get(shape);
@@ -2237,7 +2259,7 @@ export class Raiser {
       for (const sh of shape) { const f = this.fieldAt(off, sh); if (r === undefined) r = f; else if (!same(r, f)) return null; }
       return r === undefined ? null : r;
     }
-    if (shape !== undefined && shape !== null) { const fs = this.layoutFields(shape); return fs ? fs.get(off) || 'internal' : null; }
+    if (shape !== undefined && shape !== null) { const fs = this.layoutFields(shape); return fs ? fs.get(off) || (off >= 0x18 && this.privateLayout(shape) ? null : 'internal') : null; }
     this.fieldByOff ||= new Map();
     if (!this.fieldByOff.has(off)) {
       const lays = programTable(this.img, (this.desc.programTables || {}).layoutsIndex);
@@ -2871,6 +2893,7 @@ export class Raiser {
       if (n === null || this.allocationShape(n) === null || proto === null) return fail('stub:AllocateInstance-args');
       const sh = this.allocationShape(n);
       (this.allocShapes ||= new Set()).add(sh);
+      if (this.privateLayout(sh)) { set('x0', 'v', `$allocProto(${sh}, ${proto}, 1)`); F0.x11 = { k: 'c', v: 0n }; return; }   // no shape: see privateLayout
       set('x0', 'v', `$allocProto(${sh}, ${proto})`); F0.x0.shape = sh; F0.x11 = { k: 'c', v: 0n }; return;
     }
     // the prototype a constructor called with new.target (x1) gives its instance
@@ -2887,6 +2910,7 @@ export class Raiser {
       const n = F.x9 && F.x9.k === 'c' ? Number(F.x9.v) : null;
       if (n === null || this.allocationShape(n) === null) return fail('stub:AllocateCell-allocation');
       (this.allocShapes ||= new Set()).add(this.allocationShape(n));
+      if (this.privateLayout(this.allocationShape(n))) return set('x0', 'v', `$alloc(${this.allocationShape(n)}, 1)`);
       set('x0', 'v', `$alloc(${this.allocationShape(n)})`); F0.x0.shape = this.allocationShape(n); return;
     }
     // ---- private names (#x): NewClassToken(w1) makes a class's token once per class evaluation; a private
@@ -3558,6 +3582,7 @@ ${this.heap.prelude()}  const G = {};
   const $MT = { ${mt.join(', ')} };
   // each class's own Instance layout (a derived class's lists the base fields first, at the same offsets):
   // a base constructor run for a subclass (new.target) allocates that one
+  const $NOSH = new Set(${JSON.stringify([...this.instanceClasses()].filter(([sh, c]) => new Set(this.newClasses || []).has(c) && this.privateLayout(sh)).map(([sh]) => sh))});
   const $CSH = ${JSON.stringify(Object.fromEntries([...this.instanceClasses()].filter(([, c]) => new Set(this.newClasses || []).has(c)).map(([sh, c]) => [c, sh]).reverse()))}, $protoCls = new Map();
   const $newClass = (cls, proto, parent, pproto) => { const t = $MT[cls] || [-1, []];
     const c = function (...a) { if (new.target === undefined) throw new TypeError("Class constructor cannot be invoked without 'new'");
@@ -3581,9 +3606,9 @@ ${this.heap.prelude()}  const G = {};
     case 7: return new TypeError('Right side of assignment cannot be destructured'); default: return new TypeError(q || 'runtime error ' + k); } };
   // objects the compiled code lays out itself carry their shape; the shape word ([cell+12]) is -shape
   const $shapes = new WeakMap();
-  const $allocProto = (sh, proto) => { const o = Object.create(proto), c = $protoCls.get(proto); $shapes.set(o, c !== undefined && $CSH[c] !== undefined ? $CSH[c] : sh); return o; };
+  const $allocProto = (sh, proto, np) => { const o = Object.create(proto), c = $protoCls.get(proto), s = c !== undefined && $CSH[c] !== undefined ? $CSH[c] : sh; if (!np && !$NOSH.has(s)) $shapes.set(o, s); return o; };
   const $ctorProto = (nt) => { const p = nt.prototype; return p !== null && (typeof p === "object" || typeof p === "function") ? p : Object.prototype; };
-  const $alloc = (sh) => { const c = $ICLS[sh], o = c !== undefined && $classProto[c] ? Object.create($classProto[c]) : {}; $shapes.set(o, sh); return o; };
+  const $alloc = (sh, np) => { const c = $ICLS[sh], o = c !== undefined && $classProto[c] ? Object.create($classProto[c]) : {}; if (!np) $shapes.set(o, sh); return o; };
   const $shape = (o) => { const s = $shapes.get(o); return s === undefined ? 0 : -s | 0; };
   // a shape test: an object raised code laid out has its own shape; a host object matches a plain layout
   // when most fields of it are own data properties (a Node-layer module against Bun's module shape)
