@@ -6,6 +6,7 @@
 #                                       [--headless] [--bg] [--shot OUT.png --after SEC]
 #                                       [--net none|user] [--mem MB] [--gic 2|3] [--mouse]
 #                                       [--no-disk] [--no-sd] [--no-usb]
+#                                       [--audio OUT.wav|none|coreaudio]
 #
 # --board virt (default): QEMU `virt`, the kernel ELF by -kernel, ramfb for the
 #   screen, virtio-mmio keyboard + tablet (+ virtio-net with --net user).
@@ -17,6 +18,10 @@
 # --mouse: a virtio mouse (relative) instead of the tablet, for scripts:
 #   the monitor's `mouse_move dx dy` only sends relative motion, which an
 #   absolute tablet ignores. Start from mouse_move -2000 -2000 (top-left).
+# --audio OUT.wav (virt only): a virtio-sound-device (virtio_snd.zig) whose
+#   output QEMU records to OUT.wav (44.1 kHz s16); `none` or `coreaudio` for
+#   the other backends. The kernel picks it up as its sound card (env.pcm,
+#   wine's waveOut). The Pi boards have no sound driver.
 # --board raspi3|raspi4: QEMU `raspi3b`/`raspi4b` with kernel8.img (the Pi
 #   firmware path: loaded at 0x80000), the mailbox framebuffer, PL011 serial,
 #   sd.img as the SD card (--no-sd: none), and on the DWC2 USB port a hub
@@ -41,6 +46,7 @@ NET=none
 MEM=1024
 GIC=2
 POINTER=virtio-tablet-device
+AUDIO=""
 DISK=1
 SD=1
 USB=1
@@ -62,6 +68,7 @@ while [ $# -gt 0 ]; do
     --no-disk) DISK=0 ;;
     --no-sd) SD=0 ;;
     --no-usb) USB=0 ;;
+    --audio) AUDIO="$2"; shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -91,6 +98,12 @@ case "$BOARD" in
     if [ "$DISK" = 1 ] && [ -f "$OUT/disk.img" ]; then
       QEMU_ARGS="$QEMU_ARGS -drive if=none,id=d0,format=raw,file=$OUT/disk.img -device virtio-blk-device,drive=d0"
     fi
+    case "$AUDIO" in
+      "") ;;
+      none|coreaudio) QEMU_ARGS="$QEMU_ARGS -audiodev $AUDIO,id=snd -device virtio-sound-device,audiodev=snd" ;;
+      *) case "$AUDIO" in /*) ;; *) AUDIO="$PWD/$AUDIO" ;; esac  # qemu -daemonize runs in /
+         QEMU_ARGS="$QEMU_ARGS -audiodev wav,id=snd,path=$AUDIO -device virtio-sound-device,audiodev=snd" ;;
+    esac
     case "$NET" in
       none) QEMU_ARGS="$QEMU_ARGS -nic none" ;;
       user) QEMU_ARGS="$QEMU_ARGS -netdev user,id=n0 -device virtio-net-device,netdev=n0" ;;

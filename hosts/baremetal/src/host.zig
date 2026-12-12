@@ -5,7 +5,8 @@
 //! button down/move/up through the input kernel's gesture classifier, the
 //! same path the Kindle and Android hosts take), keys = the PS/2 keyboard
 //! as "kbd:<name>" hits with a full BerrryKeyEvent (Android keycodes).
-//! Files = the ramfs. Audio = SB16 (sb16.zig) or AC97 (ac97.zig) through the
+//! Files = the ramfs. Audio = SB16 (sb16.zig), AC97 (ac97.zig) or virtio-sound
+//! (virtio_snd.zig, aarch64 virt) through the
 //! mixer (audio.zig), as env.pcm (pcm_js.zig) and BerrryHost.pcm_*. No
 //! network, PTY or threads.
 const std = @import("std");
@@ -975,6 +976,8 @@ pub fn run() void {
         if (!virtio_gpu.active and voodoo.init(fb.width, fb.height) and !vlayers.init()) voodoo.shutdown();
         arch.mark("voodoo.init -> {}", .{vlayers.on()});
     }
+    // A board's own card (virtio-sound on aarch64 virt) registered itself in board.init.
+    if (audio.driver != null) card = true;
     if (!startEngine()) {
         fb.fillRect(0, 0, fb.width, 8, 255, 0, 0);
         fb.flush();
