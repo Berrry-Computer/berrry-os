@@ -531,6 +531,9 @@ static void band_swipe(void) {
     check("band: sideways past the slop starts with no JS", layer_engine_swipe_poll(e, 1011));
     check("band: JS's samples are the engine's now", layer_engine_swipe_tracking(e));
     layer_engine_animate_and_composite(e, 1012);
+    check("band: it starts from rest (no jump to the finger)", px(&fb, W - 5, 5) == PAGE_A);
+    layer_touch_post(1, 50, 50, 1013);
+    layer_engine_animate_and_composite(e, 1014);
     check("band: the page on display slides", px(&fb, 5, 5) == PAGE_A && px(&fb, W - 5, 5) != PAGE_A);
     /* JS catches up while the finger is down: it joins the same drag. */
     layer_engine_swipe_reveal(e, 1);
@@ -544,6 +547,8 @@ static void band_swipe(void) {
     /* Lifted far before JS got there: the page waits for JS's reveal. */
     render_band(e, &fb, PAGE_A, 3, 5000);
     layer_touch_post(0, 70, 50, 5000);
+    layer_touch_post(1, 58, 50, 5005);
+    layer_engine_swipe_poll(e, 5006);
     layer_touch_post(1, 30, 50, 5010);
     layer_engine_swipe_poll(e, 5011);
     layer_touch_post(2, 30, 50, 5400);
@@ -575,6 +580,8 @@ static void band_swipe(void) {
     /* Lifted far, and JS declines it: back once JS has finished the UP. */
     render_band(e, &fb, PAGE_B, 3, 9000);
     layer_touch_post(0, 70, 50, 9000);
+    layer_touch_post(1, 58, 50, 9005);
+    layer_engine_swipe_poll(e, 9006);
     layer_touch_post(1, 30, 50, 9010);
     layer_engine_swipe_poll(e, 9011);
     int declined = layer_touch_post(2, 30, 50, 9400);

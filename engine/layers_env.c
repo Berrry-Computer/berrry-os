@@ -1927,6 +1927,10 @@ void berrry_layers_touch_handled(int gesture) {
     layer_touch_handled(gesture);
 }
 
+void berrry_layers_set_trace(void (*trace)(const char *msg)) {
+    layer_engine_set_trace(trace);
+}
+
 int berrry_layers_frame(Runner *r) {
     layers_lock();
     int drew = frame_held(r);
