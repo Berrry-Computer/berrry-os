@@ -1145,17 +1145,23 @@ module.exports = {
   _chromeNodes(env, m) {
     var W = m.W;
     var st = m.status;
+    // Android's VibeNativeActivity shows the system status bar while the soft
+    // keyboard is up (so Gboard won't paint a #F0F0F7 strip over the cutout
+    // row). Suppress Berrry's status text in that row so the two don't collide.
+    var showText = !(env.system && env.system.keyboardInset > 0);
     var nodes = [{
       key: 'status', x: 0, y: 0, w: W, h: st.ruleY + 3, z: 10,
-      deps: [W, st.dateStr, st.dateX, st.timeStr, st.timeX, st.batStr, st.batX, st.y, st.ruleY],
+      deps: [W, showText, st.dateStr, st.dateX, st.timeStr, st.timeX, st.batStr, st.batX, st.y, st.ruleY],
       draw: function(ctx, ox, oy) {
         ctx.setColor(THEME.ink);
-        ctx.setFont(FONT.body);
-        if (st.dateStr) ctx.fillText(st.dateStr, ox + st.dateX, oy + st.y);
-        ctx.setFont(FONT.body, 'bold');
-        ctx.fillText(st.timeStr, ox + st.timeX, oy + st.y);
-        ctx.setFont(FONT.body);
-        if (st.batStr) ctx.fillText(st.batStr, ox + st.batX, oy + st.y);
+        if (showText) {
+          ctx.setFont(FONT.body);
+          if (st.dateStr) ctx.fillText(st.dateStr, ox + st.dateX, oy + st.y);
+          ctx.setFont(FONT.body, 'bold');
+          ctx.fillText(st.timeStr, ox + st.timeX, oy + st.y);
+          ctx.setFont(FONT.body);
+          if (st.batStr) ctx.fillText(st.batStr, ox + st.batX, oy + st.y);
+        }
         ctx.fillRect(ox + PAD, oy + st.ruleY, W - PAD * 2, 3);
       }
     }];
