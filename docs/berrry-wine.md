@@ -577,7 +577,8 @@ the same guest (a local build, sha256 `196667d2...`; the lock now pins site v701
 | iOS iphoneos (Debug) | yes | `build/ios/Build/Products/Debug-iphoneos/Berrry.app`, `build/wine/ios-iphoneos/libberrry_wine.a` (9.8 MB) | `Berrry.debug.dylib` 3.54 MB / 11.40 MB; .app 417 MB / 424 MB | yes: iPad Air 5, iOS 16.5 (the 512 MB reservation is accepted) |
 | Kindle armhf | yes | `hosts/kindle/artifacts/berrry-js-runner-wine` (static, stripped) | 1.44 MB / 9.15 MB | no (not copied) |
 | Bare-metal x86 (i586) | yes | `build/baremetal/zig-out/bin/berrry-boot.elf` (`-Dwine=true`) | boot ELF 2.91 MB / 10.79 MB | yes: Solitaire and Notepad in QEMU and DOSBox-X |
-| Bare-metal aarch64 (QEMU virt) | yes | `build/baremetal-aarch64-virt/zig-out/bin/berrry.elf` (`-Dwine=true`) | kernel 80 MB (17 MB without) | yes: Solitaire deals on a click under hvf |
+| Bare-metal aarch64 (QEMU virt) | yes | `build/baremetal-aarch64-virt/zig-out/bin/berrry.elf` (`-Dwine=true`) | kernel 80 MB (17 MB without) | yes: Solitaire, Notepad (type, save, reopen), Moorhuhn and Pinball (threads + sound on virtio-sound) under hvf |
+| Bare-metal aarch64 (Raspberry Pi 3/4) | yes | `build/baremetal-aarch64-raspi3/zig-out/bin/kernel8.img` (`-Dwine=true`) | kernel8.img 18 MB (10 MB without) | QEMU raspi3b (TCG) only: Solitaire deals on a click; no sound driver |
 
 The Kindle and Mac runners cap the JS heap at 16 MB unless
 `BERRRY_JS_MEMORY_MB` says otherwise (Android and iOS: 256 MB). That is too
@@ -682,31 +683,67 @@ wasm2c float compares (`wa.c`, plain C operators) are still exposed to
 it; the QuickJS side has `-Dx87_nan_safe` on the bm-claude2 branch, and a
 guest fix should reuse that flag.
 
+i386 has not played sound from a Windows program yet: the SB16 path
+works with the wine kernel (table above), but Moorhuhn under TCG had not
+reached its menu (black DirectDraw screen, no voices) after 150 s, with
+thread 0 getting ~13 ms of each 30-90 ms frame, and Pinball showed no
+window in 60 s. On aarch64 (below) both run and play through the same
+mixer, and Moorhuhn there also stays black until a click: the i386 run
+may have needed one (and time), not a missing piece.
+
 aarch64 (QEMU `virt` under hvf, 2026-12-11): the same wine_build.zig
 for `aarch64-freestanding` plus `-DWASM_RT_USE_MMAP=0` (on a 64-bit target
 wasm2c would reserve the linear memory with mmap/mprotect; the kernel has
 neither, so it is a calloc as on i386 and the checks stay explicit), and
 an aarch64 setjmp/longjmp in `libc_wine.zig` (musl's jmp_buf: x19-x30,
-sp, d8-d15, plus x18, which fiber.zig also saves). Kernel 80 MB (17 MB
-without wine); the first build of `wa.c` for aarch64 took a few minutes
-on a loaded Mac. Solitaire: app loaded in 1.44 s, first frame 338 ms
-(guest 3.9 ms avg over the first second), idle frames 0.2-0.7 ms, heap
-628 MiB live; a mouse click on the deck deals 3 cards (`virtio-mouse`,
-`--mouse`). Threads stay serial; Notepad and the threaded programs were
-not run on aarch64.
+sp, d8-d15, plus x18, which fiber.zig also saves). Kernel 80 MB ELF (17 MB
+without wine; 62 MB of it debug info, 18 MB loaded: the Pi's flat `kernel8.img` is 18 MB
+with wine, 10 MB without). Threads are the i386 design unchanged: serial
+mode, guest pthreads on fibers, the `.wtls` block swapped per fiber (the
+aarch64 linker scripts have it too), atomics as plain ldxr/stxr on one
+core. Nothing in it needed an aarch64 fix.
 
 ```sh
-mk-image.sh --arch aarch64 --wine --wine-apps 'sol notepad' \
+mk-image.sh --arch aarch64 --wine --wine-apps 'sol notepad moorhuhn pinball' \
   --boot 'app.wine@full()' --boot-params '{"app":"sol","stats":"1"}'
-run-qemu-aarch64.sh --no-build --mem 2048 --mouse
+run-qemu-aarch64.sh --no-build --mem 2048 --mouse --audio out.wav   # virtio-sound -> out.wav
+mk-image.sh --arch aarch64 --board raspi3 --wine --wine-apps 'sol notepad' --boot 'app.wine@full()'
+run-qemu-aarch64.sh --board raspi3 --no-build     # usb-tablet: tap through QMP input-send-event
 ```
 
-Not yet: sound from a Windows program. The SB16 path works with the wine
-kernel (table above), but Moorhuhn under TCG had not reached its menu
-(still a black DirectDraw screen, no voices) after 150 s, with thread 0
-getting ~13 ms of each 30-90 ms frame; Pinball showed no window in 60 s.
-Neither was tested before threads, so whether they need more than time
-is open.
+Against i386 (same guest, same apps; i386 = QEMU TCG `pentium3`, the
+table above; aarch64 virt = hvf on an M1, so the CPU column is not a
+like-for-like emulator comparison, raspi3b = TCG):
+
+| | i386 QEMU TCG | aarch64 virt, hvf | aarch64 raspi3b, TCG |
+| --- | --- | --- | --- |
+| Solitaire app loaded / first frame | 1.5-1.7 s / 0.9-1.2 s | 1.44 s / 338 ms | 47-88 s / 2.1-2.9 s (SD over PIO, single-thread TCG) |
+| Idle frame (render / guest) | 46-61 ms / 0.5-0.9 ms | 0.2-0.7 ms guest | 220-400 ms / 150-260 ms |
+| Heap live with the guest | | 628-657 MiB of 2024 | 596 MiB of 940 (1 GiB board) |
+| Notepad | typed text, Enter | typed text, Enter, File > Save As `ARM64.TXT`, File > New, File > Open: the text comes back | |
+| Moorhuhn (2 guest threads: CreateThread 8 MB + the mixer 1 MB) | black DirectDraw screen after 150 s, thread 0 ~13 ms per 30-90 ms frame | threads start, the screen stays black (fps 0) for ~80 s, music starts during it (voices 1/1); the first click, then the title at 33-37 fps, frame 23-27 ms, guest 15 ms, 2 of 10 voices, 0 underruns | not tried |
+| Pinball (mixer thread) | no window in 60 s | table at 24-36 fps, frame 15-25 ms, guest 4-8 ms, sound effects | not tried |
+| Sound | SB16: tone 1000 ms at 439 Hz | virtio-sound: tone 1000 ms at 439 Hz, peak 16383; Moorhuhn music in the wav, rms 4900-6400, no zero gap >= 256 samples | none (no Pi audio driver) |
+
+Sound on `virt` is virtio-sound (`virtio_snd.zig`,
+`docs/baremetal-berrry-os.md`, "Audio"): QEMU's `virtio-sound-device` on
+virtio-mmio behind the same `audio.Driver` as SB16/AC'97, so wine's native
+mixer (`pcm_*`, source 1) and env.pcm need nothing new. The kernel's
+`audio:` line counted 0-2 underruns and up to 469 late buffer returns
+(max gap 125 ms) per run: QEMU hands TX buffers back in bursts from its
+audio timer, its own buffer absorbs that, and the wav has no dropouts.
+
+The Raspberry Pi boards take `--wine` too: QEMU raspi3b's 1 GiB (940 MiB
+of heap after the firmware split and the kernel) holds the 512 MiB linear
+memory and the 256 MB JS heap; Solitaire deals on a tap. It is slow
+(single-threaded TCG; the guest costs ~200 ms per idle frame) and silent:
+the Pi has no sound driver (its PWM/HDMI audio is not written, and QEMU's
+raspi machines have no sound device to test one against). A relative
+usb-mouse at 3-4 frames/s lost its motion (the cursor stayed at 0,0); the
+default usb-tablet tapped fine through QMP `input-send-event`, with the
+button held under ~0.1 s (longer is a hold, not a click, at that frame
+rate). raspi4 builds (`-Dboard=raspi4 -Dwine=true`) but was not booted
+with wine. Never run on a physical Pi.
 
 #### Glide on bare metal
 

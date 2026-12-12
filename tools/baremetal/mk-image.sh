@@ -224,7 +224,9 @@ case "$ARCH" in
     # would cost a minute of PIO reads at every boot under QEMU).
     if [ "$BOARD" != virt ]; then SOUNDFONT=false; fi
     OUT="$ROOT/build/baremetal-aarch64-$BOARD"
-    if [ "$WINE" = true ] && [ "$BOARD" != virt ]; then echo "--wine: i386 and aarch64 virt only" >&2; exit 2; fi ;;
+    # --wine on a Pi: kernel8.img grows from 10 to 18 MB with the guest, and the
+    # 512 MiB linear memory comes out of the Pi's RAM (QEMU raspi3b: 1 GiB).
+    ;;
   *) echo "--arch: x86, x86_64 or aarch64" >&2; exit 2 ;;
 esac
 mkdir -p "$OUT"
@@ -233,7 +235,9 @@ mkdir -p "$OUT"
 # "Windows content"): such an image is for local testing, never published.
 wine_warning() {
   echo "WARNING: --wine: this image contains third-party Windows programs ($WINE_APPS)." >&2
-  echo "WARNING: for local testing only; do not publish or share $OUT/disk.img." >&2
+  IMGNAME=disk.img
+  case "$BOARD" in raspi*) IMGNAME=sd.img ;; esac
+  echo "WARNING: for local testing only; do not publish or share $OUT/$IMGNAME." >&2
 }
 if [ "$WINE" = true ]; then wine_warning; fi
 

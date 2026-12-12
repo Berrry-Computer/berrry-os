@@ -1,6 +1,6 @@
 //! QEMU's arm `virt` machine (-M virt,gic-version=2): RAM from 1 GiB, a
 //! GICv2, PL011 at 0x09000000, PL031 RTC, fw_cfg (ramfb), and 32 virtio-mmio
-//! slots. Peripheral addresses are the fixed ones from QEMU's hw/arm/virt.c
+//! slots (input, net, blk, sound). Peripheral addresses are the fixed ones from QEMU's hw/arm/virt.c
 //! memmap; only the RAM size comes from the device tree.
 const std = @import("std");
 const serial = @import("../../serial.zig");
@@ -12,6 +12,7 @@ const vm = @import("../../virtio_mmio.zig");
 const vinput = @import("../../virtio_input.zig");
 const vnet = @import("../../virtio_net.zig");
 const vblk = @import("../../virtio_blk.zig");
+const vsnd = @import("../../virtio_snd.zig");
 const common = @import("common.zig");
 
 pub const name = "QEMU virt";
@@ -63,6 +64,8 @@ fn found(_: void, d: vm.Dev) void {
         1 => vnet.add(d),
         2 => vblk.add(d),
         18 => vinput.add(d),
+        // virtio-sound; slot i interrupts on SPI 16 + i (hw/arm/virt.c), GIC INTID 48 + i
+        25 => vsnd.add(d, @intCast(48 + (d.base - virtio_base) / 0x200)),
         else => serial.print("virtio-mmio: {x}: device {d} (no driver)\n", .{ d.base, d.id }),
     }
 }

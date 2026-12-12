@@ -170,6 +170,7 @@ sh tools/baremetal/run-qemu-aarch64.sh                    # build + boot QEMU vi
 sh tools/baremetal/run-qemu-aarch64.sh --tcg              # the same under TCG (cortex-a72)
 sh tools/baremetal/run-qemu-aarch64.sh --net user         # + virtio-net-device on QEMU's user network
 sh tools/baremetal/run-qemu-aarch64.sh --mouse            # virtio-mouse (relative) instead of the tablet: for qmon.sh mouse_move
+sh tools/baremetal/run-qemu-aarch64.sh --audio out.wav    # + virtio-sound-device -> out.wav (none, coreaudio: to the speakers)
 sh tools/baremetal/run-qemu-aarch64.sh --board raspi4 --no-build --shot pi4.png --after 30
 sh tools/baremetal/run-qemu-aarch64.sh --board raspi3 --net user   # sd.img + USB hub, usb-kbd, usb-tablet, usb-net
 sh tools/baremetal/mk-image.sh --arch aarch64 --board raspi4 --pi-firmware   # sd.img that boots a real Pi
@@ -195,7 +196,10 @@ the JS layer (108,595 KB) in 3.9-4.3 s (25-28 MB/s). `--wine` works on
 `virt` (the programs go on the same data partition; "Bare metal" in
 docs/berrry-wine.md): `mk-image.sh --arch aarch64 --wine --wine-apps 'sol
 notepad' --boot 'app.wine@full()' --boot-params '{"app":"sol"}'`, then
-`run-qemu-aarch64.sh --no-build --mem 2048`.
+`run-qemu-aarch64.sh --no-build --mem 2048` (`--audio out.wav` for wine
+sound). Notepad, Moorhuhn and Pinball run too; numbers against i386 in
+docs/berrry-wine.md. The Pi boards take `--wine` as well (QEMU raspi3b:
+Solitaire deals on a tap, ~0.3 s per frame under TCG, no sound).
 
 QEMU `virt` (`board_virt.zig`): RAM at `0x40000000`, the DTB that QEMU
 passes in x0 gives the RAM size; PL011 at `0x09000000`; GICv2 (`--gic 3`
@@ -217,7 +221,9 @@ decides where red goes), UART0 is the PL011 on GPIO 14/15 (set to ALT0 by
 the kernel), the clock is the generic timer, interrupts are the Pi 4's
 GIC-400 at `0xff841000` or the Pi 3's BCM2836 per-core controller at
 `0x40000000` (the virtual timer IRQ). No RTC: the clock starts at epoch 0
-until network time sets it (`sntp.zig`, "Network time" below). No audio.
+until network time sets it (`sntp.zig`, "Network time" below). No audio
+on the Pi (no PWM/HDMI audio driver; QEMU's raspi machines have no sound
+device either); `virt` has virtio-sound ("Audio").
 The serial port types too (`serial.getc` in the main loop: printable
 bytes, Enter, Backspace, Escape, Tab; `run-qemu-aarch64.sh --bg` exposes
 it as a unix socket for scripts).
@@ -618,6 +624,7 @@ env.audio         ─┘  source 3  (2^16 frames; the file player, player_js.c: 
         │ IRQ: sum x gain, clamp to s16, into the DMA block that just played
         v
 SB16: auto-init DMA over 2 blocks of 1024 frames   AC'97: 32 descriptors over 2 blocks
+virtio-sound (aarch64 virt): 2 TX buffers of 1024 frames
 ```
 
 - **Why env.pcm.** It is the PCM contract iOS (`PCMPlayer.m`) and Android
@@ -649,6 +656,18 @@ SB16: auto-init DMA over 2 blocks of 1024 frames   AC'97: 32 descriptors over 2 
   lists `.mp3`/`.wav` under `VIBE_DATA/music` (the data partition's
   `/data/music`, copied in with `mcopy`). A track end counts one underrun
   in the `audio:` line.
+- **virtio-sound (aarch64 `virt`).** `virtio_snd.zig`, found by
+  `board_virt.zig` on virtio-mmio (device id 25, SPI 16 + slot). Control
+  queue synchronous at boot: `PCM_INFO`, then the first output stream that
+  has S16 at 44.1 kHz (QEMU's: 1-2 channels, so mono), `SET_PARAMS`
+  (period 1024 frames, buffer 2 periods), `PREPARE`, two blocks queued,
+  `START`. Each used TX buffer (xfer header, PCM, status: three
+  descriptors) is mixed again and requeued in the IRQ. `inBlock` comes from
+  the time of the last returned buffer. QEMU returns buffers in bursts off
+  its audio timer, so the `late` count is high (200-470 per minute, max
+  gap ~125 ms) while the recording is clean: its own buffer covers it.
+  `run-qemu-aarch64.sh --audio out.wav|none|coreaudio`. The Pi boards have
+  no audio driver.
 - **SB16.** DSP reset at 0x220, then 0x240 (or `A` from
   `/vibe/sb16.conf`); version via 0xE1. IRQ and DMA channels come from the
   SB16 mixer (0x80, 0x81), else the conf, else 5/1/5; the IRQ is then
@@ -731,6 +750,7 @@ dropouts):
 | QEMU `tone` and `stream ... 10000` | AC'97, IRQ 11 | 1000.0 / 10000.0 ms, 440.00 Hz | 0 / 0 | underruns 0 / 1 (the end) |
 | DOSBox-X `tone` | SB16 16-bit, IRQ 7 (from the mixer, probed) | 991.6 ms, 443.75 Hz | 31 / 0 | underruns 0, late 0, 43.06 IRQs/s over 130 s |
 | DOSBox-X `stream ... 10000`, clock | SB16 16-bit | 9702.4 ms | 211 / 0 | underruns 1 (the end), late 0 |
+| QEMU aarch64 virt `tone 440 1000` (hvf) | virtio-sound, 1 ch, virtio-mmio slot 28 (INTID 76) | 1000 ms, 439.0 Hz, peak 16383 | 0 dropouts | underruns 0 |
 | DOSBox-X `tone`, `--sbtype sbpro2` | DSP 3.2, 8-bit 22.05 kHz | 975.9 ms, 443.5 Hz (the card plays 22222 Hz) | 0 / 0 | underruns 0 |
 
 App runs, driven by monitor `mouse_move`/`mouse_button`, recorded with
@@ -1183,9 +1203,9 @@ and a `kbd:<lowercased name>` hit through `dispatch_hit_input`.
 | M4 mouse as touch, launcher, app, Back | done | `m4-*.png`: welcome, Skip, page to the grid, Notes, type "Hi zig", Enter, Escape, Back button |
 | M5 boots into the launcher; DOSBox-X | done | `m5-home.png` (default boot, no `/vibe/boot`); DOSBox-X: `dosbox-frame.png` from `--fbdump`, below |
 | M6 state and notes survive a reboot (ATA + FAT32) | done | `persist-sheet.png`: write a note, quit QEMU, boot again; `persist: loaded 16 files`, the nav stack and the note come back; `mtype ::/state/app-notes-full.json` on the host shows it |
-| M7 audio: SB16 + AC'97, env.pcm, env.audio | done | "Audio" above: 440 Hz test tones recorded from QEMU (SB16, AC'97) and DOSBox-X (SB16, SB Pro 2); `app.chords` and `app.music` (WAV + MP3) recorded from QEMU on AC'97, SB16 and coreaudio |
+| M7 audio: SB16 + AC'97 (+ virtio-sound on aarch64 virt), env.pcm, env.audio | done | "Audio" above: 440 Hz test tones recorded from QEMU (SB16, AC'97, virtio-sound) and DOSBox-X (SB16, SB Pro 2); `app.chords` and `app.music` (WAV + MP3) recorded from QEMU on AC'97, SB16 and coreaudio |
 | M7 NE2000 + lwIP DHCP/DNS/TCP, `env.http` (plain HTTP) | done | `app.nettest@full` in QEMU (ne2k-pci, ne2k-isa) and DOSBox-X: numbers under Networking |
-| M9 Windows programs: `env.wine` linked in (`mk-image.sh --wine`) | done | Solitaire deals on a click and Notepad takes typing in QEMU; Solitaire deals on a scripted click in DOSBox-X. Numbers and how to run: `docs/berrry-wine.md`, "Bare metal" |
+| M9 Windows programs: `env.wine` linked in (`mk-image.sh --wine`) | done | Solitaire deals on a click and Notepad takes typing in QEMU; Solitaire deals on a scripted click in DOSBox-X. aarch64 virt (hvf): Solitaire, Notepad (type, save, reopen), Moorhuhn and Pinball with sound on virtio-sound; QEMU raspi3b: Solitaire. Numbers and how to run: `docs/berrry-wine.md`, "Bare metal" |
 | M8 HTTPS: `std.crypto.tls.Client`, 118 Mozilla roots | done (QEMU) | `app.nettest@full`: TLS 1.2/1.3 against a test CA, bad host/expired refused, `https://example.com/` 200 on the embedded roots; numbers under HTTPS |
 | A1-A3 aarch64 on QEMU virt (`-Darch=aarch64`) | done (QEMU) | launcher, calculator typing, taps, DHCP + HTTPS under hvf and TCG; virtio-blk data disk (state, Claude Code 2.1.337: `--version`, `--help`, TUI to `❯`, docs/baremetal-claude.md "aarch64"); SNTP sets the clock with the RTC ignored; "aarch64 / Raspberry Pi" above. No virtio-gpu (ramfb) |
 | A4 Raspberry Pi 3/4 (`kernel8.img`) | QEMU only | raspi3b/raspi4b boot to the launcher, serial keyboard; SD card (`sd.img`, persistent data partition), DWC2 USB with hubs, HID keyboard + tablet/mouse, CDC-ECM USB Ethernet (DHCP, HTTPS 200 on raspi3b); never run on a physical Pi. Pi 4 EMMC2, VL805 xHCI and GENET not written (QEMU lacks them) |
