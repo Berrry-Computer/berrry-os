@@ -156,7 +156,15 @@ flipped by each host's `describe` hook (`hosts/kindle/kindle.c`,
   ios-reduced   callHandoff  messageHandoff  networkStatus  volumeStatus
                 localCommands  ios
   handoff       share  openUrl  appLaunch  appList  deepLink
+  files         photoLibrary  folderAccess  openIn
 ```
+
+The `files` keys are set by iOS only (absent elsewhere, so Android widgets
+must check for the env object too, as the libs do): `photoLibrary` is
+`env.photos` (lib/_photos.js), `folderAccess` is `env.folders` folder links
+(lib/_folders.js), `openIn` is the Open in Berrry / share-sheet inbox
+(lib/_inbox.js, app.openin@full). docs/ios-berrry-os.md, "Photos, folders
+and Open in Berrry".
 
 `layers` means `env.layers` exists (the retained-layer engine, the same API on
 Android and on the QuickJS engine; Android leaves the key unset like every

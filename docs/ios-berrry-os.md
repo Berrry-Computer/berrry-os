@@ -1086,6 +1086,73 @@ a stale container or bundle path   maps to the current one
   `mount` show real mount points; a dash build needs the stand-ins in its
   image.
 
+## Photos, folders and Open in Berrry
+
+Three ways for the rest of the iPad to reach Berrry, each a layer-4 lib over
+an iOS object, each behind a capability (absent on Kindle and the Mac host):
+
+```
+  key           JS lib            env object     host file
+  photoLibrary  lib/_photos.js    env.photos     PhotosProvider.m
+  folderAccess  lib/_folders.js   env.folders    OpenIn.m (BerrryFolders)
+  openIn        lib/_inbox.js     env.inbox      OpenIn.m (BerrryInbox),
+                                                 ShareExtension/
+```
+
+**Photos.** Full read/write PhotoKit access (`NSPhotoLibraryUsageDescription`,
+`NSPhotoLibraryAddUsageDescription`). `env.photos.status()` is sync; `request`,
+`albums`, `assets(album, offset, limit<=500)`, `thumbs(ids, px)`,
+`image(id, px)`, `export(id, dir)` and `save(path)` return Promises.
+Thumbnails and views are baseline JPEGs in `Library/Caches/berrry-photos`
+(stb_image cannot read HEIC), drawn with `env.image` like any file. Gallery
+opens on the library (Recents, Albums; Files switches back to the folder
+scan), pages thumbnails like before and asks only for the visible page's.
+The viewer's To Photos and Camera's `+ Photos` pill save into the library
+(add-only prompt the first time). Android: MediaStore through `env.jni` would
+back the same lib calls; not done (the DCIM scan covers the camera roll).
+
+**Folders.** Files > Folder+ opens the system folder picker
+(UTTypeFolder, not a copy). Each pick is a security-scoped bookmark in
+`Library/Application Support/berrry/folders.json`, resolved at every launch
+(stale ones refreshed) with access held for the process, and linked as
+`$HOME/folders/<name>` (`/home/berrry/folders/<name>` for commands and agents),
+so the terminal, git and the agents work in it in place. Files lists linked
+folders at the top of Documents, in brackets.
+
+**Open in Berrry.** The app declares document types at Alternate rank (text and
+code, markdown, PDF, Office, images, archives, any file) and
+`LSSupportsOpeningDocumentsInPlace`. An opened file lands in the inbox,
+`Documents/data/inbox/<id>/manifest.json` + the files (an in-place original
+is bookmarked, not copied), and `berrry://app.openin@full` opens the chooser.
+The `BerrryShare` share extension writes the same entry for files, photos,
+links and text (up to 20 items). The chooser offers New <provider> session
+(the item paths, as agent paths, in the prompt), Attach to a session (the
+merged session list; a session live in a terminal tab gets the prompt pasted
+there, otherwise it is resumed with it), Save to Files (`Documents/Shared`) and
+Dismiss. The manifest's `status` moves from `new` to `agent`/`saved`/`dismissed`.
+
+How the extension hands over: with an app group (`BERRRY_APP_GROUP=1
+scripts/build-ios.sh`) it writes `<group>/inbox/<id>/` and the app moves the
+entry in at launch and every foreground. The group `group.com.berrry.os` has
+to be registered for the signing team once (Xcode, Berrry and BerrryShare
+targets, Signing & Capabilities, App Groups, +): command-line automatic signing
+turns the capability on but leaves the group list empty, and the build fails on
+the profile. Without the group (the default build) the extension puts the
+entry on the team-scoped named pasteboard `com.berrry.os.inbox` (manifest +
+file bytes, 64 MB cap) and the app reads it the same way. The DIY build then
+opens `berrry://app.openin@full` from the extension; the store build
+(`BERRRY_STORE=1`) only says "Saved. Open Berrry to continue." (opening the
+containing app from a share extension is not an allowed API).
+
+Android hook point (not wired): `VibeNativeActivity.onNewIntent` for
+`ACTION_SEND`/`ACTION_SEND_MULTIPLE`/`ACTION_VIEW` copies each content stream
+into `vibe/data/inbox/<id>/` with the same manifest and navigates to
+`app.openin@full`; the chooser is host-agnostic JS.
+
+Permissions considered and left out, because no feature uses them yet: media
+library (music has no Apple Music browser), motion, speech recognition,
+reminders. Local network is already declared for the BCP bridge.
+
 ## Build
 
 Requires Xcode with iOS platform support and `xcodegen` on PATH. The build
