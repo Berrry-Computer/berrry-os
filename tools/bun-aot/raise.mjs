@@ -255,7 +255,7 @@ const isS = (o) => o && o.t === 'reg' && o.k === 's';
 const RT = (t) => ({ k: 'rt', t });
 // a register's fact kept in a frame slot it is spilled to: the value kind and what is known of the object
 // (its shape, a collection, a string), not the facts that name another register or a local's expression
-const spillFact = (f) => { if (!f) return RT('?'); const r = RT(f.t); for (const k of ['shape', 'coll', 'isStr', 'str', 'callee', 'cptr', 'ta']) if (f[k] !== undefined) r[k] = f[k]; return r; };
+const spillFact = (f) => { if (!f) return RT('?'); const r = RT(f.t); for (const k of ['shape', 'coll', 'isStr', 'str', 'callee', 'cptr', 'ta', 'gs']) if (f[k] !== undefined) r[k] = f[k]; return r; };
 const spSlot = (off) => `s${off < 0 ? 'm' + -off : off}`;
 
 /** argument registers a stub rule reads that the caller may never write itself (it passes them through) */
@@ -437,8 +437,10 @@ export class Raiser {
     const ins = (a) => decode(this.img.word(a), a);
     for (let a = t, n = 0; n < 6; n++, a += 4) {
       const i = ins(a);
-      if (i.mnemonic === 'b') {
-        const e = i.sem.br.target, i0 = ins(e), i1 = ins(e + 4), i2 = ins(e + 8), i3 = ins(e + 12);
+      // the entry itself, called with the arguments already in place (2.1.339 f23: `mov x1, #24; bl E`)
+      const atEntry = n === 0 && i.mnemonic === 'mov' && rk(i.ops[0]) === 'x0' && i.ops[1].t === 'reg' && rk(i.ops[1]) === 'x26';
+      if (i.mnemonic === 'b' || atEntry) {
+        const e = atEntry ? a : i.sem.br.target, i0 = ins(e), i1 = ins(e + 4), i2 = ins(e + 8), i3 = ins(e + 12);
         if (i0.mnemonic === 'mov' && rk(i0.ops[0]) === 'x0' && rk(i0.ops[1]) === 'x26' && i1.mnemonic === 'ldur' && rk(i1.ops[1].base) === 'x26' && !i1.ops[1].disp
           && i2.mnemonic === 'ldr' && i2.ops[1].t === 'mem' && rk(i2.ops[1].base) === rk(i1.ops[0]) && i3.mnemonic === 'br') return slotName(this.desc, (i2.ops[1].disp || 0) >> 3);
         return null;
@@ -455,19 +457,30 @@ export class Raiser {
   wideSiteThunk(t) {
     if (!this.map || this.map.target(t)) return null;
     const ins = (a) => decode(this.img.word(a), a);
-    const a0 = ins(t), a1 = ins(t + 4), a2 = ins(t + 8);
-    if (!(a0.mnemonic === 'mov' || a0.mnemonic === 'movz') || rk(a0.ops[0]) !== 'x9' || a1.mnemonic !== 'movk' || rk(a1.ops[0]) !== 'x9' || a2.mnemonic !== 'b') return null;
+    // the thunk: register moves (the identifier into w9, or only the arguments when the call site set w9 itself:
+    // 2.1.339 f86 `mov w9, #0x1a8b; movk w9, #1, lsl 16; bl T`, T = `mov x1, x0; mov x0, x19; b E`), then `b E`
+    let a2 = null;
+    for (let a = t, n = 0; n < 6; n++, a += 4) {
+      const i = ins(a);
+      if (i.mnemonic === 'b' && i.sem && i.sem.br && n > 0) { a2 = i; break; }
+      if (!/^mov[zkn]?$/.test(i.mnemonic)) return null;
+    }
+    if (!a2) return null;
     const e = a2.sem.br.target, w0 = ins(e), w1 = ins(e + 4), w2 = ins(e + 8);
     if (!(w0.mnemonic === 'mov' && rk(w0.ops[0]) === 'x16' && Number(w0.ops[1].v) === 0xfffe && w1.mnemonic === 'cmp' && rk(w1.ops[0]) === 'x9' && rk(w1.ops[1]) === 'x16' && w2.mnemonic === 'b.ls')) return null;
     if (!this._siteBodies) {
       this._siteBodies = new Map();
       for (const [off, tg] of this.map.targets) {
         if (off < 0 || this.img.codeFile + off + 8 > this.img.data.length) continue;
-        const i0 = ins(off), i1 = ins(off + 4);
-        if ((i0.mnemonic === 'mov' || i0.mnemonic === 'movz') && rk(i0.ops[0]) === 'x9' && i1.mnemonic === 'b') {
-          const b = i1.sem.br.target, prev = this._siteBodies.get(b);
-          this._siteBodies.set(b, prev === undefined || prev === tg.family ? tg.family : null);
+        // a named thunk: register moves (w9's identifier, or the arguments when the site sets w9), then `b BODY`
+        let b = null;
+        for (let a = off, n = 0; n < 6; n++, a += 4) {
+          if (this.img.codeFile + a + 4 > this.img.data.length) break;
+          const i = ins(a);
+          if (i.mnemonic === 'b' && i.sem && i.sem.br && n > 0) { b = i.sem.br.target; break; }
+          if (!/^mov[zkn]?$/.test(i.mnemonic)) break;
         }
+        if (b !== null) { const prev = this._siteBodies.get(b); this._siteBodies.set(b, prev === undefined || prev === tg.family ? tg.family : null); }
       }
     }
     return this._siteBodies.get(w2.sem.br.target) || null;
@@ -1277,6 +1290,8 @@ export class Raiser {
             if ((m === 'orr' || m === 'add') && b && rk(a) === tagReg && rk(b) !== tagReg) {
               const sf = F[rk(b)];
               if (sf && sf.k === 'c') { F[d] = { k: 'c', v: (sf.v + BigInt(this.desc.jsvalue.numberTag)) & M64 }; continue; }
+              // a boxed integer constant (`add x2, x27, #0x100, lsl #12` = 1048576; 2.1.339 f79)
+              if (b.t === 'imm') { F[d] = { k: 'c', v: (BigInt(b.v) * 2n ** BigInt(immShift(b)) + BigInt(this.desc.jsvalue.numberTag)) & M64 }; continue; }
               const ie = this.intExpr({ ...b, ext: undefined, shift: undefined }, F, usedLocal, true);
               if (!ie || b.shift) { fail('box:int-payload'); F[d] = RT('?'); continue; }
               setRt(d, 'v', ie.e); continue;
@@ -1892,6 +1907,10 @@ export class Raiser {
       // the scratch words of an inlined type or barrier test (a cell's JSType byte, its header word, the
       // barrier threshold) left in an argument register: compared, never passed as a value
       else if (fe && (fe.k === 'jt' || fe.k === 'hdr' || (fe.k === 'ifld' && fe.name === 'barrierThreshold'))) { /* scratch */ }
+      // an image address left in a scratch register (x10 = the words a template allocation copied, 2.1.339 f75
+      // before f82): never a JS value (a closure's captures are a heap cell), so a callee's read of it is a stub
+      // summary's conservative use
+      else if (fe && fe.k === 'pc' && /^x(9|1[0-7])$/.test(r)) { /* scratch */ }
       else if (!fe || fe.k === 'conflict' || fe.k === 'nullish') { /* never defined here, or defined differently on merging paths: native code would read garbage, so the callee's read is dead (a stub summary's conservative use) */ }
       else { fail('call:symbolic-arg'); if (process.env.RAISE_DEBUG) console.error('  symbolic', r, JSON.stringify(fe), 'callee f' + g, [...C.use].join(',')); }
     }
@@ -2316,10 +2335,17 @@ export class Raiser {
         // an int64 slot (rep 8, a whole word): the integer itself
         if (ps && ps.rep === 8 && !ws[k] && !r.startsWith('d')) {
           if (isLoad) { plan.push({ priv: k2, r, t: 'i' }); continue; }
+          // the slot's empty marker (0 is an integer, so an int64 slot of a new object is set to this word
+          // before its constructor runs, which checks it): the field is not defined yet, nothing to raise
+          const empty = BigInt((this.desc.programTables || {}).layoutReps?.int64Empty ?? '0x4002000000000000');
+          if (F[r] && F[r].k === 'c' && BigInt.asUintN(64, F[r].v) === empty) { plan.push(null); continue; }
           const sf = F[r], e = r === 'zr' ? '0' : sf && sf.k === 'c' && BigInt.asIntN(64, sf.v) >= -(2n ** 53n) && BigInt.asIntN(64, sf.v) <= 2n ** 53n ? String(Number(BigInt.asIntN(64, sf.v))) : sf && sf.k === 'rt' && (sf.t === 'i' || sf.t === 'w') ? usedLocal(r) : null;
           if (e === null) return false;
           plan.push({ priv: k2, e }); continue;
         }
+        // a 32-bit JSValue slot (rep 3) given a cell (pointer >> 3) or an immediate (null, false, true, undefined)
+        if (ps && ps.rep === 3 && !isLoad && ws[k] && F[r] && F[r].k === 'rt' && F[r].cptr) { plan.push({ priv: k2, e: usedLocal(r) }); continue; }
+        if (ps && ps.rep === 3 && !isLoad && ws[k] && F[r] && F[r].k === 'c' && [2n, 6n, 7n, 10n].includes(F[r].v & 0xffffffffn)) { plan.push({ priv: k2, e: this.constAs(F[r].v & 0xffffffffn, 'v', r) }); continue; }
         // a value word (rep 0/1) or a double (9/10: raw bits; the raised value is the number)
         if (!ps || (ws[k] && !(isLoad && ps.rep <= 1)) || (r.startsWith('d') && !dbl) || !(ps.rep <= 1 || dbl)) return false;
         // a value slot read as 32 bits (a boolean's tag test): the low word of true / false / null / undefined
@@ -2341,6 +2367,9 @@ export class Raiser {
       if (f.rep === 3 && !isLoad && ws[k] && !fp && F[r] && F[r].k === 'c' && [2n, 6n, 7n, 10n].includes(F[r].v & 0xffffffffn)) {
         plan.push({ r, t: 'v', name: f.name, e: this.constAs(F[r].v & 0xffffffffn, 'v', r) }); continue;
       }
+      // the same slot given a cell: its pointer >> 3 (`lsr x, x, #3; stur w`, 2.1.339 f75: a Map, Set, array).
+      // A load could be either form, so only stores are raised
+      if (f.rep === 3 && !isLoad && ws[k] && !fp && F[r] && F[r].k === 'rt' && F[r].cptr) { plan.push({ r, t: 'cv', name: f.name, e: usedLocal(r) }); continue; }
       const t = f.rep === 2 ? (fp || !ws[k] || (!isLoad && !(F[r] && F[r].cptr)) ? null : 'cv') : [0, 1].includes(f.rep) ? (fp ? null : 'v') : [9, 10].includes(f.rep) ? (fp ? 'f' : 'fb') : [4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17].includes(f.rep) ? (fp ? null : ws[k] ? 'w' : 'i') : null;
       if (!t || (t === 'v' && ws[k])) return false;
       let e = null;
@@ -2351,7 +2380,7 @@ export class Raiser {
         else if (sf && sf.k === 'rt') e = usedLocal(r);
         if (e === null) return false;
       }
-      plan.push({ r, t, name: f.name, e });
+      plan.push({ r, t, name: f.name, e, gs: !isLoad && F[r] && F[r].gs });
     }
     const obj = usedLocal(br);
     if (plan.some((p) => p && p.priv !== undefined)) {
@@ -2366,7 +2395,9 @@ export class Raiser {
       if (!p) continue;
       if (p.shapeTo !== undefined) { if (base.shape !== p.shapeTo) st(`$shapes.set(${obj}, ${p.shapeTo});`); F[br] = { ...F[br], shape: p.shapeTo }; continue; }
       const acc = /^[A-Za-z_$][\w$]*$/.test(p.name) ? `${obj}.${p.name}` : `${obj}[${JSON.stringify(p.name)}]`;
-      if (isLoad && p.t === 'cv') { setRt(p.r, 'v', acc); F[p.r].cptr = true; } else if (isLoad) setRt(p.r, p.t, acc); else st(`${acc} = ${p.e};`);
+      if (isLoad && p.t === 'cv') { setRt(p.r, 'v', acc); F[p.r].cptr = true; } else if (isLoad) setRt(p.r, p.t, acc);
+      else if (p.gs) st(`Object.defineProperty(${obj}, ${JSON.stringify(p.name)}, { ...${p.e}, enumerable: true, configurable: true });`);
+      else st(`${acc} = ${p.e};`);
     }
     return true;
   }
@@ -2567,6 +2598,27 @@ export class Raiser {
       const callee = val('x10'), thisv = m[2] ? 'undefined' : val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[3]).map(val);
       if (callee === null || thisv === null || args.includes(null)) return fail('stub:CallValue-args');
       return set('x0', 'v', `${callee}.call(${[thisv, ...args].join(', ')})`);
+    }
+    // ---- store a field that may not be there yet (PutSlotOrAdd.InCell.nK#N): the thunk moves the object and the
+    // value into place and jumps to a body for one slot offset, `ldur x11, [xO, #off]; cbz x11, add; stur xV,
+    // [xO, #off]` (2.1.339 0x7ecbd0c: x0 = object, x1 = value). Raised as a store of the layout's field there
+    if (/^PutSlotOrAdd\.InCell\.n\d+#N$/.test(name)) {
+      let a = target, body = null;
+      for (let n = 0; n < 6 && body === null; n++, a += 4) {
+        const x = decode(this.img.word(a), a);
+        if (/^ldu?r$/.test(x.mnemonic) && a === target) body = target;   // called at the body, the arguments in place
+        else if (x.mnemonic === 'b' && x.sem.br) body = x.sem.br.target;
+        else if (!/^mov[zn]?$/.test(x.mnemonic)) break;
+      }
+      const i0 = body !== null ? decode(this.img.word(body), body) : null, i1 = body !== null ? decode(this.img.word(body + 4), body + 4) : null;
+      const i2 = body !== null ? decode(this.img.word(body + 8), body + 8) : null;
+      // (ldur / stur below offset 0x100, the scaled ldr / str past it)
+      if (!i0 || !/^ldu?r$/.test(i0.mnemonic) || !i1 || i1.mnemonic !== 'cbz' || !i2 || !/^stu?r$/.test(i2.mnemonic)) return fail('stub:PutSlotOrAdd-body');
+      const ob = rk(i2.ops[1].base || i2.ops[1]), vr = rk(i2.ops[0]), off = Number(i2.ops[1].disp ?? i2.ops[1].off ?? 0);
+      const o = val(ob), v = val(vr), sh = F[ob] && F[ob].shape, f = typeof sh === 'number' && !this.privateLayout(sh) ? this.fieldAt(off, sh) : null;
+      if (o === null || v === null || !f || f === 'internal') return fail('stub:PutSlotOrAdd-field');
+      if (emitting) st(`${this.prop(o, f.name)} = ${v};`);
+      return;
     }
     // a host InternalFunction (Proxy, Boolean, Number, Object, ...): callee x10, this / new.target x8, arguments
     // x0.. (AOTStubsCallHost.cpp generateCallInternalFunction: the CallValue convention)
@@ -2805,6 +2857,12 @@ export class Raiser {
       if (sv === null || n === null || fill === null || at === null) return fail('stub:StringPad-args');
       return set('x0', 'v', `$str(${sv}).${at ? 'padStart' : 'padEnd'}(${n}, ${fill})`);
     }
+    // toLowerCase / toUpperCase: x1 = the string -> x0 (2.1.339's CLI flag parsing)
+    if ((m = /->StringTo(Lower|Upper)Case$/.exec(name))) {
+      const sv = val('x1');
+      if (sv === null) return fail('stub:StringCase-args');
+      return set('x0', 'v', `$str(${sv}).to${m[1]}Case()`);
+    }
     if (/->StringRepeat$/.test(name)) {
       const sv = val('x1'), n = val('x2');
       if (sv === null || n === null) return fail('stub:StringRepeat-args');
@@ -2949,8 +3007,10 @@ export class Raiser {
       return set('x10', 'v', `(${JSON.stringify([...new Set([...fs.values()].map((f) => f.name))])}.every((k) => Object.prototype.hasOwnProperty.call(${o}, k)) ? 1 : 0)`);
     }
     if (/->GetConstructPrototype$/.test(name)) { const nt = val('x1'); if (nt === null) return fail('stub:GetConstructPrototype-args'); return set('x0', 'v', `$ctorProto(${nt})`); }
-    // ---- a new cell of an allocation (x9 = allocation number): its fields are stored next, by name
-    if (/^AllocateCell\./.test(name)) {
+    // ---- a new cell of an allocation (x9 = allocation number): its fields are stored next, by name.
+    // AllocateCellFromTemplate.* is the same stub for a larger cell (2.1.339 0x7dac6bc: the same allocation
+    // table at [x26 + 0x25a8], header words from the row, body zeroed; an object literal with accessors)
+    if (/^AllocateCell(FromTemplate)?\./.test(name)) {
       const n = F.x9 && F.x9.k === 'c' ? Number(F.x9.v) : null;
       if (n === null || this.allocationShape(n) === null) return fail('stub:AllocateCell-allocation');
       (this.allocShapes ||= new Set()).add(this.allocationShape(n));
@@ -2984,6 +3044,21 @@ export class Raiser {
       const o = val('x1'), z = (r) => F[r] && F[r].k === 'c' && (F[r].v & 0xffffffffn) === 0n;
       if (o === null || !z('x2') || !z('x3') || !z('x4')) return fail('stub:CopyObjectFrontEnd-args');
       return set('x0', 'v', `({ ...${o} })`);
+    }
+    // ObjectCreate, register-preserving (the allocation slow path of `{}`; 2.1.339 f72: `mov x10, #0; mov x11, #0`
+    // thunk, result read from x10): x10 = the prototype, 0 = the default (Object.prototype)
+    if (/^CallOperationPreservingRegisters.*->ObjectCreate$/.test(name)) {
+      const pr = F.x10 && F.x10.k === 'c' && F.x10.v === 0n ? null : val('x10');
+      if (pr === null && !(F.x10 && F.x10.k === 'c')) return fail('stub:ObjectCreate-args');
+      return set('x10', 'v', pr === null ? '{}' : `Object.create(${pr})`);
+    }
+    // Object.assign(x1 = target, x2 = source) when no getter / setter / proxy runs (else w0 = 0 and the code
+    // takes its generic path): raised as the assign itself, always done
+    if (/->ObjectAssignWithout(Code|Getters)$/.test(name)) {
+      const t = val('x1'), src = val('x2');
+      if (t === null || src === null) return fail('stub:ObjectAssign-args');
+      if (emitting) st(`Object.assign(${t}, ${src});`);
+      return set('x0', 'w', '1');
     }
     // TruncateNewArray (register-preserving: x10 = a fresh array, x11 = its length): the array cut to that length
     if (/^CallOperationPreservingRegisters.*->TruncateNewArray$/.test(name)) { const arr = val('x10'), n = val('x11'); if (arr === null || n === null) return fail('stub:TruncateNewArray-args');
@@ -3266,6 +3341,21 @@ export class Raiser {
       if (!nm || thisv === null || args.includes(null)) return fail('stub:CallMethodOfBuiltinClass-args');
       if (m[1] === 'ByValue') { const fn = val('x10'); if (fn === null) return fail('stub:CallMethodOfBuiltinClass-args'); return set('x0', 'v', `${fn}.call(${[thisv, ...args].join(', ')})`); }
       return set('x0', 'v', `${thisv}[${JSON.stringify(nm)}](${args.join(', ')})`);
+    }
+    // a builtin constructor's own function (Promise.resolve()): the constructor in x8, arguments x0..
+    // (2.1.339 f75: x8 = the global Promise)
+    if ((m = /^CallFunctionOfBuiltinAtSite\.(\w+)\.n(\d+)$/.exec(name))) {
+      const nm = this.builtinMethodName(m[1]), thisv = val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[2]).map(val);
+      if (!nm || thisv === null || args.includes(null)) return fail('stub:CallFunctionOfBuiltinAtSite-args');
+      return set('x0', 'v', `${thisv}[${JSON.stringify(nm)}](${args.join(', ')})`);
+    }
+    // an accessor pair for an object literal's `get x() {}` / `set x(v) {}`: x1 = getter, x2 = setter (0 = none)
+    // -> x0, which the code then stores into the literal's field slot (2.1.339 f75). Raised as {get, set}, marked
+    // so that the field store defines the accessor
+    if (/->NewGetterSetter$/.test(name)) {
+      const g = F.x1 && F.x1.k === 'c' && F.x1.v === 0n ? 'undefined' : val('x1'), sv = F.x2 && F.x2.k === 'c' && F.x2.v === 0n ? 'undefined' : val('x2');
+      if (g === null || sv === null) return fail('stub:NewGetterSetter-args');
+      set('x0', 'v', `{ get: ${g}, set: ${sv} }`); F0.x0.gs = true; return;
     }
     // o[k] with x0 = o, x1 = k
     if (/^GetByVal(Cached)?(Cells)?$/.test(name)) {

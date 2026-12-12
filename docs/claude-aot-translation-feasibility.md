@@ -1347,6 +1347,64 @@ Next:
 - The remaining `stub:inline` sites on the reach: 1,210 in the last raise.
 - The 0x2f254 data nodes.
 
+### 7.z12 Round 14: compile time, the CLI module start, the first BigInt (measured)
+
+**Compile time.** Round 13's `--version` took 34 to 45 s on claude-qjs. Almost all of it was QuickJS compiling the 32 MB raised program, not running it. The cause was that runprog wrapped the program in one function:
+- `resolve_scope_var` walks a scope chain for every identifier reference, in the current function and then in each parent.
+- `define_var` (through `find_lexical_decl`) walks the parse-time chain for every declaration.
+- With tens of thousands of top-level bindings in one function scope, both walks are linear per lookup, so compiling is quadratic.
+- Compiled as a global script, the same program took 1.6 s.
+
+The fix is `hosts/kindle/quickjs-zzz-scope-chain.patch`:
+- A chain walk that passes 64 entries builds a per-atom hash index of the chain at its head. Later lookups on that chain, or on a chain that reaches an indexed entry, finish in the index. At most 8 indexes are kept, reused round robin.
+- `resolve_scope_var` (local and parent loops) and `find_lexical_decl` use it. A `with` scope on the chain falls back to the original loop.
+- Indexes are dropped when `js_create_function` recomputes the scope links, and before the function's vars are freed.
+
+Checks:
+- Bytecode is byte-identical before and after on the wrapped raised program (111 MB) and on a 22 MB CommonJS bundle.
+- Three stress files (sloppy mode, strict mode, redeclarations) give the same output and bytecode.
+- QuickJS `make test` passes.
+- A checker build compared all 2,780,386 lookups on the raised program with the linear walk: no mismatch.
+
+`runprog.sh cq` no longer wraps the program. It writes a `qjs-chunks` bundle (bunhost.js and the program as global-script chunks; stack-trace lines are the program's own) and compiles it once to a cached `qjs-bytecode` file. The cache is keyed on the chunks and the claude-qjs binary. `BUNAOT_QBC=0` runs the text chunks; `BUNAOT_CQ=wrap` restores the old wrapper.
+
+CPU time (user + sys; the machine was loaded, so wall time is not comparable):
+
+| | before | after |
+| --- | --- | --- |
+| compile only (`--compile-module`, wrapped) | 36.9 s | 1.9 to 2.0 s |
+| `--version`, wrapped program | 34.4 s | 2.05 s |
+| `--version`, chunks, cold (compile + run) | | 2.19 s |
+| `--version`, chunks, cached bytecode | | 0.23 s |
+| `--help` up to round 13's stop | 36 to 56 s | 0.12 s |
+
+**`claude --help` does not print yet.** It now runs through the whole CLI module start (f69 → f78 → f70 → f75 and the constructors it calls) and into the next module's body. There it stops at f23, a one-instruction module initializer: `BigIntConstant(24)`, a BigInt literal, stored to a static. Each try was one reach-limited raise (11,690 to 11,901 functions, about 8 min) and a run of about 2 s CPU. `stub:inline` on the reach fell from 1,599 to 1,456.
+
+Rules added on the way, in the order the run hit them:
+- **The int64 empty marker.** Round 13's rep-8 slot store of 0x4002000000000000 is the mark that an int64 slot of a private-field layout holds before its field is defined. The constructor compares the slot with it before the define. A store of the marker is not a field store (descriptor `layoutReps.int64Empty`). New program `m12-privnums` (private int, double, negative and 2^32 fields).
+- `toLowerCase` / `toUpperCase` (`StringToLowerCase` / `StringToUpperCase`, x1 = the string).
+- **Rep 3 is a 32-bit JSValue slot**, either an immediate or a cell as pointer >> 3 (`lsr x, x, #3; stur w`). Stores of a compressed cell are raised, for plain and private layouts; loads still are not, because either form can come back.
+- `CallFunctionOfBuiltinAtSite.<Form>.nK`: a static builtin function such as `Promise.resolve()`, with the constructor in x8.
+- `NewGetterSetter(x1 = getter, x2 = setter or 0)`: an object literal's accessor pair. Its store into the literal's field slot becomes `Object.defineProperty`. New program `m13-accessors`.
+- `AllocateCellFromTemplate.*` is `AllocateCell` for a larger cell (the same allocation table, the body zeroed).
+- An image address left in a scratch register (x9 to x17) is not a call argument. It is a stub summary's conservative use; here x10 was the words a template allocation copied.
+- `ObjectCreate` (register-preserving, the slow path of `{}`; x10 = prototype, 0 = default) and `ObjectAssignWithoutCode` / `WithoutGetters` (raised as `Object.assign`, always done).
+- `PutSlotOrAdd.InCell.nK#N`: the slot offset is read from the body the thunk jumps to (`ldur`/`stur`, or the scaled `ldr`/`str` past 0x100), then raised as a store of the layout's field.
+- Wide identifiers (above 0xFFFE) through a thunk that moves only the arguments, the call site having set w9. The family is learned from named thunks with any move lead-in, not only `mov w9; b`. This named about 100 `stub:inline` sites as `PutById.Define`.
+- A number-tag `add` with a shifted immediate (`add x2, x27, #0x100, lsl #12`) is the boxed integer constant.
+- A bare `TailCallOperation` called at the runtime-table entry itself is named by its slot (`TailCallOperation.Instance->BigIntConstant`).
+
+**The 0x2f254 data node** (`NewFromData`, node 476) is a 12-entry node. Its header's high word 0x2f254 is a byte offset into ProgramTables range 0 (a u32 table), not a node kind. The words that follow are pairs of small ascending numbers, then values. The canary's compiler does not emit such nodes for object literals (a test program with constant literals produced none), so the layout cannot be confirmed against a known source. It stays opaque. The first use on the `--help` path only null-tests it.
+
+Two test programs were dropped: one for rep-3 cell fields (the canary gives those fields rep 0) and one for accessor literals with array joins (other canary gaps). `m13-accessors` replaces the latter.
+
+Corpus: **58/58** (36 ladder, speed and program entries plus 22 heap and stub entries; node, qjs where it applies, claude-qjs). New programs: `m12-privnums`, `m13-accessors`. Sample raisability: **349/573 = 60.9%** (round 13: 344/573 = 60.0%).
+
+Next:
+- BigInt constants: find the BigInt table that `BigIntConstant(n)` reads (the data words' BigInt leaves are not decoded either).
+- Loads from rep-3 slots, which can hold either an immediate or a compressed cell.
+- The 0x2f254 data nodes.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
