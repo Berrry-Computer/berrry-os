@@ -19,6 +19,9 @@ pub const W: Entry = 2;
 pub const A: Entry = 0x20;
 pub const D: Entry = 0x40;
 pub const PS: Entry = 0x80;
+/// No-execute (x86_64 with EFER.NXE; i386 runs non-PAE tables: no NX bit).
+pub const NX: Entry = if (x64) 1 << 63 else 0;
+pub var nx_on = false;
 const ADDR: Entry = if (x64) 0x000f_ffff_ffff_f000 else 0xffff_f000;
 
 /// A zeroed, 4 KiB-aligned, identity-mapped page for a new table.
@@ -90,7 +93,7 @@ fn newTable() ?[*]Entry {
 fn split(e: *Entry) bool {
     const t = newTable() orelse return false;
     const n = 4096 / @sizeOf(Entry);
-    const flags = e.* & (0xfff & ~PS);
+    const flags = (e.* & (0xfff & ~PS)) | (e.* & NX);
     const base = if (x64) e.* & 0x000f_ffff_ffe0_0000 else e.* & 0xffc0_0000;
     for (0..n) |i| t[i] = (base + @as(Entry, @intCast(i)) * 4096) | flags;
     e.* = @as(Entry, @intCast(@intFromPtr(t))) | P | W;
@@ -147,6 +150,90 @@ pub fn mapped(va: usize) bool {
     if (e & PS != 0) return true;
     const pt: [*]const Entry = @ptrFromInt(e & ADDR);
     return pt[(va >> 12) & 1023] & P != 0;
+}
+
+/// CR0.WP: supervisor writes honour read-only pages (Limine sets it on
+/// x86_64; i386 boots with it clear).
+pub fn enableWp() void {
+    if (x64) {
+        asm volatile (
+            \\mov %%cr0, %%rax
+            \\or $0x10000, %%rax
+            \\mov %%rax, %%cr0
+            ::: .{ .rax = true, .memory = true });
+    } else {
+        asm volatile (
+            \\mov %%cr0, %%eax
+            \\or $0x10000, %%eax
+            \\mov %%eax, %%cr0
+            ::: .{ .eax = true, .memory = true });
+    }
+}
+
+/// x86_64: EFER.NXE when the CPU has NX (CPUID 0x80000001 EDX bit 20).
+pub fn enableNx() bool {
+    if (!x64) return false;
+    if (cpu.cpuid(0x8000_0000)[0] < 0x8000_0001) return false;
+    if (cpu.cpuid(0x8000_0001)[3] & (1 << 20) == 0) return false;
+    var lo: u32 = undefined;
+    var hi: u32 = undefined;
+    asm volatile ("rdmsr"
+        : [lo] "={eax}" (lo),
+          [hi] "={edx}" (hi),
+        : [msr] "{ecx}" (@as(u32, 0xc000_0080)),
+    );
+    lo |= 1 << 11;
+    asm volatile ("wrmsr"
+        :
+        : [msr] "{ecx}" (@as(u32, 0xc000_0080)),
+          [lo] "{eax}" (lo),
+          [hi] "{edx}" (hi),
+        : .{ .memory = true });
+    nx_on = true;
+    return true;
+}
+
+/// Change the 4 KiB entries over [lo, hi) (page aligned): clear `clr`, set
+/// `set` (large pages are split first). Returns the pages changed.
+pub fn protect(lo: usize, hi: usize, clr: Entry, set: Entry) usize {
+    var n: usize = 0;
+    var va = lo;
+    while (va < hi) : (va += 4096) {
+        const e = leaf(va, true) orelse continue;
+        if (e.* & P == 0) continue;
+        e.* = (e.* & ~clr) | set;
+        invlpg(va);
+        n += 1;
+    }
+    return n;
+}
+
+/// x86_64: NX on every 2 MiB page of the low identity map (heap, MMIO,
+/// framebuffer: data only; the kernel runs from its higher-half map).
+pub fn nxIdentity() usize {
+    if (!x64 or !nx_on) return 0;
+    const pml4: [*]Entry = @ptrFromInt(readCr3() & ~@as(usize, 0xfff));
+    var n: usize = 0;
+    const pdpt = next(&pml4[0], false) orelse return 0;
+    for (0..4) |g| {
+        if (pdpt[g] & P == 0 or pdpt[g] & PS != 0) continue;
+        const pd: [*]Entry = @ptrFromInt(@as(usize, @intCast(pdpt[g] & ADDR)));
+        for (0..512) |i| {
+            if (pd[i] & P == 0) continue;
+            if (pd[i] & PS != 0) {
+                pd[i] |= NX;
+            } else {
+                const pt: [*]Entry = @ptrFromInt(@as(usize, @intCast(pd[i] & ADDR)));
+                for (0..512) |k| pt[k] |= NX;
+            }
+            n += 1;
+        }
+    }
+    asm volatile (
+        \\mov %%cr3, %%rax
+        \\mov %%rax, %%cr3
+        ::: .{ .rax = true, .memory = true });
+    return n;
 }
 
 /// Unmap one 4 KiB page of the identity map (a guard page) or map it back.

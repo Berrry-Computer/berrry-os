@@ -11,19 +11,24 @@
 //! which linker.ld places right after the multiboot header (1 MiB + 8 KiB):
 //! below 16 MiB however big the kernel is (checked; 19 MiB with wine) and
 //! never across a 64 KiB boundary (the 8237's page limit).
-//! Paging is off, so its address is its physical address.
+//! Paging is off, so its address is its physical address. The x86_64
+//! image runs wherever Limine put it (near the top of RAM), so there the
+//! buffer is the 8 KiB limine64.zig carves off the heap below 16 MiB
+//! (boot.lowdma, identity-mapped).
 const std = @import("std");
 const arch = @import("arch.zig");
 const serial = @import("serial.zig");
 const audio = @import("audio.zig");
 const vfs = @import("vfs.zig");
+const boot = @import("boot.zig");
 
 /// Hardware frames per IRQ block: 1024 frames = 23.2 ms at 44.1 kHz.
 const BLOCK: u32 = 1024;
 // align(4096), not 8192: an 8 KiB input alignment would raise .text's to
 // 8 KiB and push the multiboot header to file offset 8192, past the first
 // 8 KiB where the loader looks. linker.ld aligns .lowdma to 8 KiB itself.
-var dma_buf: [8192]u8 align(4096) linksection(".lowdma") = undefined;
+var dma_static: [8192]u8 align(4096) linksection(".lowdma") = undefined;
+var dma_buf: *align(4096) [8192]u8 = &dma_static;
 
 var base: u16 = 0;
 var irq: u4 = 5;
@@ -144,7 +149,7 @@ var tmp: [BLOCK]i16 = undefined;
 fn fill(which: u32, prefill: bool) void {
     const step = audio.RATE / rate;
     if (bits16) {
-        const words: [*]i16 = @ptrCast(@alignCast(&dma_buf));
+        const words: [*]i16 = @ptrCast(@alignCast(dma_buf));
         audio.mix(words[which * BLOCK ..][0..BLOCK], step, prefill);
     } else {
         audio.mix(&tmp, step, prefill);
@@ -256,7 +261,7 @@ fn start() bool {
     fill(0, true);
     fill(1, true);
     const bytes: u32 = if (bits16) 2 * BLOCK * 2 else 2 * BLOCK;
-    dmaProgram(@intCast(arch.physAddr(&dma_buf)), bytes);
+    dmaProgram(@intCast(arch.physAddr(dma_buf)), bytes);
     _ = dspWrite(0xd1); // speaker on (needed before DSP 4)
     const len = BLOCK - 1;
     if (ver >= 0x400) {
@@ -279,7 +284,7 @@ fn start() bool {
     }
     running = true;
     serial.print("sb16: playing {d}-bit mono {d} Hz, DMA {d}, block {d} frames ({d} ms), buffer {d} B at {x}\n", .{
-        @as(u32, if (bits16) 16 else 8), rate, @as(u32, if (bits16) dma16 else dma8), BLOCK, BLOCK * 1000 / rate, bytes, arch.physAddr(&dma_buf),
+        @as(u32, if (bits16) 16 else 8), rate, @as(u32, if (bits16) dma16 else dma8), BLOCK, BLOCK * 1000 / rate, bytes, arch.physAddr(dma_buf),
     });
     return true;
 }
@@ -298,7 +303,11 @@ var drv: audio.Driver = drv_template;
 /// Detect and configure the card; on success register it as the audio
 /// driver. The DMA engine starts on the first audio.open().
 pub fn init() bool {
-    const addr = arch.physAddr(&dma_buf);
+    var addr = arch.physAddr(dma_buf);
+    if (addr + dma_buf.len > 16 << 20 and boot.lowdma != 0) {
+        dma_buf = @ptrFromInt(boot.lowdma);
+        addr = arch.physAddr(dma_buf);
+    }
     if (addr + dma_buf.len > 16 << 20 or addr >> 16 != (addr + dma_buf.len - 1) >> 16) {
         serial.print("sb16: DMA buffer at {x} is not ISA-reachable\n", .{addr});
         return false;

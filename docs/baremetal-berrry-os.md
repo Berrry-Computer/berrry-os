@@ -32,6 +32,7 @@ QEMU / DOSBox-X / a PC BIOS
       mouse.zig   PS/2 mouse IRQ12, 3-byte packets
       sb16.zig    Sound Blaster 16 (and DSP 2/3): ISA DMA, IRQ-fed double buffer
       ac97.zig    Intel ICH AC'97 (PCI 8086:2415), when there is no SB16
+      hda.zig     Intel High Definition Audio (PCI class 04:03), when neither answers
       audio.zig   mixer: N mono 44.1 kHz sources summed into the DMA block
       pcm_js.zig  env.pcm (the iOS/Android PCM stream contract) on the mixer
       heap.zig    malloc/free/realloc (size classes + large list) + std.mem.Allocator
@@ -64,7 +65,7 @@ sh tools/baremetal/mk-image.sh --extra-ca test-ca.pem  # TEST IMAGES ONLY: trust
 sh tools/baremetal/run-qemu.sh                       # build + boot in a window
 sh tools/baremetal/run-qemu.sh --bg --headless       # detached; serial -> build/baremetal/serial.log
 sh tools/baremetal/run-qemu.sh --shot out.png --after 15   # boot, wait, screendump, quit
-sh tools/baremetal/run-qemu.sh --net ne2k-isa        # NIC: ne2k-pci (default), ne2k-isa, e1000, none
+sh tools/baremetal/run-qemu.sh --net ne2k-isa        # NIC: ne2k-pci (default), ne2k-isa, e1000, e1000e, none
 sh tools/baremetal/run-qemu.sh --net-dump net.pcap   # also write every frame to a pcap
 sh tools/baremetal/run-qemu.sh --disk ahci           # disk: ide (default, bus-master DMA), ahci (-device ahci), q35
 sh tools/baremetal/mk-swap.sh --mb 256               # ::/swap.bin on the data partition (vm.zig swap; --off removes)
@@ -80,7 +81,7 @@ sh tools/baremetal/gps-bench.sh qemu|dosbox TAG [LIMIT_SEC] [-- run-*.sh args]  
 sh tools/baremetal/run-dosbox.sh --audiotest 'tone 440 1000' --audio-out x.raw   # SB16, record (raw s16le 2ch 44.1k)
 
 sh tools/baremetal/mk-image.sh --audiotest 'tone 440 1000'   # or 'js 440 1000', 'stream 440 10000'
-sh tools/baremetal/run-qemu.sh --no-build --headless --audio out.wav      # SB16 -> wav; --ac97 for AC'97
+sh tools/baremetal/run-qemu.sh --no-build --headless --audio out.wav      # SB16 -> wav; --ac97 for AC'97, --hda for HDA
 sh tools/baremetal/run-dosbox.sh [--no-build] [--core dynamic|full|normal|simple] [--fbdump SEC] [--net slirp|none]
 sh tools/baremetal/vendor-lwip.sh                    # check vendor/lwip against the signed release
 sh tools/baremetal/vendor-cacert.sh                  # check the embedded Mozilla CA bundle (--update after changing DATE/SHA)
@@ -115,7 +116,7 @@ ELF). That is 2.5 MB instead of 50 MB with DWARF (46.8 MB of it
 | `--blaster 'A220 I5 D1 H5'` | `/vibe/sb16.conf`: a BLASTER string for the SB16 driver, plus `bits=8` (8-bit DMA on an SB16) and `rate=22050` |
 | `--net-test URL` | repeatable; writes `/vibe/nettest`, the URL list `app.nettest@full` fetches (a line `POST URL BODY` posts) |
 | `--net-conf LINE` | writes `/vibe/net.conf`: `off`, `e1000=off` (use the NE2000 behind it), or `ne2k=0x300,9` to skip the probe |
-| `--disk-conf LINE` | writes `/vibe/disk.conf`: `pio` (IDE on PIO, no DMA, no AHCI: the A/B baseline), `swap=on` / `swap=off` (force the demand-paged heap on or off), `vm=off` (paging off: no guard pages either), `faulttest=fiber\|null\|heap` (crash on purpose at boot to check the fault reports). See "Disk" and "Virtual memory" |
+| `--disk-conf LINE` | writes `/vibe/disk.conf`: `pio` (IDE on PIO, no DMA, no AHCI: the A/B baseline), `swap=on` / `swap=off` (force the demand-paged heap on or off), `vm=off` (paging off: no guard pages either), `wp=off` (kernel code writable, no NX), `swapfree=off` (swap slots never freed: the old log), `memstress=ROUNDS[,LIVE_MB]` (heap stress at boot), `faulttest=fiber\|null\|heap\|wtext\|xheap` (crash on purpose at boot to check the fault reports). See "Disk" and "Virtual memory" |
 | `--gpu-size WxH\|off` | `/vibe/gpu.conf`: on virtio-gpu (`run-qemu.sh --gpu virtio-vga`) the panel is WxH (e.g. 600x800, 1236x1648) instead of the VBE size; `off` stays on VBE. See "Display: virtio-gpu" |
 | `--wine` | link the Windows guest in and put the `--wine-apps` programs plus the Win98 fonts on the data partition; prints a WARNING: the image then holds third-party Windows programs and is for local testing only, never published (`docs/berrry-wine.md`, "Windows content") |
 | `--gps null\|cpu\|off\|auto` | `/vibe/gps.conf`: the executor of wine's GPU stream (Glide, D3DIM, OpenGL), what `getenv("BERRRY_GPS")` answers (`src/gps_bm.zig`). `null` counts and draws nothing (the guest alone), `cpu` is the software executor `engine/wine/gps/gps_soft.c`, `off` none (Glide then stops at `grSstWinOpen`), `auto` (default) = `cpu`. Results: `docs/berrry-wine.md`, "Glide on bare metal" |
@@ -388,7 +389,9 @@ is, under QEMU: the image lands near 500 MB). The kernel is built with the
 `kernel` code model and no red zone (C too). `-cpu qemu64` (x86-64
 baseline: SSE2 doubles). Verified in QEMU (TCG): UEFI and BIOS boot to
 the launcher, calculator typing over PS/2 (`42 × 2 = 84`), DHCP on the
-NE2000. Not tried: AC'97/SB16 sound, virtio-gpu, a real PC.
+NE2000. Sound: SB16, AC'97 and HDA all play (see Audio, "Recordings";
+the SB16's ISA DMA buffer is the first 8 KiB of the heap, below 16 MiB,
+since the image itself sits near the top of RAM). Not tried: a real PC.
 
 ## Drivers and the pieces under the engine
 
@@ -551,7 +554,43 @@ NE2000. Not tried: AC'97/SB16 sound, virtio-gpu, a real PC.
       in the main context (sp c0ca0c)
   ```
 
-  (`mk-image.sh --disk-conf faulttest=fiber|null|heap`.) With less than
+  (`mk-image.sh --disk-conf faulttest=fiber|null|heap|wtext|xheap`.)
+
+  Kernel code and rodata are read-only once paging is on: `linker.ld` /
+  `linker-x86_64.ld` mark `ro_start`..`ro_end` (i386: after the multiboot
+  header and the ISA DMA buffer, which stay writable), vm.zig clears W on
+  those 4 KiB entries (the i386 identity map's 4 MiB pages around the
+  kernel are split for it) and sets CR0.WP, without which ring 0 ignores
+  read-only pages. On x86_64 with NX (CPUID 0x80000001 EDX bit 20; EFER.NXE
+  set) rodata, data and bss are no-execute, so is every 2 MiB page of the
+  low identity map (heap, MMIO, framebuffer: nothing runs from it; the
+  kernel runs from its higher-half map) and every heap window page. The
+  i386 kernel uses non-PAE tables, which have no NX bit. Boot log and the
+  two fault tests:
+
+  ```
+  vm: kernel ffffffff80000000-ffffffff8029c000 read-only (668 pages: code 2116 KiB, rodata 556 KiB), NX on: rodata/data/bss 2651 pages, identity map 2048 x 2 MiB, heap window
+  vm: faulttest: write to kernel code at ffffffff800e7020 (faultTest)
+  *** CPU EXCEPTION 14 (page fault) err=3 cs=8 eip=ffffffff800e71a5 eflags=10282
+      cr2=ffffffff800e7020: protection violation, write (read-only page)
+      ffffffff800e7020: kernel code (read-only: a write to code)
+  vm: faulttest: call into the heap at 100048040
+  *** CPU EXCEPTION 14 (page fault) err=11 cs=8 eip=100048040 eflags=10282
+      cr2=100048040: protection violation, instruction fetch (no-execute page)
+      100048040: heap window
+  ```
+
+  i386: `vm: kernel 104000-40e000 read-only (778 pages: code 2596 KiB,
+  rodata 516 KiB), NX n/a (i386 non-PAE)`, and `faulttest=wtext` reports
+  the same way. `/vibe/disk.conf` `wp=off` leaves it all writable and
+  executable (the A/B). Frame cost, `app.canvas` paged with 24 arrow keys
+  under `--perf`, median `render_us` of the 24 render frames (QEMU TCG on
+  a Mac at load average 50-160 from other jobs, so a 2x spread between
+  identical runs): i386 15.3 / 17.9 ms protected vs 17.0 / 18.7 ms with
+  `wp=off`; x86_64 14.1 ms vs 14.6 ms. No difference above the noise. The
+  physical alias of the kernel in the identity map stays writable.
+
+  With less than
   1536 MiB of RAM (or `swap=on`) `main` becomes a demand-paged virtual
   window bigger than RAM (i386: from just above RAM to 2 GiB; x86_64:
   4-8 GiB) and `pinned` is the first 40-64 MiB of RAM. A page is
@@ -559,7 +598,14 @@ NE2000. Not tried: AC'97/SB16 sound, virtio-gpu, a real PC.
   a clock (second chance on the accessed bit) evicts a page to the swap
   file, `/swap.bin` on the data partition (`tools/baremetal/mk-swap.sh
   --mb N`; the kernel uses the file's longest contiguous cluster run),
-  and leaves the slot number in the not-present entry. Swap I/O is DMA
+  and leaves the slot number in the not-present entry. A slot belongs to
+  its page until the page is freed: a page read back keeps it as a clean
+  copy (dropped unchanged on the next eviction, rewritten in place if
+  dirty), and when heap.zig frees a large block of the window,
+  `vm.discard` gives its whole pages back (resident ones' frames to the
+  pool, swapped ones' slots to a bitmap; the next touch zero-fills). So
+  the file holds the live heap that does not fit in RAM, not every page
+  the heap ever touched. Swap I/O is DMA
   straight to the frame (AHCI or IDE bus master), so it needs no paged
   memory. Checked in QEMU, i386 `-m 320` on AHCI with a 256 MiB swap
   file: Claude Code (peak 331 MiB heap) runs `--version` and exits 0;
@@ -567,9 +613,24 @@ NE2000. Not tried: AC'97/SB16 sound, virtio-gpu, a real PC.
   frames 66122/66122 used, swap 22293/65536 slots`. Frame cost of
   paging, `app.canvas` paged with the arrow keys under `--perf` (i386,
   `-m 512`, so the window is on): median frame 16.8 ms with paging, 21.3
-  ms with `vm=off`, i.e. within the noise of a loaded Mac. Limits: no
-  swap before the data partition is mounted, a swap slot is never
-  reused (the file is a log), no write-protect or NX.
+  ms with `vm=off`, i.e. within the noise of a loaded Mac.
+
+  Slot reuse under pressure: `--disk-conf memstress=400,340` (vm.zig, at
+  boot once swap is attached: 96 heap blocks of 256 KiB-7 MiB, 340 MiB
+  live, one block freed and a new one allocated per round, every page
+  tagged and checked before its free), i386 `-m 320`, AHCI, 256 MiB swap:
+
+  | | slots in use | peak | end |
+  | --- | --- | --- | --- |
+  | slots freed (default) | 20983 / 18706 / 19137 at rounds 100 / 200 / 350 | 24154 | 400 rounds, 1681 MiB written, 0 page errors, 648 slots in use after the frees; `vm: faults 498899 (zero 431351, in 67548 4115 ms, out 83439 6989 ms, discards 430319)` |
+  | `swapfree=off` (the old log) | 13680 / 50293 at rounds 0 / 50 | 65536 | `vm: swap full`, out of memory before round 100 |
+
+  Limits: no swap before the data partition is mounted; small blocks
+  (64 KiB and under) stay in their class lists and keep their pages; the
+  large-block list does not coalesce, so the window's bump pointer still
+  climbs (867 MiB of the 1520 MiB i386 window after those 400 rounds,
+  though only 340 MiB is live): a long enough run of mismatched sizes
+  ends with the window, not the swap file, full.
 - **ramfs.** The tar module is served in place: no copy, read-only bytes.
   A write copies the file into the heap. `mkdir`, `rename` (for the
   engine's atomic state writes), `unlink` and `opendir`/`readdir` work.
@@ -610,7 +671,7 @@ NE2000. Not tried: AC'97/SB16 sound, virtio-gpu, a real PC.
   1-2 files, 3-19 ms). A file whose content hash matches what is on disk
   is skipped, and so is a deleted file that never reached the disk (the
   engine's atomic-save tmp files), so an idle system writes nothing.
-- **Sound (sb16.zig, ac97.zig, audio.zig, pcm_js.zig).** See "Audio" below.
+- **Sound (sb16.zig, ac97.zig, hda.zig, audio.zig, pcm_js.zig).** See "Audio" below.
 
 ## Audio
 
@@ -625,6 +686,7 @@ env.audio         ─┘  source 3  (2^16 frames; the file player, player_js.c: 
         v
 SB16: auto-init DMA over 2 blocks of 1024 frames   AC'97: 32 descriptors over 2 blocks
 virtio-sound (aarch64 virt): 2 TX buffers of 1024 frames
+HDA: one output stream, 2 BDL entries over 2 blocks
 ```
 
 - **Why env.pcm.** It is the PCM contract iOS (`PCMPlayer.m`) and Android
@@ -691,6 +753,31 @@ virtio-sound (aarch64 virt): 2 TX buffers of 1024 frames
   LVI behind it, so the engine never stops. PCI interrupt line from config
   0x3C (11 in QEMU); the handler checks the status register, but
   `arch.setIrqHandler` holds one handler per line.
+- **HDA (hda.zig).** Tried when no SB16 or AC'97 answers: the first PCI
+  function of class 04:03 (QEMU `-device intel-hda -device hda-duplex`,
+  8086:2668; `ich9-intel-hda` too; every PC since about 2005). BAR0 MMIO,
+  memory + bus master on, controller reset (CRST low then high, 2 ms for
+  the codecs to show in STATESTS), then CORB/RIRB in static memory (256
+  entries each where the controller offers it), one verb at a time, polled.
+  RIRBCTL's response-interrupt bit is set although nothing listens: QEMU
+  stops reading the CORB after RINTCNT responses until RIRBSTS.RINTFL has
+  been raised and cleared, and only raises it with that bit on (CIE stays
+  off in INTCTL, so it never reaches the IRQ line). Every codec's audio
+  function group is walked: output-capable pins wired to something
+  (config default connectivity not "none"; speaker, then headphones, then
+  line out, then the rest of the outputs) are routed back to a DAC through
+  the connection lists (depth 5: selectors get the index, mixers the input
+  amp unmuted, every amp on the way at its 0 dB step, EAPD on where the
+  pin has it, HP amp on headphone pins), and every DAC reached gets
+  stream tag 1 and format 0x4011 (44.1 kHz, 16-bit, stereo), so line out,
+  speaker and headphones play together. The stream is the first output
+  descriptor (after GCAP's input ones): a 2-entry BDL over two blocks of
+  1024 frames with interrupt on completion; the IRQ (PCI line, shared)
+  checks INTSTS, clears the descriptor's status and mixes the block the
+  link position (LPIB) is not in, so a merged IRQ cannot swap the halves.
+  QEMU: `hda: codec 0 (1af40022) pin 3 (dev 0, cfg 00004010) <- dac 2`.
+  Not tried: real hardware (codec quirks, pins that need jack sensing),
+  MSI, 48 kHz-only codecs (the format is fixed at 44.1 kHz).
 - **Timing.** 1024 frames per block: 23.2 ms, 43.07 IRQs/s at 44.1 kHz
   (46.4 ms and 21.5/s at 22.05 kHz). Two blocks are mixed ahead, so a
   write is heard 23-46 ms after the mixer takes it, and a fresh
@@ -748,6 +835,10 @@ dropouts):
 | QEMU `stream 440 10000`, boot into the clock | SB16 16-bit | 10000.0 ms, 440.00 Hz | 0 / 0 | underruns 1 (the end), late 0 |
 | QEMU `tone`, `bits=8` | SB16 8-bit, DMA 1 | 1000.0 ms, 440.00 Hz | 0 / 0 | underruns 0 |
 | QEMU `tone` and `stream ... 10000` | AC'97, IRQ 11 | 1000.0 / 10000.0 ms, 440.00 Hz | 0 / 0 | underruns 0 / 1 (the end) |
+| QEMU `tone 440 1000`, i386 | HDA (8086:2668 + hda-duplex), IRQ 11 | 1000.0 ms, 440.01 Hz | 0 / 0 | underruns 0, late 0, max gap 19-21 ms |
+| QEMU `tone 440 1000`, x86_64 | HDA | 1000.0 ms, 440.01 Hz | 0 / 0 | underruns 0, late 0 |
+| QEMU `tone 440 1000`, x86_64 | AC'97 | 1000.0 ms, 440.01 Hz | 0 / 0 | underruns 0, late 0 |
+| QEMU `tone 440 1000`, x86_64 | SB16 16-bit, DMA 5, buffer at 0x100000 | 986 ms, 440.00 Hz | 0 / 1 (host at load 30+) | underruns 0, late 0 |
 | DOSBox-X `tone` | SB16 16-bit, IRQ 7 (from the mixer, probed) | 991.6 ms, 443.75 Hz | 31 / 0 | underruns 0, late 0, 43.06 IRQs/s over 130 s |
 | DOSBox-X `stream ... 10000`, clock | SB16 16-bit | 9702.4 ms | 211 / 0 | underruns 1 (the end), late 0 |
 | QEMU aarch64 virt `tone 440 1000` (hvf) | virtio-sound, 1 ch, virtio-mmio slot 28 (INTID 76) | 1000 ms, 439.0 Hz, peak 16383 | 0 dropouts | underruns 0 |
@@ -761,6 +852,7 @@ App runs, driven by monitor `mouse_move`/`mouse_button`, recorded with
 | `app.chords`, tap G, then the progression | AC'97 | G 196/248/292 Hz, 2.80 s; the progression 12.2 s with no gap | underruns 2 (the one-shot ends), late 0 |
 | `app.chords`, G | AC'97 on coreaudio + `wavcapture` | 196/248/292/392/588 Hz, 2.80 s, RMS 4572 | stderr: only the input voices |
 | `app.chords`, G | SB16 (DSP 4.5, IRQ 5, DMA 1/5) | same spectrum, 2.80 s | underruns 1, late 0 |
+| `app.chords`, G (inputtest click), i386 | HDA | 196/294 Hz peaks; the same waveform as AC'97 on the same image (decay tail and its five sub-threshold dips at the same offsets), RMS 4205 vs 4233 | underruns 0, late 0 |
 | `app.music`, tap the first of 2 tracks (5 s 523 Hz WAV at 22.05 kHz stereo, 6 s 660 Hz MP3 at 128 kb/s) | AC'97 | 523.0 Hz for 5.05 s, then 659.5 Hz for 6.05 s, then the queue wraps; RMS 2045 (the source file: 2047.5) | underruns 0 in the first 10 s |
 | same, pause 3 s, resume, seek the MP3 to 76% | AC'97 | 3.05 s of silence, then the rest of the WAV, then the MP3 jumps from 1.9 s to about 4.5 s | underruns 3 (track ends, pause) |
 | same | SB16 | identical to AC'97 | underruns 0, late 0 |
@@ -777,6 +869,15 @@ ac97.pi` / `ac97.mc`: the AC'97's line-in and mic inputs, which the
 coreaudio backend does not do. They are harmless. To record what coreaudio
 plays, send `wavcapture <file> snd` to the monitor (deprecated in 10.2, but
 it works).
+
+HDA's latency is the other cards': the first sample of the tone lands
+46 ms (2048 frames, the two prefilled blocks) after the stream starts.
+`stream 440 10000` (env.pcm from JS in 50 ms chunks) on i386 while the
+Mac ran other jobs at load average 100: HDA 84 underruns, AC'97 62 on the
+same image a minute later, both with 0 late IRQs: the JS producer was
+starved, not the card. At load 30, x86_64: HDA 9.9 s of 440.09 Hz with 1
+underrun (the first block, before JS had queued), 0 late, max gap 21
+ms; SB16 booted through UEFI, 10.0 s of 440.00 Hz, 1 underrun, 0 late.
 
 QEMU's recordings are bit-exact sines: every cycle 100.227 samples, the
 first sample of the tone 2048 frames (46 ms, the two prefilled blocks)
@@ -883,8 +984,13 @@ A binary body read as text comes back shorter (787,146 characters for
   | GET 1 MiB from the Mac (10.0.2.2) | 16,786 KB/s | 19,320 KB/s |
 
   x86_64 after the run: `net: e1000 rx 749 pkts 1071 KB, tx 384 pkts 22
-  KB, tx full 0, irqs 115`. Not tried: real hardware, e1000e
-  (82574L in QEMU), interrupt moderation, checksum offload.
+  KB, tx full 0, irqs 115`. The 82574L (QEMU `-device e1000e`,
+  `run-qemu.sh --net e1000e`) needs no other code: it keeps the legacy
+  descriptors, QEMU loads its MAC into RAL0/RAH0, and the same driver
+  brings it up (x86_64: `e1000: 8086:10d3 mmio feb80000 irq 11 ... link
+  up 1000 Mb/s`, DHCP bound in 6 ms, `GET https://example.com/` 200, 577
+  B, 259 ms). Not tried: real hardware, the 82574L's extended
+  descriptors and MSI-X, interrupt moderation, checksum offload.
 - **lwIP 2.2.1**, vendored in `vendor/lwip/` (92 files, 41,731 lines:
   core, IPv4, DHCP, DNS, ARP, Ethernet, headers; unmodified, checked by
   `tools/baremetal/vendor-lwip.sh`). Configuration in
@@ -1354,10 +1460,11 @@ without a window (read the screen with `--fbdump`).
   their unavailable state.
 - No HarfBuzz (see above).
 - Hot reload doesn't apply here; rebuild the image.
-- Paging catches null pointers, stack overflows and heap-end overruns on
-  x86 (see "Virtual memory"), but the rest of the identity map is
-  read-write, so a stray write into another live object still corrupts
-  memory silently. aarch64 has no guard pages.
+- Paging catches null pointers, stack overflows, heap-end overruns and
+  writes to kernel code on x86, and on x86_64 a jump into data (see
+  "Virtual memory"), but the rest of the identity map is read-write, so a
+  stray write into another live object still corrupts memory silently.
+  aarch64 has no guard pages.
 - A PS/2 wheel (IntelliMouse) could map to swipes.
 - Voodoo: 16-bit colour only (the SST-1 has no 32-bit mode); with 2 MB
   TMUs a full-screen layer scene (the welcome pages, a launcher swipe)

@@ -186,6 +186,14 @@ pub fn bootParse(_: usize, _: usize) void {
     }
     boot.heap_start = std.mem.alignForward(usize, best_base, 4096);
     boot.heap_end = best_base + best_len;
+    // An ISA DMA buffer (sb16.zig) for when the image is above 16 MiB:
+    // the first 8 KiB-aligned 8 KiB of the heap, if that is below 16 MiB
+    // (an 8 KiB-aligned 8 KiB block never crosses a 64 KiB page).
+    const ld = std.mem.alignForward(usize, boot.heap_start, 8192);
+    if (ld + 8192 <= 16 << 20 and ld + 8192 <= boot.heap_end) {
+        boot.lowdma = ld;
+        boot.heap_start = ld + 8192;
+    }
     boot.mem_total_kb = @intCast(total / 1024);
     serial.print("heap: {x}-{x} ({d} MiB of {d} MiB usable)\n", .{ boot.heap_start, boot.heap_end, best_len >> 20, total >> 20 });
 
