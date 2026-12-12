@@ -159,11 +159,16 @@ flipped by each host's `describe` hook (`hosts/kindle/kindle.c`,
   files         photoLibrary  folderAccess  openIn
 ```
 
-The `files` keys are set by iOS only (absent elsewhere, so Android widgets
-must check for the env object too, as the libs do): `photoLibrary` is
-`env.photos` (lib/_photos.js), `folderAccess` is `env.folders` folder links
-(lib/_folders.js), `openIn` is the Open in Berrry / share-sheet inbox
-(lib/_inbox.js, app.openin@full). docs/ios-berrry-os.md, "Photos, folders
+The `files` keys: iOS sets all three; Android has `photoLibrary` and
+`openIn` (its `describe` sets them, but Android drops the caps object, so a
+widget sees them as absent = true and the libs check their backend too);
+Kindle and the Mac host have none. `photoLibrary` is lib/_photos.js over
+`env.photos` (iOS) or MediaStore through `com.vibe.os.PhotosBridge` and
+`env.jni` (Android); `folderAccess` is `env.folders` folder links
+(lib/_folders.js, iOS only: Android's all-files access already reaches
+shared storage); `openIn` is the Open in Berrry / share-sheet inbox
+(lib/_inbox.js, app.openin@full; Android: `InboxIntake.java` from
+ACTION_SEND / SEND_MULTIPLE / VIEW). docs/ios-berrry-os.md, "Photos, folders
 and Open in Berrry".
 
 `layers` means `env.layers` exists (the retained-layer engine, the same API on

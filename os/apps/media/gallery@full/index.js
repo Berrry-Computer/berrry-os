@@ -1,5 +1,5 @@
 var chrome = require('./_chrome.js');
-// The device photo library (iOS PhotoKit today): lib/_photos.js. Source
+// The device photo library (iOS PhotoKit, Android MediaStore): lib/_photos.js. Source
 // 'library' browses it by album; 'local' is the folder scan below.
 var Photos = require('_photos');
 var LIB_MAX = 5000;    // newest N of an album: dates + ids only, thumbs per page
@@ -365,11 +365,17 @@ function gridRender(ctx, env, G, painted) {
   if (G.albums) return;
   if (G.lib && G.perm !== 'authorized' && G.perm !== 'limited') {
     var asked = G.perm === 'denied' || G.perm === 'restricted';
+    // iOS (env.photos) is changed in Settings only; on Android (MediaStore
+    // through lib/_photos.js) Photos.request opens the app's Settings page
+    // once the prompt no longer shows.
+    var ios = !!env.photos;
     drawEmptyState(ctx, env, y, {
       title: asked ? 'No access to Photos' : 'Your photo library',
-      body: asked ? 'Berrry was not allowed to read your photos. Turn it on in Settings > Privacy > Photos > Berrry.'
-                  : 'Browse the albums and photos on this device. iOS asks once for permission.',
-      action: asked ? null : { label: 'Allow Photos', id: 'photos_allow' }
+      body: asked ? (ios ? 'Berrry was not allowed to read your photos. Turn it on in Settings > Privacy > Photos > Berrry.'
+                         : 'Berrry was not allowed to read your photos. Turn on Photos and videos in its app settings.')
+                  : 'Browse the albums and photos on this device. The system asks once for permission.',
+      action: asked ? (ios ? null : { label: 'Open Settings', id: 'photos_allow' })
+                    : { label: 'Allow Photos', id: 'photos_allow' }
     });
     return;
   }
@@ -420,8 +426,14 @@ module.exports = {
     }
     initState(env, { page: 0 });
     env.state.albumPick = false;
-    // First open on a host with a photo library: start there.
+    // First open on a host with a photo library: start there. Android had
+    // no library before (only the folder scan), so a saved 'local' from then
+    // moves to it once (libraryOffered).
     if (env.state.source == null) env.state.source = Photos.available(env) ? 'library' : 'local';
+    if (!env.state.libraryOffered && !env.photos && Photos.available(env)) {
+      env.state.libraryOffered = true;
+      env.state.source = 'library';
+    }
     scanImages(env);
   },
 

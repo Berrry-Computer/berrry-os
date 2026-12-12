@@ -10,9 +10,13 @@
 // status: 'new' until the chooser acts: 'agent' | 'saved' | 'dismissed'.
 //
 // Producers: iOS hosts/ios/OpenIn.m (Open in, and the share extension's
-// entries it moves in: env.inbox.collect()). Android would write the same
-// entry from ACTION_SEND / ACTION_VIEW (copy each content:// stream into
-// inbox/<id>/, then navigate app.openin@full); not wired yet.
+// entries it moves in: env.inbox.collect()). Android
+// hosts/android/java/com/vibe/os/InboxIntake.java, from ACTION_SEND /
+// ACTION_SEND_MULTIPLE / ACTION_VIEW: it navigates to app.openin@full at
+// once, copies each content:// stream into inbox/.tmp-<id>/, writes
+// manifest.json last and renames the directory to inbox/<id> (receiving()
+// is true meanwhile). EXTRA_TEXT that is one url becomes a url item, other
+// text a text item with its .txt.
 
 var ROOT = 'inbox';
 
@@ -50,6 +54,16 @@ function entries(env) {
   });
   out.sort(function(a, b) { return (b.ts || 0) - (a.ts || 0); });
   return out;
+}
+
+// A producer still copying (Android: inbox/.tmp-<id>/, written then
+// renamed). One left by a killed process stops counting after 10 minutes.
+function receiving(env) {
+  var list = env.fs.readDirStat ? env.fs.readDirStat(VIBE_DATA + '/' + ROOT) : null;
+  var now = Date.now();
+  return (list || []).some(function(e) {
+    return e.isDir && e.name.indexOf('.tmp-') === 0 && now - (e.mtime || 0) < 10 * 60 * 1000;
+  });
 }
 
 function pending(env) {
@@ -98,6 +112,6 @@ function prompt(env, items, extra) {
 }
 
 module.exports = {
-  ROOT: ROOT, dirOf: dirOf, collect: collect, entries: entries, pending: pending,
+  ROOT: ROOT, dirOf: dirOf, collect: collect, entries: entries, pending: pending, receiving: receiving,
   setStatus: setStatus, agentPath: agentPath, prompt: prompt
 };

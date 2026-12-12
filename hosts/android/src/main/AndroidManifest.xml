@@ -5,6 +5,9 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- The photo library (os/lib/_photos.js, PhotosBridge.java) on an
+         Android 13+ build that targets 33+; below that READ_EXTERNAL_STORAGE. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -156,6 +159,38 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="berrry" />
+            </intent-filter>
+
+            <!-- "Open in Berrry" / the share sheet: InboxIntake.java copies
+                 what arrives into vibe/data/inbox/<id>/ and opens
+                 app.openin@full (os/lib/_inbox.js has the schema). SEND and
+                 SEND_MULTIPLE take any file, image or text (a lone url in
+                 EXTRA_TEXT becomes a url item); VIEW takes files (content:,
+                 file:) and, explicitly asked, http(s) urls. No BROWSABLE on
+                 the http(s) filter: Berrry does not offer itself as a web
+                 browser for every link. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
             </intent-filter>
 
             <!-- SENDTO: the compose target for sms:/mms: links. Required for

@@ -1489,7 +1489,17 @@ static void android_install_env(JSContext *ctx, JSValue env) {
 }
 
 static void android_describe(JSContext *ctx, Runner *r, JSValue system, JSValue caps) {
-    (void)r; (void)caps;
+    (void)r;
+    /* The files keys (docs/porting.md). Android ships omit_capabilities, so
+     * this object is dropped and env.capabilities stays absent ("assume the
+     * Android reference runtime", every key true); they are set here so the
+     * host states what it has: photoLibrary = MediaStore through
+     * com.vibe.os.PhotosBridge (lib/_photos.js), openIn = the share / VIEW
+     * intents InboxIntake.java turns into inbox entries (lib/_inbox.js).
+     * folderAccess stays unset: all-files access already reaches shared
+     * storage (lib/_folders.js). */
+    JS_SetPropertyStr(ctx, caps, "photoLibrary", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "openIn", JS_NewBool(ctx, 1));
     JS_SetPropertyStr(ctx, system, "hardwareKeyboard", JS_NewBool(ctx, jni_bridge_has_hardware_keyboard()));
     long long code = 0;
     const char *name = jni_bridge_app_version(&code);

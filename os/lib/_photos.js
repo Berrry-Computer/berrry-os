@@ -20,23 +20,91 @@
 // (a native request resolving sets pending_render), so a widget just calls
 // them again from its next frame.
 //
-// Backends:
+// Backends (bk(env) picks one; every call below goes through it):
 //   iOS      env.photos (hosts/ios/PhotosProvider.m, PhotoKit). Thumbnails
 //            and views are baseline JPEGs in Library/Caches/berrry-photos,
 //            drawn with env.image like any file.
-//   Android  none yet: MediaStore.Images through env.jni (a query on
-//            EXTERNAL_CONTENT_URI for albums = BUCKET_DISPLAY_NAME, thumbs via
-//            ContentResolver.loadThumbnail) would back the same calls; the
-//            gallery's DCIM scan covers the camera roll meanwhile.
+//   Android  MediaStore.Images through env.jni: the static methods of
+//            com.vibe.os.PhotosBridge (hosts/android/java), each on a JNI
+//            worker thread, wrapped below into the same Promise surface as
+//            env.photos. Albums = BUCKET_DISPLAY_NAME, thumbnails via
+//            ContentResolver.loadThumbnail (a sampled decode on API 27-28),
+//            JPEGs in the app cache dir. The permission is READ_MEDIA_IMAGES
+//            (33+, apps targeting 33+) or READ_EXTERNAL_STORAGE; all-files
+//            access counts as granted.
 //   Kindle   none: available() is false.
 
+var PB = 'com/vibe/os/PhotosBridge';
+var _droid = null;          // the Android adapter, false = probed and absent
+var _droidStatus = null, _droidStatusAt = 0;
+
+function droidCall(env, name, sig, args, raw) {
+  return new Promise(function(resolve, reject) {
+    env.jni.callStatic(PB, name, sig, args, function(err, r) {
+      if (err) { reject(err); return; }
+      if (typeof r === 'string' && r.charAt(0) === '!') { reject(r.slice(1) || name + ' failed'); return; }
+      if (raw) { resolve(r); return; }
+      try { resolve(JSON.parse(r)); } catch (e) { reject(String(e)); }
+    });
+  });
+}
+
+var CTX = 'Landroid/content/Context;';
+function androidBackend(env) {
+  if (_droid !== null) return _droid || null;
+  if (!env || !env.jni || !env.jni.callStatic || !env.jni.callStaticSync || !hasJni(env)) return null;
+  function act() { return env.jni.getActivity(); }
+  function status() {
+    var now = Date.now();
+    if (_droidStatus && now - _droidStatusAt < 1500) return _droidStatus;
+    _droidStatus = env.jni.callStaticSync(PB, 'status', '(' + CTX + ')Ljava/lang/String;', [act()]) || null;
+    _droidStatusAt = now;
+    return _droidStatus;
+  }
+  // An APK from before PhotosBridge has no such class: no library then.
+  try { if (typeof status() !== 'string') { _droid = false; return null; } }
+  catch (_) { _droid = false; return null; }
+  _droid = {
+    status: status,
+    request: function() {
+      return droidCall(env, 'request', '(Landroid/app/Activity;)Ljava/lang/String;', [act()], true)
+        .then(function(s) { _droidStatus = s; _droidStatusAt = Date.now(); return s; });
+    },
+    albums: function() { return droidCall(env, 'albums', '(' + CTX + ')Ljava/lang/String;', [act()]); },
+    assets: function(album, offset, n) {
+      return droidCall(env, 'assets', '(' + CTX + 'Ljava/lang/String;II)Ljava/lang/String;',
+                       [act(), String(album), offset | 0, n | 0]);
+    },
+    thumbs: function(ids, px) {
+      return droidCall(env, 'thumbs', '(' + CTX + 'Ljava/lang/String;I)Ljava/lang/String;',
+                       [act(), ids.join(','), px | 0]);
+    },
+    image: function(id, px) {
+      return droidCall(env, 'image', '(' + CTX + 'Ljava/lang/String;I)Ljava/lang/String;', [act(), String(id), px | 0], true);
+    },
+    'export': function(id, dir) {
+      return droidCall(env, 'export', '(' + CTX + 'Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;',
+                       [act(), String(id), String(dir)], true);
+    },
+    save: function(path) {
+      return droidCall(env, 'save', '(' + CTX + 'Ljava/lang/String;)Ljava/lang/String;', [act(), String(path)], true);
+    }
+  };
+  return _droid;
+}
+
+function bk(env) {
+  if (env && env.photos && env.photos.status) return hostSupports(env, 'photoLibrary') ? env.photos : null;
+  return androidBackend(env);
+}
+
 function available(env) {
-  return !!(env && env.photos && env.photos.status) && hostSupports(env, 'photoLibrary');
+  return !!bk(env);
 }
 
 function status(env) {
   if (!available(env)) return null;
-  try { return env.photos.status() || null; } catch (_) { return null; }
+  try { return bk(env).status() || null; } catch (_) { return null; }
 }
 
 function canRead(env) {
@@ -48,7 +116,7 @@ var _requesting = false;
 function request(env, cb) {
   if (!available(env) || _requesting) return;
   _requesting = true;
-  env.photos.request().then(function(s) {
+  bk(env).request().then(function(s) {
     _requesting = false;
     refresh();
     if (cb) cb(s);
@@ -72,7 +140,7 @@ function lastError() { return _error; }
 function albums(env) {
   if (_albums || _albumsLoading || !canRead(env)) return _albums;
   _albumsLoading = true;
-  env.photos.albums().then(function(list) {
+  bk(env).albums().then(function(list) {
     _albumsLoading = false;
     _albums = Array.isArray(list) ? list : [];
   }, function(e) { _albumsLoading = false; _albums = []; _error = String(e); });
@@ -83,7 +151,7 @@ function page(env, album, offset, n) {
   var key = album + '|' + offset + '|' + n;
   if (_pages[key] || _pagesLoading[key] || !canRead(env)) return _pages[key] || null;
   _pagesLoading[key] = true;
-  env.photos.assets(album, offset, n).then(function(p) {
+  bk(env).assets(album, offset, n).then(function(p) {
     delete _pagesLoading[key];
     _pages[key] = p && Array.isArray(p.items) ? p : { total: 0, items: [] };
   }, function(e) { delete _pagesLoading[key]; _pages[key] = { total: 0, items: [] }; _error = String(e); });
@@ -97,7 +165,7 @@ function flush(env) {
     delete _want[px];
     for (var i = 0; i < ids.length; i += 60) {
       (function(batch) {
-        env.photos.thumbs(batch, Number(px)).then(function(paths) {
+        bk(env).thumbs(batch, Number(px)).then(function(paths) {
           for (var j = 0; j < batch.length; j++)
             _thumbs[px + '|' + batch[j]] = (paths && paths[batch[j]]) || '';
         }, function() {
@@ -125,20 +193,20 @@ function full(env, id) {
   if (_fullLoading[id] || !canRead(env)) return null;
   _fullLoading[id] = true;
   var px = Math.min(2048, Math.max(env.w || 800, env.h || 800));
-  env.photos.image(id, px).then(function(p) { delete _fullLoading[id]; _full[id] = p || ''; },
+  bk(env).image(id, px).then(function(p) { delete _fullLoading[id]; _full[id] = p || ''; },
                                 function() { delete _fullLoading[id]; _full[id] = ''; });
   return null;
 }
 
 function exportTo(env, id, dir, cb) {
   if (!available(env)) { if (cb) cb('Photos not available'); return; }
-  env.photos.export(id, dir).then(function(p) { if (cb) cb(null, p); },
+  bk(env)['export'](id, dir).then(function(p) { if (cb) cb(null, p); },
                                   function(e) { if (cb) cb(String(e)); });
 }
 
 function save(env, path, cb) {
   if (!available(env)) { if (cb) cb('Photos not available'); return; }
-  env.photos.save(path).then(function() { refresh(); if (cb) cb(null); },
+  bk(env).save(path).then(function() { refresh(); if (cb) cb(null); },
                              function(e) { if (cb) cb(String(e)); });
 }
 

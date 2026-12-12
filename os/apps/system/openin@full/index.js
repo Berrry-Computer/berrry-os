@@ -15,12 +15,12 @@
 //   iOS      hosts/ios/OpenIn.m: a document opened in Berrry (openURL, also
 //            open-in-place) and the share extension (hosts/ios/ShareExtension)
 //            write inbox/<id>/manifest.json, then berrry://app.openin@full.
-//   Android  hook point, not wired: VibeNativeActivity.onNewIntent for
-//            ACTION_SEND / ACTION_SEND_MULTIPLE / ACTION_VIEW would copy each
-//            EXTRA_STREAM / getData() content:// stream into
-//            vibe/data/inbox/<id>/ with the same manifest and navigate here
-//            (intent filters in the manifest; the deep-link path already
-//            reaches app.* specs).
+//   Android  hosts/android/java/com/vibe/os/InboxIntake.java, from
+//            VibeNativeActivity.onCreate / onNewIntent for ACTION_SEND /
+//            ACTION_SEND_MULTIPLE / ACTION_VIEW: navigates here at once and
+//            copies each EXTRA_STREAM / getData() stream into
+//            vibe/data/inbox/<id>/ with the same manifest (the screen says
+//            "Receiving" until it lands).
 //   Kindle   no other apps; the `openIn` capability is absent there.
 
 var AGENTS = require('_agents');
@@ -174,6 +174,12 @@ function renderMain(ctx, env) {
   var s = env.state, W = env.w, H = env.h;
   var y = drawHeader(ctx, env, 'Open in Berrry');
   var p = pendingNow(env);
+  if (!p.items.length && Inbox.receiving(env)) {
+    // Android copies a share in the background: look again shortly.
+    drawEmptyState(ctx, env, y + PAD, { title: 'Receiving…', body: 'Copying what was shared into Berrry.' });
+    env.timeout(500);
+    return;
+  }
   if (!p.items.length) {
     drawEmptyState(ctx, env, y + PAD, {
       title: s.note || 'Nothing shared yet',

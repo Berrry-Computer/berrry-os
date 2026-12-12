@@ -167,6 +167,7 @@ public class VibeNativeActivity extends NativeActivity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == PhotosBridge.REQ_PHOTOS) { PhotosBridge.onPermissionResult(); return; }
         if (requestCode != REQ_STORAGE) return;
         if (!hasStorageAccess()
                 && !shouldShowRequestPermissionRationale(android.Manifest.permission.WRITE_EXTERNAL_STORAGE))
@@ -298,6 +299,7 @@ public class VibeNativeActivity extends NativeActivity {
         setIntent(intent);
         if (intent != null && (intent.hasExtra("alarm") || intent.hasExtra("call"))) enterAlarmMode();
         takeDialIntent(intent);
+        InboxIntake.take(this, intent);   /* a share: navigate=app.openin@full() + copy */
         nativeOnNewIntent();
     }
 
@@ -332,6 +334,8 @@ public class VibeNativeActivity extends NativeActivity {
          * unlocks. Detect the alarm extra before native reads it. */
         if (getIntent() != null && (getIntent().hasExtra("alarm") || getIntent().hasExtra("call"))) enterAlarmMode();
         takeDialIntent(getIntent());
+        /* Before native reads the intent: a share opens app.openin@full. */
+        if (savedInstanceState == null) InboxIntake.take(this, getIntent());
 
         ViewGroup root = (ViewGroup) getWindow().getDecorView();
 
