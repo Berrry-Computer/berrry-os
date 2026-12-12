@@ -71,6 +71,11 @@ function setStatus(env, ids, status) {
 // /Documents/..., <container>/Library/Application Support/home/... is
 // /home/berrry/...; elsewhere a path is what it is.
 function agentPath(env, abs) {
+  // iOS: VIBE_DATA is the Android-shaped name the engine maps to
+  // Documents/data; a command needs the real one.
+  if (env && env.documents && abs.indexOf(VIBE_DATA + '/') === 0 && VIBE_DATA.indexOf('/sdcard/') === 0) {
+    abs = env.documents.directory() + '/data' + abs.slice(VIBE_DATA.length);
+  }
   var home = env && env.system && env.system.homeDirectory;
   var SUFFIX = '/Library/Application Support/home';
   if (typeof home === 'string' && home.slice(-SUFFIX.length) === SUFFIX) {
