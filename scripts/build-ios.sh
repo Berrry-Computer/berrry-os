@@ -77,6 +77,15 @@ fi
 # unset, so it adds to the project's defines instead of replacing them.
 store_args=()
 [[ "${BERRRY_STORE:-0}" == 1 ]] && store_args=("GCC_PREPROCESSOR_DEFINITIONS_NOT_USED_IN_PRECOMPS=BERRRY_STORE=1")
+# BERRRY_APP_GROUP=1: sign the app and its share extension with the app group
+# group.com.berrry.os (hosts/ios/OpenIn.h). The group has to be registered
+# for the signing team once (Xcode > Berrry target > Signing & Capabilities >
+# App Groups > +); command-line automatic signing enables the capability but
+# does not create the group, and the build then fails on the profile. Without
+# it (the default) the extension hands items over on a team-only named
+# pasteboard instead.
+group_args=()
+[[ "${BERRRY_APP_GROUP:-0}" == 1 ]] || group_args=("CODE_SIGN_ENTITLEMENTS=")
 xcodegen generate --spec hosts/ios/project.yml
 # The command frameworks are built arm64-only for the simulator; without this a
 # generic simulator build also links x86_64 and fails on missing ios_system symbols.
@@ -86,6 +95,7 @@ xcodebuild -project hosts/ios/Berrry.xcodeproj -scheme Berrry -configuration Deb
   -sdk "$sdk" -derivedDataPath "${BERRRY_IOS_DERIVED_DATA:-build/ios}" ${arch_args[@]+"${arch_args[@]}"} \
   ${wine_args[@]+"${wine_args[@]}"} \
   ${store_args[@]+"${store_args[@]}"} \
+  ${group_args[@]+"${group_args[@]}"} \
   ${linuxkit_args[@]+"${linuxkit_args[@]}"} \
   ${curl_args[@]+"${curl_args[@]}"} \
   CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD 2>/dev/null || echo 1)" "$@" build

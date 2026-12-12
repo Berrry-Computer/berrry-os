@@ -97,6 +97,9 @@ os/data/.agent-handoff.json
 hosts/ios/Berrry.xcodeproj/
 hosts/ios/JSBench/JSBench.xcodeproj/
 hosts/ios/Info.plist
+hosts/ios/Berrry.entitlements
+hosts/ios/ShareExtension/Info.plist
+hosts/ios/ShareExtension/BerrryShare.entitlements
 
 # Local scratch: agent coordination notes and logs
 messageboard.txt

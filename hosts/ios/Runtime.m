@@ -1537,6 +1537,16 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
     for (NSString *name in @[@"directory", @"status", @"import", @"export"])
         native_method(ctx, documents, name.UTF8String, [@"documents." stringByAppendingString:name]);
     JS_SetPropertyStr(ctx, env, "documents", documents);
+    // Picked folders and the Open in Berrry inbox (OpenIn.h; lib/_folders.js,
+    // app.openin@full).
+    JSValue folders = JS_NewObject(ctx);
+    for (NSString *name in @[@"list", @"pick", @"status", @"remove"])
+        native_method(ctx, folders, name.UTF8String, [@"folders." stringByAppendingString:name]);
+    JS_SetPropertyStr(ctx, env, "folders", folders);
+    JSValue inbox = JS_NewObject(ctx);
+    for (NSString *name in @[@"directory", @"collect"])
+        native_method(ctx, inbox, name.UTF8String, [@"inbox." stringByAppendingString:name]);
+    JS_SetPropertyStr(ctx, env, "inbox", inbox);
     JSValue audio = JS_NewObject(ctx);
     for (NSString *name in @[@"play", @"queue", @"pause", @"resume", @"stop", @"seek", @"volume", @"status", @"prewarm"])
         native_method(ctx, audio, name.UTF8String, [@"audio." stringByAppendingString:name]);
@@ -1584,6 +1594,12 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
         native_method(ctx, calendar, "revision", @"calendar.revision");
         native_method(ctx, calendar, "timezone", @"calendar.timezone");
         JS_SetPropertyStr(ctx, env, "calendar", calendar);
+        // The Photos library (PhotosProvider.m; lib/_photos.js).
+        JSValue photos = JS_NewObject(ctx);
+        native_method(ctx, photos, "status", @"photos.status");
+        for (NSString *name in @[@"request", @"albums", @"assets", @"thumbs", @"image", @"export", @"save"])
+            native_async_method(ctx, photos, name.UTF8String, [@"photos." stringByAppendingString:name]);
+        JS_SetPropertyStr(ctx, env, "photos", photos);
     }
     JSValue web = JS_NewObject(ctx);
     for (NSString *name in @[@"setRect", @"setViewHeight", @"show", @"hide", @"load", @"url", @"title", @"ready", @"loading", @"back", @"forward", @"scrollBy", @"commitText", @"deleteSurrounding", @"sendKey"])
@@ -1630,6 +1646,10 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
     JS_SetPropertyStr(ctx, caps, "camera", JS_TRUE);
     JS_SetPropertyStr(ctx, caps, "contactsProvider", JS_NewBool(ctx, native_request_handler != nil));
     JS_SetPropertyStr(ctx, caps, "calendarProvider", JS_NewBool(ctx, native_request_handler != nil));
+    JS_SetPropertyStr(ctx, caps, "photoLibrary", JS_NewBool(ctx, native_request_handler != nil));
+    // Folders picked in Files, kept as bookmarks; Open in / Share to Berrry.
+    JS_SetPropertyStr(ctx, caps, "folderAccess", JS_TRUE);
+    JS_SetPropertyStr(ctx, caps, "openIn", JS_TRUE);
     JS_FreeValue(ctx, caps);
 }
 
