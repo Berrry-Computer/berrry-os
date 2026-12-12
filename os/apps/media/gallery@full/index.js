@@ -1,4 +1,37 @@
 var chrome = require('./_chrome.js');
+// The device photo library (iOS PhotoKit today): lib/_photos.js. Source
+// 'library' browses it by album; 'local' is the folder scan below.
+var Photos = require('_photos');
+var LIB_MAX = 5000;    // newest N of an album: dates + ids only, thumbs per page
+var _lib = { album: null, items: [], total: -1 };
+
+function libraryMode(env) {
+  return env.state.source === 'library' && Photos.available(env);
+}
+
+// Grow the album's id list 500 at a time (one PhotoKit fetch per frame;
+// each reply repaints) and mirror it into _images for the grid.
+function libraryScan(env) {
+  var album = env.state.album || 'recents';
+  if (_lib.album !== album) _lib = { album: album, items: [], total: -1 };
+  var want = _lib.total < 0 ? 1 : Math.min(_lib.total, LIB_MAX);
+  if (_lib.items.length < want && Photos.canRead(env)) {
+    var pg = Photos.page(env, album, _lib.items.length, 500);
+    if (pg) {
+      _lib.total = pg.total || 0;
+      _lib.items = _lib.items.concat(pg.items || []);
+      if (!pg.items || !pg.items.length) _lib.total = _lib.items.length;
+    }
+  }
+  if (!_images || _images._lib !== _lib || _images.length !== _lib.items.length) {
+    _images = _lib.items.map(function(it) {
+      return { id: chrome.idFor('ph:' + it.id), name: '', path: '', modified: it.ts || 0, asset: it.id };
+    });
+    _images._lib = _lib;
+    _byId = {};
+    for (var k = 0; k < _images.length; k++) _byId[_images[k].id] = k;
+  }
+}
 
 var _images = null;
 var _byId = {};        // photo id -> index in _images (thumbnail taps carry ids)
@@ -172,16 +205,34 @@ function gridModel(env) {
   // capture from the Camera app, or a delete in the viewer). Singletons
   // aren't re-init'd on Back, so a frame is the only place to notice. Cheap:
   // frames only fire on input/nav, and this is a handful of stat() calls.
-  if (!_scanning && _images && dirsChangedSince(env, _lastScanAt)) scanImages(env);
+  var lib = libraryMode(env);
+  if (lib) libraryScan(env);
+  else if (_images && _images._lib) scanImages(env);
+  else if (!_scanning && _images && dirsChangedSince(env, _lastScanAt)) scanImages(env);
 
   // Camera / Rescan live in the navbar's action slot. Ask the capability
   // rather than the platform: offering the action on a device with no camera
   // just bounces off the unsupported fallback screen.
   var caps = env.capabilities || {};
-  var actions = [{ label: 'Rescan', id: 'rescan' }];
-  if (caps.camera !== false) actions.push({ label: 'Camera', id: 'gocam' });
+  // With a photo library, its switch takes Rescan's slot (a frame rescans
+  // on its own when a folder changes).
+  var actions = [];
+  if (lib) actions.push({ label: 'Albums', id: 'albums' }, { label: 'Files', id: 'src:local' });
+  else actions.push(Photos.available(env) ? { label: 'Library', id: 'src:library' } : { label: 'Rescan', id: 'rescan' });
+  if (caps.camera !== false && !lib) actions.push({ label: 'Camera', id: 'gocam' });
   var G = { W: W, H: H, caps: caps, actions: actions, top: chrome.headerTop(env),
-            pages: null, page: 0 };
+            pages: null, page: 0, lib: lib };
+  if (lib) {
+    G.perm = Photos.status(env);
+    if (s.albumPick) {
+      G.albums = Photos.albums(env) || [];
+      G.albumRowH = uiTouchSize(env, 56, { min: 52, max: 80 });
+      var fit = Math.max(1, Math.floor((H - G.top - PAD) / (G.albumRowH + GAP)));
+      G.albums = G.albums.slice(0, fit);
+      env.cache('albumIds', G.albums.map(function(a) { return a.id; }));
+      return G;
+    }
+  }
   if (_scanning || !_images || _images.length === 0) return G;
 
   // No count line -- the vertical space goes to the grid. Thumbnails stay
@@ -220,13 +271,43 @@ function dayDraw(env, label) {
 }
 
 function thumbDraw(env, path) {
-  return function(c, e, it) { drawThumb(c, env, path, 0, 0, it.w, it.h); };
+  return function(c, e, it) {
+    if (path) { drawThumb(c, env, path, 0, 0, it.w, it.h); return; }
+    c.setColor('#E0E0E0');     // a library thumbnail still being made
+    c.fillRect(0, 0, it.w, it.h);
+  };
+}
+
+function albumTitle(env) {
+  if (env.state.albumPick) return 'Albums';
+  var list = Photos.albums(env) || [];
+  for (var i = 0; i < list.length; i++) if (list[i].id === (env.state.album || 'recents')) return list[i].title;
+  return 'Photos';
+}
+
+// The album list (library mode, Albums): one card of full-width rows.
+function albumsDraw(env, list, W, rowH) {
+  return function(c) {
+    c.clear(THEME.bg);
+    c.setColor(THEME.ink);
+    for (var i = 0; i < list.length; i++) {
+      var a = list[i], y = i * (rowH + GAP);
+      drawButton(c, env, a.title + '  (' + a.count + ')', PAD, y, W - PAD * 2, rowH, 'album:' + i,
+                 { filled: a.id === (env.state.album || 'recents') });
+    }
+  };
 }
 
 function gridTree(env, G) {
   var U = env.ui || ui;
-  var kids = chrome.header(env, 'Gallery', G.actions);
-  if (G.pages) {
+  var kids = chrome.header(env, G.lib ? albumTitle(env) : 'Gallery', G.actions);
+  if (G.albums) {
+    kids.push(U.canvas({
+      key: 'albums', x: 0, y: G.top + GAP, w: G.W, h: G.H - G.top - GAP, origin: 'widget', zones: true,
+      deps: [G.albums.map(function(a) { return a.id + a.count; }), env.state.album || '', G.W, G.albumRowH],
+      draw: albumsDraw(env, G.albums, G.W, G.albumRowH)
+    }).enter({ opacity: 1, scale: 1 }));
+  } else if (G.pages) {
     var ents = G.pages[G.page] || [], yy = G.gridY, pressedAt = null;
     for (var e = 0; e < ents.length; e++) {
       var ent = ents[e];
@@ -240,9 +321,10 @@ function gridTree(env, G) {
       }
       for (var c = 0; c < ent.idx.length; c++) {
         var im = _images[ent.idx[c]], cx = PAD + c * (G.cellW + G.margin);
+        var tp = im.asset ? (Photos.thumb(env, im.asset, G.cellW) || '') : im.path;
         kids.push(U.canvas({
           key: 'photo:' + im.id, x: cx, y: yy, w: G.cellW, h: G.cellH,
-          deps: [im.path, im.modified, G.cellW, G.cellH], draw: thumbDraw(env, im.path)
+          deps: [tp, im.modified, G.cellW, G.cellH], draw: thumbDraw(env, tp)
         }).on({ tap: 'img:' + im.id }).transition(U.FADE));
         if (pressing(env, cx, yy, G.cellW, G.cellH)) pressedAt = { x: cx, y: yy };
       }
@@ -280,6 +362,22 @@ function gridRender(ctx, env, G, painted) {
   if (!painted) chrome.paintTree(ctx, env, gridTree(env, G));
   var y = G.top, caps = G.caps;
 
+  if (G.albums) return;
+  if (G.lib && G.perm !== 'authorized' && G.perm !== 'limited') {
+    var asked = G.perm === 'denied' || G.perm === 'restricted';
+    drawEmptyState(ctx, env, y, {
+      title: asked ? 'No access to Photos' : 'Your photo library',
+      body: asked ? 'Berrry was not allowed to read your photos. Turn it on in Settings > Privacy > Photos > Berrry.'
+                  : 'Browse the albums and photos on this device. iOS asks once for permission.',
+      action: asked ? null : { label: 'Allow Photos', id: 'photos_allow' }
+    });
+    return;
+  }
+  if (G.lib && !G.pages) {
+    ctx.setFont(FONT.body);
+    centerText(ctx, _lib.total === 0 ? 'No photos in this album' : 'Loading photos...', G.H / 2, G.W);
+    return;
+  }
   if (_scanning) {
     ctx.setFont(FONT.body);
     centerText(ctx, 'Scanning for images...', G.H / 2, G.W);
@@ -321,6 +419,9 @@ module.exports = {
       return;
     }
     initState(env, { page: 0 });
+    env.state.albumPick = false;
+    // First open on a host with a photo library: start there.
+    if (env.state.source == null) env.state.source = Photos.available(env) ? 'library' : 'local';
     scanImages(env);
   },
 
@@ -331,11 +432,28 @@ module.exports = {
       return eachInputEvent(env, events, function(env, ev) { return viewer.onInput(env, ev, rollScan); });
     }
     return eachInputEvent(env, events, function(env) {
+      if (env.state.albumPick && backPressed(env)) { env.state.albumPick = false; return claimed(); }
       if (handleBack(env)) return true;
       var hit = (env.input || {}).hit;
 
       if (hit === 'gocam') { env.navigate('app.camera@full()'); return true; }
       if (hit === 'rescan') { scanImages(env); return true; }
+      if (hit === 'src:library' || hit === 'src:local') {
+        env.state.source = hit.slice(4);
+        env.state.page = 0;
+        env.state.albumPick = false;
+        if (env.state.source === 'local') scanImages(env);
+        else _images = null;
+        return true;
+      }
+      if (hit === 'photos_allow') { Photos.request(env); return true; }
+      if (hit === 'albums') { env.state.albumPick = !env.state.albumPick; return true; }
+      if (hit && hit.indexOf('album:') === 0) {
+        var aid = (env.cache('albumIds') || [])[parseInt(hit.slice(6), 10)];
+        if (aid) { env.state.album = aid; env.state.page = 0; _images = null; }
+        env.state.albumPick = false;
+        return true;
+      }
 
       if (hit && hit.indexOf('img:') === 0 && _images) {
         var gi = _byId[hit.slice(4)];
@@ -343,7 +461,7 @@ module.exports = {
         // Publish the full roll so the viewer can swipe through it; pass the
         // tapped position as the start index.
         env.cacheShared('galleryRoll', _images.map(function(im) {
-          return { path: im.path, name: im.name };
+          return im.asset ? { path: '', name: '', asset: im.asset } : { path: im.path, name: im.name };
         }));
         env.navigate('app.gallery@full()', { index: gi });
         return true;

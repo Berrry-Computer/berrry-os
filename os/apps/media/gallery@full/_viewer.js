@@ -156,14 +156,29 @@ function settleTo(env, z1, ms) {
 
 // The roll published by the gallery; on a cold open (route restore, a test)
 // the gallery's own scan, or a one-photo roll from legacy {path,name} params.
+// A Photos-library roll ({asset, path:''}) gets its view image from
+// lib/_photos.js: the screen-size JPEG, the grid thumbnail meanwhile. Only
+// the open photo and its neighbours are asked for.
+var Photos = require('_photos');
+var _saved = null;   // {path, text}: a "To Photos" result, shown as the title
+function resolveAssets(env, roll, index) {
+  for (var i = Math.max(0, index - 1); i <= Math.min(roll.length - 1, index + 1); i++) {
+    var r = roll[i];
+    if (!r || !r.asset) continue;
+    var full = Photos.full(env, r.asset);
+    r.path = full || Photos.thumb(env, r.asset, r.thumbPx || 256) || '';
+  }
+}
+
 function viewerRoll(env, scan) {
   var roll = env.cacheShared('galleryRoll') || [];
   var p = env.params || {};
   if (roll.length === 0 && p.path) return [{ path: p.path, name: p.name || '' }];
   if (roll.length === 0 && scan) {
-    roll = scan(env).map(function(im) { return { path: im.path, name: im.name }; });
+    roll = scan(env).map(function(im) { return { path: im.path, name: im.name, asset: im.asset }; });
     if (roll.length) env.cacheShared('galleryRoll', roll);
   }
+  if (roll.length && roll[0].asset) resolveAssets(env, roll, env.state.index || 0);
   return roll;
 }
 
@@ -314,6 +329,14 @@ function viewerInput(env, ev, scan) {
     return true;   // unclaimed: the runtime pops the viewer
   }
   if (hit === 'del') { env.scratch('confirm', true); return true; }
+  if (hit === 'tophotos') {
+    var mine = roll[s.index];
+    if (mine && mine.path && !mine.asset) {
+      _saved = { path: mine.path, text: 'Saving...' };
+      Photos.save(env, mine.path, function(err) { if (_saved) _saved.text = err ? 'Not saved' : 'Saved to Photos'; });
+    }
+    return true;
+  }
 
   var k = input.key;
   if (z && (k === '+' || k === '=' || k === '-')) {
@@ -367,7 +390,7 @@ function prepare(env, scan) {
   if (roll.length === 0) { env.back(); return null; }
   clampIndex(s, roll);
   var cur = roll[s.index];
-  if (!cur || !cur.path) { env.back(); return null; }
+  if (!cur || (!cur.path && !cur.asset)) { env.back(); return null; }
 
   var confirm = !!env.scratch('confirm');
   var z = zoomFor(cur.path);
@@ -387,7 +410,9 @@ function prepare(env, scan) {
   // pageListInput / pageSwipeInput read the band and page count from here.
   env.cache('_pageList:index', { totalPages: roll.length, y: top, h: bandH, wrap: false });
 
-  var title = (s.index + 1) + ' / ' + roll.length + (z.k > 1 ? '  ' + (Math.round(z.k * 10) / 10) + '×' : '');
+  // The save result stands in for the counter while that photo is open.
+  if (_saved && _saved.path !== cur.path) _saved = null;
+  var title = (_saved && _saved.text) || ((s.index + 1) + ' / ' + roll.length + (z.k > 1 ? '  ' + (Math.round(z.k * 10) / 10) + '×' : ''));
   return { W: W, H: H, roll: roll, index: s.index, cur: cur, confirm: confirm, z: z,
            top: top, btnH: btnH, botH: botH, bandH: bandH, info: info, geo: geo, title: title };
 }
@@ -396,7 +421,13 @@ function prepare(env, scan) {
 
 function viewerTree(env, F) {
   var U = env.ui || ui;
-  var kids = chrome.header(env, F.title, F.confirm ? [] : [{ label: 'Delete', id: 'del' }]);
+  // A library photo is PhotoKit's to delete; a local one can be added to it.
+  var acts = [];
+  if (!F.confirm && !F.cur.asset) {
+    if (Photos.available(env) && Photos.canRead(env)) acts.push({ label: 'To Photos', id: 'tophotos' });
+    acts.push({ label: 'Delete', id: 'del' });
+  }
+  var kids = chrome.header(env, F.title, acts);
   if (F.confirm) {
     // The confirm strip slides up from the bottom edge (one frame on INK).
     var W = F.W, H = F.H, stripY = H - F.botH, name = F.cur.name || '';
