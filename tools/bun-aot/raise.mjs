@@ -1058,6 +1058,12 @@ export class Raiser {
             if (isLoad && (m === 'ldurb' || m === 'ldrb') && mem.disp === this.desc.cell.typeByte && base && base.k === 'rt') { F[d] = { k: 'jt', of: br }; continue; }
             // the cell's inline TypeInfo flags byte (tested bit by bit: OverridesGetCallData, MasqueradesAsUndefined)
             if (isLoad && (m === 'ldurb' || m === 'ldrb') && this.desc.cell.inlineFlagsByte !== undefined && mem.disp === this.desc.cell.inlineFlagsByte && base && base.k === 'rt') { F[d] = { k: 'tif', of: br }; continue; }
+            // one byte of a known shape word (a field store's transition check tests bit 23 of the word through
+            // byte +2: set for every -shape word, so the in-place path is skipped)
+            if (isLoad && (m === 'ldurb' || m === 'ldrb') && !mem.index && base && base.k === 'rt' && typeof base.shape === 'number'
+              && (mem.disp || 0) > this.desc.jsvalue.shapeWordOffset && (mem.disp || 0) < this.desc.jsvalue.shapeWordOffset + 4) {
+              F[d] = { k: 'c', v: (BigInt(-base.shape) & 0xffffffffn) >> BigInt(8 * ((mem.disp || 0) - this.desc.jsvalue.shapeWordOffset)) & 0xffn }; continue;
+            }
             // the shape word of an object the compiled code laid out (-shape; 0 for any other value)
             if (isLoad && (m === 'ldur' || m === 'ldr') && isW(o[0]) && mem.disp === this.desc.jsvalue.shapeWordOffset && base && base.k === 'rt' && (base.t === 'v' || base.t === '?')) {
               if (typeof base.shape === 'number') { F[d] = { k: 'c', v: BigInt(-base.shape) & 0xffffffffn }; continue; }
@@ -2491,7 +2497,7 @@ export class Raiser {
     const set = (r, t, e) => { F0[r] = RT(t); if (emitting) { usedLocal(r); st(`${r} = ${e};`); } };
     let m;
     // ---- a property read through an access site (name from x9's site), the object in x2 after the thunk
-    if ((m = /^CallValue(Cell)?(WithoutThis)?(?:\.\w+?)*\.n(\d+)$/.exec(name))) {
+    if ((m = /^CallValue(Cell)?(WithoutThis)?(?:Lending)?(?:\.\w+?)*\.n(\d+)$/.exec(name))) {
       const callee = val('x10'), thisv = m[2] ? 'undefined' : val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[3]).map(val);
       if (callee === null || thisv === null || args.includes(null)) return fail('stub:CallValue-args');
       return set('x0', 'v', `${callee}.call(${[thisv, ...args].join(', ')})`);
@@ -2570,6 +2576,11 @@ export class Raiser {
     if ((m = /->Throw(NotIterable|RuntimeError|TypeError)$/.exec(name))) {
       if (emitting) st(m[1] === 'NotIterable' ? 'throw new TypeError("not iterable");' : `throw new ${m[1] === 'TypeError' ? 'TypeError' : 'Error'}("runtime error");`);
       return;
+    }
+    if ((m = /^CallCompiledMethodOfArray\.ById\.n(\d)$/.exec(name))) {
+      const nm = F.x9 && F.x9.k === 'c' ? this.ident(Number(F.x9.v & 0xffffffffn)) : null, recv = val('x8'), args = Array.from({ length: +m[1] }, (_, k) => val('x' + k));
+      if (nm === null || recv === null || args.includes(null)) return fail('stub:CallCompiledMethodOfArray-args');
+      return set('x0', 'v', `${recv}[${JSON.stringify(nm)}](${args.join(', ')})`);
     }
     // a compiled Array.prototype method on receiver x8, its arguments in x0.. (Filter.n1 = rs.filter(cb))
     if ((m = /^CallCompiledMethodOfArray(?:Lending)?\.(\w+)\.n(\d)(?:\.\w+)?$/.exec(name))) {
@@ -2797,7 +2808,7 @@ export class Raiser {
       return set('x0', 'v', `${s}.replace(${re}, ${rep})`);
     }
     // ---- generic element read (the slow path of an inlined one): array x1, index x2
-    if (/^ArrayGetAtIndex\./.test(name)) {
+    if (/^ArrayGetAtIndex(\.|$)/.test(name)) {
       const a = val('x1'), ix = F.x2 && F.x2.k === 'c' ? String(Number(F.x2.v)) : F.x2 && F.x2.k === 'rt' ? usedLocal(F.x2.alias || 'x2') : null;
       if (a === null || ix === null) return fail('stub:ArrayGetAtIndex-args');
       return set('x0', 'v', `${a}[${ix}]`);
@@ -2855,7 +2866,7 @@ export class Raiser {
     }
     // ---- a class instance (a base constructor's this): x0 = the prototype from new.target, x9 = allocation
     // number; x11 = a word the code tests before storing hole markers into fields (0: none to store)
-    if (/^AllocateInstance\./.test(name)) {
+    if (/^AllocateInstance(\.|$)/.test(name)) {
       const n = F.x9 && F.x9.k === 'c' ? Number(F.x9.v) : null, proto = val('x0');
       if (n === null || this.allocationShape(n) === null || proto === null) return fail('stub:AllocateInstance-args');
       const sh = this.allocationShape(n);
@@ -2898,6 +2909,14 @@ export class Raiser {
     if (/^AppendElements(\.|$)/.test(name)) { const t = val('x1'), sv = val('x2'); if (t === null || sv === null) return fail('stub:AppendElements-args');
       if (emitting) st(`$appendElements(${t}, ${sv});`); return; }
     if ((m = /^CallOperation\.(?:Slot|\w+)->New(Set)FromIterable$|^CallOperation\.(?:Slot|\w+)->New(Map)FromEntries$/.exec(name))) { const it = val('x1'); if (it === null) return fail('stub:NewCollection-args'); return set('x0', 'v', `new ${m[1] || m[2]}(${it})`); }
+    if ((m = /^CallOperation\.(?:Slot|\w+)->Object(Values|Entries)$/.exec(name))) { const o = val('x1'); if (o === null) return fail('stub:ObjectValues-args'); return set('x0', 'v', `Object.${m[1].toLowerCase()}(${o})`); }
+    // `{...o}` (v5's CopyObjectFrontEnd: x1 = the source; w2, w3, x4 = 0 when nothing is left out): a new plain
+    // object with o's own enumerable properties
+    if (name === 'CopyObjectFrontEnd') {
+      const o = val('x1'), z = (r) => F[r] && F[r].k === 'c' && (F[r].v & 0xffffffffn) === 0n;
+      if (o === null || !z('x2') || !z('x3') || !z('x4')) return fail('stub:CopyObjectFrontEnd-args');
+      return set('x0', 'v', `({ ...${o} })`);
+    }
     // TruncateNewArray (register-preserving: x10 = a fresh array, x11 = its length): the array cut to that length
     if (/^CallOperationPreservingRegisters.*->TruncateNewArray$/.test(name)) { const arr = val('x10'), n = val('x11'); if (arr === null || n === null) return fail('stub:TruncateNewArray-args');
       if (emitting) st(`${arr}.length = ${n};`); return; }
@@ -3117,6 +3136,14 @@ export class Raiser {
     if (/^InstanceOf\.Prototype(\.|$)/.test(name)) { const v = val('x0'), p = val('x1'); if (v === null || p === null) return fail('stub:InstanceOf-args'); return set('x0', 'w', `($isObject(${p}) && Object.prototype.isPrototypeOf.call(${p}, ${v}) ? 1 : 0)`); }
     if (name === 'GetLengthAtSite') { const o = val(this.cellTestReg(target) || 'x0'); if (o === null) return fail('stub:GetLength-args'); return set('x0', 'v', `${o}.length`); }
     if (/^GetByValAtIndex(Expecting\.\w+)?$/.test(name)) { const o = val('x0'), k = F.x1 && F.x1.k === 'c' ? String(Number(BigInt.asIntN(64, F.x1.v))) : val('x1');   /* x1: a raw index, not a JSValue */ if (o === null || k === null) return fail('stub:GetByValAtIndex-args'); return set('x0', 'v', `${o}[${k}]`); }
+    // an own data property defined by a computed key (an object or array literal's `[k]: v`): x0 = the object,
+    // x1 = the key, x2 = the value
+    if (/^DefineByVal(Cached)?(\.\w+)?$/.test(name)) {
+      const o = val('x0'), k = val('x1'), v = val('x2');
+      if (o === null || k === null || v === null) return fail('stub:DefineByVal-args');
+      if (emitting) st(`Object.defineProperty(${o}, ${k}, { value: ${v}, writable: true, enumerable: true, configurable: true });`);
+      return;
+    }
     if (/^PutByVal(Cached)?(\.\w+)?$/.test(name)) {
       const o = val('x0'), k = val('x1'), v = val('x2');
       if (o === null || k === null || v === null) return fail('stub:PutByVal-args');
@@ -3428,8 +3455,11 @@ export class Raiser {
       // facts the functions raised after them supplied (a static's shape stored later in program order)
       if (stop === 'budget' && O.reachPasses !== 1) {
         const again = this.stats.perFn.filter((p) => Object.keys(p.fallbacks).some((k) => /^mem:heap/.test(k)) && srcOf.has(p.f)).map((p) => p.f);
-        for (const f of again) reraise(f);
-        progress(`budget pass: ${again.length} functions again`);
+        // in raise order (nearest the entry first), for at most a third of the budget
+        const until = Date.now() + 1000 * (O.budget || 300) / 3;
+        let n = 0;
+        for (const f of again) { if (Date.now() > until) break; reraise(f); n++; }
+        progress(`budget pass: ${n} of ${again.length} functions again`);
       }
     } else for (let f = 0; f < this.starts.length; f++) {
       if (this.hostModuleFns.has(f)) { this.stats.hostModules = (this.stats.hostModules || 0) + 1; continue; }   // the host's Node layer

@@ -128,13 +128,20 @@ export function refineStub(R, name, target) {
     if (readsSiteTable(R, target) || readsSiteTable(R, target + 4)) return `${fam}.${of}UnderNameWithColumn`;
     return name;
   }
-  if (/^(CallValue|CallValueWithoutThis|CallValueCell|CallValueCellWithoutThis)$/.test(name)) {
+  // CallValueLending: the same call (callee x10, this x8, arguments x0..), the callee's frame lent
+  if (/^(CallValue|CallValueWithoutThis|CallValueCell|CallValueCellWithoutThis|CallValueLending)$/.test(name)) {
     const n = callArgc(R, target);
     return n === null ? name : `${name}.Ordinary.n${n}`;
   }
   // a method call whose receiver is the previous call's result ("lending"): the same registers as the plain one
   let m;
   if ((m = /^CallMethodByIdLending\.\w+\.n(\d+)$/.exec(name))) return `CallMethodById.n${m[1]}`;
+  // v5: the map leaves the compiled Array method bare; x9 = the method's identifier (its slow path is the call
+  // by id), the argument count as a call trampoline's
+  if (name === 'CallCompiledMethodOfArray' || name === 'CallCompiledMethodOfArrayLending') {
+    const n = callArgc(R, target);
+    return n === null ? name : `CallCompiledMethodOfArray.ById.n${n}`;
+  }
   if (name === 'CallMethodAtSite' || name === 'CallMethodAtSiteLending') {
     if (!readsSiteTable(R, target) && !readsSiteTable(R, target + 8)) return name;
     const n = callArgc(R, target);
