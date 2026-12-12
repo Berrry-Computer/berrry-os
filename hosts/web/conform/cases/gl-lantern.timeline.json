@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "spec": "app.lantern@full",
+  "about": "W5: a shader app on VSYNC at the A142 geometry. Conformance runs keep appGl false on both sides (the C runner has no GL), so this gates the software fallback; run-web --query gl=1 runs the WebGL2 path for the scene-equal check (tools/conform/gl-scene.mjs)",
+  "geometry": {"w": 1084, "h": 2412, "dpi": 420},
+  "cadence": "vsync",
+  "panel": "lcd",
+  "events": [
+    {"t": 0},
+    {"t": 400, "settle": true},
+    {"t": 900, "tapAt": [542, 1100]},
+    {"t": 1000, "settle": true, "settleMax": 3000}
+  ],
+  "compare": ["api", "calls", "zones", "scene", "state", "errors", "pixels"]
+}

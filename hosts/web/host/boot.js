@@ -3,6 +3,8 @@
 //   /?spec=app.clock@full()&w=600&h=800&cadence=ink      interactive
 //     dpi=N scale=S color=0|1 caps=<profile>|host params=<json> state=<json>
 //     cacheShared=<json> zoom=N (CSS size multiplier, display only)
+//     gl=0|1 app GL on WebGL2 (default: on when a WebGL2 context comes up;
+//     off in conformance runs, where the C runner has no GL either)
 //   /?tl=/hosts/web/conform/cases/clock.timeline.json           conformance run
 //     plays the timeline on the virtual clock with the call trace on and
 //     publishes window.berrry.result (tools/conform/run-web.mjs reads it)
@@ -12,17 +14,18 @@
 import { Modules, fetchTextSync } from './modules.js';
 import { Fonts } from './fonts.js';
 import { Host } from './engine.js';
+import { AppGL } from './gl.js';
 
 const q = new URLSearchParams(location.search);
 const B = window.berrry = { done: false, result: null, error: null, logs: [] };
 const json = (s, d) => { if (s == null || s === '') return d; try { return JSON.parse(s); } catch { return d; } };
 
-function capsProfile(name) {
+function capsProfile(name, appGl) {
   if (name === 'host' || name == null) name = 'web';
   const c = typeof name === 'object' ? name : json(fetchTextSync('/hosts/web/conform/caps/' + name + '.json'), {});
-  // Retained layers (layers.js + layers_env.js) follow the profile; no app GL
-  // or MIDI synth yet (W5+).
-  return Object.assign({ layers: true }, c, { web: true, appGl: false, opengl: false, midiSynth: false });
+  // Retained layers (layers.js + layers_env.js) follow the profile; app GL
+  // is true only when a WebGL2 context came up (gl.js); no MIDI synth yet.
+  return Object.assign({ layers: true }, c, { web: true, appGl: !!appGl, opengl: false, midiSynth: false });
 }
 
 async function main() {
@@ -35,7 +38,10 @@ async function main() {
   const cadence = q.get('cadence') || (tl ? tl.cadence || 'ink' : (W === 600 && H === 800 ? 'ink' : 'vsync'));
   const color = q.has('color') ? q.get('color') !== '0' : !tl;
   const spec = tl ? tl.spec : (q.get('spec') || 'app.home.launcher@full+scroll(columns~int)');
-  const caps = capsProfile(tl ? (tl.caps === undefined ? 'web' : tl.caps) : (q.get('caps') || 'web'));
+  const wantGl = q.has('gl') ? q.get('gl') !== '0' : !tl;
+  const appGL = wantGl ? AppGL.create((l) => { B.logs.push(l); console.log('[berrry]', l); }) : null;
+  B.appGL = appGL;
+  const caps = capsProfile(tl ? (tl.caps === undefined ? 'web' : tl.caps) : (q.get('caps') || 'web'), appGL);
   const baseDir = tlUrl ? tlUrl.slice(0, tlUrl.lastIndexOf('/') + 1) : '';
   let state = json(q.get('state'), undefined);
   if (tl && tl.state !== undefined) state = typeof tl.state === 'string' ? json(fetchTextSync(baseDir + tl.state), {}) : tl.state;
@@ -55,7 +61,7 @@ async function main() {
 
   const conform = tl ? { seed: tl.seed === undefined ? 1 : tl.seed, start: (tl.clock && tl.clock.start) || 1780000000000 } : null;
   const host = B.host = new Host({ modules, fonts, w: W, h: H, dpi: tl ? g.dpi : num('dpi', 0), scale: tl ? g.scale : num('scale', 0),
-    cadence, color, caps, panel: tl ? tl.panel || 'eink' : q.get('panel'), platform: tl ? tl.platform : null, conform, trace: !!tl, interactive: !tl, virtualClock: !!tl, canvas,
+    cadence, color, caps, appGL, panel: tl ? tl.panel || 'eink' : q.get('panel'), platform: tl ? tl.platform : null, conform, trace: !!tl, interactive: !tl, virtualClock: !!tl, canvas,
     log: (l) => { B.logs.push(l); if (!tl) console.log('[berrry]', l); }, quietConsole: !!tl });
   const ok = host.boot(spec, { params: tl ? tl.params : json(q.get('params'), undefined), state,
                                cacheShared: tl ? tl.cacheShared : json(q.get('cacheShared'), undefined) });

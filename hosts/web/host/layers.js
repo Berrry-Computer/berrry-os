@@ -13,7 +13,13 @@
 // rounded through Math.fround at each step the C code rounds, so present()
 // and the conformance scene match the engine bit for bit on the cases we run.
 //
-// Not ported: the GL paths (gpu_*, app GL programs), the native touch
+// App GL (env.layers.gl): the resource tables and the command ring are
+// here, as in layer_model.c; the executor (layer_app_gl.c on WebGL2) is
+// gl.js, attached with setAppGL. A GL surface is a texture whose pixels the
+// executor reads back after each batch, so the software compositor draws it
+// like any other card texture.
+//
+// Not ported: the GLES compositor paths (gpu_*), the native touch
 // mailbox (the C runner never posts touches either, so swipeArm says no on
 // both), the pinch view tracker (track*: declared, never active).
 
@@ -28,6 +34,15 @@ const TEXTURE_GENERATIONS = 1024;
 const MAX_FRAME_SAMPLES = 128;
 const MAX_SWIPE_LINKS = 8;
 const KEY_LEN = 64, HIT_LEN = 64, OWNER_LEN = 256, LABEL_LEN = 96;
+// layer_internal.h
+export const GL_RESOURCE_CAP = 256;
+export const GL_COMMAND_CAP = 8192;
+export const GL_REPEAT_CAP = 512;
+export const GL_UNIFORM_FLOAT_CAP = 32768;
+export const GL_TIME_SLOT = GL_UNIFORM_FLOAT_CAP - 4;
+// layer_engine.h
+export const GL_OP = { CLEAR: 1, USE_PROGRAM: 2, BIND_BUFFER: 3, UNIFORM1: 4, UNIFORM2: 5, UNIFORM4: 6, DRAW: 7 };
+export const GL_MODE = { TRIANGLES: 0, TRIANGLE_STRIP: 1, LINES: 2 };
 
 export const FIELD = {
   POS_X: 0, POS_Y: 1, BOUNDS_W: 2, BOUNDS_H: 3, ANCHOR_X: 4, ANCHOR_Y: 5,
@@ -173,6 +188,16 @@ export class LayerEngine {
     this.fpsLastFrameMs = 0; this.fpsWindowStartMs = 0; this.fpsWindowFrames = 0;
     this.frameSamples = []; this.fpsLabel = 0; this.frameP95Label = 0; this.frameWorstLabel = 0;
     this.metricCountLabel = 0;
+    // app GL (layer_model.c gl_*)
+    this.glBuffers = []; this.glPrograms = []; this.glSurfaces = []; this.glUniforms = [];
+    this.glCommands = new Uint32Array(GL_COMMAND_CAP * 4);
+    this.glUniformValues = new Float32Array(GL_UNIFORM_FLOAT_CAP);
+    this.glControl = new Uint32Array(8);
+    this.glCommandTail = 0;
+    this.glRepeatCmds = new Uint32Array(GL_REPEAT_CAP * 4);
+    this.glRepeatCount = 0; this.glRepeatEnabled = false; this.glTimeOriginMs = 0;
+    this.glDirty = false; this.glFrameRan = false;
+    this.appGL = null;                    // the executor (gl.js), null = no app GL
   }
 
   get count() { return this.activeSlots.length; }
@@ -275,7 +300,7 @@ export class LayerEngine {
   textureUpdateRgba(id, w, h, pixels) {
     if (!pixels || w <= 0 || h <= 0 || pixels.length < w * h) return 0;
     const t = this.textureById(id);
-    if (!t) return 0;
+    if (!t || t.glSurface) return 0;
     if (t.pixels && t.w === w && t.h === h) {
       let same = true;
       for (let i = 0; i < w * h; i++) if (t.pixels[i] !== pixels[i]) { same = false; break; }
@@ -288,7 +313,67 @@ export class LayerEngine {
     this.dirty = true;
     return id;
   }
-  textureUpload(id) { if (!this.textureById(id)) return false; this.dirty = true; return true; }
+  textureUpload(id) { const t = this.textureById(id); if (!t || t.glSurface) return false; this.dirty = true; return true; }
+
+  // ---- app GL resources (layer_model.c layer_engine_gl_*) ----
+  setAppGL(x) { this.appGL = x || null; }
+  glCreateBuffer(owner, values) {
+    if (!values || !values.length || this.glBuffers.length >= GL_RESOURCE_CAP) return 0;
+    this.glBuffers.push({ owner: owner || '', values: new Float32Array(values), gpu: null, gpuDirty: true });
+    this.glDirty = this.dirty = true;
+    return this.glBuffers.length;
+  }
+  glCreateProgram(owner, vs, fs) {
+    if (vs == null || fs == null || this.glPrograms.length >= GL_RESOURCE_CAP) return 0;
+    this.glPrograms.push({ owner: owner || '', vertexSource: String(vs), fragmentSource: String(fs), gpu: null, failed: false });
+    this.glDirty = this.dirty = true;
+    return this.glPrograms.length;
+  }
+  glCreateSurface(owner, w, h) {
+    if (w <= 0 || h <= 0 || this.glSurfaces.length >= GL_RESOURCE_CAP ||
+        (this.textureHandles.length >= MAX_LAYERS && !this.textureFree.length)) return null;
+    const t = { uid: ++textureUid, pixels: new Uint32Array(w * h), w, h, refs: 1, version: 0, handle: 0 };
+    this.textureAttach(t);
+    t.signature = 'g' + t.handle;
+    this.textures.unshift(t);
+    this.glSurfaces.push({ owner: owner || '', w, h, texture: t, fbo: null, tex: null });
+    t.glSurface = this.glSurfaces.length;
+    this.glDirty = this.dirty = true;
+    return { surface: t.glSurface, texture: t.handle };
+  }
+  glUniform(owner, program, name) {
+    if (!(program > 0) || program > this.glPrograms.length || !name || this.glUniforms.length >= GL_RESOURCE_CAP) return 0;
+    this.glUniforms.push({ owner: owner || '', name: trunc(name, 64), program, location: null, resolved: false });
+    return this.glUniforms.length;
+  }
+  glCommit(head) {
+    head >>>= 0;
+    let pending = (head - this.glCommandTail) >>> 0;
+    if (pending > GL_COMMAND_CAP) pending = GL_COMMAND_CAP;
+    this.glControl[1] = head;
+    if (pending > 0) this.glDirty = this.dirty = true;
+    else this.glDirty = this.dirty;
+    return pending;
+  }
+  glRepeat(on) {
+    this.glRepeatEnabled = !!on;
+    if (!on) { this.glRepeatCount = 0; this.glTimeOriginMs = 0; }
+    return true;
+  }
+  // The executor's turn, before the frame's damage is collected: drain new
+  // commands, else replay the repeating batch on VSYNC (LayerGLAngle.m gl_tick).
+  glPending() {
+    if (!this.appGL) return false;
+    return this.glDirty || (this.glRepeatEnabled && this.glRepeatCount > 0 && !this.ink());
+  }
+  runAppGL(now) {
+    const x = this.appGL;
+    if (!x) return;
+    let drew = false;
+    if (this.glDirty) drew = x.drain(this);
+    else if (this.glRepeatEnabled && this.glRepeatCount > 0 && !this.ink()) drew = x.replay(this, now);
+    if (drew) this.glFrameRan = true;
+  }
   setTexture(owner, key, id) {
     const t = this.textureById(id);
     if (!t) return false;
@@ -663,7 +748,7 @@ export class LayerEngine {
     for (const s of this.activeSlots) for (const a of this.layers[s].anim) if (a.active) return true;
     return false;
   }
-  needsFrame() { return this.dirty || this.anyActive(); }
+  needsFrame() { return this.dirty || this.anyActive() || this.glPending(); }
   activeAnims() { return this.fieldAnims.length; }
 
   // ---- order + geometry ----
@@ -1069,6 +1154,7 @@ export class LayerEngine {
     const full = this.damageFull || this.damageStale || !this.damageEnabled;
     for (const slot of this.activeSlots) {
       const l = this.layers[slot];
+      if (this.glFrameRan && l.content && l.content.glSurface) l.damageForce = true;
       const sig = this.damageSig(slot);
       if (!full && l.damageValid && !l.damageForce && sig === l.damageSig) continue;
       const box = this.screenBox(slot);
@@ -1092,6 +1178,7 @@ export class LayerEngine {
     this.swipeDamageBox = visible ? viewport : [0, 0, 0, 0];
     if (full) this.damageFull = true;
     this.damageStale = false;
+    this.glFrameRan = false;
   }
   takeDamage() {
     let out, any = false;
@@ -1157,6 +1244,7 @@ export class LayerEngine {
   }
   restoreBase() { if (this.ensureBase() && this.baseValid) this.fb.pixels.set(this.base); }
   advanceModel(now) {
+    this.runAppGL(now);
     this.sampleFps(now);
     this.drainPatches(now);
     this.advanceFieldAnims(now);
@@ -1173,6 +1261,10 @@ export class LayerEngine {
     const x1 = Math.min(box[2], rect[2]), y1 = Math.min(box[3], rect[3]);
     if (x1 <= x0 || y1 <= y0) return;
     const tex = l.content.pixels, tw = l.content.w, th = l.content.h, fbp = this.fb.pixels, W = this.fb.w;
+    // A GL surface is stretched over its card, as a GL compositor samples it
+    // (an app may render at a lower resolution than the card): nearest
+    // texel, the mapping berrry_gl_read uses when a CPU compositor bakes it.
+    if (l.content.glSurface && (tw !== l.w || th !== l.h)) { this.compositeScaled(slot, rect, x0, y0, x1, y1, opacity); return; }
     // Fast path: no parent, no clip, a pure translate (+ the card's own
     // anchor): one texel per pixel, the same mapping as the general path.
     const p = this.presentFields, I = (fl) => fl * MAX_LAYERS + slot;
@@ -1194,13 +1286,156 @@ export class LayerEngine {
       }
       return;
     }
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-      if (!this.insideClips(slot, x + 0.5, y + 0.5)) continue;
-      const q = this.unproject(slot, x + 0.5, y + 0.5);
-      if (!q) continue;
-      const sx = Math.trunc(q[0]), sy = Math.trunc(q[1]);
-      if (sx >= 0 && sx < l.w && sy >= 0 && sy < l.h && sx < tw && sy < th) {
-        const s = tex[sy * tw + sx];
+    const sep = this.separable(slot, x0, x1, y0, y1);
+    if (sep) {
+      for (let y = y0; y < y1; y++) {
+        const qy = sep.rows[y - y0];
+        if (qy !== qy) continue;
+        const sy = Math.trunc(qy);
+        if (sy < 0 || sy >= l.h || sy >= th) continue;
+        for (let x = x0; x < x1; x++) {
+          const qx = sep.cols[x - x0];
+          if (qx !== qx) continue;
+          const sx = Math.trunc(qx);
+          if (sx >= 0 && sx < l.w && sx < tw) {
+            const s = tex[sy * tw + sx];
+            if ((s >>> 24) === 255 && opacity === 1) fbp[y * W + x] = s;
+            else blend(fbp, y * W + x, s, opacity);
+          }
+        }
+      }
+      return;
+    }
+    const walk = this.chainWalker(slot), q = [0, 0];
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        if (!walk(x + 0.5, y + 0.5, q)) continue;           // insideClips + unproject
+        const sx = Math.trunc(q[0]), sy = Math.trunc(q[1]);
+        if (sx >= 0 && sx < l.w && sy >= 0 && sy < l.h && sx < tw && sy < th) {
+          const s = tex[sy * tw + sx];
+          if ((s >>> 24) === 255 && opacity === 1) fbp[y * W + x] = s;
+          else blend(fbp, y * W + x, s, opacity);
+        }
+      }
+    }
+  }
+
+  // insideClips(slot) && unproject(slot) for many points: the same float
+  // operations in the same order, with each level's inverse worked out once
+  // instead of per pixel. walk(sx, sy, out) -> false when clipped or singular.
+  chainWalker(slot) {
+    const { lv, singular } = this.chainLevels(slot);
+    const n = lv.length, mul = (u, v) => f(u * v), add = (u, v) => f(u + v);
+    return (sx, sy, out) => {
+      if (singular) return false;
+      for (let k = 0; k < n; k++) {
+        const v = lv[k];
+        const x = f(sx - v.px), y = f(sy - v.py);
+        const qw = add(add(mul(v.G, x), mul(v.H, y)), v.II);
+        if (Math.abs(qw) < 1e-8) return false;
+        sx = f(f(add(add(mul(v.A, x), mul(v.B, y)), v.C) / qw) + v.ax);
+        sy = f(f(add(add(mul(v.D, x), mul(v.E, y)), v.F) / qw) + v.ay);
+        if (v.clip && (sx < v.cx0 || sy < v.cy0 || sx >= v.cx1 || sy >= v.cy1)) return false;
+      }
+      out[0] = sx; out[1] = sy;
+      return true;
+    };
+  }
+  // The walk of a chain with no rotation, skew or perspective at any level
+  // (cofactors B = D = G = H = 0) splits per axis: x' needs only x, y' only y,
+  // and each clip test splits too. Same float operations, the cross terms
+  // being exact zeros. -> {cols: Float64Array (NaN = out), rows} or null.
+  separable(slot, x0, x1, y0, y1) {
+    const { lv, singular } = this.chainLevels(slot);
+    if (singular) return null;
+    for (const v of lv) if (v.B !== 0 || v.D !== 0 || v.G !== 0 || v.H !== 0 || Math.abs(v.II) < 1e-8) return null;
+    const mul = (u, v) => f(u * v), add = (u, v) => f(u + v);
+    const axis = (s, X) => {
+      for (const v of lv) {
+        const d = f(s - (X ? v.px : v.py));
+        s = X ? f(f(add(add(mul(v.A, d), 0), v.C) / v.II) + v.ax) : f(f(add(add(0, mul(v.E, d)), v.F) / v.II) + v.ay);
+        if (v.clip && (X ? (s < v.cx0 || s >= v.cx1) : (s < v.cy0 || s >= v.cy1))) return NaN;
+      }
+      return s;
+    };
+    const cols = new Float64Array(x1 - x0), rows = new Float64Array(y1 - y0);
+    for (let x = x0; x < x1; x++) cols[x - x0] = axis(x + 0.5, true);
+    for (let y = y0; y < y1; y++) rows[y - y0] = axis(y + 0.5, false);
+    return { cols, rows };
+  }
+  chainLevels(slot) {
+    const chain = [];
+    for (let s = slot, d = 0; s >= 0 && d < 65; s = this.layers[s].parentSlot, d++) chain.unshift(s);
+    const p = this.presentFields, mul = (u, v) => f(u * v), sub = (u, v) => f(u - v), add = (u, v) => f(u + v);
+    const lv = [];
+    let singular = false;
+    for (const s of chain) {
+      const I = (fl) => fl * MAX_LAYERS + s, M = (k) => p[I(M0 + k)], L = this.layers[s];
+      const a = M(0), b = M(4), c = M(12), d = M(1), ff = M(5), g = M(13), h = M(3), i = M(7), j = M(15);
+      const A = sub(mul(ff, j), mul(g, i)), B = sub(mul(c, i), mul(b, j)), C = sub(mul(b, g), mul(c, ff));
+      const D = sub(mul(g, h), mul(d, j)), E = sub(mul(a, j), mul(c, h)), F = sub(mul(c, d), mul(a, g));
+      const G = sub(mul(d, i), mul(ff, h)), H = sub(mul(b, h), mul(a, i)), II = sub(mul(a, ff), mul(b, d));
+      const det = add(add(mul(a, A), mul(b, D)), mul(c, G));
+      if (Math.abs(det) < 1e-8) singular = true;
+      lv.push({ A, B, C, D, E, F, G, H, II, px: p[I(P_X)], py: p[I(P_Y)], ax: f(p[I(A_X)] * p[I(B_W)]), ay: f(p[I(A_Y)] * p[I(B_H)]),
+                clip: L.clipEnabled, cx0: L.clipX, cy0: L.clipY, cx1: f(L.clipX + L.clipW), cy1: f(L.clipY + L.clipH) });
+    }
+    return { lv, singular };
+  }
+  compositeScaled(slot, rect, x0, y0, x1, y1, opacity) {
+    const l = this.layers[slot], t = l.content, tex = t.pixels, tw = t.w, th = t.h, fbp = this.fb.pixels, W = this.fb.w;
+    const p = this.presentFields, I = (fl) => fl * MAX_LAYERS + slot;
+    if (l.parentSlot < 0 && !l.clipEnabled && p[I(M0)] === 1 && p[I(M0 + 5)] === 1 && p[I(M0 + 1)] === 0 &&
+        p[I(M0 + 4)] === 0 && p[I(M0 + 3)] === 0 && p[I(M0 + 7)] === 0 && p[I(M0 + 15)] === 1) {
+      const ox = f(f(p[I(P_X)] + p[I(M0 + 12)]) - f(p[I(A_X)] * p[I(B_W)]));
+      const oy = f(f(p[I(P_Y)] + p[I(M0 + 13)]) - f(p[I(A_Y)] * p[I(B_H)]));
+      const col = new Int32Array(x1 - x0);
+      for (let x = x0; x < x1; x++) {
+        const lx = Math.trunc(f(f(x + 0.5) - ox));
+        col[x - x0] = lx < 0 || lx >= l.w ? -1 : Math.trunc(lx * tw / l.w);
+      }
+      for (let y = y0; y < y1; y++) {
+        const ly = Math.trunc(f(f(y + 0.5) - oy));
+        if (ly < 0 || ly >= l.h) continue;
+        const row = Math.trunc(ly * th / l.h) * tw, d = y * W;
+        for (let x = x0; x < x1; x++) {
+          const cx = col[x - x0];
+          if (cx < 0) continue;
+          const s = tex[row + cx];
+          if ((s >>> 24) === 255 && opacity === 1) fbp[d + x] = s;
+          else if (s >>> 24) blend(fbp, d + x, s, opacity);
+        }
+      }
+      return;
+    }
+    const sep = this.separable(slot, x0, x1, y0, y1);
+    if (sep) {
+      const col = new Int32Array(x1 - x0);
+      for (let x = x0; x < x1; x++) {
+        const qx = sep.cols[x - x0], lx = Math.trunc(qx);
+        col[x - x0] = qx !== qx || lx < 0 || lx >= l.w ? -1 : Math.trunc(lx * tw / l.w);
+      }
+      for (let y = y0; y < y1; y++) {
+        const qy = sep.rows[y - y0], ly = Math.trunc(qy);
+        if (qy !== qy || ly < 0 || ly >= l.h) continue;
+        const row = Math.trunc(ly * th / l.h) * tw, d = y * W;
+        for (let x = x0; x < x1; x++) {
+          const cx = col[x - x0];
+          if (cx < 0) continue;
+          const s = tex[row + cx];
+          if ((s >>> 24) === 255 && opacity === 1) fbp[d + x] = s;
+          else blend(fbp, d + x, s, opacity);
+        }
+      }
+      return;
+    }
+    const walk = this.chainWalker(slot), q = [0, 0];
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        if (!walk(x + 0.5, y + 0.5, q)) continue;
+        const lx = Math.trunc(q[0]), ly = Math.trunc(q[1]);
+        if (lx < 0 || lx >= l.w || ly < 0 || ly >= l.h) continue;
+        const s = tex[Math.trunc(ly * th / l.h) * tw + Math.trunc(lx * tw / l.w)];
         if ((s >>> 24) === 255 && opacity === 1) fbp[y * W + x] = s;
         else blend(fbp, y * W + x, s, opacity);
       }

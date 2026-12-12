@@ -1,1 +1,5 @@
-[]
+[
+  {"case": "gl-orrery", "tier": "calls",
+   "why": "libm: Apple cosf/sinf are not correctly rounded for |angle| > ~200 rad (planet orbit rotations); JS Math.cos/sin are, so present().rotation differs by 1 float32 ulp and lands on the 1e-3 rounding boundary",
+   "until": "2027-03-01"}
+]

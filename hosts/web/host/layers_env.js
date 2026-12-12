@@ -9,11 +9,14 @@
 // the Raster's own pixels, which the canvas presents, so a page slide or a
 // card animation is plain ImageData on the canvas.
 //
-// Not here (W5): the app GL programs (env.layers.gl.* answer "no"); the
+// env.layers.gl records into the engine's command ring as layers_env.c does;
+// the WebGL2 executor (gl.js) runs it when the host has one (appGl), else
+// nothing drains it, as on the C runner. Not here: the
 // native touch tracker (swipeArm/swipeResult/track*: the C runner has none
 // either, so both sides answer the same).
 
-import { LayerEngine, EASE, MASK, METRIC, ICON, FIELD_NAMES, MAX_LAYERS, FIELD_COUNT, PATCH_CAPACITY } from './layers.js';
+import { LayerEngine, EASE, MASK, METRIC, ICON, FIELD_NAMES, MAX_LAYERS, FIELD_COUNT, PATCH_CAPACITY,
+         GL_COMMAND_CAP, GL_UNIFORM_FLOAT_CAP, GL_OP, GL_MODE } from './layers.js';
 import { setStraightAlpha, paperColor } from './ctx.js';
 
 const f = Math.fround;
@@ -69,10 +72,12 @@ export class LayersHost {
     e.setCadence(this.cadence());
     e.setBackground(paperColor(h.paperDefault, 0xffffffff));
     e.inkMinFrameMs = this.inkMs;
+    e.setAppGL(this.appGL());
     this.e = e;
     if (this.inFrame) e.beginRender();
     return e;
   }
+  appGL() { const x = this.h.o.appGL; return x && x.ready() ? x : null; }
   reset() { this.e = null; this.bgLayers = null; this.kbdTex = 0; }
 
   // LAYER_OX/OY: widget-local -> layer space.
@@ -341,7 +346,7 @@ export class LayersHost {
         const d = e ? e.damage() : null;
         return { count: e ? e.count : 0, capacity: MAX_LAYERS, textures: e ? e.textureCount() : 0,
                  textureIds: e ? e.textureLive : 0, animating: e ? e.needsFrame() : false,
-                 fps: e ? e.fps : 0, p95Ms: e ? e.frameP95Ms : 0, worstMs: e ? e.frameWorstMs : 0, gpu: false,
+                 fps: e ? e.fps : 0, p95Ms: e ? e.frameP95Ms : 0, worstMs: e ? e.frameWorstMs : 0, gpu: !!L.appGL(),
                  activeAnimations: e ? e.activeAnims() : 0, drawCalls: 0, instanceBatches: 0, instances: 0,
                  presentFps: 0, animateFps: 0, updateHz: 0, cadence: e ? e.cadenceNow() : L.cadence(), compositor: 'cpu',
                  damage: d ? { x: d.x, y: d.y, w: d.w, h: d.h } : null };
@@ -361,10 +366,53 @@ export class LayersHost {
       debugHit: 3, cadence: 0, settling: 0, whenIdle: 0 };
     const layers = {};
     for (const k in LEN) { layers[k] = fns[k]; Object.defineProperty(layers[k], 'length', { value: LEN[k] }); }
-    // W5: app GL (WebGL2). Until then: no buffers, programs or surfaces.
+    // App GL (layers_env.c js_gl_*): the ring is recorded here, gl.js runs it.
+    let glShared = null;
     const gl = {
-      createBuffer() { return 0; }, createProgram() { return 0; }, createSurface() { return null; },
-      uniform() { return 0; }, buffer() { return null; }, commit() { return 0; }, repeat() { return false; },
+      createBuffer() {
+        const e = L.get(), a = arguments[0];
+        if (arguments.length < 1 || !ArrayBuffer.isView(a) || a.byteLength < 4 || a.byteLength % 4) return 0;
+        const v = new Float32Array(new Uint8Array(a.buffer, a.byteOffset, a.byteLength).slice().buffer);
+        return e.glCreateBuffer(L.owner(), v);
+      },
+      createProgram() {
+        const e = L.get();
+        if (arguments.length < 2) return 0;
+        const vs = astr(arguments, 0), fs = astr(arguments, 1);
+        return vs !== null && fs !== null ? e.glCreateProgram(L.owner(), vs, fs) : 0;
+      },
+      createSurface() {
+        const e = L.get();
+        if (arguments.length < 2) return null;
+        const w = ci(anum(arguments, 0, 0)), h = ci(anum(arguments, 1, 0));
+        const r = e.glCreateSurface(L.owner(), w, h);
+        return r ? { surface: r.surface, texture: r.texture, w, h } : null;
+      },
+      uniform() {
+        const e = L.get();
+        if (arguments.length < 2) return 0;
+        const name = astr(arguments, 1);
+        return name ? e.glUniform(L.owner(), ci(anum(arguments, 0, 0)), name) : 0;
+      },
+      buffer() {
+        const e = L.get();
+        if (!glShared || glShared.e !== e) {
+          glShared = { e, out: { commands: e.glCommands, uniforms: e.glUniformValues, control: e.glControl,
+            commandCapacity: GL_COMMAND_CAP, uniformCapacity: GL_UNIFORM_FLOAT_CAP, timeSlot: GL_UNIFORM_FLOAT_CAP - 4,
+            ops: Object.assign({}, GL_OP), modes: Object.assign({}, GL_MODE) } };
+        }
+        return glShared.out;
+      },
+      commit() {
+        const e = L.get();
+        const head = arguments.length && typeof arguments[0] === 'number' ? (anum(arguments, 0, 0) >>> 0) : e.glControl[0];
+        e.glControl[0] = head;
+        return e.glCommit(head);
+      },
+      repeat() {
+        const e = L.get();
+        return e.glRepeat(arguments.length ? !!arguments[0] : true);
+      },
     };
     const GL = { createBuffer: 1, createProgram: 2, createSurface: 2, uniform: 2, buffer: 0, commit: 1, repeat: 1 };
     for (const k in GL) Object.defineProperty(gl[k], 'length', { value: GL[k] });
@@ -486,14 +534,22 @@ export class LayersHost {
   static num(v) {
     if (!Number.isFinite(v)) return 'null';
     if (v === Math.trunc(v) && Math.abs(v) < 9e15) return String(v === 0 ? 0 : v);
-    const ex = +v.toExponential(5).split('e')[1];
+    // printf rounds an exact tie (592.8125 -> 592.812) to even; toExponential
+    // and toFixed round it up. Find ties from the exact expansion and nudge.
+    let r = v;
+    const exact = Math.abs(v).toExponential(60), digits = exact[0] + exact.slice(2, 62);
+    if (/^50*$/.test(digits.slice(6)) && +digits[5] % 2 === 0) {
+      const ex0 = +exact.split('e')[1];
+      r = Math.sign(v) * +(digits.slice(0, 6) + 'e' + (ex0 - 5));   // truncated: the even neighbour
+    }
+    const ex = +r.toExponential(5).split('e')[1];
     if (ex < -4 || ex >= 6) {
-      let [m, x] = v.toExponential(5).split('e');
+      let [m, x] = r.toExponential(5).split('e');
       m = m.replace(/\.?0+$/, '');
       const n = +x;
       return m + 'e' + (n < 0 ? '-' : '+') + String(Math.abs(n)).padStart(2, '0');
     }
-    return v.toFixed(Math.max(0, 5 - ex)).replace(/\.?0+$/, '');
+    return r.toFixed(Math.max(0, 5 - ex)).replace(/\.?0+$/, '');
   }
   sceneJson() { return this.e ? this.e.sceneJson(LayersHost.num) : '"layers":[]'; }
 }
