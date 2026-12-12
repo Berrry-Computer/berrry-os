@@ -479,7 +479,12 @@ export fn isr_dispatch(f: *Frame) callconv(.c) void {
                 fp = fr[0];
             }
         } else serial.print("    eax={x} ebx={x} ecx={x} edx={x} esi={x} edi={x} ebp={x} esp={x}\n", .{ f.eax, f.ebx, f.ecx, f.edx, f.esi, f.edi, f.ebp, f.esp0 });
-        if (f.vec == 14) serial.print("    cr2={x}\n", .{readCr2()});
+        if (f.vec == 14) serial.print("    cr2={x}: {s}, {s}{s}\n", .{
+            readCr2(),
+            if (f.err & 1 != 0) "protection violation" else "page not present",
+            if (f.err & 16 != 0) "instruction fetch" else if (f.err & 2 != 0) "write" else "read",
+            if (f.err & 16 != 0 and f.err & 1 != 0) " (no-execute page)" else if (f.err & 3 == 3) " (read-only page)" else "",
+        });
         vm.report(if (f.vec == 14) readCr2() else 0, if (x64) f.rsp else f.esp0, f.eip);
         halt();
     }

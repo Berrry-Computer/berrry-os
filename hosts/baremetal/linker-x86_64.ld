@@ -18,13 +18,18 @@ SECTIONS
 
     .text : ALIGN(4K)
     {
+        ro_start = .;
         *(.text .text.*)
+        . = ALIGN(4K);
+        text_end = .;
     } :text
 
     . = ALIGN(4K);
     .rodata : ALIGN(4K)
     {
         *(.rodata .rodata.*)
+        . = ALIGN(4K);
+        ro_end = .;
     } :rodata
 
     . = ALIGN(4K);

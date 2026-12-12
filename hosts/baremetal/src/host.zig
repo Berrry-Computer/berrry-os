@@ -112,6 +112,7 @@ pub fn initSystem() void {
     fat32.now_fn = vfsNow;
     persist.init();
     arch.mark("persist.init (ATA + FAT32 load)", .{});
+    @import("vm.zig").memStress();
     seedEntropy();
 }
 

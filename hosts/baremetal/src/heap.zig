@@ -146,6 +146,9 @@ const Heap = struct {
             node.* = .{ .next = h.large_free, .size = size };
             h.large_free = node;
             h.bytes_live -= size;
+            // The demand-paged window: give the block's whole pages (all but
+            // the one holding the node) back to vm.zig's frame pool and swap.
+            if (h == &main_heap and split) vm_discard(@intFromPtr(node) + @sizeOf(LargeNode), size - @sizeOf(LargeNode));
             return;
         }
         if (hd & 0xffff_0000 != MAGIC) {
@@ -161,6 +164,7 @@ const Heap = struct {
 };
 
 var main_heap: Heap = .{ .name = "main" };
+const vm_discard = @import("vm.zig").discard;
 var pinned_heap: Heap = .{ .name = "pinned" };
 /// True when `pinned` is its own region (vm.zig demand-pages `main`).
 pub var split = false;
