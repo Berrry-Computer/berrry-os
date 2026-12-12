@@ -1304,6 +1304,49 @@ Time this round: about 7 agent-hours (two agents; the first died mid-run). Priva
 
 Next: name the inline stub `--help` stops at (it hashes an id into a table at [x26+0x1ab8]), decode the 0x2f254 data node kind, then time `--help`.
 
+### 7.z11 Round 13: the CLI module body, private fields, v5 entries by code (measured)
+
+**`claude --help` does not print yet.** The run gets past the inline stub round 12 stopped at. It then gets past 12 more stops in the CLI module's start: the module body, a class constructor with 91 private fields, and the settings object the module builds. It now stops in an inlined constructor, at a rep-8 slot (offset 0x90) of a private-field layout. That slot is stored before the class token, from the constant 0x4002000000000000. Read as a JSValue that is the double 2.0, not an int64 as the descriptor's `layoutReps` says.
+
+Each try is one reach-limited raise and one run:
+- The raise takes 5 to 9 min: 10,365 to 11,770 functions, a budget of 240 s, then a budget pass capped at a third of it.
+- The run takes 36 to 56 s before the stop.
+
+**`--version` still prints**, from the same 32 MB raised program:
+- 0.97 s on node.
+- 34 to 45 s on claude-qjs (4 runs). Round 12's 166-function raise ran in 0.8 s, so QuickJS's parse of the large program now dominates.
+
+**The round-12 stop: `DeleteByIdCached.Strict`.** The hashed table at [x26+0x1ab8] holds identifiers; the inline stub probes it with the id in w9, clears the slot and returns 1. It is `delete o.name` in strict code (canary program `m5-delete`). It raises to `$delete(o, name, strict)`.
+
+**Rules added on the `--help` path:**
+- `import()` of an image module (`CallOperation->ImportModule`): starts the module after the current job and resolves to a namespace. Bodies of modules reached only by `import()` go to the end of the reach queue. A small whole-word constant stored to a static is an int64 module slot.
+- Raised fallbacks are uncatchable: a raised `catch` no longer swallows one.
+- v5 runtime slots at index 440 and above sit 4 above their list index (descriptor `runtimeSlotsShift`, `slotName()` in bunops). The names of slots 423 to 439 are not known.
+- Private names: `NewClassToken`, `Private{Define,Has,Get,Set}`, inline `PrivateGet`, kept in `$priv` maps keyed by (class token, index).
+- Private-field layouts: a FieldData name word with bit 31 set is a private field. FieldData index k is the `$priv` index, and field 0 holds the class token itself. A known-shape slot access becomes `$privAt(o, k[, v])`. A value stored before the token is kept until it lands. Raised objects of such a layout get no runtime shape, so the code's shape tests take the generic `$priv` path. Without this, the constructor's in-place stores were dropped as engine words. New program `m11-privfields`.
+- The shape word: byte +2 is bit 23 of the word, a transition flag every -shape word has set. It is a constant for a known shape, and `($shape(o) >>> 16) & 255` otherwise. `orr #0x800000` of a shape word is still a shape test.
+- Named by code in v5 blobs: SetAdd / MapSet (string, any-value and cell keys), `InstanceOf` of a global binding (`v instanceof Error`), int32 bitwise fast paths, `RegExpMatch.Boolean`, and thunks into named bodies.
+- Refined from bare map names: `ConcatenateWithConstants` / `ConvertAndConcatenate`, `NewClosure.nK` (counted capture stores), NewMap vs NewSet (the slow path's slot), `TailCallOperation` (its tail's slot), `CallCompiledMethodOfArray` (method by id in x9, `recv[name](args)`), `CallValueLending`, bare `ArrayGetAtIndex` and `AllocateInstance`.
+- New operations: NewRegExp with flags, AppendElements, `new Set(iterable)` / `new Map(entries)`, TruncateNewArray, `new Int32Array(n)` etc. (NewTypedArray.OfWholeNumber: w1 = TypedArrayType, verified on the canary: Uint8 2, Uint16 5, Int32 6, Float64 10), `Object.values` / `Object.entries`, `{...o}` (CopyObjectFrontEnd with nothing excluded), computed-key defines (`DefineByVal`: `Object.defineProperty`).
+- Closures: a program closure (v5 ClosureWords entry) with no builtin closure. A direct call past a closure's capture loads (`ldur xR, [x10, #16+8c]`) passes `x10 = {$c: [...]}`. Up to 8 argument moves before a tail entry.
+- The budget pass re-raises functions with heap fallbacks once later static shapes are known, capped at a third of `--budget`.
+
+**Not done:**
+- The data-node kind with header high word 0x2f254 (`NewFromData`) is still not decoded: it stays an opaque non-null value.
+- `InstanceOf.PrototypeThatIsBuiltin` (an index table) is not implemented.
+- A known issue: callFunction passes constant arguments as raw words, so `true`, `null` and `undefined` reach a generic callee as 7, 2 and 10. `m9-concat` avoids it.
+- `m10` programs for typed-array element stores and object spread with computed keys fail and were left out of the corpus.
+
+Corpus: **56/56** (34 ladder, speed and program entries plus 22 heap and stub entries). New programs `m5-delete`, `m6-dynimport`, `m7-regexpnew`, `m9-concat`, `m11-privfields`. Sample raisability: **344/573 = 60.0%** (round 12: 298/573 = 52.0%).
+
+Time this round: about 12 agent-hours. Private folder: 961 MB.
+
+Next:
+- The rep-8 slot encoding.
+- Split the raised program, or load it lazily, so claude-qjs does not parse 32 MB up front.
+- The remaining `stub:inline` sites on the reach: 1,210 in the last raise.
+- The 0x2f254 data nodes.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
