@@ -1,0 +1,98 @@
+// _inbox.js -- things other apps handed to Berrry ("Open in Berrry", the
+// share sheet), read by app.openin@full. Host-agnostic: plain env.fs over
+//
+//   VIBE_DATA/inbox/<id>/manifest.json   {v:1, id, ts, source, status, items}
+//   VIBE_DATA/inbox/<id>/<files...>
+//
+// items: {kind:'file', name, file|path[, inPlace]} (file = relative to the
+//        entry, path = absolute, an original opened in place)
+//      | {kind:'url', url, title} | {kind:'text', text, file}
+// status: 'new' until the chooser acts: 'agent' | 'saved' | 'dismissed'.
+//
+// Producers: iOS hosts/ios/OpenIn.m (Open in, and the share extension's
+// entries it moves in: env.inbox.collect()). Android would write the same
+// entry from ACTION_SEND / ACTION_VIEW (copy each content:// stream into
+// inbox/<id>/, then navigate app.openin@full); not wired yet.
+
+var ROOT = 'inbox';
+
+function dirOf(id) { return VIBE_DATA + '/' + ROOT + '/' + id; }
+
+// Pull in what the host is still holding (iOS: the share extension's app
+// group / pasteboard). Cheap: a directory listing.
+function collect(env) {
+  if (env.inbox && env.inbox.collect) { try { return env.inbox.collect() || 0; } catch (_) {} }
+  return 0;
+}
+
+function readManifest(env, id) {
+  try {
+    var m = JSON.parse(env.fs.read(ROOT + '/' + id + '/manifest.json') || 'null');
+    return m && Array.isArray(m.items) ? m : null;
+  } catch (_) { return null; }
+}
+
+// Every entry, newest first: [{id, ts, source, status, items}] with each
+// item's absolute `abs` path (files and text) filled in.
+function entries(env) {
+  var list = env.fs.readDirStat ? env.fs.readDirStat(VIBE_DATA + '/' + ROOT) : null;
+  var out = [];
+  (list || []).forEach(function(e) {
+    if (!e.isDir || e.name.charAt(0) === '.') return;
+    var m = readManifest(env, e.name);
+    if (!m) return;
+    m.id = e.name;
+    m.items.forEach(function(it) {
+      if (it.path) it.abs = it.path;
+      else if (it.file) it.abs = dirOf(e.name) + '/' + it.file;
+    });
+    out.push(m);
+  });
+  out.sort(function(a, b) { return (b.ts || 0) - (a.ts || 0); });
+  return out;
+}
+
+function pending(env) {
+  return entries(env).filter(function(m) { return m.status === 'new'; });
+}
+
+function setStatus(env, ids, status) {
+  ids.forEach(function(id) {
+    var m = readManifest(env, id);
+    if (!m) return;
+    m.status = status;
+    m.done = Date.now();
+    env.fs.write(ROOT + '/' + id + '/manifest.json', JSON.stringify(m, null, 2));
+  });
+}
+
+// The path an agent should be given. iOS commands see a fixed namespace
+// (docs/ios-berrry-os.md, "Virtual paths"): <container>/Documents/... is
+// /Documents/..., <container>/Library/Application Support/home/... is
+// /home/berrry/...; elsewhere a path is what it is.
+function agentPath(env, abs) {
+  var home = env && env.system && env.system.homeDirectory;
+  var SUFFIX = '/Library/Application Support/home';
+  if (typeof home === 'string' && home.slice(-SUFFIX.length) === SUFFIX) {
+    var box = home.slice(0, -SUFFIX.length);
+    if (abs.indexOf(home + '/') === 0) return '/home/berrry' + abs.slice(home.length);
+    if (abs.indexOf(box + '/Documents/') === 0) return abs.slice(box.length);
+  }
+  return abs;
+}
+
+// One line for an agent: what arrived and where it is.
+function prompt(env, items, extra) {
+  var parts = [];
+  items.forEach(function(it) {
+    if (it.kind === 'url') parts.push(it.url + (it.title ? ' (' + it.title + ')' : ''));
+    else if (it.abs) parts.push(agentPath(env, it.abs));
+  });
+  var text = 'I shared ' + (items.length === 1 ? 'this' : 'these') + ' with you: ' + parts.join(', ') + '.';
+  return text + ' ' + (extra || 'Take a look and tell me what it is.');
+}
+
+module.exports = {
+  ROOT: ROOT, dirOf: dirOf, collect: collect, entries: entries, pending: pending,
+  setStatus: setStatus, agentPath: agentPath, prompt: prompt
+};
