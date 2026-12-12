@@ -54,14 +54,36 @@ function _labelForSpec(apps, spec) {
 }
 
 var _androidHomeReady = false;
+function _recentAvailable(apps, spec) {
+  return _labelForSpec(apps, spec) !== spec ||
+    (spec.indexOf('android:') === 0 && !_androidHomeReady);
+}
+
 function _pruneRecent(s, apps) {
   if (!s.recent || !s.recent.length) return;
   var keep = [];
   for (var i = 0; i < s.recent.length; i++) {
     var spec = s.recent[i];
-    if (_labelForSpec(apps, spec) !== spec || (spec.indexOf('android:') === 0 && !_androidHomeReady)) keep.push(spec);
+    if (_recentAvailable(apps, spec)) keep.push(spec);
   }
   s.recent = keep;
+}
+
+function _syncRecent(env, apps) {
+  if (isEmbedded(env)) return;
+  var s = env.state;
+  _pruneRecent(s, apps);
+  var visits = _androidHome.drain();
+  var foreground = env.cacheShared && env.cacheShared('_foregroundVisits');
+  if (foreground) {
+    Object.keys(foreground).forEach(function(spec) {
+      visits.push({ spec: spec, at: foreground[spec] });
+    });
+    env.cacheShared('_foregroundVisits', null);
+  }
+  visits.sort(function(a, b) { return a.at - b.at; }).forEach(function(visit) {
+    if (_recentAvailable(apps, visit.spec)) _pushRecent(s, visit.spec);
+  });
 }
 
 var _capLabels = {
@@ -731,7 +753,6 @@ module.exports = {
         return true;
       }
       if (_androidHome.launch(env, launchApp.spec)) return true;
-      _pushRecent(s, launchApp.spec);
       // Launched from the page -1 search: clear the panel's query with it.
       if ((s.page || 0) === -1) { s.agentPanelAction = 'clear_query'; s.agentQuery = ''; }
       env.navigate(launchApp.spec);
@@ -742,7 +763,6 @@ module.exports = {
       var rspec = s.recent[parseInt(input.hit.slice(7))];
       if (rspec) {
         if (_androidHome.launch(env, rspec)) return true;
-        _pushRecent(s, rspec);
         env.navigate(rspec);
         return true;
       }
@@ -767,12 +787,10 @@ module.exports = {
     // Digest section taps (page 0). The embedded child never gets onInput, so
     // the launcher acts on the dg_* zones it registered.
     if (input.hit === 'dg_cal') {
-      _pushRecent(s, 'app.calendar@full()');
       env.navigate('app.calendar@full()');
       return true;
     }
     if (input.hit === 'dg_todo') {
-      _pushRecent(s, 'app.todo@full()');
       env.navigate('app.todo@full()');
       return true;
     }
@@ -1009,9 +1027,8 @@ module.exports = {
       while (insertAt < s.apps.length && s.apps[insertAt].section === 'Essentials') insertAt++;
       s.apps = s.apps.slice(0, insertAt).concat(nativeApps, s.apps.slice(insertAt));
     }
-    _androidHome.drain().forEach(function(spec) { _pushRecent(s, spec); });
     var visibleApps = _appsForEnv(env, s.apps);
-    _pruneRecent(s, visibleApps);
+    _syncRecent(env, visibleApps);
 
     // Sparse status chrome can use the lanes beside a center cutout. The
     // full-width content/rule still begins below the physical top shape.

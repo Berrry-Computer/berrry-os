@@ -2408,8 +2408,26 @@ function _backFallbackNode(env) {
   }).enter({ opacity: 1, scale: 1 });
 }
 
+// Collect foreground transitions for Home's persistent recents strip. The
+// shared cache carries visits across a hot reload before Home consumes them.
+var _foregroundSpec = '';
+function recordForegroundApp(env, spec) {
+  if (isEmbedded(env) || !env.cacheShared) return;
+  spec = String(spec || '').replace(/@full(?:\(\))?$/, '@full()');
+  if (spec === _foregroundSpec) return;
+  _foregroundSpec = spec;
+  if (!spec || spec.indexOf('app.home.launcher@') === 0) return;
+  var visits = env.cacheShared('_foregroundVisits') || {};
+  // Keep insertion order correct even when two transitions share a timestamp.
+  delete visits[spec];
+  visits[spec] = Date.now();
+  env.cacheShared('_foregroundVisits', visits);
+}
+
 // The plain-render path, called by the engine after the nav top rendered.
 function __berrryBackFallback(ctx, env, hasBack, mod) {
+  // The modal host reports its displayed app from render().
+  if (!mod || mod.name !== 'app.modal_host') recordForegroundApp(env, env.spec);
   var owner = _uiOwner(env), was = _uiBackFrame[owner];
   // An opted-out screen counts as having its Back, for the layout() path too.
   if (mod && mod.backFallback === false) hasBack = true;
