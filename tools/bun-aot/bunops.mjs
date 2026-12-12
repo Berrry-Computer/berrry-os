@@ -441,8 +441,9 @@ export function stubKind(img, t) {
     // it ends in (descriptor runtimeSlots) is authoritative (2.1.339: ModuleBuiltinCell thunks matched as RequireModule)
     // only below descriptor runtimeSlotsCheckedBelow: past it the v5 list is off (2.1.339 slot 451 is
     // NewArrayWithIndexingType by its arguments, list index 447)
+    // past it, runtimeSlotsShift corrects the list (slotName)
     const rs = img.desc && img.desc.runtimeSlots, sl = rs && /^CallOperation/.test(mt.name) ? slotOfThunk(img, t) : null;
-    const op = sl !== null && rs[sl] && sl < (img.desc.runtimeSlotsCheckedBelow || 0) ? rs[sl] : mt.operation;
+    const op = (sl !== null && slotName(img.desc, sl)) || mt.operation;
     r = { kind: 'keyed', family: mt.name + (op ? '->' + op : ''), map: mt };
   }
   else if (st) r = { kind: 'keyed', family: st.family };
@@ -463,6 +464,17 @@ export function stubKind(img, t) {
   }
   img._stubKinds.set(t, r);
   return r;
+}
+
+/** a runtime-table slot's operation by the descriptor: runtimeSlots[slot], corrected by runtimeSlotsShift
+ *  ({from, by, unknownFrom}: slots >= from are list index slot - by; slots in [unknownFrom, from) are not
+ *  known), else null */
+export function slotName(desc, slot) {
+  const rs = desc && desc.runtimeSlots, sh = desc && desc.runtimeSlotsShift;
+  if (!rs) return null;
+  if (sh && slot >= sh.from) return rs[slot - sh.by] || null;
+  if (sh && slot >= sh.unknownFrom) return null;
+  return rs[slot] || null;
 }
 
 /** the runtime-table slot a CallOperation thunk ends in: register moves, at most 3 jumps, then

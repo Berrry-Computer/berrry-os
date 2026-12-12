@@ -126,12 +126,15 @@ export class HeapRules {
     if (this.tails.has(t)) return this.tails.get(t);
     let r = null;
     const R = this.R;
-    if (!this.off('tail-entry')) for (let k = 1; k <= 4 && !r; k++) {
+    if (!this.off('tail-entry')) for (let k = 1; k <= 8 && !r; k++) {
       const g = R.startSet.get(t - 4 * k);
       if (g === undefined) continue;
       const moves = [];
       for (let j = 0; j < k; j++) {
         const i = decode(R.img.word(t - 4 * (k - j)), t - 4 * (k - j));
+        // a closure's generic entry loading its captures (`ldur xR, [x10, #16 + 8c]`): the direct entry past
+        // them takes the captures in those registers
+        if ((i.mnemonic === 'ldur' || i.mnemonic === 'ldr') && i.ops[0].t === 'reg' && !isW(i.ops[0]) && i.ops[1].t === 'mem' && rk(i.ops[1].base) === 'x10' && !i.ops[1].index && (i.ops[1].disp || 0) >= 16 && i.ops[1].disp % 8 === 0) { moves.push(['cap', rk(i.ops[0]), (i.ops[1].disp - 16) / 8]); continue; }
         if (i.mnemonic !== 'mov' || i.ops[0].t !== 'reg' || i.ops[1].t !== 'reg' || isW(i.ops[0]) || isW(i.ops[1])) { moves.length = 0; break; }
         moves.push([rk(i.ops[1]), rk(i.ops[0])]);
       }
@@ -139,6 +142,7 @@ export class HeapRules {
       // each source read before any move overwrites it, each destination written once
       const dsts = moves.map((m) => m[1]);
       if (new Set(dsts).size !== k || moves.some(([src], j) => dsts.slice(0, j).includes(src))) break;
+      if (moves.some((m) => m[0] === 'cap') && (!moves.every((m) => m[0] === 'cap') || dsts.includes('x10'))) break;
       r = { g, moves };
     }
     this.tails.set(t, r);
@@ -148,6 +152,14 @@ export class HeapRules {
    *  its destination holds now (in reverse, so a chain x8 -> x0 -> x1 -> x2 unwinds) */
   tailCall(t, F, st, usedLocal) {
     const { moves } = this.tailEntry(t);
+    if (moves[0][0] === 'cap') {   // the callee object the generic entry reads its captures from
+      const caps = [];
+      for (const [, dst, c] of moves) { const f = F[dst]; caps[c] = f && f.k === 'rt' ? usedLocal(dst) : f && f.k === 'c' ? this.R.constAs(f.v, 'v', dst) : 'undefined'; }
+      st(`${usedLocal('x10')} = { $c: [${Array.from(caps, (e) => e || 'undefined').join(', ')}] };`);
+      F.x10 = { k: 'rt', t: 'v' };
+      this.hit('tail:capture-entry');
+      return;
+    }
     const tmp = moves.map(([, dst]) => ({ dst, f: F[dst], e: F[dst] && F[dst].k === 'rt' ? usedLocal(dst) : null }));
     const lhs = [], rhs = [];
     moves.forEach(([src], j) => { F[src] = tmp[j].f; if (tmp[j].e !== null) { lhs.push(usedLocal(src)); rhs.push(tmp[j].e); } });

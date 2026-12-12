@@ -17,6 +17,7 @@
 // the family of every stub refineStub handles, which is how the v5 naming looks, so the corpus also
 // checks the refinement.
 import { decode } from './arm64-decode.mjs';
+import { slotName } from './bunops.mjs';
 
 const reg = (o) => (o && o.t === 'reg' ? (o.k === 'sp' || o.k === 'wsp' ? 'sp' : 'x' + o.i) : null);
 const immOf = (o) => Number(o.v) * 2 ** (typeof o.shift === 'number' ? o.shift : o.shift === 'lsl' ? o.amt : 0);
@@ -127,17 +128,85 @@ export function refineStub(R, name, target) {
     if (readsSiteTable(R, target) || readsSiteTable(R, target + 4)) return `${fam}.${of}UnderNameWithColumn`;
     return name;
   }
-  if (/^(CallValue|CallValueWithoutThis|CallValueCell|CallValueCellWithoutThis)$/.test(name)) {
+  // CallValueLending: the same call (callee x10, this x8, arguments x0..), the callee's frame lent
+  if (/^(CallValue|CallValueWithoutThis|CallValueCell|CallValueCellWithoutThis|CallValueLending)$/.test(name)) {
     const n = callArgc(R, target);
     return n === null ? name : `${name}.Ordinary.n${n}`;
   }
   // a method call whose receiver is the previous call's result ("lending"): the same registers as the plain one
   let m;
   if ((m = /^CallMethodByIdLending\.\w+\.n(\d+)$/.exec(name))) return `CallMethodById.n${m[1]}`;
+  // v5: the map leaves the compiled Array method bare; x9 = the method's identifier (its slow path is the call
+  // by id), the argument count as a call trampoline's
+  if (name === 'CallCompiledMethodOfArray' || name === 'CallCompiledMethodOfArrayLending') {
+    const n = callArgc(R, target);
+    return n === null ? name : `CallCompiledMethodOfArray.ById.n${n}`;
+  }
   if (name === 'CallMethodAtSite' || name === 'CallMethodAtSiteLending') {
     if (!readsSiteTable(R, target) && !readsSiteTable(R, target + 8)) return name;
     const n = callArgc(R, target);
     return n === null ? name : `${name}.UnderNameWithColumn.n${n}`;
+  }
+  // a constant concatenation the map leaves bare (v5): the variant by the body. Each constant part is loaded
+  // first (`add x17, x26, #k; ldr w16, [x17, xR, lsl #2]; cbz w16; add xR, x25, x16, lsl #3`), part order
+  // x11, x12, x3; a body with one constant jumps into the two- or three-part joiner, which a named sibling tells
+  // ConvertAndConcatenate: the same, after a string test of the part it converts (`tst xR, x28; b.ne; ldurb w17,
+  // [xR, #5]; cmp w17, #2; b.ne`); the name lists the constant parts as well (a part neither constant nor a
+  // string is converted, as the ConcatenateWithConstants rule does)
+  if (name === 'ConcatenateWithConstants' || name === 'ConvertAndConcatenate') {
+    const ins = (a) => decode(R.img.word(a), a), regs = [];
+    let a = target;
+    if (name === 'ConvertAndConcatenate') {
+      const t0 = ins(a), t2 = ins(a + 8);
+      if (!(t0.mnemonic === 'tst' && reg(t0.ops[1]) === 'x28' && t2.mnemonic === 'ldurb')) return name;
+      a += 20;
+    }
+    for (; regs.length < 3; a += 16) {
+      const l = ins(a + 4);
+      if (!(ins(a).mnemonic === 'add' && reg(ins(a).ops[0]) === 'x17' && l.mnemonic === 'ldr' && l.ops[1].t === 'mem' && l.ops[1].index && ins(a + 8).mnemonic === 'cbz')) break;
+      regs.push(reg(l.ops[1].index));
+    }
+    const pos = { x11: 'First', x12: 'Second', x3: 'Third' };
+    if (regs.length === 2 && regs[0] === 'x11' && regs[1] === 'x3') return 'ConcatenateWithConstants.FirstAndThirdOfThree';
+    if (regs.length === 0 && name === 'ConvertAndConcatenate') return name;
+    if (regs.length !== 1 || !pos[regs[0]] || !R.map) return name;
+    const j = ins(a);
+    if (j.mnemonic !== 'b') return name;
+    if (!R._concatJoiners) {
+      R._concatJoiners = new Map();
+      for (const [off, tg] of R.map.targets) {
+        const mm = /^(?:ConcatenateWithConstants|ConvertAndConcatenate)\.(First|Second|Third|None)Of(Two|Three)/.exec(tg.name || '');
+        if (!mm || off < 0 || R.img.codeFile + off + 48 > R.img.data.length) continue;
+        for (let k = 0; k < 12; k++) { const b = ins(off + 4 * k); if (b.mnemonic === 'b') { if (b.sem && b.sem.br) R._concatJoiners.set(b.sem.br.target, mm[2]); break; } if (b.mnemonic === 'ret' || b.mnemonic === 'bl') break; }
+      }
+    }
+    const n = R._concatJoiners.get(j.sem.br.target);
+    return n ? `ConcatenateWithConstants.${pos[regs[0]]}Of${n}` : name;
+  }
+  // a builtin closure the map leaves bare (v5): its captures are the x2.. it stores into the new cell
+  // (`stp x2, x3, [x0, #0x28]; stur x4, [x0, #0x38]` = 3)
+  // a collection constructor (v5: the map names NewSet's entry NewMap too): its slow path's runtime slot
+  // (`ldur x11, [x26]; ldr x11, [x11, #slot*8]; br x11`) names it
+  if (/^New(Map|Set|WeakMap|WeakSet)$/.test(name)) {
+    for (let a = target, k = 0; k < 40; k++, a += 4) {
+      const i = decode(R.img.word(a), a);
+      if (i.mnemonic === 'br') break;
+      if (i.mnemonic === 'ldr' && reg(i.ops[0]) === 'x11' && i.ops[1].t === 'mem' && reg(i.ops[1].base) === 'x11' && !i.ops[1].index) {
+        const nm = slotName(R.desc, (i.ops[1].disp || 0) / 8);
+        return nm && /^New(Map|Set|WeakMap|WeakSet)$/.test(nm) ? nm : name;
+      }
+    }
+    return name;
+  }
+  if (name === 'NewClosure') {
+    let n = 0;
+    for (let a = target, k = 0; k < 48; k++, a += 4) {
+      const i = decode(R.img.word(a), a), mm = i.mnemonic;
+      if (mm === 'ret') break;
+      if ((mm === 'stp' || mm === 'stur' || mm === 'str') && i.ops[i.ops.length - 1].t === 'mem' && reg(i.ops[i.ops.length - 1].base) === 'x0' && (i.ops[i.ops.length - 1].disp || 0) >= 0x28)
+        for (const o of i.ops.slice(0, -1)) { const r = reg(o); const q = r ? +r.slice(1) : -1; if (q >= 2 && q <= 8) n = Math.max(n, q - 1); }
+    }
+    return n ? `NewClosure.n${n}` : name;
   }
   if (name === 'AllocateCell') return 'AllocateCell.Any';
   if (name === 'UnaryOperation') return unaryKind(R, target) || name;
