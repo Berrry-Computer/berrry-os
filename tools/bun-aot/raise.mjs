@@ -208,6 +208,10 @@ const INLINE_SIGS = [
   // v5 only: `map.get(key)` (x8 = Map, x0 = key; x0 = the value): the canary's MapGet.AnyValue, which first
   // compares key, map and the table against the entry a MapHas hit cached in statics
   ['MapGet.AnyValue', ['ldr x17,', 'cmp x0,x17', 'b.ne ', 'ldr x17,', 'cmp x8,x17', 'b.ne ', 'ldur x13,']],
+  // v5 only: `delete o.name` in strict code (x0 = object, x1 = identifier; w0 = 1, a failure throws): the canary's
+  // DeleteByIdCached.Strict. The identifier's row in the id table, else a probe of the hashed id table, then a
+  // structure-transition cache; the hit clears the slot (checked below) so a get with the same probe is not taken
+  ['DeleteByIdCached.Strict', ['tst x0,x28', 'b.ne ', 'add x10,x1,x1', 'ldr x16,', 'add x10,x16,x10', 'ldur w17,', 'cbnz w17', 'ldr x10,', 'ldur w16,', 'ldur x10,', 'and w16,w16,w1', 'lsl w16,w16,#1'], 'clearsSlotReturnsOne'],
   ['PutById', ['tst x0,x28', 'b.ne ', 'ldursw x11,', 'tst w11,w11', 'b.pl ', 'orr x11,x11,#8388608', 'ldr x12,', 'ldr w11,', 'add w11,w11,w9', 'ldr x13,', 'mov x17,#1', 'add x17,x17,x11', 'ldrb w17,', 'tbz w17,#7']],
 ];
 const numText = (x) => (Object.is(x, -0) ? '-0' : Number.isNaN(x) ? 'NaN' : x === Infinity ? 'Infinity' : x === -Infinity ? '-Infinity' : String(x));
@@ -429,10 +433,19 @@ export class Raiser {
         if (sig[k].endsWith('#') ? !txt.startsWith(sig[k]) : txt !== sig[k]) ok = false;
       }
       if (ok && check === 'foundReturnsTrue' && !this.foundReturnsTrue(t)) ok = false;
+      if (ok && check === 'clearsSlotReturnsOne' && !this.clearsSlotReturnsOne(t)) ok = false;
       if (ok) { name = nm; break; }
     }
     (this._sig = this._sig || new Map()).set(t, name);
     return name;
+  }
+
+  /** a property delete's hit: `str xzr, [xN, x1, lsl 3]; mov w0, #1; ret` (the slot cleared, true returned) within 160 words */
+  clearsSlotReturnsOne(t) {
+    const txt = (a) => { const i = decode(this.img.word(a), a); return i.mnemonic + ' ' + (i.ops || []).filter((o) => o.t !== 'label').map((o) => o.r || (o.t === 'imm' ? '#' + o.v : '')).join(','); };
+    for (let a = t, n = 0; n < 160 && this.img.codeFile + a + 12 <= this.img.data.length; n++, a += 4)
+      if (txt(a) === 'str xzr,' && txt(a + 4) === 'mov w0,#1' && txt(a + 8) === 'ret ') return true;
+    return false;
   }
 
   /** a hash-table probe's hit (`cmp x9, x0; b.eq FOUND`, the stored key against the asked one) returns true:
@@ -921,6 +934,9 @@ export class Raiser {
                   // store (strb / strh / 32-bit str: an initialised-binding flag byte, a count): the integer
                   else if (sf && sf.k === 'c' && !src.startsWith('d') && (sf.v === 6n || sf.v === 7n) && !isW(o[0]) && (m === 'str' || m === 'stur')) { F['@' + slot] = RT('v'); st(`${slot} = ${sf.v === 7n ? 'true' : 'false'};`); }
                   else if (sf && sf.k === 'c' && !src.startsWith('d') && (/^stu?r[bh]$/.test(m) || isW(o[0]))) { F['@' + slot] = RT('w'); st(`${slot} = ${Number(sf.v & (m.endsWith('b') ? 0xffn : m.endsWith('h') ? 0xffffn : 0xffffffffn))};`); }
+                  // a small constant in a full word (an int64 slot: a module's `export const v = 42`): as double
+                  // bits it would be a denormal, which no program stores; readers take the slot as an integer
+                  else if (sf && sf.k === 'c' && !src.startsWith('d') && sf.v > 0n && sf.v < 1n << 32n) { this.staticInit.set(slot, sf.v); F['@' + slot] = RT('i'); st(`${slot} = ${Number(sf.v)};`); }
                   else if (sf && sf.k === 'c' && !src.startsWith('d')) { this.staticInit.set(slot, sf.v); F['@' + slot] = RT('f'); st(`${slot} = ${numText(f64bits(sf.v))};`); }
                   else {
                     F['@' + slot] = RT(sf ? sf.t : '?'); st(`${slot} = ${e};`);
@@ -2692,6 +2708,13 @@ export class Raiser {
       if (nm === null || base === null) return fail('stub:GetById-name');
       return set('x0', 'v', `${base}[${JSON.stringify(nm)}]`);
     }
+    // ---- `delete o.name` (x0 = object, x1 = identifier number; w0 = 1 / 0, the raw boolean). Strict: a delete
+    // the object refuses throws a TypeError, Sloppy gives 0
+    if ((m = /^DeleteByIdCached\.(Strict|Sloppy)$/.exec(name))) {
+      const nm = this.ident(F.x1 && F.x1.k === 'c' ? Number(F.x1.v) : null), base = val('x0');
+      if (nm === null || base === null) return fail('stub:DeleteById-args');
+      return set('x0', 'i', `$delete(${base}, ${JSON.stringify(nm)}, ${m[1] === 'Strict'})`);
+    }
     // ---- a method called by name: the per-site thunk loads the identifier into w9; receiver x8, arguments x0..
     // a method call by a site's name: this = x8, arguments x0..
     if ((m = /^CallMethodAtSite\w*\.\w*Under(?:Any)?Name\w*\.n(\d+)$/.exec(name))) {   // AnyName: the same site name, no column fast path
@@ -2904,6 +2927,17 @@ export class Raiser {
       if (mods && u < mods.n && mods.prog(u).length) { st(`$startModule(${u});`); F.x10 = { k: 'opaque', why: 'stub:RequireModule-value' }; return; }
       if (!mod) return fail('stub:RequireModule-unit' + (src ? ':' + src : ''));
       return set('x10', 'v', `$mod(${JSON.stringify(mod)})`);
+    }
+    // `import(...)` of a module compiled into the image (operationAOTImportModule: x1 = the imported module,
+    // x2 = the options (undefined), x3 = the importing module; x0 = the promise). The module runs (once) after
+    // the current job; the promise gives its namespace, which the compiled code never reads by name (it reads
+    // the module's statics directly), so the namespace is an opaque object
+    if (/->ImportModule$/.test(name)) {
+      // an image without module programs (the canary) runs every module body at the start: -1 = already run
+      const u = F.x1 && F.x1.k === 'c' ? Number(F.x1.v) : null, mods = this.modulePrograms();
+      if (!mods && u !== null) return set('x0', 'v', '$importModule(-1)');
+      if (u === null || !mods || u >= mods.n || !mods.prog(u).length) return fail('stub:ImportModule-unit');
+      return set('x0', 'v', `$importModule(${u})`);
     }
     // a builtin cell seen from a module (operationAOTModuleBuiltinCell -> Modules::builtinCell(BuiltinID x10,
     // ModuleID x11)): %ImportMeta% is that module's import.meta, any other builtin the host's
@@ -3181,6 +3215,9 @@ export class Raiser {
     const modFns = (n) => { const mods = this.modulePrograms(), out = []; if (!mods) return out;
       const seen = this.modulesUsed || (this.modulesUsed = new Set()), walk = (m) => { if (seen.has(m) || m >= mods.n) return; seen.add(m); for (const [op, arg] of mods.prog(m)) { if (op === 1) walk(arg); else if (op === 2) out.push(arg); } };
       walk(n); return out; };
+    // a module started by import() runs only when that code runs: its bodies are raised after every function the
+    // eager references reach (lazyRefsOf), so a --budget raise spends its time on the path that runs first
+    const lazyRefsOf = (src) => [...src.matchAll(/\$importModule\((\d+)\)/g)].flatMap((m) => modFns(+m[1]));
     const refsOf = (src) => [...src.matchAll(/\$startModule\((\d+)\);/g)].flatMap((m) => modFns(+m[1])).concat([...src.matchAll(/\bf(\d+)\(\)/g)].map((m) => +m[1])).concat([...src.matchAll(/\$closure\((\d+)[,)]/g)].map((m) => this.closureEntry.get(+m[1])).filter((g) => g !== undefined))
       // a class's constructor and members ($MT: installed by $newClass)
       .concat([...src.matchAll(/\$newClass\((\d+),/g)].flatMap((m) => { const ci = this.classInfo(+m[1]); if (!ci) return [];
@@ -3196,18 +3233,21 @@ export class Raiser {
       // reach-limited: breadth-first from the entry (and --reach extras) along direct calls and closures, up to
       // --reach-max functions or --budget seconds; every other function is left to the runtime fallback
       // (a body that throws "raise fallback: unraised fN": rerun with --reach N to add it)
-      const roots = [...entries, ...O.reach.filter((g) => !entries.includes(g))], seenQ = new Set(roots), queue = [...roots];
+      const roots = [...entries, ...O.reach.filter((g) => !entries.includes(g))], seenQ = new Set(roots), queue = [...roots], lazyQ = [];
+      const enqueue = (src) => { for (const g of refsOf(src)) if (!seenQ.has(g)) { seenQ.add(g); queue.push(g); }
+        for (const g of lazyRefsOf(src)) if (!seenQ.has(g)) lazyQ.push(g); };
       const max = O.reachMax || Infinity, budget = O.budget ? O.budget * 1000 : Infinity;
       let stop = null;
-      const bfs = () => { while (queue.length) {
+      const bfs = () => { while (queue.length || lazyQ.length) {
         if (srcOf.size >= max) { stop = 'reach-max'; break; }
         if (Date.now() - t0 > budget) { stop = 'budget'; break; }
+        if (!queue.length) { const g = lazyQ.shift(); if (!seenQ.has(g)) { seenQ.add(g); queue.push(g); } continue; }
         const f = queue.shift();
         if (this.hostModuleFns.has(f) || this.hostFns.has(f)) continue;
         let src;
         try { src = raiseOne(f); } catch (e) { progress(`f${f} crash ${e.message}`); const k = 'crash:' + String(e.message).slice(0, 40); this.stats.fallbacks[k] = (this.stats.fallbacks[k] || 0) + 1; src = `  function f${f}() { $fb(${JSON.stringify('raiser crash in f' + f)}); }\n`; }
         srcOf.set(f, src); fns.push(src);
-        for (const g of refsOf(src)) if (!seenQ.has(g)) { seenQ.add(g); queue.push(g); }
+        enqueue(src);
       } };
       bfs();
       // again over the same functions: facts a later function supplied (return and static-slot shapes, captured
@@ -3218,9 +3258,9 @@ export class Raiser {
         Object.assign(this.stats, { insIn: 0, opsOut: 0, functions: 0, raised: 0, fallbacks: {}, perFn: [], structured: 0 });
         fns.length = 0; srcOf.clear();
         for (const f of order) { let src; try { src = this.raiseFunction(f); } catch (e) { src = `  function f${f}() { $fb(${JSON.stringify('raiser crash in f' + f)}); }\n`; } srcOf.set(f, src); fns.push(src);
-          for (const g of refsOf(src)) if (!seenQ.has(g)) { seenQ.add(g); queue.push(g); } }
+          enqueue(src); }
         progress(`pass ${pass}: ${order.length} functions, ${queue.length} new`);
-        if (!queue.length) break;
+        if (!queue.length && !lazyQ.length) break;
         bfs();
       }
       if (stop) progress(`stopped (${stop}): ${srcOf.size} raised, ${queue.length} queued`);
@@ -3246,7 +3286,7 @@ export class Raiser {
     const seen = new Set(entries), work = [...entries];
     while (work.length) {
       const src = srcOf.get(work.pop()) || '';
-      const next = refsOf(src);
+      const next = refsOf(src).concat(lazyRefsOf(src));
       for (const g of next) if (!seen.has(g) && srcOf.has(g)) { seen.add(g); work.push(g); }
     }
     this.stats.reach = seen.size;
@@ -3386,8 +3426,10 @@ ${this.heap.prelude()}  const G = {};
       case 9: $modState.set(a, 3); return;
       case 8: return;
       default: $fb("module program op " + op); } };
+  const $importModule = (n) => Promise.resolve().then(() => { if (n >= 0) $startModule(n); return $opaque("namespace of module " + n); });
   const $raisedFns = new WeakSet(), $raisedFn = (f) => $raisedFns.has(f);
   const $settlers = new WeakMap();
+  const $delete = (o, k, strict) => { if (o === null || o === undefined) throw new TypeError("Cannot convert undefined or null to object"); if (typeof o !== "object" && typeof o !== "function") return 1; if (Reflect.deleteProperty(o, k)) return 1; if (strict) throw new TypeError("Unable to delete property."); return 0; };
   const $gget = (n) => { if (!(n in globalThis)) throw new ReferenceError(n + " is not defined"); return globalThis[n]; };
 const $gset = (n, v, strict) => { if (strict && !(n in globalThis)) throw new ReferenceError(n + " is not defined"); globalThis[n] = v; };
 const $proxies = new WeakSet();   // proxies made by raised code (a JSType test asks for them)
