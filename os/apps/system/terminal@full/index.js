@@ -481,9 +481,12 @@ function handleAgentHandoff(env, s, frame) {
         var freeSlot = -1;
         for (var fi = 0; freeSlot < 0 && fi < MAX_TABS; fi++) if (!frameTermAlive(frame, env, fi)) freeSlot = fi;
         if (existingAlive && agentHandoff.provider !== 'fx') {
-            // Teleport — session already running in that tab
+            // Teleport — session already running in that tab. A prompt that
+            // came with it (app.openin attaching a shared file) is pasted
+            // into the running agent, not run: the user reads it and sends.
             setActiveTab(s, existingTab);
             tab = existingTab;
+            if (agentHandoff.prompt) frameTermPaste(frame, env, agentHandoff.prompt, existingTab);
         } else if (!existingAlive && freeSlot < 0) {
             // Every tab is busy: typing the command into the current one would
             // land in whatever runs there. Park it behind Retry instead.
