@@ -3,6 +3,15 @@
 var Cam = require('_camera').native;
 var deadline = 0;
 var qrActionText = '';
+// Each capture also goes to the device photo library while "Photos" is on
+// (lib/_photos.js; iOS asks for add-only access on the first one).
+var Photos = require('_photos');
+var _pushed = null;      // the last capture handed to Photos
+function pushToPhotos(env, s, status) {
+  if (!s.toPhotos || !status.path || status.path === _pushed || !Photos.available(env)) return;
+  _pushed = status.path;
+  Photos.save(env, status.path);
+}
 function webQR(text) { return /^https?:\/\/[^\s]+$/i.test(text || ''); }
 // A pill over the live feed: opaque ink with paper text, readable on any
 // image (an outline would vanish into it).
@@ -44,6 +53,11 @@ function renderContent(ctx, env, s, status, W, H) {
   pill(ctx, env, '‹ Back', PAD, top, bw, h, 'back_btn');
   var fw = Math.max(buttonWidth(ctx, 'Flash on') + PAD, h * 2);
   pill(ctx, env, s.flash ? 'Flash on' : 'Flash', W - PAD - fw, top, fw, h, 'torch', s.flash);
+  if (Photos.available(env)) {
+    var pw = Math.max(buttonWidth(ctx, '+ Photos') + PAD, h * 2);
+    pill(ctx, env, s.toPhotos ? '+ Photos' : 'Photos', W - PAD - fw - GAP - pw, top, pw, h, 'to_photos', s.toPhotos);
+  }
+  pushToPhotos(env, s, status);
   // Bottom: Gallery | shutter | Flip, toggles above, a notice above those.
   var shutterD = Math.max(Math.round(h * 1.5), Math.round(uiComfortTouchPx(env) * 1.4));
   var shutterTop = H - PAD * 2 - shutterD, cy = shutterTop + shutterD / 2;
@@ -90,15 +104,17 @@ function renderContent(ctx, env, s, status, W, H) {
 
 module.exports = {
   init: function(env) {
-    initState(env, {timerSec:0, bw:false, ev:0, flash:false});
+    initState(env, {timerSec:0, bw:false, ev:0, flash:false, toPhotos:true});
     deadline = 0; qrActionText = '';
     Cam.start(env); Cam.flash(env, env.state.flash); Cam.exposure(env, env.state.ev);
+    _pushed = (Cam.status(env) || {}).path || null;   // an earlier capture is not new
   },
   destroy: function(env) { deadline = 0; env.cancelTimers(); Cam.stop(env); },
   onInput: function(events, env) {
     return eachInputEvent(env, events, function(env) {
       var s = env.state, input = env.input || {}, hit = input.hit;
       if (backPressed(env)) { deadline = 0; Cam.stop(env); return true; }
+      if (hit === 'to_photos') { s.toPhotos = !s.toPhotos; return true; }
       if (hit === 'open_gallery') { deadline = 0; Cam.stop(env); env.navigate('app.gallery@full()'); return true; }
       if (hit === 'qr_copy' && qrActionText && env.clipboard) { env.clipboard.set(qrActionText); return true; }
       if (hit === 'qr_open' && webQR(qrActionText) && env.openUrl) { deadline = 0; Cam.stop(env); env.openUrl(qrActionText); return true; }

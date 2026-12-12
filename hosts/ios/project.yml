@@ -168,6 +168,11 @@ targets:
       - ContactsProvider.m
       - CalendarProvider.h
       - CalendarProvider.m
+      # env.photos (PhotoKit), picked folders and the Open in Berrry inbox.
+      - PhotosProvider.h
+      - PhotosProvider.m
+      - OpenIn.h
+      - OpenIn.m
       - CameraController.h
       - CameraController.m
       - CommandProcess.h
@@ -271,6 +276,35 @@ targets:
         NSContactsUsageDescription: Berrry reads your contacts and saves changes you make in the Contacts app.
         NSCalendarsUsageDescription: Berrry reads your calendars and saves event changes you make in the Calendar app.
         NSCalendarsFullAccessUsageDescription: Berrry reads your calendars and saves event changes you make in the Calendar app.
+        # Gallery browses the library; Camera and Gallery save into it (PhotosProvider.m).
+        NSPhotoLibraryUsageDescription: Berrry shows your photo library in Gallery and lets you hand a photo to an agent.
+        NSPhotoLibraryAddUsageDescription: Berrry saves photos you take or choose into your photo library.
+        # Open in Berrry from Files and other apps (OpenIn.m, app.openin@full).
+        # Alternate rank: offered, never the default handler for a type.
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Text and code
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.plain-text, public.source-code, public.script, public.json, public.xml, public.yaml, net.daringfireball.markdown, public.comma-separated-values-text]
+          - CFBundleTypeName: Documents
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.adobe.pdf, public.html, public.rtf, org.openxmlformats.wordprocessingml.document, org.openxmlformats.spreadsheetml.sheet, org.openxmlformats.presentationml.presentation]
+          - CFBundleTypeName: Images
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.image]
+          - CFBundleTypeName: Archives
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.zip-archive, org.gnu.gnu-zip-archive, public.tar-archive]
+          - CFBundleTypeName: Any file
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.data, public.item]
+        # Markdown has no system declaration on iOS.
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: net.daringfireball.markdown
+            UTTypeDescription: Markdown
+            UTTypeConformsTo: [public.plain-text]
+            UTTypeTagSpecification:
+              public.filename-extension: [md, markdown, mdown]
+              public.mime-type: [text/markdown]
         # Probed by canOpenURL: tel/sms handoff plus the app drawer catalog
         # (BerrryAppCatalog in NativeServices.m). iOS allows at most 50.
         LSApplicationQueriesSchemes: [tel, sms, itms-apps, ibooks, calshow, facetime, shareddocuments, message, maps, music, mobilenotes, photos-redirect, podcasts, x-apple-reminderkit, shortcuts, shoebox, googlechrome, discord, firefox, googlegmail, comgooglemaps, instagram, kindle, fb-messenger, nflx, notion, obsidian, sgnl, slack, spotify, tg, uber, waze, whatsapp, twitter, youtube, zoomus]
@@ -281,6 +315,19 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+    # The app group the share extension writes into (OpenIn.h). Generated
+    # by XcodeGen next to Info.plist (ignored). Used only with
+    # BERRRY_APP_GROUP=1 (scripts/build-ios.sh): the group must first be
+    # registered for the team; otherwise the build drops the entitlements and
+    # the extension hands over on a named pasteboard.
+    entitlements:
+      path: Berrry.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.berrry.os]
+    # Tells automatic signing to put the group in the provisioning profile.
+    attributes:
+      SystemCapabilities:
+        com.apple.ApplicationGroups.iOS: {enabled: 1}
     dependencies:
       # FxEmbedded2..4: copies so up to four fx run at once (CommandFx.m).
       - framework: ../../build/ios-fx-products/Debug-$(PLATFORM_NAME)/FxEmbedded.framework
@@ -337,6 +384,9 @@ targets:
       - sdk: CoreHaptics.framework
       - sdk: Contacts.framework
       - sdk: EventKit.framework
+      - sdk: Photos.framework
+      # "Berrry" in the share sheet; hands items over through the app group.
+      - target: BerrryShare
       - sdk: UserNotifications.framework
       - sdk: MediaPlayer.framework
       - sdk: UniformTypeIdentifiers.framework
@@ -353,6 +403,44 @@ targets:
       - sdk: libz.tbd
       - sdk: libsqlite3.tbd
       - sdk: libcompression.tbd
+  # Share extension (ShareExtension/ShareViewController.m): writes shared
+  # files, links and text into the app group's inbox; the app picks them up.
+  BerrryShare:
+    type: app-extension
+    platform: iOS
+    sources: [ShareExtension/ShareViewController.m]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.berrry.os.share
+        PRODUCT_NAME: BerrryShare
+        # The project-wide flags are the app's: none of them belong here.
+        OTHER_LDFLAGS: ['-lSystem']
+    entitlements:
+      path: ShareExtension/BerrryShare.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.berrry.os]
+    attributes:
+      SystemCapabilities:
+        com.apple.ApplicationGroups.iOS: {enabled: 1}
+    info:
+      path: ShareExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Berrry
+        CFBundleShortVersionString: '0.1.0'
+        CFBundleVersion: '$(CURRENT_PROJECT_VERSION)'
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: BerrryShareViewController
+          NSExtensionAttributes:
+            # Files, folders' contents, photos, links and text, up to 20.
+            NSExtensionActivationRule: >-
+              SUBQUERY (extensionItems, $extensionItem, SUBQUERY ($extensionItem.attachments,
+              $attachment, ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.item"
+              ).@count >= 1 AND SUBQUERY ($extensionItem.attachments, $attachment, TRUEPREDICATE).@count <= 20
+              ).@count >= 1
+    dependencies:
+      - sdk: UIKit.framework
+      - sdk: UniformTypeIdentifiers.framework
   BerrryNativeTests:
     type: bundle.unit-test
     platform: iOS

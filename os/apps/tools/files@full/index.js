@@ -50,9 +50,16 @@ function homeDir(env) {
   return VIBE_DATA;
 }
 
-// The ".." row stops here: the Berrry tree, the iOS sandbox, or the filesystem root.
+// Folders picked from other providers (iCloud Drive, On My iPad, a repo):
+// lib/_folders.js, iOS security-scoped bookmarks. [] elsewhere.
+var Folders = require('_folders');
+
+// The ".." row stops here: the Berrry tree, the iOS sandbox, a linked
+// folder, or the filesystem root.
 function rootFor(env, path) {
   if (path === VIBE_ROOT || path.indexOf(VIBE_ROOT + '/') === 0) return VIBE_ROOT;
+  var linked = Folders.containing(env, path);
+  if (linked) return linked.path;
   if (env.documents) {
     var d = env.documents.directory();
     if (path === d || path.indexOf(d + '/') === 0) return d;
@@ -108,6 +115,9 @@ module.exports = {
     });
     // Older builds opened on (and saved) the widget tree root; move them home.
     if (!p.path && env.state.path === VIBE_ROOT) env.state.path = homeDir(env);
+    // A saved place that is gone (iOS moves the container on every install,
+    // a linked folder was removed) opens home instead of an unreadable path.
+    if (!p.path && !isDirAt(env, env.state.path)) env.state.path = homeDir(env);
   },
 
   // Input is handled here; render() is draw-only. Row ids are page-relative
@@ -141,6 +151,10 @@ module.exports = {
     if (hit === 'documents_open' && env.documents) {
       var imported = env.documents.status() || {};
       if (imported.state === 'imported' && imported.path) openPath(env, s, imported.path);
+      return true;
+    }
+    if (hit === 'folder_add') {
+      s.documentError = Folders.pick(env) ? '' : 'The folder picker is busy.';
       return true;
     }
     if (hit === 'go_btn' && s.inputPath) { openPath(env, s, s.inputPath); return true; }
@@ -191,6 +205,13 @@ function listRows(env, s) {
   var rows = [];
   var directoryRoot = rootFor(env, s.path);
   if (s.path !== directoryRoot) rows.push({ name: '..', isDir: true, path: parentPath(s.path, directoryRoot), up: true });
+  // Linked folders sit at the top of Documents, ahead of its own entries.
+  if (env.documents && s.path === env.documents.directory()) {
+    var linked = Folders.list(env);
+    for (var li = 0; li < linked.length; li++) {
+      if (linked[li].ok) rows.push({ name: '[' + linked[li].name + ']', isDir: true, path: linked[li].path, linked: true });
+    }
+  }
   if (entries) {
     for (var i = 0; i < entries.length; i++) {
       var name = entries[i].name;
@@ -228,10 +249,18 @@ function filesTree(env) {
   if (env.documents) {
     var documentsH = uiTouchSize(env, 60, { min: 56, max: 78 });
     var documentStatus = env.documents.status() || {};
+    var folderStatus = Folders.available(env) ? Folders.status(env) : null;
+    if (folderStatus && folderStatus.state === 'picking') env.timer(400);
+    else if (folderStatus && folderStatus.state === 'added' && folderStatus.path && s.folderAdded !== folderStatus.id) {
+      s.folderAdded = folderStatus.id;     // once per pick: open what was added
+      setDirectory(s, folderStatus.path);
+    }
     var documentMessage = s.documentError || documentStatus.error ||
+      (folderStatus && folderStatus.state === 'picking' ? 'Choose a folder...' : '') ||
+      (folderStatus && folderStatus.state === 'error' ? folderStatus.error : '') ||
       (documentStatus.state === 'copying' ? 'Importing...' : documentStatus.state === 'imported' ? 'File imported' : '');
     var imported = documentStatus.state === 'imported' && documentStatus.path;
-    docs = { y: y, h: documentsH, message: documentMessage, imported: !!imported };
+    docs = { y: y, h: documentsH, message: documentMessage, imported: !!imported, folders: !!folderStatus };
     y += documentsH + GAP;
     if (documentMessage) {
       mc.setFont(FONT.small);
@@ -249,6 +278,8 @@ function filesTree(env) {
     if (s.path === homePath || s.path.indexOf(homePath + '/') === 0)
       pathText = truncateText(mc, 'Documents' + s.path.substring(homePath.length), W - PAD * 2);
   }
+  var inFolder = Folders.containing(env, s.path);
+  if (inFolder) pathText = truncateText(mc, inFolder.name + s.path.substring(inFolder.path.length), W - PAD * 2);
   var pathY = y;
   y += mc.measureText(pathText).height + GAP;
 
@@ -277,10 +308,12 @@ function filesTree(env) {
       ctx.setColor(THEME.ink);
       if (docs) {
         ctx.setFont(FONT.body);
-        var documentsW = (W - PAD * 2 - GAP) / 2;
+        var nb = docs.folders ? 3 : 2;
+        var documentsW = (W - PAD * 2 - GAP * (nb - 1)) / nb;
         var dy = docs.y;
         drawButton(ctx, env, 'Documents', PAD, dy, documentsW, docs.h, 'documents_home');
         drawButton(ctx, env, 'Import', PAD + documentsW + GAP, dy, documentsW, docs.h, 'documents_import');
+        if (docs.folders) drawButton(ctx, env, 'Folder+', PAD + (documentsW + GAP) * 2, dy, documentsW, docs.h, 'folder_add');
         dy += docs.h + GAP;
         if (docs.message) {
           ctx.setFont(FONT.small);

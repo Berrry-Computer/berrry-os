@@ -435,6 +435,7 @@ media         audio audioCapture bluetoothAudio camera flashlight gps
 shell         pty terminal
 ios-reduced   callHandoff messageHandoff networkStatus volumeStatus localCommands ios
 handoff       share openUrl appLaunch appList deepLink
+files         photoLibrary folderAccess openIn   (iOS: lib/_photos.js, _folders.js, _inbox.js + app.openin@full)
 ```
 
 On Android every key above is effectively true except where the hardware or a runtime permission says otherwise — which is why it ships unset. Some keys are computed, not hardcoded (`network` = a usable `curl`; `framebuffer` = `/dev/fb0` actually opened); advertise what you verified. The home launcher gates tiles with a per-app `requires: ['telephony']` and hides what isn't available. When you add an app that needs a platform feature, add the `requires` entry — otherwise it ships as a broken tile on the Kindle. Full contract: `docs/porting.md`.

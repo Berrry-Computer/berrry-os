@@ -14,6 +14,8 @@
 #import "CalendarProvider.h"
 #import "CameraController.h"
 #import "NetworkStatus.h"
+#import "PhotosProvider.h"
+#import "OpenIn.h"
 #import <MessageUI/MessageUI.h>
 #import <GameController/GameController.h>
 #import <AVFoundation/AVFoundation.h>
@@ -41,6 +43,7 @@ int berrry_ios_hardware_keyboard(void) { return atomic_load(&hardware_keyboard);
 @property(nonatomic,copy) NSString *importDirectory;
 @property(nonatomic,strong) NSDictionary *documentStatus;
 @property(nonatomic,strong) BerrryAudioPlayer *audio;
+@property(nonatomic,strong) BerrryPhotosProvider *photos;
 @property(nonatomic,strong) BerrryAudioCapture *microphone;
 @property(atomic,strong) BerrryPCMPlayer *pcm;   // pcm.* run on the JS thread
 @property(nonatomic,strong) BerrryAlarmProvider *alarms;
@@ -323,6 +326,11 @@ static NSArray<NSArray<NSString *> *> *BerrryAppCatalog(void) {
         [self.contacts request:[operation substringFromIndex:9] arguments:arguments completion:completion];
         return;
     }
+    if ([operation hasPrefix:@"photos."]) {
+        if (!self.photos) self.photos = [BerrryPhotosProvider new];
+        [self.photos request:[operation substringFromIndex:7] arguments:arguments completion:completion];
+        return;
+    }
     if ([operation isEqual:@"location.request"]) {
         if (!self.location) self.location = [BerrryLocationProvider new];
         [self.location request:completion];
@@ -480,6 +488,17 @@ static NSArray<NSArray<NSString *> *> *BerrryAppCatalog(void) {
     }
     id first = args.count ? args[0] : nil;
     NSString *text = [first isKindOfClass:NSString.class] ? first : @"";
+    // Photos library, picked folders, the Open in Berrry inbox (OpenIn.h).
+    if ([operation isEqualToString:@"photos.status"]) {
+        if (!self.photos) self.photos = [BerrryPhotosProvider new];
+        return self.photos.status;
+    }
+    if ([operation isEqualToString:@"folders.list"]) return [BerrryFolders.shared list];
+    if ([operation isEqualToString:@"folders.status"]) return [BerrryFolders.shared status];
+    if ([operation isEqualToString:@"folders.pick"]) return @([BerrryFolders.shared pickFrom:self.presenter]);
+    if ([operation isEqualToString:@"folders.remove"]) return @([BerrryFolders.shared remove:text]);
+    if ([operation isEqualToString:@"inbox.directory"]) return [BerrryInbox directory];
+    if ([operation isEqualToString:@"inbox.collect"]) return @([BerrryInbox collect]);
     if ([operation isEqualToString:@"documents.directory"]) return self.documentsDirectory;
     if ([operation isEqualToString:@"documents.status"]) return self.documentStatus ?: @{@"state":@"idle"};
     if ([operation isEqualToString:@"documents.import"]) {

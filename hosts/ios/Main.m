@@ -2,6 +2,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import "Runtime.h"
 #import "NativeServices.h"
+#import "OpenIn.h"
 #import "VirtualPaths.h"
 #import "CommandJob.h"
 // engine/util.c; engine.h is not for a UIKit file.
@@ -747,6 +748,10 @@ void berrry_keepalive_native(int delta) {
     self.window.rootViewController = [BerrryController new];
     [self.window makeKeyAndVisible];
     main_watchdog_start();
+    // Picked folders: resolve the bookmarks and start access for the whole
+    // process (widgets, terminal and agents use them in place).
+    [[BerrryFolders shared] restore];
+    collect_shared();
     // git (lg2) refuses to stash or commit without an identity: a fresh
     // install gets "Berrry OS (<device>)" <device@berrry.app> in the global
     // config, which lg2 reads from $HOME/Documents/.gitconfig. iOS 16+ names
@@ -756,11 +761,24 @@ void berrry_keepalive_native(int delta) {
     return YES;
 }
 - (BOOL)application:(UIApplication *)application openURL:(NSURL *)url options:(NSDictionary *)options {
+    // Open in Berrry (CFBundleDocumentTypes): the file goes into the inbox
+    // and the chooser opens (OpenIn.h, app.openin@full).
+    if (url.isFileURL) {
+        BOOL inPlace = [options[UIApplicationOpenURLOptionsOpenInPlaceKey] boolValue];
+        if (![BerrryInbox importURL:url inPlace:inPlace]) return NO;
+        return berrry_open_link("berrry://app.openin@full") != 0;
+    }
     return berrry_open_link(url.absoluteString.UTF8String) != 0;
+}
+// Share-extension hand-offs waiting in the app group: move them in and show
+// the chooser (the extension's own berrry:// open is DIY-only).
+static void collect_shared(void) {
+    if ([BerrryInbox collect] > 0) berrry_open_link("berrry://app.openin@full");
 }
 - (void)applicationWillEnterForeground:(UIApplication *)application {
     berrry_set_foreground(1);
     keep_background = 0; keepalive_apply();
+    collect_shared();
 }
 - (void)applicationDidEnterBackground:(UIApplication *)application {
     berrry_set_foreground(0);
