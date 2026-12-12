@@ -171,6 +171,7 @@ module.exports = {
     // over our frame (we draw nothing under its rect), as it does full screen.
     env.render(spec, { x: 0, y: y, w: env.w, h: env.h - y, embedded: true, retained: true,
                        focus: true, params: cp });
+    recordForegroundApp(env, spec);
     var result = takeEmbedResult(env, embedId);
     if (result) {
       var value = result && result.value != null ? result.value : result;

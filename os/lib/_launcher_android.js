@@ -31,7 +31,7 @@ function launch(env, spec) {
   if (spec.indexOf(PREFIX) !== 0) return false;
   android.launchApp(env, spec.slice(PREFIX.length), function(err) {
     if (err) error = 'Could not open app. Refresh Apps and try again.';
-    else { error = ''; launches.push(spec); }
+    else { error = ''; launches.push({ spec: spec, at: Date.now() }); }
   });
   return true;
 }
