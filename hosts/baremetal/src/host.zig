@@ -5,7 +5,7 @@
 //! button down/move/up through the input kernel's gesture classifier, the
 //! same path the Kindle and Android hosts take), keys = the PS/2 keyboard
 //! as "kbd:<name>" hits with a full BerrryKeyEvent (Android keycodes).
-//! Files = the ramfs. Audio = SB16 (sb16.zig) or AC97 (ac97.zig) through the
+//! Files = the ramfs. Audio = SB16 (sb16.zig), AC97 (ac97.zig) or HDA (hda.zig) through the
 //! mixer (audio.zig), as env.pcm (pcm_js.zig) and BerrryHost.pcm_*. No
 //! network, PTY or threads.
 const std = @import("std");
@@ -27,6 +27,7 @@ const fiber_selftest = @import("fiber_selftest.zig");
 const audio = @import("audio.zig");
 const sb16 = @import("sb16.zig");
 const ac97 = @import("ac97.zig");
+const hda = @import("hda.zig");
 const virtio_gpu = @import("virtio_gpu.zig");
 const pcm_js = @import("pcm_js.zig");
 const net = @import("net.zig");
@@ -970,6 +971,8 @@ pub fn run() void {
         arch.mark("sb16.init -> {}", .{sb});
         card = sb or ac97.init();
         arch.mark("ac97.init (if no sb16) -> {}", .{card});
+        card = card or hda.init();
+        arch.mark("hda.init (if no sb16/ac97) -> {}", .{card});
         // A Voodoo (DOSBox-X) takes the monitor over from the VBE panel; not
         // over a virtio-gpu, which already replaced it.
         if (!virtio_gpu.active and voodoo.init(fb.width, fb.height) and !vlayers.init()) voodoo.shutdown();

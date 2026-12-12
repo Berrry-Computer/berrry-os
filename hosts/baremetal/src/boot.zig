@@ -18,6 +18,10 @@ pub var module_count: usize = 0;
 pub var heap_start: usize = 0;
 pub var heap_end: usize = 0;
 pub var mem_total_kb: u32 = 0;
+/// 8 KiB of RAM below 16 MiB inside one 64 KiB page, carved off the heap by
+/// a loader whose kernel image sits above 16 MiB (limine64.zig): the
+/// SB16's ISA DMA buffer. 0 = none (the i386 image has .lowdma instead).
+pub var lowdma: usize = 0;
 
 fn rd32(a: u32) u32 {
     return @as(*align(1) const u32, @ptrFromInt(a)).*;

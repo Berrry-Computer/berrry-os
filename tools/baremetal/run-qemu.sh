@@ -3,8 +3,8 @@
 #
 #   tools/baremetal/run-qemu.sh [--demo] [--no-build] [--boot SPEC] [--headless]
 #                               [--bg] [--shot OUT.png --after SEC]
-#                               [--audio OUT.wav|none|coreaudio] [--ac97]
-#                               [--net ne2k-pci|ne2k-isa|e1000|none] [--net-dump F.pcap]
+#                               [--audio OUT.wav|none|coreaudio] [--ac97|--hda]
+#                               [--net ne2k-pci|ne2k-isa|e1000|e1000e|none] [--net-dump F.pcap]
 #                               [--mem MB] [--gpu std|virtio-vga|virtio|virtio-vga-gl] [--qemu-cpu MODEL]
 #                               [--arch x86_64 [--uefi]] [--disk ide|ahci|q35]
 #
@@ -24,12 +24,13 @@
 #   quit, print the serial log.
 # --audio OUT.wav: an SB16 (ISA, 0x220, IRQ 5, DMA 1/5) whose output QEMU
 #   records to OUT.wav (44.1 kHz stereo s16); `none` or `coreaudio` for the
-#   card without a recording. --ac97: the card is an AC97 (PCI) instead.
+#   card without a recording. --ac97: the card is an AC97 (PCI) instead;
+#   --hda: Intel HDA (-device intel-hda -device hda-duplex), what a modern PC has.
 #   Build the image first for a boot test tone:
 #   mk-image.sh --audiotest 'tone 440 1000'; run-qemu.sh --no-build --audio x.wav
 # --net: the NIC, on QEMU user-mode networking (slirp: guest 10.0.2.15, the
 #   host's 127.0.0.1 is 10.0.2.2, DNS 10.0.2.3). Default ne2k-pci (RTL8029);
-#   ne2k-isa is an NE2000 at 0x300 IRQ 9. --net-dump writes a pcap.
+#   ne2k-isa is an NE2000 at 0x300 IRQ 9. e1000e: an 82574L (8086:10d3). --net-dump writes a pcap.
 # --mem MB: guest RAM (default 512; Claude Code wants 1536+, docs/baremetal-claude.md).
 # --gpu: the display adapter. std (default): QEMU's std VGA, the kernel draws
 #   on the VBE framebuffer Limine set up. virtio-vga: a VGA with VBE plus
@@ -83,6 +84,7 @@ while [ $# -gt 0 ]; do
     --after) AFTER="$2"; shift ;;
     --audio) AUDIO="$2"; shift ;;
     --ac97) CARD=AC97 ;;
+    --hda) CARD=hda ;;
     --net) NET="$2"; shift ;;
     --net-dump) NET_DUMP="$2"; shift ;;
     --mem) MEM="$2"; shift ;;
@@ -135,16 +137,19 @@ if [ "$UEFI" = 1 ]; then
   FW="$(dirname "$(dirname "$(command -v "$QEMU")")")/share/qemu/edk2-x86_64-code.fd"
   QEMU_ARGS="$QEMU_ARGS -drive if=pflash,format=raw,readonly=on,file=$FW"
 fi
+# HDA: the audiodev belongs to the codec, not the controller.
+if [ "$CARD" = hda ]; then CARDDEV="intel-hda -device hda-duplex"; else CARDDEV="$CARD"; fi
 case "$AUDIO" in
   "") ;;
-  none|coreaudio) QEMU_ARGS="$QEMU_ARGS -audiodev $AUDIO,id=snd -device $CARD,audiodev=snd" ;;
+  none|coreaudio) QEMU_ARGS="$QEMU_ARGS -audiodev $AUDIO,id=snd -device $CARDDEV,audiodev=snd" ;;
   *) case "$AUDIO" in /*) ;; *) AUDIO="$PWD/$AUDIO" ;; esac
-     QEMU_ARGS="$QEMU_ARGS -audiodev wav,id=snd,path=$AUDIO -device $CARD,audiodev=snd" ;;
+     QEMU_ARGS="$QEMU_ARGS -audiodev wav,id=snd,path=$AUDIO -device $CARDDEV,audiodev=snd" ;;
 esac
 case "$NET" in
   ne2k-pci) NIC="-device ne2k_pci,netdev=n0" ;;
   ne2k-isa) NIC="-device ne2k_isa,iobase=0x300,irq=9,netdev=n0" ;;
   e1000) NIC="-device e1000,netdev=n0" ;;
+  e1000e) NIC="-device e1000e,netdev=n0" ;;
   none) NIC="" ;;
   *) echo "unknown --net $NET" >&2; exit 2 ;;
 esac
