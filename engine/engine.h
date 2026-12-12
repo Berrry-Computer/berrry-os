@@ -1345,6 +1345,9 @@ int berrry_layers_frame(Runner *r);
  * settles on the UP without JS (env.layers.swipeArm). Never blocks. */
 int berrry_layers_touch(int phase, int x, int y);
 void berrry_layers_touch_handled(int gesture);
+/* Debug: why a pager band drag did or did not start on the frame clock, one
+ * line per gesture and reason (NULL = off). */
+void berrry_layers_set_trace(void (*trace)(const char *msg));
 /* The host's input thread, for every two-finger pinch sample (0 began, 1 move,
  * 2 end, 3 cancel; midpoint on screen, scale relative to the began spread),
  * the same values it queues for JS, before it queues them: a view JS declared

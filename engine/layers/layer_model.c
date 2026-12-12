@@ -601,6 +601,7 @@ void layer_engine_begin_render(LayerEngine* e) {
     layer_engine_app_unlock(e);
 }
 
+static void swipe_band_lapse_trace(LayerEngine* e);
 void layer_engine_end_render(LayerEngine* e) {
     if (!e) return;
     layer_engine_app_lock(e);
@@ -609,7 +610,10 @@ void layer_engine_end_render(LayerEngine* e) {
         if (e->layers[slot].seen_generation == e->generation) continue;
         release_layer_slot(e, slot);
     }
-    if (e->swipe_band_h && e->swipe_band_generation != e->generation) e->swipe_band_h = 0;
+    if (e->swipe_band_h && e->swipe_band_generation != e->generation) {
+        e->swipe_band_h = 0;
+        swipe_band_lapse_trace(e);
+    }
     /* A tracked view lives as long as its owner keeps layers: a retained
      * tree's render that skips layout() re-declares nothing and keeps it. */
     if (e->view_count && !e->view_active && e->view_generation != e->generation) {
@@ -1829,39 +1833,75 @@ void layer_engine_swipe_band(LayerEngine* e, int y, int h, int dirs, int far_px)
     e->swipe_band_generation = e->generation;
 }
 
+/* BERRRY_SWIPE_TRACE: why the frame clock did not start a band drag, once
+ * per gesture and reason (layer_engine_set_trace; NULL = off). */
+static void (*g_swipe_trace)(const char* msg);
+void layer_engine_set_trace(void (*trace)(const char* msg)) { g_swipe_trace = trace; }
+static void swipe_band_lapse_trace(LayerEngine* e) {
+    if (!g_swipe_trace) return;
+    char buf[96];
+    snprintf(buf, sizeof buf, "band.lapse gen=%d declared=%d", e->generation, e->swipe_band_generation);
+    g_swipe_trace(buf);
+}
+static void swipe_start_trace(LayerEngine* e, int gesture, const char* why, float dx) {
+    static int last_gesture;
+    static const char* last_why;
+    if (!g_swipe_trace || (gesture == last_gesture && why == last_why)) return;
+    last_gesture = gesture;
+    last_why = why;
+    char buf[160];
+    snprintf(buf, sizeof buf, "band.start g=%d %s dx=%.0f band=%d+%d dirs=%d", gesture, why, dx,
+             e->swipe_band_y, e->swipe_band_h, e->swipe_band_dirs);
+    g_swipe_trace(buf);
+}
+
 /* A finger that landed in the declared band and moves sideways past the same
  * slop as pageSwipeInput starts the drag here, on the frame clock: a JS
  * thread busy in a render or a long batch no longer holds the page still
  * until it gets to the event. JS joins it with swipeReveal + swipeArm. */
 static void swipe_native_start(LayerEngine* e) {
-    if (!e->swipe_band_h || e->swipe_native || e->swipe_dragging || e->swipe_anim.active ||
-        e->swipe_commit_pending || e->swipe_transition_active || layer_ink(e))
-        return;
-    /* Mid-render the framebuffer is half drawn: only a clock that slides its
-     * own copy of the presented frame (GL's base texture) may start then. */
-    if (e->in_render && !e->gpu_ready) return;
     TouchBox t = touch_snapshot();
     if (!t.gesture || t.up || t.gesture == e->swipe_band_seen) return;
+    float tdx = (float)(t.x - t.down_x);
+    if (!e->swipe_band_h || e->swipe_native || e->swipe_dragging || e->swipe_anim.active ||
+        e->swipe_commit_pending || e->swipe_transition_active || layer_ink(e)) {
+        swipe_start_trace(e, t.gesture,
+                          !e->swipe_band_h ? "no-band" : e->swipe_native ? "native" :
+                          e->swipe_dragging ? "dragging" : e->swipe_anim.active ? "anim" :
+                          e->swipe_commit_pending ? "commit-pending" :
+                          e->swipe_transition_active ? "transition" : "ink", tdx);
+        return;
+    }
+    /* Mid-render the framebuffer is half drawn: only a clock that slides its
+     * own copy of the presented frame (GL's base texture) may start then. */
+    if (e->in_render && !e->gpu_ready) { swipe_start_trace(e, t.gesture, "in-render", tdx); return; }
     if (t.down_y < e->swipe_band_y || t.down_y >= e->swipe_band_y + e->swipe_band_h) {
         e->swipe_band_seen = t.gesture;
+        swipe_start_trace(e, t.gesture, "outside-band", tdx);
         return;
     }
     float dx = (float)(t.x - t.down_x), dy = (float)(t.y - t.down_y);
     if (!(fabsf(dx) > 10.0f && fabsf(dx) > fabsf(dy) * 1.15f)) return;
     e->swipe_band_seen = t.gesture;
     int dir = dx < 0 ? 1 : -1;
-    if (!(e->swipe_band_dirs & (dir > 0 ? 1 : 2))) return;
+    if (!(e->swipe_band_dirs & (dir > 0 ? 1 : 2))) { swipe_start_trace(e, t.gesture, "no-dir", dx); return; }
     /* The clocks step a swipe only over a kept base (layer_engine_advance,
      * the CPU composite), and a layer-free page drops it at end_render. Out
      * of a render the framebuffer is that finished page: keep it. GL slides
      * its own base texture. */
     if (!e->gpu_ready && !e->base_valid) {
-        if (!ensure_base(e)) return;
+        if (!ensure_base(e)) { swipe_start_trace(e, t.gesture, "no-base", dx); return; }
         memcpy(e->base, e->fb->pixels, (size_t)e->fb->w * e->fb->h * sizeof(uint32_t));
         e->base_valid = 1;
         e->base_version++;
     }
-    if (!layer_engine_swipe(e, dx, e->swipe_band_y, e->swipe_band_h, t.ms, dx, t.ms)) return;
+    /* The page starts from rest and trails the finger by the travel it took
+     * to get here (swipe_native_step), as a JS-started drag does: placed at
+     * dx it jumped that far on its first frame. */
+    if (!layer_engine_swipe(e, 0, e->swipe_band_y, e->swipe_band_h, t.ms, 0, t.ms)) {
+        swipe_start_trace(e, t.gesture, "swipe-refused", dx);
+        return;
+    }
     /* A page whose cards cannot ride a bare slide (no reveal has baked them
      * yet) would need a software frame per vsync from the JS thread, which
      * on iOS left the page frozen for the whole drag. Leave it to JS. */
@@ -1870,11 +1910,13 @@ static void swipe_native_start(LayerEngine* e) {
         e->swipe_has_sample = 0;
         e->swipe_x = 0;
         e->dirty = 1;
+        swipe_start_trace(e, t.gesture, "scene-inexpressible", dx);
         return;
     }
+    swipe_start_trace(e, t.gesture, "started", dx);
     e->swipe_native = 1;
     e->swipe_native_pre = 1;
-    e->swipe_native_slop = 0;
+    e->swipe_native_slop = (int)fabsf(dx);
     e->swipe_native_dropped = 0;
     e->swipe_orphan_ms = 0;
     e->swipe_native_gesture = t.gesture;

@@ -212,7 +212,8 @@ int layer_engine_swipe_arm(LayerEngine* engine, int direction,
                            int start_x, int start_y, int far_px);
 /* After swipe_arm: the page trails the finger by slop_px (the |dx| at which
  * JS recognised the drag), so it starts from rest instead of jumping there.
- * Ignored over a drag the engine started itself (it began at its own 10 px). */
+ * Ignored over a drag the engine started itself (it keeps the travel it
+ * started at, ~10 px). */
 void layer_engine_swipe_slop(LayerEngine* engine, int slop_px);
 /* The host presents the scene itself (iOS): a band drag starts on the frame
  * clock only when that scene is expressible (layer_engine_scene >= 0). */
@@ -225,6 +226,9 @@ void layer_engine_swipe_band(LayerEngine* engine, int y, int h, int dirs, int fa
 /* The frame clock, each tick before deciding to draw: may start a drag in the
  * band (and gives up on a page JS never claimed). Returns swipe dragging. */
 int layer_engine_swipe_poll(LayerEngine* engine, int64_t now_ms);
+/* Debug: a line for why a band drag did or did not start (once per gesture
+ * and reason). NULL (the default) = off. */
+void layer_engine_set_trace(void (*trace)(const char* msg));
 int layer_engine_swipe_result(LayerEngine* engine, int64_t now_ms);
 /* View tracker: native pan/pinch of a declared layer group (the "view" mode
  * of docs/gpu-layer-engine.md, "Never block on JS"). The host posts every

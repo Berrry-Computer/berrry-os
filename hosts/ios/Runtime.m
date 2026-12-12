@@ -77,6 +77,7 @@ void berrry_swipe_trace(const char *what, double ms) {
     if (swipe_trace_on()) SWIPE_TRACE("%s %.1fms", what, ms);
 }
 int berrry_swipe_trace_on(void) { return swipe_trace_on(); }
+static void swipe_trace_engine(const char *msg) { SWIPE_TRACE("%s", msg); }
 #define STALL_T0() double _st0 = berrry_stall_ms() ? stall_now() : 0
 #define STALL_END(what, detail) do { if (_st0) { double _d = stall_now() - _st0; \
     if (_d >= stall_ms) berrry_stall_log(what, _d, detail); } } while (0)
@@ -1218,6 +1219,8 @@ static int present_threaded(const LayerSceneItem *items, int count) {
 }
 int berrry_host_frame(int *wants_frames) {
     int animating = 0, shown = 0;
+    static int trace_hooked;
+    if (!trace_hooked && swipe_trace_on()) { trace_hooked = 1; berrry_layers_set_trace(swipe_trace_engine); }
     if (engine_ready && js_threaded)
         shown = berrry_layers_host_frame(&engine, present_threaded, &animating);
     if (shown < 0) berrry_tick();   /* the JS thread composites it in software */
