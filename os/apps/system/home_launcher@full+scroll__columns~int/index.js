@@ -675,7 +675,7 @@ module.exports = {
       { spec: 'app.soccer@full()', label: 'Soccer', section: 'More', requires: ['network'] },
       { spec: 'app.sfevents@full()', label: 'Bay Events', section: 'More' },
       // Layers + app GLSL demos (shader on LCD hosts, 1-bit on e-ink, CPU on Kindle).
-      { spec: 'app.tidepool@full()', label: 'Tide Pool', section: 'More' },
+      { spec: 'app.tidepool@full()', label: 'Tide Garden', section: 'More' },
       { spec: 'app.orrery@full()', label: 'Orrery', section: 'More' },
       { spec: 'app.lantern@full()', label: 'Lantern', section: 'More' },
       { spec: 'app.lavalamp@full()', label: 'Lava Lamp', section: 'More' },
