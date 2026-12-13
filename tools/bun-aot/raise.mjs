@@ -205,6 +205,13 @@ const INLINE_SIGS = [
   // CreateConstant.String; its cache offset is a single mov there, mov + movk in v5
   ['CreateConstant.String', ['mov w12,w9', 'add x11,x26,x12', 'mov x17,#', 'movk x17,#', 'ldr w0,', 'cbz w0', 'add x0,x25,x0', 'ret ']],
   // d0 -> x10 as a JS number: an int32 when d0 is integral (and not -0), else the boxed double
+  // d0 -> the string of the number in x0: integral (not -0) to IntegerToString(x11), else the runtime call
+  // (a template literal's number part; 2.1.339 f1950)
+  ['DoubleToString', ['fcvtns w11,d0', 'scvtf d31,w11', 'fcmp d0,d31', 'b.ne ', 'cbnz w11', 'fmov x17,d0', 'tbnz x17,#63', 'sxtw x11,w11', 'b ']],
+  // a store into a global binding by number (x1 = binding number, x2 = the value; every register kept): its cached
+  // record (3 words a binding, [x26 + 0x2540]) when the global object's structure matches, else the runtime
+  // (2.1.339 f2161: `globalThis.x ?? (globalThis.x = {...})`; the canary names this PutByIdOnce on the global object)
+  ['PutGlobalBinding.ByNumber', ['add x10,x1,x1', 'ldr x11,', 'add x10,x11,x10', 'ldur x14,', 'ldur w11,', 'ldur w17,', 'cmp w11,w17', 'b.ne ']],
   ['BoxNumber.DoubleToX10', ['fcvtns w10,d0', 'scvtf d31,w10', 'fcmp d0,d31', 'b.ne ', 'cbnz w10', 'fmov x17,d0', 'tbnz x17,#63', 'add x10,x27,w10', 'ret ']],
   // v5 only: the PutById fast path entered mid-blob (x0 = object, x1 = value, w9 = identifier): a cell
   // test, the field-table row of the structure, column = the name, then the slot store
@@ -1252,6 +1259,8 @@ export class Raiser {
             }
             if (mem.index && this.heap.memIndexed({ m, o, F, d, i, mem, br, base, setRt, st, usedLocal, fail, emitting, R: this })) continue;
             if (mem.index) {
+              // a module state byte at a ModuleID held in a register (`mov x17, #id; ldrb w0, [states, x17]`, 2.1.339 f4)
+              if (base && base.k === 'rt' && base.t === 'modst' && /^ldu?rb$/.test(m) && !mem.disp && !mem.amt && F[rk(mem.index)] && F[rk(mem.index)].k === 'c') { setRt(d, 'w', `($modState.get(${Number(F[rk(mem.index)].v)}) || 0)`); continue; }
               // element i of an object's butterfly (the local holds the object itself, type 'bf'): obj[i]
               if (base && base.k === 'rt' && base.t === 'bf' && mem.ext === 'lsl' && mem.amt === 3 && !mem.disp) {
                 const ie = this.intExpr({ ...mem.index, shift: undefined }, F, usedLocal, false);
@@ -2008,7 +2017,7 @@ export class Raiser {
       src = `  ${S.async ? 'async ' : ''}function f${f}() { ${head} let ${['pc = 0', '$exc', ...(S.async ? ['$ret'] : []), ...decl].join(', ')};\n    for (;;) try { switch (pc) {\n${body}      default: throw new Error("bad pc");\n    } } catch ($e) { if (!$inTry(pc, ${JSON.stringify(region)}, $e)) throw $e; $exc = $e; pc = ${H.pad}; }\n  }\n`;
     }
     if (!src) src = `  ${S.async ? 'async ' : ''}function f${f}() { ${head} let ${['pc = 0', ...(S.async ? ['$ret'] : []), ...decl].join(', ')};\n    for (;;) switch (pc) {\n${body}      default: throw new Error("bad pc");\n    }\n  }\n`;
-    if (H0 && H0.several) src = src.replace(/^(  (?:async )?function f\d+\(\) \{)/, '$1 try {').replace(/\n  \}\n$/, `\n  } catch ($e) { if ($e && ($e.name === "ProcessExit" || /^raise fallback/.test($e.message))) throw $e; $fb("handler:several (" + ${H0.several} + " catches) on: " + ($e && $e.message || $e)); }\n  }\n`);
+    if (H0 && H0.several) src = src.replace(/^(  (?:async )?function f\d+\(\) \{)/, '$1 try {').replace(/\n  \}\n$/, `\n  } catch ($e) { if ($e && ($e.name === "ProcessExit" || /^raise fallback/.test($e.message))) throw $e; if ($trace) $trace("handler:several in f${f}: " + ($e && $e.stack)); $fb("handler:several (" + ${H0.several} + " catches) on: " + ($e && $e.message || $e)); }\n  }\n`);
     const nIn = c.ins.filter((i) => i.mnemonic !== 'udf').length;
     this.stats.insIn += nIn; this.stats.opsOut += opsOut; this.stats.functions++;
     if (!Object.keys(fb).length) this.stats.raised++;
@@ -2276,6 +2285,8 @@ export class Raiser {
       // a proxy object (Array.isArray looks through it): one raised code made ($construct records them)
       // one JSType of a callable range (the slim closure type before ChangedClosureHasNumber): a host function
       if ((cc === 'eq' || cc === 'ne') && (ty.callable || []).some(([a, n]) => flags.c >= a && flags.c < a + n)) return `typeof ${t} ${cc === 'eq' ? '===' : '!=='} "function"`;
+      // an engine-internal iterator object (map / set / string iterator, generator): never one in raised code
+      if (ty.internalIterators && flags.c >= ty.internalIterators[0] && flags.c < ty.internalIterators[0] + ty.internalIterators[1] && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? 'false' : 'true';
       if (ty.proxy !== undefined && flags.c === ty.proxy && (cc === 'eq' || cc === 'ne')) return `${cc === 'eq' ? '' : '!'}$proxies.has(${t})`;
       if (flags.c === ty.string && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? isStr : `!(${isStr})`;
       // JSType <= HeapBigInt (string 2, bigint 3; 0 / 1 are not values): a string or a bigint
@@ -2757,6 +2768,15 @@ export class Raiser {
       const hits = mine ? unitK.filter((u) => u.unit === mine.unit) : unitK.filter(({ unit, K }) => c.ctorFid - K >= 0 && c.ctorFid - K <= maxId.get(unit));
       if (hits.length === 1 && c.ctorFid !== 0xffffffff) { c.unit = hits[0].unit; c.ctorId = c.ctorFid - hits[0].K; }
     });
+    // an image with no function records (v5): a FunctionID less the ProgramTables FunctionID base is the
+    // ClosureWords number (functionIdBase), so constructors and members are closures by number (2.1.339: 2,411
+    // classes, 16,283 members, none placed by the vote above)
+    const fidBase = this.noRecords ? this.functionIdBase() : null;
+    if (fidBase !== null) {
+      const cl = (fid) => (fid !== 0xffffffff && fid >= fidBase && this.closureEntry.has(fid - fidBase) ? fid - fidBase : undefined);
+      for (const c of classes) if (c.ctorId === undefined) c.ctorId = cl(c.ctorFid);
+      for (const m of found) if (m.id === undefined) m.id = cl(m.fid);
+    }
     if (ENV.RAISE_DEBUG) console.error('  methodShapes', JSON.stringify(unitK), M.size);
     return M;
   }
@@ -3222,7 +3242,9 @@ export class Raiser {
     const T = programTable(this.img, this.desc.programTables && this.desc.programTables.globalBindingsIndex);
     if (n === null || !T || n >= T.n) return null;
     const w = this.img.u32(T.at + 4 * n), name = this.ident(w & 0x0fffffff);
-    return name === null ? null : { name, forTypeOf: !!(w & (1 << 29)) };
+    // bit 31: a bare name read, which throws when the global is missing; clear on a read through globalThis
+    // (`globalThis.x ?? (globalThis.x = ...)`, flags 0), which gives undefined (m19-globalprop)
+    return name === null ? null : { name, forTypeOf: !!(w & (1 << 29)), throws: !!(w & (1 << 31)) };
   }
 
   siteName(x9) {
@@ -3458,11 +3480,17 @@ export class Raiser {
     }
     // ---- global bindings (AOTStubsConstants.cpp): a name the program does not declare. Each binding
     // number has its own entry (load the record's constant word, else `mov w9, #number` into the stub);
-    // ProgramTables.globalBindings[number] = identifier | flags (bit 29 = asked by typeof)
+    // ProgramTables.globalBindings[number] = identifier | flags (bit 29 = asked by typeof, bit 31 = throws if missing)
+    if (name === 'PutGlobalBinding.ByNumber') {
+      const b = this.globalBinding(null, F.x1), v = val('x2');
+      if (!b || v === null) return fail('stub:PutGlobalBinding-args');
+      if (emitting) st(`globalThis[${JSON.stringify(b.name)}] = ${v};`);
+      return;
+    }
     if (/^GetGlobalBinding(\.|$)/.test(name)) {
       const b = this.globalBinding(target, F.x9);
       if (!b) return fail('stub:GetGlobalBinding-number');
-      return set('x0', 'v', b.forTypeOf ? `globalThis[${JSON.stringify(b.name)}]` : `$gget(${JSON.stringify(b.name)})`);
+      return set('x0', 'v', b.forTypeOf || !b.throws ? `globalThis[${JSON.stringify(b.name)}]` : `$gget(${JSON.stringify(b.name)})`);
     }
     if (/->SetGlobalBinding(Sloppy)?$|^SetGlobalBinding(\.|$)/.test(name)) {
       const b = this.globalBinding(null, F.x1), v = val('x2');
@@ -3630,6 +3658,19 @@ export class Raiser {
       if (emitting) st(`$ret = ${v}; $settle(${p}, $ret);`);
       return;
     }
+    // x10 = 1 when the value in x10 is surely no thenable (then the code fills a new promise's result itself), else
+    // 0 (a new promise resolved through the runtime). Raised code settles a promise with the host's resolve, which
+    // adopts a thenable itself, so the first path is right for every value (2.1.339 f1953: an async return)
+    if (/^IsNotThenable(\.|$)/.test(name)) { F0.x10 = { k: 'c', v: 1n }; return; }
+    // resolve a promise with a value through the runtime: the value at [sp], the promise at [sp + 8] (an async
+    // function's return, m19-asyncret); the host's resolve adopts a thenable
+    if (/^CallOperation\.\w+->ResolvePromise$/.test(name)) {
+      const sp = F0.sp, w = (k) => { const slot = sp && sp.k === 'sp' ? spSlot(sp.off + 8 * k) : null, fe = slot && F0['@' + slot]; return fe && fe.k === 'c' ? this.constAs(fe.v, 'v', slot) : fe && fe.k === 'rt' ? usedLocal(slot) : null; };
+      const v = w(0), p = w(1);
+      if (v === null || p === null) return fail('stub:ResolvePromise-args');
+      if (emitting) st(`$settle(${p}, ${v});`);
+      return;
+    }
     if (/^NewPromise(\.|$)/.test(name)) { this.inlinePromise = true; set('x0', 'v', '$newPromise()'); F0.x0.newPromise = true; return; }
     // ---- keyed collections (receiver x8, key x0, value x1; result x0)
     // [...set] / [...map.keys()] / [...map.values()] (AOTMapSetBuiltinOperations.cpp operationAOTAppendMembers:
@@ -3662,7 +3703,8 @@ export class Raiser {
       return set('x0', 'v', t);
     }
     // a double's decimal string: d0 -> x0
-    if (/^DoubleToString(\.|$)/.test(name)) { const v = val('d0'); if (v === null) return fail('stub:DoubleToString-args'); return set('x0', 'v', `String(${v})`); }
+    // (also the runtime's own entry through CallOperation: d0 -> the string in x0, after an inline int32 test)
+    if (/^DoubleToString(\.|$)|^CallOperation\.\w+->DoubleToString$/.test(name)) { const v = val('d0'); if (v === null) return fail('stub:DoubleToString-args'); return set('x0', 'v', `String(${v})`); }
     // array.join(separator): x1 = the array, x2 = the separator string
     if (/->ArrayJoin$/.test(name)) {
       const a = val('x1'), sep = val('x2');
@@ -3701,6 +3743,8 @@ export class Raiser {
     }
     // v5 names the shared entry bare (`IsCallableCell`, the cell in x0; flags eq = callable)
     if ((m = /^IsCallableCell(?:\((x\d+)\))?$/.exec(name))) { const v = val(m[1] || 'x0'); if (v === null) return fail('stub:IsCallableCell-args'); this.stubFlags = { kind: 'bool', eqTrue: `typeof ${v} === "function"` }; return; }
+    // v5 bare `LengthIs` (2.1.339 f107547): the length it tests is the first `cmp w9, #N` of its body
+    if (name === 'LengthIs') { for (let a = target, k = 0; k < 16; k++, a += 4) { const i = decode(this.img.word(a), a); if (i.mnemonic === 'cmp' && rk(i.ops[0]) === 'x9' && i.ops[1].t === 'imm') { name = 'LengthIs.n' + Number(i.ops[1].v); break; } } }
     if ((m = /^LengthIs\.n(\d+)$/.exec(name))) { const v = val('x0'); if (v === null) return fail('stub:LengthIs-args'); this.stubFlags = { kind: 'bool', eqTrue: `${v}.length === ${m[1]}` }; return; }   // a capacity hint
     if (/->StringSplitString$/.test(name)) {
       const sv = val('x1'), sep = val('x2'), lim = F.x3 && F.x3.k === 'c' ? Number(BigInt.asIntN(32, F.x3.v)) : null;
@@ -4134,12 +4178,15 @@ export class Raiser {
     // program reads. The module itself is started by the module-state test and program call around it
     if (/->RecordRequire(WithRequirer)?$/.test(name)) return;
     if (/->RequireModule$/.test(name)) {
-      const u = this.thunkImmOf(target, 'x10'), src = u === null ? null : this.unitSource(u + 1), hm = this.desc.hostModules;
+      // (the ModuleID in the thunk, or in x10 at the call: `mov x10, #id; bl RequireModule`, 2.1.339 f4)
+      const u = this.thunkImmOf(target, 'x10') ?? (F.x10 && F.x10.k === 'c' ? Number(F.x10.v) : null), src = u === null ? null : this.unitSource(u + 1), hm = this.desc.hostModules;
       const mod = src && hm && hm.modules && hm.modules[src] ? hm.modules[src] : null;
       // a module of the program (it has a module program): run it if it has not run; its value (exports or
       // namespace) is not modelled yet, so a use of x10 falls back
       const mods = !mod && u !== null ? this.modulePrograms() : null;
       if (mods && u < mods.n && mods.prog(u).length) { st(`$startModule(${u});`); F.x10 = { k: 'opaque', why: 'stub:RequireModule-value' }; return; }
+      // a chunk with no program of its own (2.1.339: export rows only): nothing to run
+      if (mods && u < mods.n) { F.x10 = { k: 'opaque', why: 'stub:RequireModule-value' }; return; }
       if (!mod) return fail('stub:RequireModule-unit' + (src ? ':' + src : ''));
       return set('x10', 'v', `$mod(${JSON.stringify(mod)})`);
     }
@@ -4315,6 +4362,12 @@ export class Raiser {
       const o = val('x0'), k = val('x1');
       if (o === null || k === null) return fail('stub:GetByVal-args');
       return set('x0', 'v', `${o}[${k}]`);
+    }
+    // const(x11) + String(int32 x12), or the other way round ('thenable ' + n, m19-asyncret)
+    if ((m = /^ConcatenateInteger\.(ConstantThenInteger|IntegerThenConstant)(\.|$)/.exec(name))) {
+      const n = F.x11 && F.x11.k === 'c' ? Number(F.x11.v) : null, v = val('x12');
+      if (n === null || v === null) return fail('stub:ConcatenateInteger-args');
+      return set('x0', 'v', m[1] === 'ConstantThenInteger' ? `${this.strConst(n)} + String(${v})` : `String(${v}) + ${this.strConst(n)}`);
     }
     // const(x11) + String(x12) + x3
     if (/^ConvertAndConcatenate\.AddendBetweenConstantAndString(\.|$)/.test(name)) {
@@ -4550,6 +4603,21 @@ export class Raiser {
     for (let k = 0; k < r.n; k++) if ((this.img.u32(r.at + 8 * k) & 0xffffff) === slot) { const f = this.img.u32(r.at + 8 * k + 4); return f >= fb ? f - fb : null; }
     return null;
   }
+  /** a static's value before any code runs (descriptor programTables.staticsInit: rows of u32 first slot index,
+   *  u32 count, u64 value; a slot no row covers is 0): a module's `var x;` is a run of undefined (canary-built
+   *  `var hook; hook?.()` compares the slot with 10, and no code stores it). JS text for the value; immediates as
+   *  their JS values, any other word stays 0 (typed slots' empty words; their readers have not needed them) */
+  staticStart(name) {
+    const m = /^Sm([0-9a-f]+)$/.exec(name), sb = m && this.staticsBase();
+    if (!m || sb === null || sb === undefined) return '0';
+    if (!this._sinit) { const pt = this.desc.programTables, r = pt && pt.staticsInit !== undefined ? programTable(this.img, pt.staticsInit) : null, rows = [];
+      if (r) for (let k = 0; k < r.n; k++) rows.push([this.img.u32(r.at + 16 * k), this.img.u32(r.at + 16 * k + 4), this.img.u32(r.at + 16 * k + 8), this.img.u32(r.at + 16 * k + 12)]);
+      this._sinit = rows; }
+    const slot = sb - parseInt(m[1], 16); if (slot % 8) return '0';
+    const i = slot / 8;
+    for (const [a, n, lo, hi] of this._sinit) if (i >= a && i < a + n) return hi ? '0' : lo === 10 ? 'undefined' : lo === 2 ? 'null' : lo === 6 ? 'false' : lo === 7 ? 'true' : '0';
+    return '0';
+  }
   /** the closures a module's namespace hands out (ClosureWords numbers) */
   namespaceClosures(m) { return (this.moduleExports(m) || []).flatMap((x) => [x.closure, x.lazy]).filter((k) => k !== undefined && this.closureEntry.has(k)); }
   /** the static initializers a module's namespace runs (staticFiller), function indices */
@@ -4561,7 +4629,7 @@ export class Raiser {
     const ex = this.moduleExports(m); if (!ex) return null;
     const val = (x) => {
       if (x.closure !== undefined && this.closureEntry.has(x.closure)) return `$closure(${x.closure})`;
-      if (x.static && x.init !== undefined && this.raisedSet && this.raisedSet.has(x.init)) { this.statics.add(x.static); return `(${x.static} === 0 ? (f${x.init}(), ${x.static}) : ${x.static})`; }
+      if (x.static && x.init !== undefined && this.raisedSet && this.raisedSet.has(x.init)) { this.statics.add(x.static); return `(${x.static} === 0 || ${x.static} === undefined ? (f${x.init}(), ${x.static}) : ${x.static})`; }
       if (x.static) { this.statics.add(x.static); return x.lazy !== undefined && this.closureEntry.has(x.lazy) ? `(${x.static} === 0 ? (${x.static} = $closure(${x.lazy})) : ${x.static})` : x.static; }
       return `$fb(${JSON.stringify(`namespace export ${x.name} of module ${m} (kind ${x.kind}, slot ${x.rep.toString(16)}:${x.slot.toString(16)})`)})`; };
     // [name, () => value]: a closure is made once, on the first read; a static is read each time (a live binding)
@@ -4655,19 +4723,36 @@ export class Raiser {
       // --reach-max functions or --budget seconds; every other function is left to the runtime fallback
       // (a body that throws "raise fallback: unraised fN": rerun with --reach N to add it)
       const roots = [...entries, ...O.reach.filter((g) => !entries.includes(g))], seenQ = new Set(roots), queue = [...roots], lazyQ = [];
+      // --reach-hot FILE: the functions an earlier run of a raised program entered (BUNAOT_PROFILE=FILE, one
+      // number per line; cN = a call of closure N that was not raised) are raised first, ahead of the breadth-first
+      // order, so a short --budget covers the path the program takes; what they refer to follows in the usual order
+      const hotQ = [];
+      if (O.reachHot) { let txt = ''; try { txt = fs.readFileSync(O.reachHot, 'utf8'); } catch (e) { progress(`--reach-hot: ${e.message}`); }
+        for (const t of txt.split(/\s+/)) { const g = t[0] === 'c' ? this.closureEntry.get(+t.slice(1)) ?? -1 : +t; if (t && Number.isInteger(g) && g >= 0 && g < this.starts.length && !seenQ.has(g)) { seenQ.add(g); hotQ.push(g); } }
+        progress(`--reach-hot: ${hotQ.length} functions first`); }
       const enqueue = (src) => { for (const g of refsOf(src)) if (!seenQ.has(g)) { seenQ.add(g); queue.push(g); }
         for (const g of lazyRefsOf(src)) if (!seenQ.has(g)) lazyQ.push(g); };
       const max = O.reachMax || Infinity, budget = O.budget ? O.budget * 1000 : Infinity;
       let stop = null;
-      const bfs = () => { while (queue.length || lazyQ.length) {
+      // what a hot function refers to, the modules it imports included (it ran, so its import() calls likely did
+      // too), comes next: one step out from the path that ran, ahead of the rest of the breadth-first order
+      const warmQ = [], hotSet = new Set(hotQ), warmSeen = new Set();
+      // (the bodies of every module it starts or imports, also those an earlier function's walk already queued)
+      const modFnsAll = (n) => { const mods = this.modulePrograms(), out = [], seen = new Set(); if (!mods) return out;
+        const walk = (m) => { if (seen.has(m) || m >= mods.n) return; seen.add(m); for (const [op, arg] of mods.prog(m)) { if (op === 1) walk(arg); else if (op === 2) out.push(arg); } };
+        walk(n); return out; };
+      const warmRefs = (src) => [...refsOf(src), ...lazyRefsOf(src), ...[...src.matchAll(/\$(?:startModule|importModule)\((\d+)\)/g)].flatMap((m) => modFnsAll(+m[1]))];
+      const bfs = () => { while (hotQ.length || warmQ.length || queue.length || lazyQ.length) {
         if (srcOf.size >= max) { stop = 'reach-max'; break; }
         if (Date.now() - t0 > budget) { stop = 'budget'; break; }
-        if (!queue.length) { const g = lazyQ.shift(); if (!seenQ.has(g)) { seenQ.add(g); queue.push(g); } continue; }
-        const f = queue.shift();
+        if (!queue.length && !hotQ.length && !warmQ.length) { const g = lazyQ.shift(); if (!seenQ.has(g)) { seenQ.add(g); queue.push(g); } continue; }
+        const f = hotQ.length ? hotQ.shift() : warmQ.length ? warmQ.shift() : queue.shift();
+        if (srcOf.has(f)) continue;   // queued twice (warm, then in the breadth-first order)
         if (this.hostModuleFns.has(f) || this.hostFns.has(f)) continue;
         let src;
         try { src = raiseOne(f); } catch (e) { progress(`f${f} crash ${e.message}`); const k = 'crash:' + String(e.message).slice(0, 40); this.stats.fallbacks[k] = (this.stats.fallbacks[k] || 0) + 1; src = `  function f${f}() { $fb(${JSON.stringify('raiser crash in f' + f)}); }\n`; }
         srcOf.set(f, src); fns.push(src);
+        if (hotSet.has(f)) for (const g of warmRefs(src)) if (g !== undefined && !srcOf.has(g) && !warmSeen.has(g)) { seenQ.add(g); warmSeen.add(g); warmQ.push(g); }
         enqueue(src);
       } };
       bfs();
@@ -4701,8 +4786,8 @@ export class Raiser {
         // in raise order (nearest the entry first), for at most a third of the budget
         const until = Date.now() + 1000 * (O.budget || 300) / 3;
         let n = 0;
-        const fresh = [], freshSeen = new Set(), addFresh = (src) => { for (const g of refsOf(src)) if (!srcOf.has(g) && !freshSeen.has(g)) { freshSeen.add(g); fresh.push(g); } };
-        for (const f of again) { if (Date.now() > until) break; reraise(f); n++; addFresh(srcOf.get(f)); }
+        const fresh = [], freshSeen = new Set(), addFresh = (src, f) => { for (const g of [...refsOf(src), ...(hotSet.has(f) ? lazyRefsOf(src) : [])]) if (g !== undefined && !srcOf.has(g) && !freshSeen.has(g)) { freshSeen.add(g); fresh.push(g); } };
+        for (const f of again) { if (Date.now() > until) break; reraise(f); n++; addFresh(srcOf.get(f), f); }
         progress(`budget pass: ${n} of ${again.length} functions again`);
         // what a body raised again refers to that nothing raised yet (a closure made past a store that fell back
         // the first time): raise those, and what they refer to, for at most a tenth of the budget
@@ -4760,17 +4845,31 @@ export class Raiser {
     // named imports of Node builtins: statics the loader fills (builtinImportStatics)
     const bis = this.statics.size ? this.builtinImports() : null;
     const statics = [...this.statics].map((s) => { const m = /^Sm([0-9a-f]+)$/.exec(s), b = m && bis ? bis.get(-parseInt(m[1], 16)) : null;
-      return b ? `${s} = $imp(${JSON.stringify('node:' + b.module)}, ${JSON.stringify(b.name)})` : `${s} = 0`; });
+      return b ? `${s} = $imp(${JSON.stringify('node:' + b.module)}, ${JSON.stringify(b.name)})` : `${s} = ${this.staticStart(s)}`; });
     // QuickJS allots at most 65535 locals to a function: statics and function declarations past that (2.1.339
     // --help reach: 42,064 statics + 48,078 functions) put the statics one function scope further out; the
     // imports among them become assignments where their declaration was
-    const split = !this.opts.lib && statics.length + fns.length > 60000;
-    const outerStatics = split ? `  let ${[...this.statics].map((v) => `${v} = 0`).join(', ')};\n  return ` : '';
-    const innerStatics = !statics.length ? '' : split ? statics.filter((d) => !d.endsWith(' = 0')).map((d) => d + ';').join(' ') : 'let ' + statics.join(', ') + ';';
+    const split = !this.opts.lib && statics.length + fns.length > (+ENV.RAISE_SPLIT_AT || 60000);   // RAISE_SPLIT_AT / RAISE_FN_SCOPE: lower, to test
+    const outerStatics = split ? `  let ${[...this.statics].map((v) => `${v} = ${this.staticStart(v)}`).join(', ')};\n  return ` : '';
+    const innerStatics = !statics.length ? '' : split ? statics.filter((d) => !/ = (0|undefined)$/.test(d)).map((d) => d + ';').join(' ') : 'let ' + statics.join(', ') + ';';
+    // QuickJS also allots at most 65535 locals and 65535 closure variables to one function, so functions past
+    // FN_SCOPE (2.1.339 --help reach with class members: 82,764) are no declarations: they are the elements of
+    // one array $O, assigned at the top of the body before anything (the closure table) reads them, and their
+    // calls and table entries (f<N>(), <n>: f<N>) name $O[N]. Nothing else names a function
+    const FN_SCOPE = +ENV.RAISE_FN_SCOPE || 60000;
+    let srcs = O.reach ? fns.map((t) => t.replace(/^(  (?:async )?function f(\d+)\(\) \{)/, '$1 if ($PF) $PF($2);')) : fns;
+    const ovSet = new Set();
+    let overflow = [];
+    if (split && srcs.length > FN_SCOPE) {
+      overflow = srcs.slice(FN_SCOPE).map((t) => t.replace(/^  (async )?function f(\d+)\(/, (m, as, n) => { ovSet.add(n); return `  $O[${n}] = ${as || ''}function f${n}(`; }));
+      srcs = srcs.slice(0, FN_SCOPE);
+    }
+    const ovFix = (t) => (ovSet.size ? t.replace(/(?<!function )\bf(\d+)\(\)/g, (m, n) => (ovSet.has(n) ? `$O[${n}]()` : m)).replace(/(\d+): f(\d+)\b/g, (m, k, n) => (ovSet.has(n) ? `${k}: $O[${n}]` : m)) : t);
+    if (ovSet.size) { srcs = srcs.map(ovFix); overflow = overflow.map(ovFix); this.stats.fnArray = ovSet.size; }
     return `"use strict";
 // raised by tools/bun-aot/raise.mjs
 ${this.opts.lib ? '' : '('}function () {
-${outerStatics}${split ? '(function () {\n' : ''}  const K = ${JSON.stringify(this.K)};
+${outerStatics}${split ? '(function () {\n' : ''}${ovSet.size ? '  const $O = [];\n' : ''}${overflow.join('')}  const K = ${JSON.stringify(this.K)};
 ${this.heap.prelude()}  const G = {};
   const $glob = globalThis;
   // host intrinsics with no global path, named as Bun's builtin table names them (%X%.prototype...)
@@ -4811,7 +4910,13 @@ ${this.heap.prelude()}  const G = {};
   const $B = (path) => { const ps = path.split("."); if ($H && !(ps[0] in $intr)) return $H.resolve(path); let v = ps[0][0] === "%" ? $intr[ps.shift()]() : ps[0][0] === "@" ? $mod(ps.shift().slice(1)) : $glob; for (const p of ps) v = v[p]; return v; };
   // a fallback is not a JS exception of the program: a raised catch must not take it ($inTry)
   const $swc = (M, v, d) => (typeof v === "string" && Object.prototype.hasOwnProperty.call(M, v) ? M[v] : d);
-  const $fb = (why) => { const e = new Error("raise fallback: " + why); e.$fb = true; throw e; };
+  // BUNAOT_PROFILE=FILE: the raised functions this run entered, one number per line, and cN for a call of closure
+  // N that was not raised (raise.mjs --reach-hot FILE)
+  const $PFfile = typeof process === "object" && process.env ? process.env.BUNAOT_PROFILE : undefined, $PFs = new Set();
+  const $PFsave = () => { if ($PFfile) try { $mod("fs").writeFileSync($PFfile, [...$PFs].join("\\n") + "\\n"); } catch {} };
+  const $PF = $PFfile ? (n) => { if (!$PFs.has(n)) { $PFs.add(n); if (($PFs.size & 1023) === 0) $PFsave(); } } : null;
+  if ($PF) try { process.on("exit", $PFsave); } catch {}
+  const $fb = (why) => { const e = new Error("raise fallback: " + why); e.$fb = true; $PFsave(); throw e; };
   // a value the raiser could not build (a data node of an unknown kind): it is not null, and any other use is the fallback
   const $opaque = (why) => new Proxy({}, { get(t, k) { if (k === Symbol.toPrimitive || k === "then") return undefined; $fb(why); }, set() { $fb(why); }, has() { $fb(why); }, ownKeys() { $fb(why); }, getPrototypeOf() { $fb(why); } });
   const $wide = (bits) => undefined;
@@ -4879,9 +4984,9 @@ ${this.heap.prelude()}  const G = {};
   const $toInt32 = (x) => (x !== x ? 0 : x >= 2147483647 ? 2147483647 : x <= -2147483648 ? -2147483648 : Math.trunc(x));
   const $toInt64 = (x) => (x !== x ? 0 : x >= 9223372036854775807 ? 9223372036854775807 : x <= -9223372036854775808 ? -9223372036854775808 : Math.trunc(x));
   // a closure is a host function that enters its generic call entry: x10 callee, x8 this, x9 count, x0.. arguments
-  const $CL = { ${closures} };
-  const $MF = { ${this.startModule !== undefined ? [...new Set([...entries, ...(this.modulesUsed ? [...this.modulesUsed].flatMap((m) => this.modulePrograms().prog(m).filter(([op]) => op === 2).map(([, a]) => a)) : [])])].filter((g) => srcOf.has(g)).map((g) => `${g}: f${g}`).join(', ') : ''} };
-  const $closure = (n, caps) => { const e = $CL[n]; if (!e) return function () { $fb("generic call of closure " + n); };
+  const $CL = { ${ovFix(closures)} };
+  const $MF = { ${this.startModule !== undefined ? [...new Set([...entries, ...(this.modulesUsed ? [...this.modulesUsed].flatMap((m) => this.modulePrograms().prog(m).filter(([op]) => op === 2).map(([, a]) => a)) : [])])].filter((g) => srcOf.has(g)).map((g) => ovFix(`${g}: f${g}`)).join(', ') : ''} };
+  const $closure = (n, caps) => { const e = $CL[n]; if (!e) return function () { if ($PF) $PF("c" + n); $fb("generic call of closure " + n); };
     const fn = function (...a) { G.x10 = fn; G.x8 = this; G.x9 = a.length; for (let i = 0; i < 8; i++) G["x" + i] = a[i]; G.$sa = a.slice(8); e(); return G.x0; }; fn.$c = caps; $raisedFns.add(fn); return fn; };
   // a closure table word (a unit's function objects, made once on first use): the same function object every time
   // (canary m17-protoof: a hidden constructor whose .prototype is set once, then used by a later allocation)
@@ -4891,10 +4996,10 @@ ${this.heap.prelude()}  const G = {};
   const $CT = new Map(); const $closureT = (n) => { let f = $CT.get(n); if (f === undefined) $CT.set(n, f = $closure(n)); return f; };
   // module programs (v5): op 4 begin, 1 dependency, 2 call the body, 9 done, 5 mark done, 3 begin-if-needed, 8 return
   const $MODS = ${JSON.stringify(this.modulesUsed ? Object.fromEntries([...this.modulesUsed].map((m) => [m, this.modulePrograms().prog(m)])) : {})}, $modState = new Map();
-  const $startModule = (n) => { if (($modState.get(n) || 0) > 2) return; const p = $MODS[n]; if (!p) $fb("module " + n + " not raised");
+  const $startModule = (n) => { if (($modState.get(n) || 0) > 2) return; if ($trace) $trace("start module " + n); const p = $MODS[n]; if (!p) $fb("module " + n + " not raised");
     for (const [op, a, fl] of p) switch (op) {
       case 1: if (($modState.get(a) || 0) <= 2 && !($modState.get(a) === 1)) $startModule(a); break;
-      case 2: { const f = $MF[a]; if (!f) $fb("unraised f" + a); G.x0 = undefined; f(); break; }
+      case 2: { const f = $MF[a]; if (!f) { if ($PF) $PF(a); $fb("unraised f" + a); } G.x0 = undefined; f(); break; }
       case 4: if (($modState.get(a) || 0) > 2) return; $modState.set(a, 1); break;
       case 3: if (($modState.get(a) || 0) > 2) break; $modState.set(a, 1); break;
       case 5: $modState.set(a, 3); break;
@@ -4902,13 +5007,13 @@ ${this.heap.prelude()}  const G = {};
       case 8: return;
       default: $fb("module program op " + op); } };
   // import(): the module's namespace (null prototype, getters in export order; a row's value is made when read)
-  const $NS = { ${nsRows} }, $nsMade = new Map();
+  const $NS = { ${ovFix(nsRows)} }, $nsMade = new Map();
   const $namespace = (n) => { if ($nsMade.has(n)) return $nsMade.get(n); const rows = $NS[n]; if (!rows) return $opaque("namespace of module " + n);
     const ns = Object.create(null); for (const [k, make, live] of rows()) { let v, made = false; Object.defineProperty(ns, k, { get: live ? make : () => (made ? v : ((v = make()), (made = true), v)), enumerable: true }); }
     Object.defineProperty(ns, Symbol.toStringTag, { value: "Module" }); $nsMade.set(n, ns); return Object.preventExtensions(ns); };
-  const $importRan = (n) => Promise.resolve().then(() => $namespace(n));
+  const $importRan = (n) => Promise.resolve().then(() => { if ($trace) $trace("import (no program) " + n); return $namespace(n); });
   const $importHost = (m) => Promise.resolve().then(() => { const x = $mod(m); return Object.assign(Object.create(null), x, { default: x }); });
-  const $importModule = (n) => Promise.resolve().then(() => { if (n >= 0) $startModule(n); return $namespace(n); });
+  const $importModule = (n) => Promise.resolve().then(() => { if ($trace) $trace("import " + n); if (n >= 0) $startModule(n); return $namespace(n); });
   const $raisedFns = new WeakSet(), $raisedFn = (f) => $raisedFns.has(f);
   const $settlers = new WeakMap();
   const $appendElements = (t, s) => { for (let i = 0, n = s.length; i < n; i++) t.push(s[i]); };
@@ -4934,13 +5039,15 @@ const $proxies = new WeakSet();   // proxies made by raised code (a JSType test 
   const $construct = (c, a, t) => { const o = Reflect.construct(c, a, t); if (c === Proxy) $proxies.add(o); return o; };
   const $newPromise = () => { let res, rej; const p = new Promise((r, j) => { res = r; rej = j; }); $settlers.set(p, [res, rej]); return p; };
   const $settle = (p, v) => { const r = p !== undefined && p !== null && $settlers.get(p); if (r) r[0](v); };
-  const $inTry = (pc, r, e) => r.includes(pc) && !(e && e.$fb);
+  // BUNAOT_TRACE=1: every exception a raised catch takes, and every module start, on stderr
+  const $trace = typeof process === "object" && process.env && process.env.BUNAOT_TRACE ? (m) => { try { (typeof console === "object" ? console.error : print)("[trace] " + m); } catch {} } : null;
+  const $inTry = (pc, r, e) => { const t = r.includes(pc) && !(e && e.$fb); if (t && $trace) $trace("caught at pc " + pc + ": " + (e && e.stack ? String(e.message) + "\\n" + String(e.stack).split("\\n").slice(0, 30).join("\\n") : String(e))); return t; };
   const $settler = (p, k) => (v) => { const r = $settlers.get(p); if (r) r[k](v); };
   const $reject = (p, e) => { const r = p !== undefined && p !== null && $settlers.get(p); if (r) r[1](e); };
   const $then = (p, f, r, d) => { const q = Promise.resolve(p).then(f, r); if (d) q.then((v) => $settle(d, v), (e) => $reject(d, e)); };
   ${innerStatics}
-${fns.join('')}
-  ${this.opts.lib ? `return f${entry};\n}` : `${this.startModule !== undefined ? `$startModule(${this.startModule});` : entries.map((e) => `f${e}();`).join(' ')}\n${split ? '})();\n' : ''}})();`}
+${srcs.join('')}
+  ${this.opts.lib ? `return f${entry};\n}` : `${this.startModule !== undefined ? `$startModule(${this.startModule});` : entries.map((e) => ovFix(`f${e}();`)).join(' ')}\n${split ? '})();\n' : ''}})();`}
 `;
   }
 }
@@ -4958,7 +5065,7 @@ export function raise(binPath, builtinsPath, opts = {}) {
 if (process.argv[1] && process.argv[1].endsWith('raise.mjs')) {
   const args = process.argv.slice(2);
   const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
-  const { code, stats } = raise(args[0], opt('--builtins', null), { count: args.includes('--count'), lib: args.includes('--lib'), sample: +opt('--sample', 0), map: opt('--map', null), structure: !args.includes('--no-structure'), reach: args.includes('--reach') ? (opt('--reach', '') || '').split(',').filter((x) => /^\d+$/.test(x)).map(Number) : null, reachMax: +opt('--reach-max', 0), startModule: opt('--start-module', null) === null ? null : +opt('--start-module', 0), budget: +opt('--budget', 0), progress: args.includes('--progress'), noRecords: args.includes('--no-records'), fnames: opt('--fnames', null), letLocals: args.includes('--let'), alias: !args.includes('--no-alias'), ssa: args.includes('--ssa') });
+  const { code, stats } = raise(args[0], opt('--builtins', null), { count: args.includes('--count'), lib: args.includes('--lib'), sample: +opt('--sample', 0), map: opt('--map', null), structure: !args.includes('--no-structure'), reach: args.includes('--reach') ? (opt('--reach', '') || '').split(',').filter((x) => /^\d+$/.test(x)).map(Number) : null, reachMax: +opt('--reach-max', 0), startModule: opt('--start-module', null) === null ? null : +opt('--start-module', 0), reachHot: opt('--reach-hot', null), budget: +opt('--budget', 0), progress: args.includes('--progress'), noRecords: args.includes('--no-records'), fnames: opt('--fnames', null), letLocals: args.includes('--let'), alias: !args.includes('--no-alias'), ssa: args.includes('--ssa') });
   if (opt('--out', null)) fs.writeFileSync(opt('--out'), code); else process.stdout.write(code);
   if (args.includes('--stats')) {
     const s = { ...stats }; delete s.perFn;
