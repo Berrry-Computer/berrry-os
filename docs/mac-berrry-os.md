@@ -427,7 +427,10 @@ checks: the Mac has no competing SIGSEGV handler), force-loaded so its
 `berrry_wine_install` replaces Runtime.m's weak no-op. Guest threads are
 `wine_threads.c` pthreads; sound goes through `hosts/mac/MacPCM.m` (the iOS
 native PCM sink without AVAudioSession, an AVAudioSourceNode on an
-AVAudioEngine; `BERRRY_MUTE=1` keeps it closed); Glide/OpenGL/D3D programs
+AVAudioEngine; `BERRRY_MUTE=1` keeps it closed; `BERRRY_PCM_CAPTURE=<path>`
+runs it at mixer volume 0 and writes, at exit, `<path>.wav` (what CoreAudio
+pulled) and `<path>.json` (frames, underruns, peak, RMS): DX-Ball 34 s and
+StarCraft 48 s through the briefing, 0 underrun frames); Glide/OpenGL/D3D programs
 draw through the GPU stream on ANGLE's worker (the app's own EGL context).
 Without a GL context (`BERRRY_APP_GL=0`, or no ANGLE) the CPU executor
 `gps_soft` runs the same stream, now the default wherever GL is missing
