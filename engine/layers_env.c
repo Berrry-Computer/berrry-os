@@ -932,6 +932,55 @@ LAYERS_FN(js_gl_create_buffer) {
                                                           (const float *)bytes, len / sizeof(float)));
 }
 
+/* createIndexBuffer(Uint16Array): indices for DRAW_ELEMENTS. */
+LAYERS_FN(js_gl_create_index_buffer) {
+    LAYERS_ENGINE();
+    if (!e || argc < 1) return JS_NewInt32(ctx, 0);
+    size_t offset = 0, byte_len = 0, bpe = 0;
+    JSValue buf = JS_GetTypedArrayBuffer(ctx, argv[0], &offset, &byte_len, &bpe);
+    if (JS_IsException(buf)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return JS_NewInt32(ctx, 0);
+    }
+    JS_FreeValue(ctx, buf);
+    uint8_t *bytes = NULL;
+    size_t len = 0;
+    if (bpe != 2 || !typed_bytes(ctx, argv[0], &bytes, &len) || len < 2 || len % 2)
+        return JS_NewInt32(ctx, 0);
+    return JS_NewInt32(ctx, layer_engine_gl_create_index_buffer(e, layer_owner(r),
+                                                                (const uint16_t *)bytes, len / 2));
+}
+
+static void gl_kick(Runner *r);
+
+/* updateBuffer(id, Float32Array | Uint16Array): new contents for a buffer
+ * (the array type must match the buffer's kind); re-uploaded before its next
+ * draw. The GL worker reads buffers under the app lock, so swap under it. */
+LAYERS_FN(js_gl_update_buffer) {
+    LAYERS_ENGINE();
+    if (!e || argc < 2) return JS_NewBool(ctx, 0);
+    int id = (int)arg_num(ctx, argc, argv, 0, 0);
+    size_t offset = 0, byte_len = 0, bpe = 0;
+    JSValue buf = JS_GetTypedArrayBuffer(ctx, argv[1], &offset, &byte_len, &bpe);
+    if (JS_IsException(buf)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return JS_NewBool(ctx, 0);
+    }
+    JS_FreeValue(ctx, buf);
+    uint8_t *bytes = NULL;
+    size_t len = 0;
+    if (!typed_bytes(ctx, argv[1], &bytes, &len) || !len || (bpe != 2 && bpe != 4) || len % bpe)
+        return JS_NewBool(ctx, 0);
+    int ok = 0;
+    layers_lock();
+    app_enter(e);
+    ok = layer_engine_gl_update_buffer(e, id, bytes, len / bpe, (int)bpe);
+    app_leave(e);
+    layers_unlock();
+    if (ok) gl_kick(r);
+    return JS_NewBool(ctx, ok);
+}
+
 LAYERS_FN(js_gl_create_program) {
     LAYERS_ENGINE();
     if (!e || argc < 2) return JS_NewInt32(ctx, 0);
@@ -945,14 +994,31 @@ LAYERS_FN(js_gl_create_surface) {
     LAYERS_ENGINE();
     if (!e || argc < 2) return JS_NULL;
     int w = (int)arg_num(ctx, argc, argv, 0, 0), h = (int)arg_num(ctx, argc, argv, 1, 0), tex = 0;
-    int id = layer_engine_gl_create_surface(e, layer_owner(r), w, h, &tex);
+    int depth = 0;
+    if (argc >= 3 && JS_IsObject(argv[2])) {
+        JSValue dv = JS_GetPropertyStr(ctx, argv[2], "depth");
+        depth = JS_ToBool(ctx, dv);
+        JS_FreeValue(ctx, dv);
+    }
+    int id = layer_engine_gl_create_surface_ex(e, layer_owner(r), w, h, depth, &tex);
     if (!id) return JS_NULL;
     JSValue out = JS_NewObject(ctx);
     set_int(ctx, out, "surface", id);
     set_int(ctx, out, "texture", tex);
     set_int(ctx, out, "w", w);
     set_int(ctx, out, "h", h);
+    JS_SetPropertyStr(ctx, out, "depth", JS_NewBool(ctx, depth));
     return out;
+}
+
+LAYERS_FN(js_gl_attrib) {
+    LAYERS_ENGINE();
+    if (!e || argc < 2) return JS_NewInt32(ctx, 0);
+    int program = (int)arg_num(ctx, argc, argv, 0, 0);
+    char *name = arg_str(ctx, argc, argv, 1);
+    int id = name ? layer_engine_gl_attrib(e, layer_owner(r), program, name) : 0;
+    free(name);
+    return JS_NewInt32(ctx, id);
 }
 
 LAYERS_FN(js_gl_uniform) {
@@ -991,7 +1057,26 @@ LAYERS_FN(js_gl_buffer) {
     set_int(ctx, ops, "UNIFORM2", LAYER_GL_UNIFORM2);
     set_int(ctx, ops, "UNIFORM4", LAYER_GL_UNIFORM4);
     set_int(ctx, ops, "DRAW", LAYER_GL_DRAW);
+    set_int(ctx, ops, "ENABLE", LAYER_GL_ENABLE);
+    set_int(ctx, ops, "DISABLE", LAYER_GL_DISABLE);
+    set_int(ctx, ops, "UNIFORM_MAT4", LAYER_GL_UNIFORM_MAT4);
+    set_int(ctx, ops, "ATTRIB", LAYER_GL_ATTRIB);
+    set_int(ctx, ops, "BIND_INDEX", LAYER_GL_BIND_INDEX);
+    set_int(ctx, ops, "DRAW_ELEMENTS", LAYER_GL_DRAW_ELEMENTS);
+    set_int(ctx, ops, "TEXTURE", LAYER_GL_TEXTURE);
+    set_int(ctx, ops, "UNIFORM3", LAYER_GL_UNIFORM3);
     JS_SetPropertyStr(ctx, out, "ops", ops);
+    JSValue caps = JS_NewObject(ctx);
+    set_int(ctx, caps, "DEPTH_TEST", LAYER_GL_CAP_DEPTH_TEST);
+    set_int(ctx, caps, "CULL_FACE", LAYER_GL_CAP_CULL_FACE);
+    set_int(ctx, caps, "BLEND", LAYER_GL_CAP_BLEND);
+    JS_SetPropertyStr(ctx, out, "caps", caps);
+    JSValue blends = JS_NewObject(ctx);
+    set_int(ctx, blends, "ALPHA", LAYER_GL_BLEND_ALPHA);
+    set_int(ctx, blends, "ADDITIVE", LAYER_GL_BLEND_ADDITIVE);
+    set_int(ctx, blends, "PREMULTIPLIED", LAYER_GL_BLEND_PREMULTIPLIED);
+    JS_SetPropertyStr(ctx, out, "blends", blends);
+    set_int(ctx, out, "textureUnits", LAYER_GL_TEXTURE_UNITS);
     JSValue modes = JS_NewObject(ctx);
     set_int(ctx, modes, "TRIANGLES", LAYER_GL_TRIANGLES);
     set_int(ctx, modes, "TRIANGLE_STRIP", LAYER_GL_TRIANGLE_STRIP);
@@ -1662,7 +1747,10 @@ void install_env_layers(JSContext *ctx, Runner *r, JSValue env) {
     put_fn(ctx, gl, "createBuffer", js_gl_create_buffer, 1);
     put_fn(ctx, gl, "createProgram", js_gl_create_program, 2);
     put_fn(ctx, gl, "createSurface", js_gl_create_surface, 2);
+    put_fn(ctx, gl, "createIndexBuffer", js_gl_create_index_buffer, 1);
+    put_fn(ctx, gl, "updateBuffer", js_gl_update_buffer, 2);
     put_fn(ctx, gl, "uniform", js_gl_uniform, 2);
+    put_fn(ctx, gl, "attrib", js_gl_attrib, 2);
     put_fn(ctx, gl, "buffer", js_gl_buffer, 0);
     put_fn(ctx, gl, "commit", js_gl_commit, 1);
     put_fn(ctx, gl, "repeat", js_gl_repeat, 1);

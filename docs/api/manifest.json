@@ -101,13 +101,16 @@
   "env.layers.discard": "fn/1",
   "env.layers.freeTexture": "fn/1",
   "env.layers.gl": "object",
+  "env.layers.gl.attrib": "fn/2",
   "env.layers.gl.buffer": "fn/0",
   "env.layers.gl.commit": "fn/1",
   "env.layers.gl.createBuffer": "fn/1",
+  "env.layers.gl.createIndexBuffer": "fn/1",
   "env.layers.gl.createProgram": "fn/2",
   "env.layers.gl.createSurface": "fn/2",
   "env.layers.gl.repeat": "fn/1",
   "env.layers.gl.uniform": "fn/2",
+  "env.layers.gl.updateBuffer": "fn/2",
   "env.layers.grid": "fn/3",
   "env.layers.keep": "fn/1",
   "env.layers.paint": "fn/4",
@@ -257,6 +260,14 @@
   "env.w": "number"
  },
  "hooks": {
+  "env.desktopInput": [
+   {
+    "arity": 0,
+    "fn": "js_desktop_input",
+    "at": "hosts/ios/Runtime.m:1572",
+    "host": "ios"
+   }
+  ],
   "env.keepalive": [
    {
     "arity": 3,
@@ -333,7 +344,7 @@
    {
     "arity": 3,
     "fn": "text_boundary",
-    "at": "hosts/ios/Runtime.m:1385",
+    "at": "hosts/ios/Runtime.m:1553",
     "host": "ios"
    }
   ],
@@ -341,7 +352,7 @@
    {
     "arity": 1,
     "fn": "text_repeat_drag",
-    "at": "hosts/ios/Runtime.m:1386",
+    "at": "hosts/ios/Runtime.m:1554",
     "host": "ios"
    }
   ],
@@ -349,7 +360,7 @@
    {
     "arity": 2,
     "fn": "text_word_range",
-    "at": "hosts/ios/Runtime.m:1387",
+    "at": "hosts/ios/Runtime.m:1555",
     "host": "ios"
    }
   ]

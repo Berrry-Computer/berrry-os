@@ -41,8 +41,14 @@ export const GL_REPEAT_CAP = 512;
 export const GL_UNIFORM_FLOAT_CAP = 32768;
 export const GL_TIME_SLOT = GL_UNIFORM_FLOAT_CAP - 4;
 // layer_engine.h
-export const GL_OP = { CLEAR: 1, USE_PROGRAM: 2, BIND_BUFFER: 3, UNIFORM1: 4, UNIFORM2: 5, UNIFORM4: 6, DRAW: 7 };
+export const GL_OP = { CLEAR: 1, USE_PROGRAM: 2, BIND_BUFFER: 3, UNIFORM1: 4, UNIFORM2: 5, UNIFORM4: 6, DRAW: 7,
+  ENABLE: 8, DISABLE: 9, UNIFORM_MAT4: 10, ATTRIB: 11, BIND_INDEX: 12, DRAW_ELEMENTS: 13, TEXTURE: 14, UNIFORM3: 15 };
 export const GL_MODE = { TRIANGLES: 0, TRIANGLE_STRIP: 1, LINES: 2 };
+export const GL_CAP = { DEPTH_TEST: 1, CULL_FACE: 2, BLEND: 3 };
+export const GL_BLEND = { ALPHA: 0, ADDITIVE: 1, PREMULTIPLIED: 2 };
+export const GL_TEX = { NEAREST: 1, REPEAT: 2 };
+export const GL_TEXTURE_UNITS = 8;
+export const GL_SAMPLED_CAP = 64;
 
 export const FIELD = {
   POS_X: 0, POS_Y: 1, BOUNDS_W: 2, BOUNDS_H: 3, ANCHOR_X: 4, ANCHOR_Y: 5,
@@ -189,7 +195,7 @@ export class LayerEngine {
     this.frameSamples = []; this.fpsLabel = 0; this.frameP95Label = 0; this.frameWorstLabel = 0;
     this.metricCountLabel = 0;
     // app GL (layer_model.c gl_*)
-    this.glBuffers = []; this.glPrograms = []; this.glSurfaces = []; this.glUniforms = [];
+    this.glBuffers = []; this.glPrograms = []; this.glSurfaces = []; this.glUniforms = []; this.glSampled = [];
     this.glCommands = new Uint32Array(GL_COMMAND_CAP * 4);
     this.glUniformValues = new Float32Array(GL_UNIFORM_FLOAT_CAP);
     this.glControl = new Uint32Array(8);
@@ -319,7 +325,22 @@ export class LayerEngine {
   setAppGL(x) { this.appGL = x || null; }
   glCreateBuffer(owner, values) {
     if (!values || !values.length || this.glBuffers.length >= GL_RESOURCE_CAP) return 0;
-    this.glBuffers.push({ owner: owner || '', values: new Float32Array(values), gpu: null, gpuDirty: true });
+    this.glBuffers.push({ owner: owner || '', values: new Float32Array(values), indices: null, gpu: null, gpuDirty: true });
+    this.glDirty = this.dirty = true;
+    return this.glBuffers.length;
+  }
+  glUpdateBuffer(id, data) {
+    if (!(id > 0) || id > this.glBuffers.length || !data || !data.length) return false;
+    const b = this.glBuffers[id - 1];
+    if (b.indices) { if (!(data instanceof Uint16Array)) return false; b.indices = new Uint16Array(data); }
+    else { if (!(data instanceof Float32Array)) return false; b.values = new Float32Array(data); }
+    b.gpuDirty = true;
+    this.glDirty = this.dirty = true;
+    return true;
+  }
+  glCreateIndexBuffer(owner, indices) {
+    if (!indices || !indices.length || this.glBuffers.length >= GL_RESOURCE_CAP) return 0;
+    this.glBuffers.push({ owner: owner || '', values: null, indices: new Uint16Array(indices), gpu: null, gpuDirty: true });
     this.glDirty = this.dirty = true;
     return this.glBuffers.length;
   }
@@ -329,22 +350,27 @@ export class LayerEngine {
     this.glDirty = this.dirty = true;
     return this.glPrograms.length;
   }
-  glCreateSurface(owner, w, h) {
+  glCreateSurface(owner, w, h, depth) {
     if (w <= 0 || h <= 0 || this.glSurfaces.length >= GL_RESOURCE_CAP ||
         (this.textureHandles.length >= MAX_LAYERS && !this.textureFree.length)) return null;
     const t = { uid: ++textureUid, pixels: new Uint32Array(w * h), w, h, refs: 1, version: 0, handle: 0 };
     this.textureAttach(t);
     t.signature = 'g' + t.handle;
     this.textures.unshift(t);
-    this.glSurfaces.push({ owner: owner || '', w, h, texture: t, fbo: null, tex: null });
+    this.glSurfaces.push({ owner: owner || '', w, h, depth: !!depth, texture: t, fbo: null, tex: null, depthRb: null });
     t.glSurface = this.glSurfaces.length;
     this.glDirty = this.dirty = true;
     return { surface: t.glSurface, texture: t.handle };
   }
   glUniform(owner, program, name) {
     if (!(program > 0) || program > this.glPrograms.length || !name || this.glUniforms.length >= GL_RESOURCE_CAP) return 0;
-    this.glUniforms.push({ owner: owner || '', name: trunc(name, 64), program, location: null, resolved: false });
+    this.glUniforms.push({ owner: owner || '', name: trunc(name, 64), program, location: null, resolved: false, attrib: false });
     return this.glUniforms.length;
+  }
+  glAttrib(owner, program, name) {
+    const id = this.glUniform(owner, program, name);
+    if (id) this.glUniforms[id - 1].attrib = true;
+    return id;
   }
   glCommit(head) {
     head >>>= 0;

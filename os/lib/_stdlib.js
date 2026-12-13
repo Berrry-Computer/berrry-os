@@ -148,8 +148,30 @@ function layerGL(env) {
     clear:function(r,g,b,a){command(shared.ops.CLEAR,put([r,g,b,a==null?1:a]),0);return this;},
     use:function(id){program=id|0;command(shared.ops.USE_PROGRAM,program,0);return this;},
     bind:function(id,size,stride){command(shared.ops.BIND_BUFFER,id,((stride||0)<<16)|(size||2));return this;},
-    uniform:function(id,list){list=Array.isArray(list)?list:[list];var op=list.length>=4?shared.ops.UNIFORM4:list.length>=2?shared.ops.UNIFORM2:shared.ops.UNIFORM1;command(op,id,put(list.slice(0,op===shared.ops.UNIFORM4?4:op===shared.ops.UNIFORM2?2:1)));return this;},
+    uniform:function(id,list){list=(Array.isArray(list)||ArrayBuffer.isView(list))?list:[list];var o=shared.ops,n=list.length;
+      if(n>=16&&o.UNIFORM_MAT4){command(o.UNIFORM_MAT4,id,put(Array.prototype.slice.call(list,0,16)));return this;}
+      var op=n>=4?o.UNIFORM4:n===3&&o.UNIFORM3?o.UNIFORM3:n>=2?o.UNIFORM2:o.UNIFORM1;
+      command(op,id,put(Array.prototype.slice.call(list,0,op===o.UNIFORM4?4:op===o.UNIFORM3?3:op===o.UNIFORM2?2:1)));return this;},
     draw:function(mode,first,count){command(shared.ops.DRAW,((mode||0)<<24)|((first||0)&0xffffff),count||0);return this;},
+    // 3D (engines with shared.ops.ENABLE; docs/gpu-layer-engine.md "App GL: 3D").
+    // A column-major 4x4 (Float32Array or array of 16).
+    mat4:function(id,m){command(shared.ops.UNIFORM_MAT4,id,put(Array.prototype.slice.call(m,0,16)));return this;},
+    // A named attribute (gl.attrib(program, name)) from a vertex buffer:
+    // size floats per vertex, stride and offset in floats (0 stride = packed).
+    attrib:function(aid,buf,size,stride,offset){command(shared.ops.ATTRIB,(buf&0xffff)|((aid&0xffff)<<16),((size||2)&255)|(((stride||0)&255)<<8)|(((offset||0)&0xffff)<<16));return this;},
+    index:function(id){command(shared.ops.BIND_INDEX,id,0);return this;},
+    drawElements:function(mode,first,count){command(shared.ops.DRAW_ELEMENTS,((mode||0)<<24)|((first||0)&0xffffff),count||0);return this;},
+    enable:function(cap,arg){command(shared.ops.ENABLE,cap,arg||0);return this;},
+    disable:function(cap){command(shared.ops.DISABLE,cap,0);return this;},
+    // depth(true) test+write, depth(true, true) test only, depth(false) off.
+    depth:function(on,readOnly){return on===false?this.disable(shared.caps.DEPTH_TEST):this.enable(shared.caps.DEPTH_TEST,readOnly?1:0);},
+    cull:function(on,front){return on===false?this.disable(shared.caps.CULL_FACE):this.enable(shared.caps.CULL_FACE,front?1:0);},
+    // blend('alpha'|'additive'|'premultiplied') or blend(false).
+    blend:function(mode){if(mode===false)return this.disable(shared.caps.BLEND);var b=shared.blends;return this.enable(shared.caps.BLEND,mode==='additive'?b.ADDITIVE:mode==='premultiplied'?b.PREMULTIPLIED:b.ALPHA);},
+    // Sample texture id (env.layers.paint/texture) on `unit` through sampler
+    // uniform `uid`. opts {nearest, repeat}. v=0 is the painted image's top row.
+    texture:function(unit,tex,uid,opts){var f=(opts&&opts.nearest?1:0)|(opts&&opts.repeat?2:0);command(shared.ops.TEXTURE,tex,(uid&0xffff)|((unit&255)<<16)|(f<<24));return this;},
+    has3d:!!(shared.ops&&shared.ops.ENABLE),
     // Point a uniform at the engine's time slot instead of a value of your
     // own: the worker refills it every frame, so the same committed batch
     // draws a different picture each vsync with no JS involved.

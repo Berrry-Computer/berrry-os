@@ -15,7 +15,8 @@
 // AppGL.create() returns null when no WebGL2 context comes up; the host
 // then reports appGl: false and the apps draw their software fallback.
 
-import { GL_OP, GL_MODE, GL_COMMAND_CAP, GL_REPEAT_CAP, GL_UNIFORM_FLOAT_CAP, GL_TIME_SLOT } from './layers.js';
+import { GL_OP, GL_MODE, GL_CAP, GL_BLEND, GL_TEX, GL_TEXTURE_UNITS, GL_SAMPLED_CAP,
+         GL_COMMAND_CAP, GL_REPEAT_CAP, GL_UNIFORM_FLOAT_CAP, GL_TIME_SLOT } from './layers.js';
 
 export class AppGL {
   static create(log) {
@@ -56,7 +57,11 @@ export class AppGL {
     if (old) {
       for (const p of old.glPrograms) if (p.gpu) gl.deleteProgram(p.gpu);
       for (const b of old.glBuffers) if (b.gpu) gl.deleteBuffer(b.gpu);
-      for (const s of old.glSurfaces) { if (s.fbo) gl.deleteFramebuffer(s.fbo); if (s.tex) gl.deleteTexture(s.tex); }
+      for (const s of old.glSurfaces) {
+        if (s.fbo) gl.deleteFramebuffer(s.fbo); if (s.tex) gl.deleteTexture(s.tex);
+        if (s.depthRb) gl.deleteRenderbuffer(s.depthRb);
+      }
+      for (const t of old.glSampled || []) if (t.gl) gl.deleteTexture(t.gl);
     }
     this.engine = e;
   }
@@ -97,16 +102,98 @@ export class AppGL {
     return true;
   }
   ensureBuffer(b) {
-    if (!b || !b.values || !b.values.length) return false;
+    const data = b && (b.indices || b.values);
+    if (!data || !data.length) return false;
     const gl = this.gl;
     if (!b.gpu) b.gpu = gl.createBuffer();
     if (!b.gpu) return false;
     if (b.gpuDirty) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, b.gpu);
-      gl.bufferData(gl.ARRAY_BUFFER, b.values, gl.STATIC_DRAW);
+      const target = b.indices ? gl.ELEMENT_ARRAY_BUFFER : gl.ARRAY_BUFFER;
+      gl.bindBuffer(target, b.gpu);
+      gl.bufferData(target, data, gl.STATIC_DRAW);
       b.gpuDirty = false;
     }
     return true;
+  }
+  // The state a batch and every surface switch start from (reset_app_gl_state).
+  resetState() {
+    const gl = this.gl;
+    gl.disable(gl.DEPTH_TEST); gl.depthMask(true);
+    gl.disable(gl.CULL_FACE); gl.disable(gl.BLEND);
+    for (let i = 0; i < 32 && this.attribMask; i++) {
+      if (this.attribMask & (1 << i)) { gl.disableVertexAttribArray(i); this.attribMask &= ~(1 << i); }
+    }
+  }
+  enableCap(cap, arg, on) {
+    const gl = this.gl;
+    if (cap === GL_CAP.DEPTH_TEST) {
+      if (on) { gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(!(arg & 1)); }
+      else { gl.disable(gl.DEPTH_TEST); gl.depthMask(true); }
+    } else if (cap === GL_CAP.CULL_FACE) {
+      if (on) { gl.enable(gl.CULL_FACE); gl.frontFace(gl.CCW); gl.cullFace(arg === 1 ? gl.FRONT : gl.BACK); }
+      else gl.disable(gl.CULL_FACE);
+    } else if (cap === GL_CAP.BLEND) {
+      if (!on) { gl.disable(gl.BLEND); return; }
+      gl.enable(gl.BLEND);
+      if (arg === GL_BLEND.ADDITIVE) gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      else if (arg === GL_BLEND.PREMULTIPLIED) gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      else gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    }
+  }
+  // sampled_texture: a painted texture as a GL texture, refreshed on change.
+  sampled(e, id, flags) {
+    const t = e.textureById(id), gl = this.gl;
+    if (!t || !t.pixels || t.glSurface || !(t.w > 0) || !(t.h > 0)) return null;
+    if (!e.glSampled) e.glSampled = [];
+    let slot = e.glSampled.find((x) => x.handle === id);
+    if (!slot) {
+      if (e.glSampled.length >= GL_SAMPLED_CAP) return null;
+      slot = { handle: id, uid: 0, version: -1, w: 0, h: 0, flags: -1, gl: null };
+      e.glSampled.push(slot);
+    }
+    if (!slot.gl) { slot.gl = gl.createTexture(); slot.uid = 0; }
+    gl.bindTexture(gl.TEXTURE_2D, slot.gl);
+    if (slot.uid !== t.uid || slot.version !== t.version || slot.w !== t.w || slot.h !== t.h) {
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, t.w, t.h, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+                    new Uint8Array(t.pixels.buffer, t.pixels.byteOffset, t.w * t.h * 4));
+      slot.uid = t.uid; slot.version = t.version; slot.w = t.w; slot.h = t.h; slot.flags = -1;
+    }
+    if (slot.flags !== flags) {
+      const f = (flags & GL_TEX.NEAREST) ? gl.NEAREST : gl.LINEAR;
+      const wrap = (flags & GL_TEX.REPEAT) ? gl.REPEAT : gl.CLAMP_TO_EDGE;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+      slot.flags = flags;
+    }
+    return slot.gl;
+  }
+  collectSampled(e) {
+    if (!e.glSampled || !e.glSampled.length) return;
+    e.glSampled = e.glSampled.filter((s) => {
+      const t = e.textureById(s.handle);
+      if (t && t.uid === s.uid) return true;
+      if (s.gl) this.gl.deleteTexture(s.gl);
+      return false;
+    });
+  }
+  // A uniform or attribute handle's location (null / -1 when it has none);
+  // a uniform also makes its program current.
+  location(e, id, attrib, st) {
+    if (!(id > 0) || id > e.glUniforms.length) return attrib ? -1 : null;
+    const u = e.glUniforms[id - 1];
+    if (!!u.attrib !== attrib) return attrib ? -1 : null;
+    const pid = u.program;
+    if (!(pid > 0) || pid > e.glPrograms.length || !this.ensureProgram(e.glPrograms[pid - 1])) return attrib ? -1 : null;
+    const p = e.glPrograms[pid - 1], gl = this.gl;
+    if (!u.resolved) {
+      u.location = attrib ? gl.getAttribLocation(p.gpu, u.name) : gl.getUniformLocation(p.gpu, u.name);
+      u.resolved = true;
+    }
+    if (!attrib && st.program !== pid) { gl.useProgram(p.gpu); st.program = pid; }
+    return u.location;
   }
   beginSurface(e, id) {
     if (!(id > 0) || id > e.glSurfaces.length) return null;
@@ -126,6 +213,15 @@ export class AppGL {
     if (!s.fbo) s.fbo = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, s.fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, s.tex, 0);
+    if (s.depth) {
+      if (!s.depthRb) {
+        s.depthRb = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, s.depthRb);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, s.w, s.h);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+      }
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, s.depthRb);
+    }
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
       this.log('app GL surface ' + id + ' framebuffer incomplete');
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -150,9 +246,14 @@ export class AppGL {
   // exec_app_gl_commands
   exec(e, cmds, count, retain) {
     const gl = this.gl, U = e.glUniformValues;
-    let surface = 0, program = 0, changed = false;
+    const st = { program: 0 };
+    let surface = 0, changed = false, index = 0, units = 0, cur = null;
     const touched = [];
     if (retain) e.glRepeatCount = 0;
+    this.collectSampled(e);
+    this.attribMask = this.attribMask || 0;
+    this.resetState();
+    const mode = (m) => (m === GL_MODE.TRIANGLE_STRIP ? gl.TRIANGLE_STRIP : m === GL_MODE.LINES ? gl.LINES : gl.TRIANGLES);
     for (let ci = 0; ci < count; ci++) {
       const o = ci * 4;
       if (retain && e.glRepeatCount < GL_REPEAT_CAP) {
@@ -163,60 +264,100 @@ export class AppGL {
       if (sid !== surface) {
         const s = this.beginSurface(e, sid);
         if (!s) continue;
-        surface = sid; program = 0;
+        surface = sid; st.program = 0; index = 0; cur = s;
+        this.resetState();
         if (touched.indexOf(s) < 0) touched.push(s);
       }
       if (op === GL_OP.CLEAR) {
         const off = cmds[o + 2];
         if (off + 3 < GL_UNIFORM_FLOAT_CAP) {
           gl.clearColor(U[off], U[off + 1], U[off + 2], U[off + 3]);
-          gl.clear(gl.COLOR_BUFFER_BIT);
+          if (cur.depth) { gl.depthMask(true); gl.clearDepth(1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); }
+          else gl.clear(gl.COLOR_BUFFER_BIT);
         }
       } else if (op === GL_OP.USE_PROGRAM) {
         const id = cmds[o + 2] | 0;
         if (id > 0 && id <= e.glPrograms.length && this.ensureProgram(e.glPrograms[id - 1])) {
           gl.useProgram(e.glPrograms[id - 1].gpu);
-          program = id;
+          st.program = id;
         }
       } else if (op === GL_OP.BIND_BUFFER) {
         const id = cmds[o + 2] | 0, size = cmds[o + 3] & 0xffff, stride = cmds[o + 3] >>> 16;
-        if (id > 0 && id <= e.glBuffers.length && program > 0 && size >= 1 && size <= 4 &&
-            this.ensureBuffer(e.glBuffers[id - 1])) {
-          const loc = e.glPrograms[program - 1].aPosition;
+        if (id > 0 && id <= e.glBuffers.length && st.program > 0 && size >= 1 && size <= 4 &&
+            !e.glBuffers[id - 1].indices && this.ensureBuffer(e.glBuffers[id - 1])) {
+          const loc = e.glPrograms[st.program - 1].aPosition;
           if (loc >= 0) {
             gl.bindBuffer(gl.ARRAY_BUFFER, e.glBuffers[id - 1].gpu);
             gl.enableVertexAttribArray(loc);
+            if (loc < 32) this.attribMask |= 1 << loc;
             gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride > 0 ? stride * 4 : 0, 0);
           }
         }
-      } else if (op === GL_OP.UNIFORM1 || op === GL_OP.UNIFORM2 || op === GL_OP.UNIFORM4) {
-        const id = cmds[o + 2] | 0, off = cmds[o + 3];
-        const n = op === GL_OP.UNIFORM1 ? 1 : op === GL_OP.UNIFORM2 ? 2 : 4;
-        if (id > 0 && id <= e.glUniforms.length && off + n <= GL_UNIFORM_FLOAT_CAP) {
-          const u = e.glUniforms[id - 1], pid = u.program;
-          if (pid > 0 && pid <= e.glPrograms.length && this.ensureProgram(e.glPrograms[pid - 1])) {
-            const p = e.glPrograms[pid - 1];
-            if (!u.resolved) { u.location = gl.getUniformLocation(p.gpu, u.name); u.resolved = true; }
-            if (program !== pid) { gl.useProgram(p.gpu); program = pid; }
-            if (u.location) {
-              if (n === 1) gl.uniform1f(u.location, U[off]);
-              else if (n === 2) gl.uniform2f(u.location, U[off], U[off + 1]);
-              else gl.uniform4f(u.location, U[off], U[off + 1], U[off + 2], U[off + 3]);
-            }
+      } else if (op === GL_OP.ATTRIB) {
+        const id = cmds[o + 2] & 0xffff, aid = cmds[o + 2] >>> 16;
+        const size = cmds[o + 3] & 0xff, stride = (cmds[o + 3] >>> 8) & 0xff, offset = cmds[o + 3] >>> 16;
+        if (id > 0 && id <= e.glBuffers.length && !e.glBuffers[id - 1].indices && size >= 1 && size <= 4 &&
+            this.ensureBuffer(e.glBuffers[id - 1])) {
+          const loc = this.location(e, aid, true, st);
+          if (loc >= 0) {
+            gl.bindBuffer(gl.ARRAY_BUFFER, e.glBuffers[id - 1].gpu);
+            gl.enableVertexAttribArray(loc);
+            if (loc < 32) this.attribMask |= 1 << loc;
+            gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride * 4, offset * 4);
           }
         }
-      } else if (op === GL_OP.DRAW && program > 0) {
-        const mode = cmds[o + 2] >>> 24, first = cmds[o + 2] & 0xffffff;
-        gl.drawArrays(mode === GL_MODE.TRIANGLE_STRIP ? gl.TRIANGLE_STRIP : mode === GL_MODE.LINES ? gl.LINES : gl.TRIANGLES,
-                      first, cmds[o + 3]);
+      } else if (op === GL_OP.BIND_INDEX) {
+        const id = cmds[o + 2] | 0;
+        if (id > 0 && id <= e.glBuffers.length && e.glBuffers[id - 1].indices && this.ensureBuffer(e.glBuffers[id - 1])) {
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, e.glBuffers[id - 1].gpu);
+          index = id;
+        }
+      } else if (op === GL_OP.UNIFORM1 || op === GL_OP.UNIFORM2 || op === GL_OP.UNIFORM3 ||
+                 op === GL_OP.UNIFORM4 || op === GL_OP.UNIFORM_MAT4) {
+        const off = cmds[o + 3];
+        const n = op === GL_OP.UNIFORM1 ? 1 : op === GL_OP.UNIFORM2 ? 2 : op === GL_OP.UNIFORM3 ? 3 : op === GL_OP.UNIFORM4 ? 4 : 16;
+        if (off + n <= GL_UNIFORM_FLOAT_CAP) {
+          const loc = this.location(e, cmds[o + 2] | 0, false, st);
+          if (loc) {
+            if (n === 1) gl.uniform1f(loc, U[off]);
+            else if (n === 2) gl.uniform2f(loc, U[off], U[off + 1]);
+            else if (n === 3) gl.uniform3f(loc, U[off], U[off + 1], U[off + 2]);
+            else if (n === 4) gl.uniform4f(loc, U[off], U[off + 1], U[off + 2], U[off + 3]);
+            else gl.uniformMatrix4fv(loc, false, U.subarray(off, off + 16));
+          }
+        }
+      } else if (op === GL_OP.TEXTURE) {
+        const uid = cmds[o + 3] & 0xffff, unit = (cmds[o + 3] >>> 16) & 0xff, flags = cmds[o + 3] >>> 24;
+        if (unit < GL_TEXTURE_UNITS) {
+          gl.activeTexture(gl.TEXTURE0 + unit);
+          if (!this.sampled(e, cmds[o + 2] >>> 0, flags)) gl.bindTexture(gl.TEXTURE_2D, null);
+          units |= 1 << unit;
+          gl.activeTexture(gl.TEXTURE0);
+          const loc = this.location(e, uid, false, st);
+          if (loc) gl.uniform1i(loc, unit);
+        }
+      } else if (op === GL_OP.ENABLE || op === GL_OP.DISABLE) {
+        this.enableCap(cmds[o + 2], cmds[o + 3], op === GL_OP.ENABLE);
+      } else if (op === GL_OP.DRAW && st.program > 0) {
+        gl.drawArrays(mode(cmds[o + 2] >>> 24), cmds[o + 2] & 0xffffff, cmds[o + 3]);
+      } else if (op === GL_OP.DRAW_ELEMENTS && st.program > 0 && index > 0) {
+        const first = cmds[o + 2] & 0xffffff, n = cmds[o + 3];
+        if (first + n <= e.glBuffers[index - 1].indices.length)
+          gl.drawElements(mode(cmds[o + 2] >>> 24), n, gl.UNSIGNED_SHORT, first * 2);
       }
       changed = true;
     }
+    this.resetState();
+    for (let u = 0; u < GL_TEXTURE_UNITS; u++) {
+      if (units & (1 << u)) { gl.activeTexture(gl.TEXTURE0 + u); gl.bindTexture(gl.TEXTURE_2D, null); }
+    }
+    gl.activeTexture(gl.TEXTURE0);
     const t0 = performance.now();
     for (const s of touched) this.readBack(e, s);
     this.stats.readMs += performance.now() - t0;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
     return changed;
   }
 

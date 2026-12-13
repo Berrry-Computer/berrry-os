@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "spec": "app.gl3dtest@full",
+  "about": "App GL 3D ops (depth surface, index buffers, attribs, mat4, culling, blending, sampled paint texture). Conformance runs keep appGl false on both sides, so this gates the no-GL fallback; run-web --query gl=1 renders the cubes in WebGL2",
+  "geometry": {"w": 600, "h": 800, "dpi": 160},
+  "cadence": "vsync",
+  "panel": "lcd",
+  "events": [
+    {"t": 0},
+    {"t": 400, "settle": true},
+    {"t": 700, "tapAt": [300, 400]},
+    {"t": 900, "settle": true}
+  ],
+  "compare": ["api", "calls", "zones", "scene", "state", "errors", "pixels"]
+}

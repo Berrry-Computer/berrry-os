@@ -470,7 +470,10 @@ void layer_engine_destroy(LayerEngine* e) {
         free(e->textures);
         e->textures = next;
     }
-    for (int i = 0; i < e->gl_buffer_count; i++) free(e->gl_buffers[i].values);
+    for (int i = 0; i < e->gl_buffer_count; i++) {
+        free(e->gl_buffers[i].values);
+        free(e->gl_buffers[i].indices);
+    }
     for (int i = 0; i < e->gl_program_count; i++) {
         free(e->gl_programs[i].vertex_source);
         free(e->gl_programs[i].fragment_source);
@@ -1081,6 +1084,37 @@ int layer_engine_gl_create_buffer(LayerEngine* e, const char* owner,
     return ++e->gl_buffer_count;
 }
 
+int layer_engine_gl_update_buffer(LayerEngine* e, int id, const void* data, size_t count,
+                                  int elem_size) {
+    if (!e || id <= 0 || id > e->gl_buffer_count || !data || !count) return 0;
+    AppGLBuffer* b = &e->gl_buffers[id - 1];
+    size_t elem = b->indices ? sizeof(uint16_t) : sizeof(float);
+    if ((size_t)elem_size != elem) return 0;
+    void* copy = malloc(count * elem);
+    if (!copy) return 0;
+    memcpy(copy, data, count * elem);
+    if (b->indices) { free(b->indices); b->indices = (uint16_t*)copy; }
+    else { free(b->values); b->values = (float*)copy; }
+    b->count = count;
+    b->gpu_dirty = 1;
+    e->gl_dirty = e->dirty = 1;
+    return 1;
+}
+
+int layer_engine_gl_create_index_buffer(LayerEngine* e, const char* owner,
+                                        const uint16_t* indices, size_t count) {
+    if (!e || !indices || !count || e->gl_buffer_count >= GL_RESOURCE_CAP) return 0;
+    AppGLBuffer* b = &e->gl_buffers[e->gl_buffer_count];
+    b->indices = (uint16_t*)malloc(count * sizeof(uint16_t));
+    if (!b->indices) return 0;
+    memcpy(b->indices, indices, count * sizeof(uint16_t));
+    snprintf(b->owner, sizeof(b->owner), "%s", owner ? owner : "");
+    b->count = count;
+    b->gpu_dirty = 1;
+    e->gl_dirty = e->dirty = 1;
+    return ++e->gl_buffer_count;
+}
+
 int layer_engine_gl_create_program(LayerEngine* e, const char* owner,
                                    const char* vertex_source,
                                    const char* fragment_source) {
@@ -1102,6 +1136,11 @@ int layer_engine_gl_create_program(LayerEngine* e, const char* owner,
 
 int layer_engine_gl_create_surface(LayerEngine* e, const char* owner,
                                    int w, int h, int* texture_id) {
+    return layer_engine_gl_create_surface_ex(e, owner, w, h, 0, texture_id);
+}
+
+int layer_engine_gl_create_surface_ex(LayerEngine* e, const char* owner,
+                                      int w, int h, int depth, int* texture_id) {
     if (!e || w <= 0 || h <= 0 || e->gl_surface_count >= GL_RESOURCE_CAP ||
         e->texture_handle_count >= MAX_LAYERS) return 0;
     LayerTexture* t = (LayerTexture*)calloc(1, sizeof(*t));
@@ -1115,6 +1154,7 @@ int layer_engine_gl_create_surface(LayerEngine* e, const char* owner,
     AppGLSurface* s = &e->gl_surfaces[e->gl_surface_count];
     snprintf(s->owner, sizeof(s->owner), "%s", owner ? owner : "");
     s->w = w; s->h = h; s->texture_handle = t->handle;
+    s->depth = depth ? 1 : 0;
     int handle = ++e->gl_surface_count;
     t->gl_surface_handle = handle;
     if (texture_id) *texture_id = t->handle;
@@ -1132,6 +1172,13 @@ int layer_engine_gl_uniform(LayerEngine* e, const char* owner,
     u->program_handle = program_id;
     u->location = -1;
     return ++e->gl_uniform_count;
+}
+
+int layer_engine_gl_attrib(LayerEngine* e, const char* owner,
+                           int program_id, const char* name) {
+    int id = layer_engine_gl_uniform(e, owner, program_id, name);
+    if (id) e->gl_uniform_handles[id - 1].attrib = 1;
+    return id;
 }
 
 uint32_t* layer_engine_gl_command_words(LayerEngine* e, size_t* word_count) {

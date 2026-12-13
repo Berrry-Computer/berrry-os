@@ -16,7 +16,7 @@
 // either, so both sides answer the same).
 
 import { LayerEngine, EASE, MASK, METRIC, ICON, FIELD_NAMES, MAX_LAYERS, FIELD_COUNT, PATCH_CAPACITY,
-         GL_COMMAND_CAP, GL_UNIFORM_FLOAT_CAP, GL_OP, GL_MODE } from './layers.js';
+         GL_COMMAND_CAP, GL_UNIFORM_FLOAT_CAP, GL_OP, GL_MODE, GL_CAP, GL_BLEND, GL_TEXTURE_UNITS } from './layers.js';
 import { setStraightAlpha, paperColor } from './ctx.js';
 
 const f = Math.fround;
@@ -375,6 +375,16 @@ export class LayersHost {
         const v = new Float32Array(new Uint8Array(a.buffer, a.byteOffset, a.byteLength).slice().buffer);
         return e.glCreateBuffer(L.owner(), v);
       },
+      createIndexBuffer() {
+        const e = L.get(), a = arguments[0];
+        if (arguments.length < 1 || !(a instanceof Uint16Array) || a.length < 1) return 0;
+        return e.glCreateIndexBuffer(L.owner(), a.slice());
+      },
+      updateBuffer() {
+        const e = L.get();
+        if (arguments.length < 2 || !ArrayBuffer.isView(arguments[1])) return false;
+        return e.glUpdateBuffer(ci(anum(arguments, 0, 0)), arguments[1]);
+      },
       createProgram() {
         const e = L.get();
         if (arguments.length < 2) return 0;
@@ -385,8 +395,15 @@ export class LayersHost {
         const e = L.get();
         if (arguments.length < 2) return null;
         const w = ci(anum(arguments, 0, 0)), h = ci(anum(arguments, 1, 0));
-        const r = e.glCreateSurface(L.owner(), w, h);
-        return r ? { surface: r.surface, texture: r.texture, w, h } : null;
+        const o = arguments[2], depth = !!(o && typeof o === 'object' && o.depth);
+        const r = e.glCreateSurface(L.owner(), w, h, depth);
+        return r ? { surface: r.surface, texture: r.texture, w, h, depth } : null;
+      },
+      attrib() {
+        const e = L.get();
+        if (arguments.length < 2) return 0;
+        const name = astr(arguments, 1);
+        return name ? e.glAttrib(L.owner(), ci(anum(arguments, 0, 0)), name) : 0;
       },
       uniform() {
         const e = L.get();
@@ -399,7 +416,8 @@ export class LayersHost {
         if (!glShared || glShared.e !== e) {
           glShared = { e, out: { commands: e.glCommands, uniforms: e.glUniformValues, control: e.glControl,
             commandCapacity: GL_COMMAND_CAP, uniformCapacity: GL_UNIFORM_FLOAT_CAP, timeSlot: GL_UNIFORM_FLOAT_CAP - 4,
-            ops: Object.assign({}, GL_OP), modes: Object.assign({}, GL_MODE) } };
+            ops: Object.assign({}, GL_OP), modes: Object.assign({}, GL_MODE), caps: Object.assign({}, GL_CAP),
+            blends: Object.assign({}, GL_BLEND), textureUnits: GL_TEXTURE_UNITS } };
         }
         return glShared.out;
       },
@@ -414,7 +432,7 @@ export class LayersHost {
         return e.glRepeat(arguments.length ? !!arguments[0] : true);
       },
     };
-    const GL = { createBuffer: 1, createProgram: 2, createSurface: 2, uniform: 2, buffer: 0, commit: 1, repeat: 1 };
+    const GL = { createBuffer: 1, createProgram: 2, createSurface: 2, createIndexBuffer: 1, updateBuffer: 2, uniform: 2, attrib: 2, buffer: 0, commit: 1, repeat: 1 };
     for (const k in GL) Object.defineProperty(gl[k], 'length', { value: GL[k] });
     layers.gl = gl;
     env.layers = layers;

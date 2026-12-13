@@ -166,7 +166,8 @@ typedef struct {
 
 typedef struct {
     char owner[OWNER_LEN];
-    float* values;
+    float* values;          /* vertex data (count floats), or NULL ... */
+    uint16_t* indices;      /* ... index data (count uint16) for DRAW_ELEMENTS */
     size_t count;
     unsigned int gpu_buffer;
     int gpu_dirty;
@@ -186,6 +187,9 @@ typedef struct {
     int w, h;
     int texture_handle;
     unsigned int framebuffer;
+    int depth;                  /* asked for a depth buffer */
+    unsigned int depth_rb;      /* executor-owned, depth_w x depth_h */
+    int depth_w, depth_h;
 } AppGLSurface;
 
 typedef struct {
@@ -194,7 +198,20 @@ typedef struct {
     char name[64];
     int location;
     int resolved;
+    int attrib;                 /* 1 = a vertex attribute (gl.attrib), not a uniform */
 } AppGLUniform;
+
+/* A painted texture (env.layers.paint/texture) an app shader samples
+ * (LAYER_GL_TEXTURE). The executor owns the GL name in its own context and
+ * re-uploads when the texture's (serial, version) moves; an entry whose id
+ * died is deleted on the next batch. */
+#define GL_SAMPLED_CAP 64
+typedef struct {
+    int handle;
+    uint32_t serial, version;
+    int w, h, flags;
+    unsigned int gl;
+} AppGLSampled;
 
 struct LayerEngine {
     FrameBuffer* fb;
@@ -239,6 +256,8 @@ struct LayerEngine {
     int gl_program_count;
     int gl_surface_count;
     int gl_uniform_count;
+    AppGLSampled gl_sampled[GL_SAMPLED_CAP];
+    int gl_sampled_count;
     uint32_t* gl_commands;
     float* gl_uniform_values;
     uint32_t* gl_control_words;

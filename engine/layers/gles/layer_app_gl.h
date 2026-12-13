@@ -36,6 +36,11 @@ int layer_app_gl_drain(LayerEngine* e, const LayerAppGLHooks* hooks);
  * the time slot. 0 = nothing retained or repeat is off. */
 int layer_app_gl_replay(LayerEngine* e, int64_t now_ms, const LayerAppGLHooks* hooks);
 
+/* Delete the executor's own GL names (depth renderbuffers, sampled painted
+ * textures) with the host's context current: a host that keeps the engine
+ * but drops or rebuilds its context (Android detach) calls this first. */
+void layer_app_gl_release(LayerEngine* e);
+
 /* There is something to execute: new commands, or a batch to repeat. */
 int layer_app_gl_pending(const LayerEngine* e);
 

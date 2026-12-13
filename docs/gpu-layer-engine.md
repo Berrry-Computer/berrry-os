@@ -109,9 +109,13 @@ env.layers.upload(textureId)      hand a painted texture to the GPU on the next
 uiPrewarm(env, tree)              paint a ui tree's canvases into the same cache
                                   the reconcile reads, without declaring layers
 env.layers.gl.createBuffer        retained vertex data, uploaded by render worker
+env.layers.gl.createIndexBuffer   retained uint16 indices (drawElements)
+env.layers.gl.updateBuffer        new contents for a buffer, re-uploaded once
 env.layers.gl.createProgram       retained app shader program
-env.layers.gl.createSurface       FBO-backed compositor texture
+env.layers.gl.createSurface       FBO-backed compositor texture; {depth: true}
+                                  adds a depth renderbuffer
 env.layers.gl.uniform             retained uniform-location handle
+env.layers.gl.attrib              retained named-attribute handle
 layerGL(env)                      no-copy command/uniform encoder; one commit
 layout(env)                       change-only retained declaration; may return
                                   an env.ui keyed component tree
@@ -633,8 +637,73 @@ Geometry/programs/surfaces are uploaded once and referenced by
 handle; the per-frame command stream is small (a few binds +
 draws per layer), so its bridge cost is negligible. Heavy data
 (vertices) never crosses per frame. The implemented JS command set covers
-clear, program/buffer bind, scalar/vector uniforms, and triangles, strips or
-lines. Surface textures compose through the ordinary layer path.
+clear, program/buffer bind, scalar/vector/matrix uniforms, named attributes,
+indexed and plain draws (triangles, strips or lines), depth test, culling,
+blending and sampling painted textures. Surface textures compose through the
+ordinary layer path.
+
+### App GL: 3D (December 2026)
+
+One executor (`engine/layers/gles/layer_app_gl.c`, ported to WebGL2 in
+`hosts/web/host/gl.js`) runs the stream on every GL host: Android's
+compositor worker, the iOS GL thread, the Mac on ANGLE, the browser. A host
+without app GL (Kindle, the host runner, software Android) keeps `appGl`
+false, records the same stream and never runs it; apps draw their fallback.
+
+```
+resources (env.layers.gl)
+  createSurface(w, h, {depth: true}) -> {surface, texture, w, h, depth}
+                                     depth: a DEPTH_COMPONENT24 renderbuffer,
+                                     cleared with the colour by CLEAR
+  createIndexBuffer(Uint16Array)     -> buffer id (same id space as createBuffer)
+  updateBuffer(id, Float32Array | Uint16Array)
+                                     replace a buffer's data (the array kind
+                                     must match the buffer; the size may
+                                     change); uploaded before its next use.
+                                     Resources are never freed, so geometry
+                                     that changes reuses its buffers this way
+  attrib(program, name)              -> attribute handle (shares the uniform
+                                     handle table and its cap of 256)
+
+commands (16 bytes: op, surface, a, b; layerGL(env) method in brackets)
+  8  ENABLE        a=cap b=arg   [depth(on, readOnly) cull(on, front) blend(mode)]
+                   DEPTH_TEST b&1 = test without writing (LEQUAL)
+                   CULL_FACE  b 0 = cull back faces (CCW is front), 1 = front
+                   BLEND      b 0 alpha, 1 additive (src*a + dst),
+                              2 premultiplied
+  9  DISABLE       a=cap         [depth(false) cull(false) blend(false)]
+  10 UNIFORM_MAT4  a=uniform b=offset of 16 floats, column-major   [mat4(id, m)]
+  11 ATTRIB        a=buffer|attrib<<16, b=size|stride<<8|offset<<16 (floats)
+                                 [attrib(aid, buf, size, stride, offset)]
+  12 BIND_INDEX    a=index buffer                                  [index(id)]
+  13 DRAW_ELEMENTS a=mode<<24|first index, b=count (uint16)
+                                 [drawElements(mode, first, count)]
+  14 TEXTURE       a=texture id (paint/texture), b=sampler uniform|unit<<16|
+                   flags<<24 (1 nearest, 2 repeat)
+                                 [texture(unit, tex, uid, {nearest, repeat})]
+  15 UNIFORM3      a=uniform b=offset of 3 floats   [uniform(id, [x, y, z])]
+```
+
+State is part of the stream: a batch, and every surface switch inside it,
+starts with depth test, culling and blending off, depth writes on and no
+vertex arrays enabled, and the executor puts that state back when it
+finishes (the Android compositor shares the context). Before December 2026
+the Android executor inherited the compositor's alpha blend; it no longer
+does, so all hosts agree. `layerGL(env).uniform` picks UNIFORM3 for three
+values and UNIFORM_MAT4 for sixteen; `.has3d` is false on an engine without
+these ops.
+
+A sampled texture is the CPU pixels of an `env.layers.paint`/`texture` id,
+uploaded into the executor's own GL texture and re-uploaded when its pixels
+change (a repaint into the same id); up to 64 per engine, dropped when the id
+is freed. `v = 0` is the painted image's top row. GL surfaces are not
+sampleable (iOS and the Mac rotate their storage per batch). Up to 8 units.
+
+The repeat buffer (512 commands) and the time slot make a 3D scene cost no
+JS per frame: animate in the vertex/fragment shader off `uniformTime`, and
+commit a new batch only when the camera or the scene changes.
+`app.gl3dtest@full` (dev) exercises every op; `app.papercity@full`'s Night
+view is the showcase.
 
 Native render callbacks and imported `AHardwareBuffer`/external textures are
 not needed by any current widget and are not implemented yet. They are ABI and

@@ -93,6 +93,18 @@ enum {
     LAYER_GL_UNIFORM2 = 5,
     LAYER_GL_UNIFORM4 = 6,
     LAYER_GL_DRAW = 7,
+    /* 3D (docs/gpu-layer-engine.md, "App GL: 3D"). Every batch starts with
+     * depth test, cull and blend off; a surface switch resets them too. */
+    LAYER_GL_ENABLE = 8,          /* a = LAYER_GL_CAP_*, b = cap argument */
+    LAYER_GL_DISABLE = 9,         /* a = LAYER_GL_CAP_* */
+    LAYER_GL_UNIFORM_MAT4 = 10,   /* a = uniform, b = offset of 16 floats (column-major) */
+    LAYER_GL_ATTRIB = 11,         /* a = buffer | attrib << 16,
+                                   * b = size | stride << 8 | offset << 16 (floats) */
+    LAYER_GL_BIND_INDEX = 12,     /* a = index buffer (createIndexBuffer) */
+    LAYER_GL_DRAW_ELEMENTS = 13,  /* a = mode << 24 | first index, b = count (uint16) */
+    LAYER_GL_TEXTURE = 14,        /* a = texture id (paint/texture),
+                                   * b = sampler uniform | unit << 16 | flags << 24 */
+    LAYER_GL_UNIFORM3 = 15,       /* a = uniform, b = offset of 3 floats */
 };
 
 enum {
@@ -100,6 +112,28 @@ enum {
     LAYER_GL_TRIANGLE_STRIP = 1,
     LAYER_GL_LINES = 2,
 };
+
+/* LAYER_GL_ENABLE / DISABLE capabilities and their argument (b). */
+enum {
+    LAYER_GL_CAP_DEPTH_TEST = 1,  /* b bit 0: test only, do not write depth */
+    LAYER_GL_CAP_CULL_FACE = 2,   /* b: 0 cull back faces (CCW front), 1 cull front */
+    LAYER_GL_CAP_BLEND = 3,       /* b: LAYER_GL_BLEND_* */
+};
+
+enum {
+    LAYER_GL_BLEND_ALPHA = 0,         /* src*a + dst*(1-a) */
+    LAYER_GL_BLEND_ADDITIVE = 1,      /* src*a + dst */
+    LAYER_GL_BLEND_PREMULTIPLIED = 2, /* src + dst*(1-a) */
+};
+
+/* LAYER_GL_TEXTURE flags (b >> 24). */
+enum {
+    LAYER_GL_TEX_NEAREST = 1,
+    LAYER_GL_TEX_REPEAT = 2,
+};
+
+/* How many texture units a batch may bind (LAYER_GL_TEXTURE unit 0..N-1). */
+#define LAYER_GL_TEXTURE_UNITS 8
 
 /* How the scene reaches the panel. The model is the same either way; only
  * the clock changes.
@@ -367,14 +401,30 @@ int layer_engine_card_grid(LayerEngine* engine, const char* owner,
                            const LayerCardSpec* card, const LayerTarget* initial);
 int layer_engine_gl_create_buffer(LayerEngine* engine, const char* owner,
                                   const float* values, size_t count);
+/* Replace a buffer's contents: `count` elements of `elem_size` bytes, which
+ * must match its kind (4 = vertex floats, 2 = uint16 indices); the size may
+ * change. The executor re-uploads it before its next use. Call under the
+ * engine's app lock. 0 = unknown id or the wrong kind. */
+int layer_engine_gl_update_buffer(LayerEngine* engine, int buffer_id,
+                                  const void* data, size_t count, int elem_size);
+/* uint16 indices for LAYER_GL_DRAW_ELEMENTS; same id space as buffers. */
+int layer_engine_gl_create_index_buffer(LayerEngine* engine, const char* owner,
+                                        const uint16_t* indices, size_t count);
 int layer_engine_gl_create_program(LayerEngine* engine, const char* owner,
                                    const char* vertex_source,
                                    const char* fragment_source);
 /* Returns a surface handle and writes the compositor texture handle. */
 int layer_engine_gl_create_surface(LayerEngine* engine, const char* owner,
                                    int w, int h, int* texture_id);
+/* The same with a depth renderbuffer (depth != 0), cleared with the colour. */
+int layer_engine_gl_create_surface_ex(LayerEngine* engine, const char* owner,
+                                      int w, int h, int depth, int* texture_id);
 int layer_engine_gl_uniform(LayerEngine* engine, const char* owner,
                             int program_id, const char* name);
+/* A named vertex attribute of a program, for LAYER_GL_ATTRIB. Shares the
+ * uniform handle table (and its cap); an attribute id is not a uniform id. */
+int layer_engine_gl_attrib(LayerEngine* engine, const char* owner,
+                           int program_id, const char* name);
 uint32_t* layer_engine_gl_command_words(LayerEngine* engine, size_t* word_count);
 float* layer_engine_gl_uniform_values(LayerEngine* engine, size_t* float_count);
 uint32_t* layer_engine_gl_control(LayerEngine* engine, size_t* word_count);

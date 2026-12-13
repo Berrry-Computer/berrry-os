@@ -178,6 +178,7 @@ static void gpu_detach_current(LayerEngine* e) {
                 texture->rows_partial = 0;
                 texture->gpu_w = texture->gpu_h = 0;
             }
+            layer_app_gl_release(e);
             for (int i = 0; i < e->gl_surface_count; i++) {
                 if (e->gl_surfaces[i].framebuffer)
                     glDeleteFramebuffers(1, &e->gl_surfaces[i].framebuffer);
