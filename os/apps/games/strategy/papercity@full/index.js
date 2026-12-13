@@ -12,6 +12,14 @@
 // Input: pick a tool in the strip, then drag on the map. Roads follow an
 // L-shaped path, zones/parks/clearing fill the dragged rectangle. The Look
 // tool pans on drag and inspects on tap. Next ▶ advances a year.
+//
+// Night: on a GL host with a VSYNC panel (LCD Android, iPad, Mac, web) the
+// header gets a Night button that shows the same city in 3D at night
+// (_night.js): orbit, zoom and tap to inspect; editing stays on the 2D map
+// (picking a tool goes back to it). E-ink and hosts without app GL never
+// see the button.
+
+var Night = require('./_night.js');
 
 var COLS = 32, ROWS = 32, N = COLS * ROWS;
 var SAVE_V = 2;
@@ -992,10 +1000,12 @@ function drawPerson(ctx, x, y, sz) {
   ctx.fillPolygon([x + sz * 0.18, y + sz, x + sz * 0.28, y + sz * 0.5, x + sz * 0.72, y + sz * 0.5, x + sz * 0.82, y + sz]);
 }
 
+function nightOn(env, s) { return !!s.night && Night.available(env); }
+
 function drawTop(ctx, env, s, a) {
-  var slot = {}, cy;
-  drawHeader(ctx, env, 'Paper City', { titleReserveOnly: true, titleSlot: slot,
-                                       actions: [{ icon: 'menu', id: 'menu' }] });
+  var slot = {}, cy, acts = [{ icon: 'menu', id: 'menu' }];
+  if (Night.available(env)) acts.push({ label: s.night ? 'Map' : 'Night', id: 'night' });
+  drawHeader(ctx, env, 'Paper City', { titleReserveOnly: true, titleSlot: slot, actions: acts });
   if (slot.y == null) cy = PAD / 2 + FONT.body / 2 + 2;
   else cy = slot.y + slot.h / 2;
   // Money, people, year centred in the title band
@@ -1260,6 +1270,39 @@ function drawInspector(ctx, env, s, a) {
   ctx.setLineWidth(4); ctx.strokeRect(cx, cyy, L.T, L.T); ctx.setLineWidth(1);
 }
 
+// The 3D view in the map rect; the inspector rides above it as a painted
+// card (ctx draws under the layers). -> false when GL is not up.
+var _inspTex = 0;
+function mapRect() { return { x: L.mapX, y: L.mapY, w: L.mapW, h: L.mapH }; }
+function drawNight(ctx, env, s, a) {
+  var pick = null;
+  if (s.inspect) {
+    var o = civicOrigin(s, s.inspect.c, s.inspect.r), k = s.kind[idx(o.c, o.r)];
+    pick = { c: o.c, r: o.r, size: isCivic(k) ? civicSize(k) : 1 };
+  }
+  ctx.setColor('#0B1020'); ctx.fillRect(L.mapX, L.mapY, L.mapW, L.mapH);
+  if (!Night.render(env, s, L, mapRect(), pick)) return false;
+  if (s.inspect) {
+    var lines = inspectLines(s, a, s.inspect.c, s.inspect.r);
+    var lh = FONT.body + 8, w = L.mapW - GAP * 2, h = PAD + FONT.title + GAP + (lines.length - 1) * lh + PAD;
+    var y = L.mapY + L.mapH - GAP - h;
+    _inspTex = env.layers.paint(w, h, function (c2) {
+      c2.setColor('#FFFFFF'); c2.fillRect(0, 0, w, h);
+      c2.setColor('#000000'); c2.setLineWidth(3); c2.strokeRect(0, 0, w, h); c2.setLineWidth(1);
+      c2.setFont(FONT.title, 'bold');
+      c2.fillText(truncateText(c2, lines[0], w - PAD * 2), PAD, PAD);
+      c2.setFont(FONT.body);
+      for (var i = 1; i < lines.length; i++) c2.fillText(truncateText(c2, lines[i], w - PAD * 2), PAD, PAD + FONT.title + GAP + (i - 1) * lh);
+    }, _inspTex) || 0;
+    if (_inspTex) {
+      env.layers.card('pc_insp', { cx: L.mapX + GAP + w / 2, cy: y + h / 2, w: w, h: h, z: 2, radius: 0,
+                                   fill: '#FFFFFF', border: '#000000' });
+      env.layers.useTexture('pc_insp', _inspTex);
+    }
+  }
+  return true;
+}
+
 // ── Widget ──────────────────────────────────────────────────────────────
 var _pan = null, _gesture = -1;
 
@@ -1270,7 +1313,9 @@ function render(ctx, env, s) {
   ctx.clear('#FFFFFF');
   drawTop(ctx, env, s, a);
   if (s.overview) drawOverview(ctx, env, s);
-  else {
+  else if (nightOn(env, s) && !s.menu && drawNight(ctx, env, s, a)) {
+    env.hitZone(L.mapX, L.mapY, L.mapW, L.mapH, 'map');
+  } else {
     drawMap(ctx, env, s, a);
     env.hitZone(L.mapX, L.mapY, L.mapW, L.mapH, 'map');
     if (s.inspect && !s.menu) drawInspector(ctx, env, s, a);
@@ -1283,7 +1328,7 @@ function render(ctx, env, s) {
 }
 
 function selectTool(s, t) {
-  s.tool = t; s.menu = null; s.overview = false;
+  s.tool = t; s.menu = null; s.overview = false; s.night = false;
   if (t !== TOOL_LOOK) s.inspect = null;
   s.msg = t === TOOL_LOOK ? 'Look: drag to move around, tap a cell for details.'
         : t === TOOL_ROAD ? 'Road: drag a path. Lots within 2 cells of a road can grow.'
@@ -1302,11 +1347,17 @@ function advance(s) {
   nextYear(s);
 }
 
-function handle(env, s) {
+function handle(env, s, ev) {
   var inp = env.input, hit = inp.hit, d = inp.drag;
   if (inp.key === 'Escape' || hit === 'back_btn') {
     if (_drag) { _drag = null; return claimed(); }
     if (s.menu || s.inspect || s.overview) { s.menu = null; s.inspect = null; s.overview = false; return claimed(); }
+    if (s.night) { s.night = false; return claimed(); }
+    return true;
+  }
+  if (hit === 'night') {
+    s.night = !s.night; s.menu = null; s.overview = false; s.inspect = null;
+    s.msg = s.night ? 'Night: drag to turn, pinch to zoom, double-tap to reset, tap a building for details.' : '';
     return true;
   }
   if (hit) {
@@ -1340,6 +1391,10 @@ function handle(env, s) {
   }
   if (s.menu && (hit === 'map' || (d && (d.active || d.ended)))) { if (hit === 'map') s.menu = null; return true; }
   if (s.overview) return false;
+  if (nightOn(env, s) && ev) {
+    var nr = Night.input(env, ev, s, L, mapRect());
+    if (nr != null) return nr;
+  }
 
   var gid = inp.touch && inp.touch.gestureId;
   // Drags on the map: pan with Look, build with everything else
@@ -1383,6 +1438,13 @@ function handle(env, s) {
   return false;
 }
 
+Night.setup({ COLS: COLS, ROWS: ROWS, POP: POP, K_EMPTY: K_EMPTY, K_ROAD: K_ROAD, K_RES: K_RES, K_COM: K_COM,
+              K_IND: K_IND, K_PARK: K_PARK, K_POWER: K_POWER, K_POLICE: K_POLICE, K_FIRE: K_FIRE,
+              K_SCHOOL: K_SCHOOL, K_STADIUM: K_STADIUM, K_UNI: K_UNI, K_AIRPORT: K_AIRPORT,
+              G_GRASS: G_GRASS, G_WATER: G_WATER, G_HILL: G_HILL, G_FOREST: G_FOREST,
+              idx: idx, inMap: inMap, hash: hash, isCivic: isCivic, civicSize: civicSize,
+              buildingBoxes: buildingBoxes });
+
 module.exports = {
   init: function (env) {
     var s = env.state;
@@ -1392,9 +1454,9 @@ module.exports = {
   },
 
   onInput: function (events, env) {
-    return eachInputEvent(env, events, function (env) {
+    return eachInputEvent(env, events, function (env, ev) {
       layout(env);
-      return handle(env, env.state);
+      return handle(env, env.state, ev);
     });
   },
 
