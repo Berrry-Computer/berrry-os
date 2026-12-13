@@ -1,31 +1,11 @@
 // Notes app — container that manages a list of notes.
 // Each note's content is stored in env.fs as notes/{id}.txt.
 // Editing delegates to view.notes.editor via params-as-identity.
-// One starter note on the very first launch, so the app opens on something to
-// read instead of an empty list. Seeded once (starterSeeded), never re-added:
-// deleting it is the expected way to finish reading it.
-var STARTER_TITLE = 'Welcome to Berrry OS'
-var STARTER_BODY = [
-  '# Welcome to Berrry OS',
-  '',
-  'Every screen on this device is a small JavaScript widget. Edit one, save it, and it redraws right away: hot reload, no build step.',
-  '',
-  'Widget files live in apps/, widgets/, controls/ and lib/ under os (the Berrry OS extension folder on a Kindle).',
-  '',
-  'Open Terminal from the home screen to edit files, run git, or start Claude Code / Codex.',
-  '',
-  'This is a starter note. Tap Delete above to remove it once you have read it.',
-  ''
-].join('\n')
-
-function seedStarter(env) {
-  var s = env.state
-  if (s.starterSeeded || (s.notes && s.notes.length)) { s.starterSeeded = true; return }
-  var id = s.nextId++
-  s.notes.push({ id: id, title: STARTER_TITLE, modified: Date.now() })
-  env.fs.write('notes/' + id + '.txt', STARTER_BODY)
-  s.starterSeeded = true
-}
+// The list is styled as a paper organizer (binder cover, NOTES / INDEX tabs,
+// punched loose-leaf rows) with a fixed number of pages: past PAGE_LIMIT the
+// field still searches but Enter no longer adds a page. A new notebook starts
+// empty (no starter note); notes already saved, a starter included, stay.
+var PAGE_LIMIT = 32
 
 // Hosts whose keyboard is drawn over the screen (Kindle overlay, a touch-only
 // phone's IME) open on the list and focus the field only when it is tapped:
@@ -46,13 +26,11 @@ module.exports = {
       query: '',
       listScroll: 0,
       nextId: 1,
-      activeId: null,  // non-null = editing this note
-      starterSeeded: false
+      activeId: null   // non-null = editing this note
     })
     // Never reopen with the soft keyboard up from a previous session, whether
     // on the list or inside a note.
     if (softKeyboardHost(env)) { env.state.focus = null; env.state.keyboardOpen = false }
-    seedStarter(env)
   },
 
   // Input is handled here; render() is draw-only. Note rows are addressed by
@@ -89,7 +67,7 @@ module.exports = {
       if (filtered.length > 0) {
         s.activeId = filtered[0].id
         s.keyboardOpen = true
-      } else if (s.query.length > 0) {
+      } else if (s.query.length > 0 && s.notes.length < PAGE_LIMIT) {
         var id = s.nextId++
         s.notes.push({ id: id, title: s.query, modified: Date.now() })
         env.fs.write('notes/' + id + '.txt', s.query + '\n')
@@ -211,8 +189,46 @@ module.exports = {
     var self = this
     var s = env.state
     var W = env.w, H = env.h
-    var kids = [ui.header(env, 'Notes')]
-    var y = uiHeaderSlots(env, 'Notes').top
+    var kids = [ui.header(env, 'Notebook')]
+    var y = uiHeaderSlots(env, 'Notebook').top
+    var full = s.notes.length >= PAGE_LIMIT
+
+    // A compact binder cover and index tabs evoke an organizer while leaving
+    // room for the field and the pages themselves on small screens.
+    var coverH = Math.max(uiPx(env, 90), uiMinTouchPx(env) * 2)
+    var coverY = y
+    var used = full ? 'Full · ' + PAGE_LIMIT + ' pages' : s.notes.length + ' / ' + PAGE_LIMIT + ' pages used'
+    kids.push(notesCard('cover', 0, coverY, W, coverH, [W, coverY, coverH, used], function(ctx) {
+      ctx.fillRect(PAD, coverY, W - PAD * 2, coverH)
+      var inX = PAD + GAP * 3, inY = coverY + GAP * 2
+      var inW = W - PAD * 2 - GAP * 5, inH = coverH - GAP * 4
+      ctx.setColor(THEME.bg)
+      ctx.fillRect(inX, inY, inW, inH)
+      ctx.setColor(THEME.ink)
+      ctx.setFont(FONT.section, 'bold')
+      ctx.fillText('ORGANIZER', inX + GAP * 2, inY + GAP)
+      ctx.setFont(FONT.small)
+      ctx.fillText(used, inX + GAP * 2, inY + inH - GAP - FONT.small)
+    }))
+    y += coverH + GAP * 2
+
+    // Tabs: NOTES (this list, filled) and INDEX (decoration only).
+    var tabH = Math.max(uiPx(env, 28), FONT.small + GAP * 2)
+    var tabY = y
+    kids.push(notesCard('tabs', 0, tabY, W, tabH, [W, tabY, tabH], function(ctx) {
+      var tabW = Math.floor((W - PAD * 2) / 3)
+      ctx.fillRect(PAD, tabY, tabW, tabH)
+      ctx.setFont(FONT.small)
+      ctx.setColor(THEME.bg)
+      ctx.fillText('NOTES', PAD + GAP * 2, midTextY(ctx, tabY, tabH))
+      ctx.setColor(THEME.ink)
+      ctx.setLineWidth(RULE)
+      ctx.strokeRect(PAD + tabW, tabY, W - PAD * 2 - tabW, tabH)
+      ctx.setLineWidth(1)
+      ctx.fillText('INDEX', PAD + tabW + GAP * 2, midTextY(ctx, tabY, tabH))
+      ctx.fillRect(PAD, tabY + tabH - RULE, W - PAD * 2, RULE)
+    }))
+    y += tabH + GAP
 
     // Search/create field (round 4: the todo field's natural height)
     var fieldH = Math.max(uiPx(env, 44), uiMinTouchPx(env) - GAP)
@@ -233,7 +249,7 @@ module.exports = {
         focused: fieldFocusOpt(env),
         managed: true,
         prose: true,
-        placeholder: 'New note or search...'
+        placeholder: 'Page title or search...'
       })
 
       // drawTextField only paints its placeholder while unfocused -- so an empty
@@ -241,7 +257,7 @@ module.exports = {
       // caret (an unfocused field already shows the placeholder).
       if (hint) {
         // Same gray hint the stdlib field draws.
-        drawFieldPlaceholder(ctx, 'New note or search...', PAD + GAP * 2, fy, W - PAD * 2 - GAP * 3, fieldH, { env: env })
+        drawFieldPlaceholder(ctx, 'Page title or search...', PAD + GAP * 2, fy, W - PAD * 2 - GAP * 3, fieldH, { env: env })
       }
     }))
 
@@ -260,14 +276,14 @@ module.exports = {
     var listY = y
 
     kids.push(notesCard('rows', 0, listY, W, H - listY,
-      [filtered, s.query, scroll, W, H, listY, env.input.pressed], function(ctx) {  // lint-render-input: allow
+      [filtered, s.query, scroll, W, H, listY, full, env.input.pressed], function(ctx) {  // lint-render-input: allow
       if (filtered.length === 0 && s.query.length > 0) {
         ctx.setFont(FONT.body)
-        centerText(ctx, 'Enter to create "' + s.query + '"', listY + PAD, W)
+        centerText(ctx, full ? 'Notebook full: ' + PAGE_LIMIT + ' pages' : 'Press Enter to make a page', listY + PAD, W)
       } else if (filtered.length === 0) {
         drawEmptyState(ctx, env, listY, {
-          title: 'No notes yet',
-          body: 'Type a title in the field above and press Enter to start a note. Notes are saved as plain text files.'
+          title: 'A fresh notebook',
+          body: 'Type a page title above and press Enter to begin. Your pages are saved as plain text.'
         })
       }
 
@@ -289,8 +305,11 @@ module.exports = {
         ctx.fillText(dateStr, W - PAD - dateW, midTextY(ctx, iy, itemH - RULE))
 
         ctx.setFont(FONT.body)
-        ctx.fillText(truncateText(ctx, note.title || 'Untitled', W - PAD * 2 - dateW - GAP * 3), PAD,
+        ctx.fillText(truncateText(ctx, note.title || 'Untitled', W - PAD * 2 - dateW - GAP * 6), PAD + GAP * 3,
                      midTextY(ctx, iy, itemH - RULE))
+
+        // A punched hole in the margin and a ruled line: loose-leaf pages.
+        ctx.strokeRect(PAD + GAP, iy + Math.floor((itemH - RULE) / 2) - GAP / 2, GAP, GAP)
 
         if (isPressed) ctx.setColor(THEME.ink)
 
@@ -352,6 +371,7 @@ module.exports = {
     var s = env.state
     if (!s.notes) s.notes = []
     if (!s.nextId) s.nextId = 1
+    if (s.notes.length >= PAGE_LIMIT) { env.log('notes: notebook full (' + PAGE_LIMIT + ' pages), add request dropped'); return }
 
     var id = s.nextId
     while (this._findNote(s.notes, id)) id++

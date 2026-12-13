@@ -194,7 +194,7 @@ module.exports = {
     // Full-screen rows are a touch target, not a text line: the row height sets
     // the checkbox size and the delete column keeps its own >= 72px lane so the
     // two never share a tap.
-    // Round 4: 56dp rows (the 56 is a natural size: never stretched).
+    // 88dp rows hold the paper cards (72dp compact).
     var rowH = compact ? uiTouchSize(env, 72, { min: 64, max: 96 })
                        : Math.max(uiPx(env, 88), uiMinTouchPx(env) + GAP * 2);
     var availH = H - ly.y - (compact ? PAD : PAD * 2);

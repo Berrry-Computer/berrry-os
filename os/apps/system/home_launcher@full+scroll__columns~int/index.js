@@ -69,6 +69,49 @@ function _pruneRecent(s, apps) {
   s.recent = keep;
 }
 
+// "NEW" badges. A tile is new when its spec was not
+// in the list the launcher saw last time (s.knownApps; the first run takes the
+// previously saved s.apps, or the current list on a fresh install, as the
+// baseline so nothing is flagged by accident), or when its s.apps entry says
+// newApp: true (applied once per spec, s.newFlagged). The badge stays,
+// across reloads, until the app is opened: from a tile, from recents, or any
+// other way that reports a foreground visit.
+function _syncNewApps(s, previousApps) {
+  if (!s.knownApps) {
+    s.knownApps = {};
+    var baseline = previousApps || s.apps;
+    for (var bi = 0; bi < baseline.length; bi++) s.knownApps[baseline[bi].spec] = true;
+  }
+  if (!s.newApps) s.newApps = {};
+  if (!s.newFlagged) s.newFlagged = {};
+  for (var ai = 0; ai < s.apps.length; ai++) {
+    var app = s.apps[ai];
+    if (app.newApp && !s.newFlagged[app.spec]) { s.newApps[app.spec] = true; s.newFlagged[app.spec] = true; }
+    if (!s.knownApps[app.spec]) s.newApps[app.spec] = true;
+    s.knownApps[app.spec] = true;
+  }
+}
+
+function _clearNew(s, spec) {
+  if (s.newApps && s.newApps[spec]) delete s.newApps[spec];
+}
+
+// The badge: white-ringed ink pill over the icon's top-right corner, kept
+// inside the tile.
+function _drawNewBadge(ctx, t, ox, oy) {
+  ctx.setFont(FONT.tiny, 'bold');
+  var badgeW = Math.ceil(ctx.measureText('NEW').width) + 10;
+  var badgeH = FONT.tiny + 6;
+  var badgeX = ox + Math.min(t.w - badgeW - 2, t.iconX + t.iconSize - Math.floor(badgeW / 2));
+  var badgeY = oy + t.iconY;
+  ctx.setColor(THEME.bg);
+  ctx.fillRect(badgeX - 2, badgeY - 2, badgeW + 4, badgeH + 4);
+  ctx.setColor(THEME.ink);
+  ctx.fillRect(badgeX, badgeY, badgeW, badgeH);
+  ctx.setColor(THEME.bg);
+  ctx.fillText('NEW', badgeX + 5, badgeY + 3);
+}
+
 function _syncRecent(env, apps) {
   if (isEmbedded(env)) return;
   var s = env.state;
@@ -82,6 +125,7 @@ function _syncRecent(env, apps) {
     env.cacheShared('_foregroundVisits', null);
   }
   visits.sort(function(a, b) { return a.at - b.at; }).forEach(function(visit) {
+    _clearNew(s, visit.spec);
     if (_recentAvailable(apps, visit.spec)) _pushRecent(s, visit.spec);
   });
 }
@@ -502,7 +546,7 @@ function _tileNode(env, t) {
   return {
     key: t.key, x: t.x, y: t.y, w: t.w, h: t.h, z: t.z, hit: t.hit,
     deps: [t.w, t.h, t.spec, t.label.text, t.label.size, t.iconX, t.iconY, t.iconSize,
-           t.labelX, t.labelY, !!t.pressed, nativeTile ? _androidHome.generation() : 0],
+           t.labelX, t.labelY, !!t.pressed, nativeTile ? _androidHome.generation() : 0, !!t.isNew],
     draw: function(ctx, ox, oy) {
       if (t.pressed) _drawPressed(ctx, ox + t.iconX, oy + t.iconY, t.iconSize);
       if (nativeIcon) {
@@ -514,6 +558,7 @@ function _tileNode(env, t) {
         var initial = t.label.text.charAt(0).toUpperCase();
         ctx.fillText(initial, ox + t.iconX + (t.iconSize - ctx.measureText(initial).width) / 2, oy + t.iconY + t.iconSize / 4);
       } else env.renderIcon(t.spec, { x: ox + t.iconX, y: oy + t.iconY, w: t.iconSize, h: t.iconSize });
+      if (t.isNew) _drawNewBadge(ctx, t, ox, oy);
       ctx.setColor(THEME.ink);
       ctx.setFont(t.label.size);
       ctx.fillText(t.label.text, ox + t.labelX, oy + t.labelY);
@@ -616,6 +661,9 @@ module.exports = {
     // _gridPages): Essentials on grid page 1, More after it, then Games.
     // `section` names the group; an empty section (everything filtered out
     // by `requires` on Kindle/iOS) is skipped, never drawn as a blank page.
+    // newApp: true shows a "NEW" badge until the app is first opened
+    // (_syncNewApps); a spec missing from the last saved list gets one too.
+    var previousApps = s.apps;
     s.apps = [
       // Essentials
       { spec: 'app.phone@full()', label: 'Phone', section: 'Essentials', requires: ['callHandoff'] },
@@ -675,7 +723,7 @@ module.exports = {
       { spec: 'app.soccer@full()', label: 'Soccer', section: 'More', requires: ['network'] },
       { spec: 'app.sfevents@full()', label: 'Bay Events', section: 'More' },
       // Layers + app GLSL demos (shader on LCD hosts, 1-bit on e-ink, CPU on Kindle).
-      { spec: 'app.tidepool@full()', label: 'Tide Garden', section: 'More' },
+      { spec: 'app.tidepool@full()', label: 'Tide Garden', section: 'More', newApp: true },
       { spec: 'app.orrery@full()', label: 'Orrery', section: 'More' },
       { spec: 'app.lantern@full()', label: 'Lantern', section: 'More' },
       { spec: 'app.lavalamp@full()', label: 'Lava Lamp', section: 'More' },
@@ -693,7 +741,7 @@ module.exports = {
       { spec: 'app.inkas@full()', label: 'Inkas', section: 'Games' },
       { spec: 'app.synthwave@full()', label: 'Synthwave', section: 'Games' },
       { spec: 'app.neonvice@full()', label: 'Neon Vice', section: 'Games' },
-      { spec: 'app.lighthouse@full()', label: 'Lighthouse', section: 'Games' },
+      { spec: 'app.lighthouse@full()', label: 'Lighthouse', section: 'Games', newApp: true },
       // Dev -- hidden unless Settings > Developer tools is on (see _withoutDevApps).
       // Hidden for release, code kept: Voicemail (a design doc, not an app),
       // Email (needs a self-hosted proxy), Digest (same content as home page 0),
@@ -719,6 +767,7 @@ module.exports = {
       { spec: 'test.egl-service@full()', label: 'EGL Test', section: 'Lab', dev: true, requires: ['opengl'] }
     ];
     _androidHomeReady = false;
+    _syncNewApps(s, previousApps);
     _pruneRecent(s, s.apps);
     _maybeShowWelcome(env);
   },
@@ -753,6 +802,7 @@ module.exports = {
         });
         return true;
       }
+      _clearNew(s, launchApp.spec);
       if (_androidHome.launch(env, launchApp.spec)) return true;
       // Launched from the page -1 search: clear the panel's query with it.
       if ((s.page || 0) === -1) { s.agentPanelAction = 'clear_query'; s.agentQuery = ''; }
@@ -763,6 +813,7 @@ module.exports = {
     if (input.hit && input.hit.indexOf('recent:') === 0) {
       var rspec = s.recent[parseInt(input.hit.slice(7))];
       if (rspec) {
+        _clearNew(s, rspec);
         if (_androidHome.launch(env, rspec)) return true;
         env.navigate(rspec);
         return true;
@@ -1329,7 +1380,8 @@ module.exports = {
         z: isPressed ? 60 : 40 - Math.min(row, 20),
         x: zx0, y: iy - pad, w: zx1 - zx0, h: rowH + pad,
         iconX: ix - zx0, iconY: pad, iconSize: iconSize, label: lbl,
-        labelX: lx - zx0, labelY: pad + iconSize + GAP, pressed: isPressed
+        labelX: lx - zx0, labelY: pad + iconSize + GAP, pressed: isPressed,
+        isNew: !!(s.newApps && s.newApps[apps[pi].spec])
       }));
     }
     return nodes;
