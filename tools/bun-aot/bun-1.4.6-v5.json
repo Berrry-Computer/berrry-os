@@ -596,6 +596,7 @@
    "regexp": 74, "date": 75, "regexpNote": "JSType.h: ModuleNamespaceObject, ShadowRealm, RegExpObject 74, JSDate 75, ProxyObject 76",
    "proxy": 76,
    "callable": [[37, 4], [98, 2]],
+   "classes": { "90": "Map", "91": "Set", "92": "WeakMap", "93": "WeakSet" }, "classesNote": "JSType.h after JSPromiseType 89: JSMap, JSSet, JSWeakMap, JSWeakSet (WeakMap 92 seen as the result check after an inlined WeakMap.prototype.set, canary m17-clone)",
    "promise": 89, "layoutObject": 97, "layoutObjectNote": "JSType of an object with a compiled layout (its words: u32 flags at 8, shape at 12); tested before the enumerator cache of a for-in (2.1.339 f21, m17-forin): an object raised code laid out ($shape nonzero)", "typedArrays": [51, ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"]], "typedArraysNote": "JSType of the typed-array cells, in JSC order from Int8ArrayType (m3-magicbytes: a Uint8Array and a Buffer are 52)"
   },
   "note": "JSCell byte 5 = JSType",
@@ -631,6 +632,10 @@
   "names": {
    "prelude/array-sort.ts:sort": "Array.prototype.sort"
   }
+ },
+ "directFunctions": {
+  "1544": { "builtin": "Object.entries", "form": "entriesFlat" },
+  "note": "CallDirectFunction.WithFrame: w9 = a byte index into the direct-function table ([x26 + 0x34a0] in 2.1.339), x0 = the global object, x1.. the arguments, 0 back on an exception. 1544: Object.entries for a destructuring loop, the pairs flattened (m17-clone)"
  },
  "structure": {
   "heapBaseStatic": -16, "prototype": 56,

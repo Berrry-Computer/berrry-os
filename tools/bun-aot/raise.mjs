@@ -623,12 +623,19 @@ export class Raiser {
   keyConst(n) {
     const kc = this.desc.programTables && this.desc.programTables.keyCells, r = kc && programTable(this.img, kc.index);
     if (!r || n >= r.n) return null;
-    const k = this.text.propertyKey(this.img.u32(r.at + 4 * n) & 0xffffff);
+    return this.keyOfIdentifier(this.img.u32(r.at + 4 * n) & 0xffffff);
+  }
+
+  /** identifier id -> a JS expression for the property key it names (a string, or a symbol), or null */
+  keyOfIdentifier(id) {
+    const kc = this.desc.programTables && this.desc.programTables.keyCells, k = this.text && this.text.propertyKey(id);
     if (!k) return null;
     if (k.kind === 0 && k.text !== null) return JSON.stringify(k.text);
-    if (k.kind === 3 && kc.wellKnownSymbols[k.wks]) return 'Symbol.' + kc.wellKnownSymbols[k.wks];
+    if (k.kind === 3 && kc && kc.wellKnownSymbols[k.wks]) return 'Symbol.' + kc.wellKnownSymbols[k.wks];
     if (k.kind === 6 && k.text !== null) return `Symbol.for(${JSON.stringify(k.text)})`;
-    if (k.kind === 4 && k.text !== null) return `$sym(${n}, ${JSON.stringify(k.text)})`;   // one symbol per key cell
+    // one symbol per identifier: a key cell and a by-name read of the same created symbol (`const s = Symbol("s");
+    // o[s]`, folded to a constant) meet on its identifier (canary m17-clone)
+    if (k.kind === 4 && k.text !== null) return `$sym(${id}, ${JSON.stringify(k.text)})`;
     return null;
   }
 
@@ -1435,7 +1442,10 @@ export class Raiser {
           // the row of a cache raised code never fills (vhash; its loads read 0)
           if (m === 'lsr' && o[2] && o[2].t === 'imm' && F[rk(o[1])] && F[rk(o[1])].k === 'rt' && F[rk(o[1])].t === 'v' && c.ins[k + 2] && c.ins[k + 1].mnemonic === 'and' && rk(c.ins[k + 1].ops[1]) === d
             && c.ins[k + 2].mnemonic === 'add' && rk(c.ins[k + 2].ops[1]) === 'x26' && rk(c.ins[k + 2].ops[2]) === d) { F[d] = { k: 'vhash' }; continue; }
-          if ((m === 'and' || m === 'add') && [o[1], o[2]].some((q) => q && q.t === 'reg' && F[rk(q)] && F[rk(q)].k === 'vhash')) { F[d] = { k: 'vhash' }; continue; }
+          if ((m === 'and' || m === 'add' || m === 'ubfx' || m === 'lsr') && [o[1], o[2]].some((q) => q && q.t === 'reg' && F[rk(q)] && F[rk(q)].k === 'vhash')) { F[d] = { k: 'vhash' }; continue; }
+          // a structure id mixed with a JS value (`eor w2, wSid, wProto; ubfx`): the row of Object.setPrototypeOf's
+          // transition cache (2.1.339 f144), which raised code never fills
+          if (m === 'eor' && [o[1], o[2]].every((q) => q && q.t === 'reg' && F[rk(q)]) && [o[1], o[2]].some((q) => F[rk(q)].k === 'sid') && [o[1], o[2]].some((q) => F[rk(q)].k === 'rt' && F[rk(q)].t === 'v')) { F[d] = { k: 'vhash' }; continue; }
           // ---- integer ALU
           if (m === 'sub' && o[2].t === 'imm' && !o[2].shift && F[rk(o[1])] && F[rk(o[1])].k === 'jt' && F[rk(o[1])].sub === undefined) { F[d] = { ...F[rk(o[1])], sub: Number(o[2].v) }; continue; }
           // a string's impl word & 1 (the rope bit): never a rope in raised code (same as `tbz x, #0` below). The
@@ -1898,6 +1908,9 @@ export class Raiser {
 
   compare(m, o, F, usedLocal) {
     const ra = rk(o[0]), fa = F[ra];
+    const fbE = o[1] && o[1].t === 'reg' ? F[rk(o[1])] : null;
+    // a JS value against an empty cache row's key (0, never a JS value's word): the cache misses
+    if (m === 'cmp' && fa && fbE && ((fa.k === 'rt' && fa.t === 'v' && fbE.k === 'c' && fbE.emptyCache) || (fbE.k === 'rt' && fbE.t === 'v' && fa.k === 'c' && fa.emptyCache))) return { kind: 'const', eq: false };
     if ((fa && fa.k === 'structw') || (o[1] && o[1].t === 'reg' && F[rk(o[1])] && F[rk(o[1])].k === 'structw')) return { kind: 'structw' };
     // a function's structure id against the instance's ordinary-function structure (an inlined
     // f.bind(...) allocating the bound function itself): not taken as equal, the code's generic bind runs
@@ -1965,8 +1978,6 @@ export class Raiser {
     // running drain's frame mine?"): never equal in raised code, so an await always suspends
     const fb0 = o[1] && o[1].t === 'reg' ? F[rk(o[1])] : null;
     if (m === 'cmp' && fa && fb0 && ((fa.k === 'icw' && fb0.k === 'sid') || (fa.k === 'sid' && fb0.k === 'icw'))) return { kind: 'const', eq: false };
-    // a JS value against an empty cache row's key (0, never a JS value's word): the cache misses
-    if (m === 'cmp' && fa && fb0 && ((fa.k === 'rt' && fa.t === 'v' && fb0.k === 'c' && fb0.emptyCache) || (fb0.k === 'rt' && fb0.t === 'v' && fa.k === 'c' && fa.emptyCache))) return { kind: 'const', eq: false };
     if (m === 'cmp' && fb0 && fb0.k === 'icw') return { kind: 'const', eq: false };
     // a cell's structure id against one a static word caches (the structure a builtin callee had when the
     // code was compiled): not taken as equal, the code's own slow path checks again generically
@@ -2093,6 +2104,8 @@ export class Raiser {
       // a RegExp / Date object (the result check after an inlined new RegExp): a host one of that class
       for (const [k, C] of [['regexp', 'RegExp'], ['date', 'Date']])
         if (ty[k] !== undefined && flags.c === ty[k] && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? `${t} instanceof ${C}` : `!(${t} instanceof ${C})`;
+      // a collection object (the result check after an inlined Map / WeakMap set): a host one of that class
+      if (ty.classes && ty.classes[flags.c] && (cc === 'eq' || cc === 'ne')) return `${cc === 'eq' ? '' : '!'}(${t} instanceof ${ty.classes[flags.c]})`;
       // an object with a compiled layout: one raised code laid out
       if (ty.layoutObject !== undefined && flags.c === ty.layoutObject && (cc === 'eq' || cc === 'ne')) return `$shape(${t}) ${cc === 'eq' ? '!==' : '==='} 0`;
       if (ty.array !== undefined && flags.c === ty.array && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? `Array.isArray(${t})` : `!Array.isArray(${t})`;
@@ -3255,6 +3268,30 @@ export class Raiser {
     // x2 = a type word; w0 = 0 throws): the raised code computes the same value the fast Body would, so the
     // check holds (canary m17-protoof: a method entered with a `this` of another layout; 23 on the 2.1.339 reach)
     if (/->ValueHasType$/.test(name)) { F0.x0 = { k: 'c', v: 1n }; return; }
+    // Object.defineProperty with a descriptor literal the compiler took apart: x1 = the object, x2 = the key, x3 = the
+    // value or getter, x4 = the setter, w5 = which fields the literal had (1 value, 2|4 writable present|true,
+    // 8|16 enumerable, 32|64 configurable, 128 get, 256 set; read off a canary build of every combination)
+    if (/->DefineOwnProperty$/.test(name)) {
+      const o = val('x1'), k = val('x2'), fl = F.x5 && F.x5.k === 'c' ? Number(F.x5.v & 0xffffffffn) : null;
+      if (o === null || k === null || fl === null) return fail('stub:DefineOwnProperty-args');
+      const parts = [];
+      if (fl & 1 || fl & 128) { const v = val('x3'); if (v === null) return fail('stub:DefineOwnProperty-args'); parts.push(`${fl & 128 ? 'get' : 'value'}: ${v}`); }
+      if (fl & 256) { const v = val('x4'); if (v === null) return fail('stub:DefineOwnProperty-args'); parts.push(`set: ${v}`); }
+      if (fl & 2) parts.push(`writable: ${!!(fl & 4)}`);
+      if (fl & 8) parts.push(`enumerable: ${!!(fl & 16)}`);
+      if (fl & 32) parts.push(`configurable: ${!!(fl & 64)}`);
+      if (emitting) st(`Object.defineProperty(${o}, ${k}, { ${parts.join(', ')} });`);
+      return;
+    }
+    // a computed key's property key (x0, through the per-site thunk's move): a symbol stays, anything else is its string
+    if (name === 'ToPropertyKey') { const v = val('x0'); if (v === null) return fail('stub:ToPropertyKey-args'); return set('x0', 'v', `$toKey(${v})`); }
+    // Object.setPrototypeOf's slow path (an inlined transition-cache miss): x10 = the object, x11 = the prototype
+    if (/->SetLiteralPrototype$/.test(name)) {
+      const o = val('x10'), p = val('x11');
+      if (o === null || p === null) return fail('stub:SetLiteralPrototype-args');
+      if (emitting) st(`Object.setPrototypeOf(${o}, ${p});`);
+      return;
+    }
     // the register-preserving form: x10 = the cell number, the cell back in x10 (a builtin compared against,
     // `p === Object.prototype`: canary m17-protoof; 905 functions on the 2.1.339 --help reach)
     if (/^CallOperationPreservingRegisters.*->BuiltinCell$/.test(name)) {
@@ -3276,6 +3313,31 @@ export class Raiser {
       return set('x10', 'v', usedLocal(fe.alias || 'x10'));
     }
     if (name === 'BoxNumber.Double') { const fe = F.d0; return set('x10', 'v', fe && fe.k === 'c' ? numText(f64bits(fe.v)) : usedLocal('d0')); }
+    // a host builtin called through the direct-function table ([x26 + table][w9]; x0 = the global object, the
+    // arguments from x1, 0 back on an exception): the code first makes sure the builtin's cell exists (`ldr xA,
+    // [static]; cbz xA, L` where L calls BuiltinCell#n), and that cell is the function called (2.1.339 f144:
+    // Object.entries, w9 = 0x608 at 216 of the 260 sites in the first 60,000 functions)
+    if (name === 'CallDirectFunction.WithFrame' && this.curCallAt !== undefined) {
+      let cell = null;
+      for (let a = this.curCallAt - 4; a > this.curCallAt - 4 * 16 && cell === null; a -= 4) {
+        const i = decode(this.img.word(a), a);
+        if (i.mnemonic !== 'cbz' || !i.sem.br) continue;
+        for (let b = i.sem.br.target, q = 0; q < 3; q++, b += 4) {
+          const j = decode(this.img.word(b), b);
+          if (j.mnemonic !== 'bl' || !j.sem.br) continue;
+          const mm = /^BuiltinCell#(\d+)$/.exec(refineStub(this, this.stubName(j.sem.br.target) || '', j.sem.br.target) || '');
+          if (mm) cell = this.cellName(+mm[1]);
+          break;
+        }
+      }
+      // the function is the builtin's fast form, not the builtin itself: Object.entries' (w9 = 0x608) answers the
+      // pairs flattened, [k0, v0, k1, v1, ..], which the caller's destructuring loop walks two at a time (canary
+      // m17-clone, the same index there); descriptor directFunctions: w9 -> form
+      const DF = this.desc.directFunctions || {}, idx = F.x9 && F.x9.k === 'c' ? Number(F.x9.v & 0xffffffffn) : null, form = idx === null ? null : DF[idx];
+      if (!cell || (cell.kind !== 0 && cell.kind !== 3) || !form || form.builtin !== cell.name) return fail('stub:CallDirectFunction.WithFrame');
+      const a = val('x1'); if (a === null) return fail('stub:CallDirectFunction.WithFrame');
+      return set('x0', 'v', `$direct.${form.form}(${a})`);
+    }
     if (name === 'CallDirectFunction.WithHostFrame') {
       const callee = val('x4'), thisv = val('x3'), argc = F.x2, args = F.x1;
       if (!callee || !thisv || !argc || argc.k !== 'c' || !args || args.k !== 'sp') return fail('stub:CallDirect-args');
@@ -3329,6 +3391,14 @@ export class Raiser {
       set('x0', 'i', `${mp}.has(${k}) ? 0 : -1`); F0.x0.mapOf = mp; F0.x0.keyOf = k; return;
     }
     if (/->ReserveTableCapacity$/.test(name)) return;
+    // the operation form (v5, 2.1.339 f144): x1 = the target, x2 = the source, x3 / x4 / x5 = an excluded-keys
+    // list and its bounds (all 0: none excluded); nothing back
+    if (/->CopyDataProperties$/.test(name)) {
+      const t = val('x1'), src = val('x2'), z = (r) => F[r] && F[r].k === 'c' && F[r].v === 0n;
+      if (t === null || src === null || !z('x3') || !z('x5')) return fail('stub:CopyDataProperties-args');
+      if (emitting) st(`$copyData(${t}, ${src});`);
+      return;
+    }
     // object spread ({...src}): x1 = the target, x2 = the source -> x0 = the target
     if (/^CopyAllDataProperties(\.|$)/.test(name)) {
       const t = val('x1'), src = val('x2');
@@ -3477,9 +3547,13 @@ export class Raiser {
     }
     // ---- property reads by name: the per-site thunk loads the identifier number into w9; base and result in x0
     if (/^GetById(?:AtSite|OfObjectAtSite|CheckingColumn|Hashed|AfterFrontProbe)?$/.test(name)) {
-      const nm = this.ident(this.thunkImm(target)), base = val('x0');   // StubRegister::R0
-      if (nm === null || base === null) return fail('stub:GetById-name');
-      return set('x0', 'v', `${base}[${JSON.stringify(nm)}]`);
+      // the identifier in the thunk, or (a direct bl, canary m17-clone) set by the caller in w9
+      const ti = this.thunkImm(target), nm = this.ident(ti !== null && ti !== undefined ? ti : F.x9 && F.x9.k === 'c' ? Number(F.x9.v & 0xffffffffn) : null), base = val('x0');   // StubRegister::R0
+      const id = ti !== null && ti !== undefined ? ti : F.x9 && F.x9.k === 'c' ? Number(F.x9.v & 0xffffffffn) : null;
+      // a symbol's identifier (a created symbol folded to a constant) names no text: its key
+      const sk = nm === null && id !== null && !this.idCheck ? this.keyOfIdentifier(id) : null;
+      if ((nm === null && sk === null) || base === null) return fail('stub:GetById-name');
+      return set('x0', 'v', `${base}[${nm !== null ? JSON.stringify(nm) : sk}]`);
     }
     // ---- `delete o.name` (x0 = object, x1 = identifier number; w0 = 1 / 0, the raw boolean). Strict: a delete
     // the object refuses throws a TypeError, Sloppy gives 0
@@ -3505,8 +3579,11 @@ export class Raiser {
         if (i.sem.br && i.sem.br.kind === 'jump') { st0 = this.img.stubAt(i.sem.br.target); break; }
         if (i.sem.br) break;
       }
-      const k = /\.n(\d+)/.exec(name), cnt = k ? +k[1] : st0 ? st0.count : null;
       const nm = this.siteName(F.x9 && F.x9.k === 'c' ? F.x9.v : null), thisv = val('x8');
+      // a stub with no key (v5 0x7dd9910 in 2.1.339 f144, a WeakMap's set): the count of the collection method the
+      // site names (Map / Set / WeakMap / WeakSet take a fixed count)
+      const FIXED = { get: 1, has: 1, delete: 1, add: 1, set: 2, clear: 0 };
+      const k = /\.n(\d+)/.exec(name), cnt = k ? +k[1] : st0 ? st0.count : nm !== null && FIXED[nm] !== undefined ? FIXED[nm] : null;
       if (cnt === null || cnt > 6) return fail('stub:CallMethodOfBuiltinClassAtSite-count');
       const args = this.argList(cnt, F, F0, usedLocal);
       if (nm === null || thisv === null || args.includes(null)) return fail('stub:CallMethodOfBuiltinClassAtSite-args');
@@ -3877,10 +3954,17 @@ export class Raiser {
       if (emitting) st(`${o}[${k}] = ${v};`);
       return;
     }
-    if (/^InByVal(Cached)?\.In$/.test(name)) {
+    // (v5 InByValCached carries no .In suffix: the same x0 = object, x1 = key, w0 = the answer; 2.1.339 f144)
+    if (/^InByVal(Cached)?(\.In)?$/.test(name)) {
       const o = val('x0'), k = val('x1');
       if (o === null || k === null) return fail('stub:InByVal-args');
       return set('x0', 'w', `(${k} in ${o} ? 1 : 0)`);
+    }
+    // `"name" in o` (x0 = object, w9 = the identifier set by the caller; w0 = the raw boolean)
+    if (name === 'InById.In') {
+      const o = val('x0'), nm = this.ident(F.x9 && F.x9.k === 'c' ? Number(F.x9.v & 0xffffffffn) : null);
+      if (o === null || nm === null) return fail('stub:InById-args');
+      return set('x0', 'w', `(${JSON.stringify(nm)} in ${o} ? 1 : 0)`);
     }
     if (name === 'ToBoolean') { const v = val('x0'); if (v === null) return fail('stub:ToBoolean-args'); return set('x0', 'w', `(${v} ? 1 : 0)`); }
     if (/^ToNumberAsDouble(\.|$)/.test(name)) { const v = val('x1'); if (v === null) return fail('stub:ToNumberAsDouble-args'); return set('d0', 'f', `Number(${v})`); }
@@ -3931,6 +4015,9 @@ export class Raiser {
     if ((m = /^CallMethodThatMayBeUnread(?:InTailPosition)?\.(\w+)\.n(\d+)$/.exec(name))) {
       const thisv = val('x8'), fn = val('x10'), args = this.argList(+m[2], F, F0, usedLocal);
       if (thisv === null || fn === null || args.includes(null)) return fail('stub:CallMethodThatMayBeUnread-args');
+      // x10 = 0 (ReadMethodAtSiteUnlessReceiverFindsIt's "the builtin's own", a string's toUpperCase): the builtin
+      const nm = this.builtinMethodName(m[1]), z = F.x10 && F.x10.k === 'c' && F.x10.v === 0n;
+      if (nm && (z || (F.x10 && F.x10.k === 'rt' && F.x10.t === '?'))) return set('x0', 'v', z ? `${thisv}[${JSON.stringify(nm)}](${args.join(', ')})` : `(${fn} === 0 ? ${thisv}[${JSON.stringify(nm)}](${args.join(', ')}) : ${fn}.call(${[thisv, ...args].join(', ')}))`);
       return set('x0', 'v', `${fn}.call(${[thisv, ...args].join(', ')})`);
     }
     // a builtin class's method: this = x8 (ByValue: the method value in x10), arguments x0..
@@ -4163,7 +4250,7 @@ export class Raiser {
     // a module started by import() runs only when that code runs: its bodies are raised after every function the
     // eager references reach (lazyRefsOf), so a --budget raise spends its time on the path that runs first
     const lazyRefsOf = (src) => [...src.matchAll(/\$importModule\((\d+)\)/g)].flatMap((m) => modFns(+m[1]));
-    const refsOf = (src) => [...src.matchAll(/\$startModule\((\d+)\);/g)].flatMap((m) => modFns(+m[1])).concat([...src.matchAll(/\bf(\d+)\(\)/g)].map((m) => +m[1])).concat([...src.matchAll(/\$closure\((\d+)[,)]/g)].map((m) => this.closureEntry.get(+m[1])).filter((g) => g !== undefined))
+    const refsOf = (src) => [...src.matchAll(/\$startModule\((\d+)\);/g)].flatMap((m) => modFns(+m[1])).concat([...src.matchAll(/\bf(\d+)\(\)/g)].map((m) => +m[1])).concat([...src.matchAll(/\$closureT?\((\d+)[,)]/g)].map((m) => this.closureEntry.get(+m[1])).filter((g) => g !== undefined))
       // a class's constructor and members ($MT: installed by $newClass)
       .concat([...src.matchAll(/\$newClass\((\d+),/g)].flatMap((m) => { const ci = this.classInfo(+m[1]); if (!ci) return [];
         for (const u of new Set([ci.unit, ...ci.members.map((q) => q.unit)])) if (u !== undefined) this.closureTable(u);
@@ -4409,6 +4496,9 @@ ${this.heap.prelude()}  const G = {};
     const fn = function (...a) { G.x10 = fn; G.x8 = this; G.x9 = a.length; for (let i = 0; i < 8; i++) G["x" + i] = a[i]; G.$sa = a.slice(8); e(); return G.x0; }; fn.$c = caps; $raisedFns.add(fn); return fn; };
   // a closure table word (a unit's function objects, made once on first use): the same function object every time
   // (canary m17-protoof: a hidden constructor whose .prototype is set once, then used by a later allocation)
+  // a builtin's fast form from the direct-function table (descriptor directFunctions)
+  const $direct = { entriesFlat: (o) => Object.entries(o).flat() };
+  const $toKey = (v) => (typeof v === "symbol" ? v : String(v));
   const $CT = new Map(); const $closureT = (n) => { let f = $CT.get(n); if (f === undefined) $CT.set(n, f = $closure(n)); return f; };
   // module programs (v5): op 4 begin, 1 dependency, 2 call the body, 9 done, 5 mark done, 3 begin-if-needed, 8 return
   const $MODS = ${JSON.stringify(this.modulesUsed ? Object.fromEntries([...this.modulesUsed].map((m) => [m, this.modulePrograms().prog(m)])) : {})}, $modState = new Map();
