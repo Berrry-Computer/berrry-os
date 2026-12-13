@@ -814,6 +814,7 @@ export class Raiser {
     if (ins.length && CBR.has(ins[ins.length - 1].mnemonic) && this.startSet.has(end)) { idx.set(end, ins.length); ins.push({ ...decode(0x14000000, end), synthTail: true }); }
     this.fillIdioms(ins, idx);
     this.collectionIdioms(ins, idx);
+    this.cloneIdioms(ins, idx);
     this.builderIdioms(ins, idx);
     const n = ins.length, lead = new Set([0]);
     const tgt = (i) => (i.sem.br && i.sem.br.target !== undefined ? i.sem.br.target : null);
@@ -887,6 +888,27 @@ export class Raiser {
    *  [x4] = key, [x4 + 8] = value; x0 = 0 when done, x1 = the entry's index). Raised code has no storage: every
    *  storage read becomes a non-null placeholder and the head's `cmp old, new; b.ne rehash` an unconditional
    *  jump, so each step goes through the helper, which raised code runs over the collection's own iterator. */
+  /** an inlined `{...src}` of an object whose structure the code checked against the new object's (2.1.339
+   *  f1822): `mov xI, #0x10; b C; L: add xA, xS, xI; add xB, xD, xI; ldur/stur x2 (16 bytes); add xI, xI, #0x10;
+   *  C: cmp xI, #END; b.lo L`, a raw copy of the field slots. Raised objects have no slots: the `mov xI, #0x10`
+   *  becomes a jump to the checks' slow path (the last conditional branch before it), which copies through
+   *  CopyAllDataProperties */
+  cloneIdioms(ins, idx) {
+    for (let k = 0; k + 11 < ins.length; k++) {
+      const i = ins[k], j = ins[k + 1];
+      if ((i.mnemonic !== 'mov' && i.mnemonic !== 'movz') || !i.ops[1] || i.ops[1].t !== 'imm' || Number(i.ops[1].v) !== 0x10 || j.mnemonic !== 'b' || !j.sem.br) continue;
+      const I = rk(i.ops[0]), L = ins.slice(k + 2, k + 11).map((q) => q.mnemonic).join(' ');
+      if (L !== 'add add ldur stur ldur stur add cmp b.lo') continue;
+      if (rk(ins[k + 2].ops[2]) !== I || rk(ins[k + 3].ops[2]) !== I || rk(ins[k + 9].ops[0]) !== I) continue;
+      let slow = null;
+      for (let q = k - 1; q >= 0 && q >= k - 12; q--) if (CBR.has(ins[q].mnemonic) && ins[q].sem.br && idx.has(ins[q].sem.br.target)) { slow = ins[q].sem.br.target; break; }
+      if (slow === null) continue;
+      const si = idx.get(slow), calls = ins.slice(si, si + 4).some((q) => q.mnemonic === 'bl' && q.sem.br && this.stubName(q.sem.br.target) === 'CopyAllDataProperties');
+      if (!calls) continue;
+      ins[k] = decode(0x14000000 | (((slow - i.addr) >> 2) & 0x3ffffff), i.addr);
+    }
+  }
+
   collectionIdioms(ins, idx) {
     const helper = ins.some((i) => i.mnemonic === 'bl' && i.sem.br && !this.startSet.has(i.sem.br.target) && /->(Map|Set)Next$/.test(this.stubName(i.sem.br.target) || ''));
     if (!helper) return;
@@ -3783,6 +3805,20 @@ export class Raiser {
     if (/^ArrayIndexOf(Value|String)(\.\w+)?$/.test(name)) { const a = val('x1'), v = val('x2'); if (a === null || v === null) return fail('stub:ArrayIndexOfValue-args'); return set('x0', 'i', `((${v}) !== (${v}) || (${v}) === undefined ? -2 : ${a}.indexOf(${v}))`); }
     // a.slice(start, end) called directly (x1 = the array, x2 / x3 = raw 64-bit start / end, negative = from the
     // end) -> the new array, 0 when not done here (the caller then calls slice by value); 2.1.339 f1810: slice(0, -1)
+    // [...list] for an array (x1; x2 = slots kept free for what follows, 0 here) -> the copy, holes read as
+    // undefined; 0 = not done here (not an array), the caller then appends the iterable (2.1.339 f1822)
+    // re.test(s) for a regular expression literal (x1 = the RegExp, x2 = the string, x9 = its compiled matcher)
+    // -> w0 bit 0 = matched (2.1.339 f1822)
+    if (/^RegExpTest\.LiteralRecorded$/.test(name)) {
+      const re = val('x1'), sv = val('x2');
+      if (re === null || sv === null) return fail('stub:RegExpTest-args');
+      return set('x0', 'w', `(${re}.test(${sv}) ? 1 : 0)`);
+    }
+    if (/^NewArrayOfList(\.\w+)*$/.test(name)) {
+      const a = val('x1');
+      if (a === null || !F.x2 || F.x2.k !== 'c' || F.x2.v !== 0n) return fail('stub:NewArrayOfList-args');
+      return set('x0', 'v', `(Array.isArray(${a}) ? Array.from(${a}) : 0)`);
+    }
     if (/^ArraySlice(\.\w+)*$/.test(name)) {   // canary: ArraySlice.Bounded.KeepsNoFPRs
       const a = val('x1'), b = this.intExpr({ t: 'reg', k: 'x', i: 2 }, F, usedLocal, false), e = this.intExpr({ t: 'reg', k: 'x', i: 3 }, F, usedLocal, false);
       if (a === null || !b || !e) return fail('stub:ArraySlice-args');
@@ -4202,6 +4238,9 @@ export class Raiser {
     if (name === 'CallToStringAtSite') { const t = val('x8'); if (t === null) return fail('stub:CallToStringAtSite-args'); return set('x0', 'v', `${t}.toString()`); }
     if ((m = /^CallMethodById\.n(\d+)$/.exec(name))) {
       const nm = this.ident(this.thunkImm(target)), thisv = val('x8'), args = this.argList(+m[1], F, F0, usedLocal);
+      // the count comes with the identifier's shared thunk, not the site: a trailing register that holds a
+      // non-value word (2.1.339 f1822: a type byte left in x0 before `s.toUpperCase()`) is not passed
+      while (args.length && args[args.length - 1] === null && args.length <= 8 && F['x' + (args.length - 1)] && !['rt', 'c'].includes(F['x' + (args.length - 1)].k)) args.pop();
       if (nm === null || thisv === null || args.includes(null)) return fail('stub:CallMethodById-args');
       return set('x0', 'v', `${thisv}[${JSON.stringify(nm)}](${args.join(', ')})`);
     }
