@@ -322,31 +322,40 @@ the branch:
    GetPrivateProfileInt returned 0: Minesweeper read Color=0 and drew its
    black-and-white bitmaps. `ini_get_string/int/section` and
    `ini_prepare_read` (silent stubs) are implemented too.
-7. `JS_FreeRuntime` asserts `list_empty(&rt->gc_obj_list)` at runner exit
-   on this build and on a plain render; it happens after the run and did
-   not affect results.
+7. `JS_FreeRuntime` asserted `list_empty(&rt->gc_obj_list)` at runner
+   exit. Not reproduced on 2026-12-13 (asserts compiled in): WINMINE,
+   TUNNEL, DONUT and SOL headless runs and the Mac app's quits all exit 0.
+   The reference-ownership fix above (C borrows `__fns` / `__buffer`) is
+   the likely cure; reopen with the program if it comes back.
 
-Imports still stubbed at the e8e4bd206 merge: of the 320 guest imports, 78
-have no JS definition and are not served in C (gen-bind.py's native
-sets), so they fall to `_wine.js`'s logging stub that returns 0:
-arrange_windows, audio_mixer_{get,set}_{mute,volume}, audio_mixer_get_peak,
-bass_music_{control,load}, beep_{cancel,process_begin,retire_thread,
-shutdown,start,status,thread_begin}, broadcast_registered_message, cmos_io,
-com_{create_instance,get_pending_dll,interface_operation,interface_result,
-is_initialized,localserver_information,proxy_stub,register_class_object,
+Imports still stubbed: of the 320 guest imports, 63 have no JS definition
+and are not served in C (gen-bind.py's native sets), so they fall to
+`_wine.js`'s logging stub that returns 0 (78 at the e8e4bd206 merge).
+Implemented since, from wine-assembly's hosts: `beep_*` (the ownership
+protocol; `beep_start` answers ERROR_NOT_SUPPORTED, no tone output),
+`process_ctl` (op 11 = input-ready -> 1; no child processes otherwise),
+`input_pump_idle` (no held hover to complete here), `find_window` (-1, no
+shared desktop: the guest's own table answers; the stub's 0 hid a
+program's own windows), `di_mouse_receipt` (0, unarmed), `menu_*`.
+A census of Diablo, Quake II, Half-Life, NFS II SE, Heroes II, SimCity
+2000, DX-Ball, StarCraft and the GDI samples on 2026-12-13 hit only those
+plus `play_sound` (Half-Life; needs a native-mixer one-shot voice, C side).
+The rest: arrange_windows, audio_mixer_{get,set}_{mute,volume},
+audio_mixer_get_peak, bass_music_{control,load},
+broadcast_registered_message, cmos_io, com_{create_instance,
+get_pending_dll,interface_operation,interface_result,is_initialized,
+localserver_information,proxy_stub,register_class_object,
 revoke_class_object}, da_image_{blit,resolve}, di_keyboard_buffer,
-di_mouse_receipt, draw_animated_rects, draw_rect, draw_text, exit_windows,
-file_download, find_window, fs_file_attributes_ex, fs_set_volume_label,
-fs_volume_{label,serial,size}, get_dialog_item, getclientrect_foreign,
-getwindowrect_foreign_retired, input_pump_idle, io_fill_sync, is_child,
-map_window_points_nc, menu_{append,create,destroy,remove}, message_beep,
-notify_icon, pick_file_upload, pit_io, play_sound, process_ctl,
-process_spawn, queue_{keyboard,mouse}_input, read_file, richedit_stream,
-send_ctrl_msg, set_wallpaper, shared_heap, shell_about, shell_execute,
+draw_animated_rects, draw_rect, draw_text, exit_windows, file_download,
+fs_file_attributes_ex, fs_set_volume_label, fs_volume_{label,serial,size},
+get_dialog_item, getclientrect_foreign, getwindowrect_foreign_retired,
+io_fill_sync, is_child, map_window_points_nc, message_beep, notify_icon,
+pick_file_upload, pit_io, play_sound, process_spawn,
+queue_{keyboard,mouse}_input, read_file, richedit_stream, send_ctrl_msg,
+set_wallpaper, shared_heap, shell_about, shell_execute,
 shell_extract_icon_resource, show_find_dialog, socket_event,
 wave_error_text, wave_in_{open,close,start,stop,reset,add_buffer}.
-Most predate this pin (wave-in, shell, COM local servers); every one should
-get wine-assembly's behaviour (its `lib/` and `host.js`) or fail fast.
+`tools/wine/stub-census.js` lists them.
 
 Tail calls: wasm2c 1.0.37 rejects the tail-call build (`unexpected opcode
 0x12`); with `--enable-tail-call` it emits C that does not compile (21
