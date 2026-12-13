@@ -456,6 +456,41 @@ export class Raiser {
     return this.inlineSig(t) || this.inlineThunk(t) || this.builtinMethodEntry(t) || 'inline@' + t.toString(16);
   }
 
+  /** a string switch's case table (ValueSwitchCase, x9; canary-free, read from the v5 stub's code): u8 default
+   *  index (not a string, or no case), u8 hash mask, u16[mask + 1] bucket offsets from the table (0 = empty); a
+   *  bucket is a run of entries `u8 length, u8 case index, length bytes (Latin-1)` ended by length 0 -> {cases, def} */
+  switchTable(pc) {
+    const d = this.img.data, T = this.img.codeFile + pc;
+    if (T < 0 || T + 2 > d.length) return null;
+    const def = d[T], mask = d[T + 1], cases = Object.create(null);
+    if (((mask + 1) & mask) !== 0) return null;
+    for (let b = 0; b <= mask; b++) {
+      const off = d[T + 2 + 2 * b] | (d[T + 3 + 2 * b] << 8);
+      if (!off) continue;
+      for (let e = T + off, n = 0; n < 256 && e < d.length && d[e]; n++) {
+        const len = d[e], idx = d[e + 1];
+        let str = ''; for (let q = 0; q < len; q++) str += String.fromCharCode(d[e + 2 + q]);
+        if (!(str in cases)) cases[str] = idx;
+        e += len + 2;
+      }
+    }
+    return { cases: { ...cases }, def };
+  }
+
+  /** the x0..x5 the straight-line code before a call at `at` writes (back to the previous call, branch or label,
+   *  at most 12 instructions): their count when they are x0..x(n-1) with no gap, else null */
+  argsSetBefore(at) {
+    if (at === undefined) return null;
+    const w = new Set();
+    for (let a = at - 4, k = 0; k < 12 && a >= 0; k++, a -= 4) {
+      const i = decode(this.img.word(a), a);
+      if (i.sem && i.sem.br) break;
+      for (const r of (i.sem && i.sem.writes) || []) { const q = /^[xw]([0-5])$/.exec(r); if (q) w.add(+q[1]); }
+    }
+    for (let n = 0; n <= 6; n++) if (!w.has(n)) return [...w].every((q) => q < n) ? n : null;
+    return null;
+  }
+
   /** a v5 blob entry for one builtin method call (receiver x8, arguments x0..): `tst x8, x28` and checks of the
    *  receiver's class, then a jump to the named form (ArraySlice, MapGet.AnyValue) on the fast path. The slow path
    *  names the call: `mov w9, #identifier; b GENERIC` (by name -> CallMethodOfBuiltinClass.FORM.nN#identifier),
@@ -468,18 +503,25 @@ export class Raiser {
     // a target's name from the map or a recognized v5 body (MapGet.AnyValue), never this recognizer again
     const named = (g) => { if (this.map && this.map.target(g)) return stubKind(this.img, g).family; return this.inlineSig(g); };
     if (this.img.codeFile + t + 4 > this.img.data.length || txt(ins(t)) !== 'tst x8,x28') return null;
-    let form = null, slow = null, n = 0;
+    // an entry that does the whole method inline (`argv.includes(s)`: no form, a `ret` before the slow path at
+    // the body's end): CallMethodOfBuiltinClass.Inline.nN#identifier, N from the straight-line reads before it
+    let form = null, slow = null, n = 0, inline = false, counting = true;
     const written = new Set();
-    for (let a = t, k = 0; k < 48 && form === null; k++, a += 4) {
+    for (let a = t, k = 0; k < 600 && form === null && (slow === null || a < slow); k++, a += 4) {
       const i = ins(a), m = i.mnemonic;
-      if (m === 'b' && i.sem && i.sem.br) { const g = i.sem.br.target; form = named(g); if (!form) return null; break; }
+      if (m === 'b' && i.sem && i.sem.br) { const g = i.sem.br.target; if (slow !== null && g > t && g <= slow) { counting = false; continue; }
+        if (!counting) continue;   // inside an inline body: a helper's tail
+        form = named(g); if (!form) return null; break; }
       if (/^(b\.|cbn?z|tbn?z)/.test(m) && i.sem && i.sem.br && slow === null) slow = i.sem.br.target;
-      if (m === 'ret' || m === 'br' || m === 'bl' || m === 'blr') return null;
+      if (m === 'ret') { inline = true; counting = false; continue; }
+      if (!counting) continue;
+      if (m === 'br' || m === 'bl' || m === 'blr') return null;
       for (const r of (i.sem && i.sem.reads) || []) { const q = /^[xw]([0-7])$/.exec(r); if (q && !written.has(+q[1])) n = Math.max(n, +q[1] + 1); }
       for (const r of (i.sem && i.sem.writes) || []) { const q = /^[xw]([0-7])$/.exec(r); if (q) written.add(+q[1]); }
     }
-    const fam = form && form.replace(/\..*$/, ''), meth = fam && (BUILTIN_FORM_METHOD[fam] || this.builtinMethodName(fam));
-    if (!meth || slow === null) return null;
+    if (form === null && !inline) return null;
+    const fam = form ? form.replace(/\..*$/, '') : 'Inline', meth = form ? BUILTIN_FORM_METHOD[fam] || this.builtinMethodName(fam) : null;
+    if ((form && !meth) || slow === null) return null;
     n = Math.max(n, BUILTIN_METHOD_ARITY[meth] || 0);
     // the slow path: a by-name call, or CallValue (the method value in x10), maybe past the next class's checks
     const how = (g, depth) => {
@@ -499,7 +541,8 @@ export class Raiser {
     };
     const w = how(slow, 0);
     if (!w) return null;
-    if (w.id !== undefined) return this.ident(w.id) === meth || this.idCheck ? `CallMethodOfBuiltinClass.${fam}.n${n}#${w.id}` : null;
+    if (!form && (w.id === undefined || this.ident(w.id) === null)) return null;
+    if (w.id !== undefined) return !form || this.ident(w.id) === meth || this.idCheck ? `CallMethodOfBuiltinClass.${fam}.n${n}#${w.id}` : null;
     return `CallMethodOfBuiltinClassByValue.${fam}.n${n}`;
   }
 
@@ -1156,6 +1199,8 @@ export class Raiser {
             // the characters of an 8-bit string (the local holds the string): code units, little-endian
             if (base && base.k === 'rt' && base.t === 'sch' && m.startsWith('ld') && /^ldu?r[bh]?$/.test(m)) {
               const n = m.endsWith('b') ? 1 : m.endsWith('h') ? 2 : isW(o[0]) ? 4 : 8, sv = usedLocal(br);
+              // eight characters at once: a BigInt word (type 'q'), compared whole against a constant (a long case label)
+              if (!mem.index && n === 8) { setRt(d, 'q', `$chars8(${sv}, ${mem.disp || 0})`); continue; }
               if (!mem.index) { setRt(d, 'w', `$chars(${sv}, ${mem.disp || 0}, ${n})`); continue; }
               if (n === 1 && !mem.amt) { const ie = this.intExpr({ ...mem.index, shift: undefined }, F, usedLocal, false); if (ie) { setRt(d, 'w', `$chars(${sv}, ${ie.e}, 1)`); continue; } }
             }
@@ -1809,7 +1854,11 @@ export class Raiser {
             if (checkSkip && !same(meet(entryFacts[s], Fe), entryFacts[s])) { const m3 = meet(entryFacts[s], Fe), E3 = entryFacts[s]; const ks = [...new Set([...Object.keys(m3), ...Object.keys(E3)])].filter((q) => !same(m3[q], E3[q])); throw new Error(`edge skip f${f} B${B.b}->B${s} ` + JSON.stringify(ks.slice(0, 3).map((q) => [q, m3[q], E3[q]]), (a, v) => typeof v === 'bigint' ? v.toString() : v)); }
             continue;
           }
-          const m2 = meet(entryFacts[s], Fe);
+          let m2 = meet(entryFacts[s], Fe);
+          // the flags a call left for the branch after it (`bl ValueIsTruthy(x19); b.ne`: the call ends its block):
+          // one predecessor, so its latest flags, not a meet with an earlier pass's (`!false` then `!x19`, once the
+          // register became a variable: a conflict, then an untyped branch; 2.1.339 f4 at 0x1f78)
+          if (c.blocks[s].pred.length === 1 && Fe.$flags && m2.$flags && m2.$flags.k === 'conflict') m2 = { ...m2, $flags: Fe.$flags };
           if (!entryFacts[s] || !same(m2, entryFacts[s])) { entryFacts[s] = m2; changed = true; edgeLast.delete(ek); }
           else edgeLast.set(ek, { E: entryFacts[s], Fe });
         }
@@ -1877,7 +1926,7 @@ export class Raiser {
         const [taken, fallThrough] = B.succ.length === 2 ? B.succ : [null, B.succ[0]];
         if (term.cond === true) emit(B.b, goto(taken));
         else if (term.cond === false) emit(B.b, goto(fallThrough));
-        else if (term.cond === null) { fall('branch:untyped-condition', B.b); if (ENV.RAISE_DEBUG) console.error('  untyped branch at', (c.start + 4 * B.e).toString(16), c.ins[B.e].mnemonic, JSON.stringify(term.flags, (k, v) => typeof v === 'bigint' ? v.toString(16) : v)); }
+        else if (term.cond === null) { fall('branch:untyped-condition', B.b); if (ENV.RAISE_DEBUG) console.error('  untyped branch at', (c.start + 4 * B.e).toString(16), 'block from', (c.start + 4 * B.s).toString(16), c.ins[B.e].mnemonic, JSON.stringify(term.flags, (k, v) => typeof v === 'bigint' ? v.toString(16) : v)); }
         else { emit(B.b, `if (${term.cond}) { ${goto(taken)} }`); opsOut++; const g = goto(fallThrough); if (g) emit(B.b, g); }
       } else if (B.succ.length === 1) { const g = goto(B.succ[0]); if (g) emit(B.b, g); }
       else if (B.tail !== undefined && !this.heap.tailEntry(B.tail)) { fall('tail-jump', B.b); if (ENV.RAISE_DEBUG) console.error('  tail to', B.tail.toString(16), this.stubName(B.tail), this.startSet.has(B.tail) ? 'fn-start' : this.img.functionAt(B.tail)); }
@@ -2069,6 +2118,10 @@ export class Raiser {
       if (m === 'cmp' && o[1].t === 'imm') return { kind: 'jm', v, base: fa.c, c: Number(o[1].v) };
       return null;
     }
+    // eight characters (\`$chars8\`) against a constant word (2.1.339 / canary: a 24-character case label, three
+    // eight-byte compares): BigInt equality
+    if (m === 'cmp' && !isW(o[0]) && o[1].t === 'reg' && fa && fa.k === 'rt' && fa.t === 'q' && fb0 && fb0.k === 'c') return { kind: 'eq', a: usedLocal(ra), b: `${BigInt.asUintN(64, fb0.v)}n` };
+    if (m === 'cmp' && !isW(o[0]) && o[1].t === 'reg' && fb0 && fb0.k === 'rt' && fb0.t === 'q' && fa && fa.k === 'c') return { kind: 'eq', a: usedLocal(rk(o[1])), b: `${BigInt.asUintN(64, fa.v)}n` };
     const w = isW(o[0]);
     const A = this.intExpr(o[0], F, usedLocal, w), B = o[1].t === 'imm' ? this.intExpr(o[1], F, usedLocal, w) : this.intExpr(o[1], F, usedLocal, w);
     if (!A || !B) {
@@ -3274,8 +3327,17 @@ export class Raiser {
       if (it === null) return fail('stub:NewFromIterable-args');
       return set('x0', 'v', `new ${m[1]}(${it})`);
     }
-    // `throw v`: x1 = the value
-    if (/->Throw$/.test(name)) {
+    // ---- `switch (v)` over string cases: x11 = the value, x9 = the case table in the image; w0 = the case index
+    if (name === 'ValueSwitchCase') {
+      // an entry one word earlier moves the value in (`mov x11, xR`)
+      const i0 = decode(this.img.word(target), target), vr = i0.mnemonic === 'mov' && i0.ops[0].t === 'reg' && rk(i0.ops[0]) === 'x11' && i0.ops[1].t === 'reg' ? rk(i0.ops[1]) : 'x11';
+      const t = F.x9, v = val(vr), tab = t && t.k === 'pc' ? this.switchTable(t.v) : null;
+      if (v === null || !tab) return fail('stub:ValueSwitchCase-args');
+      return set('x0', 'i', `$swc(${JSON.stringify(tab.cases)}, ${v}, ${tab.def})`);
+    }
+    // `throw v`: x1 = the value (ToHandlerInFunction: a throw inside this function's own try, which its raised
+    // try / catch takes)
+    if (/->Throw(ToHandlerInFunction)?$/.test(name)) {
       const v = val('x1');
       if (v === null) return fail('stub:Throw-args');
       if (emitting) st(`throw ${v};`);
@@ -3605,9 +3667,9 @@ export class Raiser {
       set('x0', 'v', m[1] === 'Negate' ? `-${a}` : `${a} ${m[1] === 'Increment' ? '+' : '-'} 1n`); F0.x0.big = true; return;
     }
     // ---- generic operators on JS values (x0 op x1 -> x0)
-    if ((m = /^BinaryOperation\.(\w+?)(?:AfterInt32Check)?$/.exec(name))) {
+    if ((m = /^BinaryOperation\.(\w+?)(?:AfterInt32Check)?(?:\.C([0-9a-f]+))?$/.exec(name))) {
       const op = { Add: '+', Sub: '-', Mul: '*', Div: '/', Mod: '%', BitAnd: '&', BitOr: '|', BitXor: '^', LShift: '<<', RShift: '>>', URShift: '>>>', Less: '<', LessEq: '<=', Greater: '>', GreaterEq: '>=' }[m[1]];
-      const a = val('x0'), b = val('x1');
+      const a = val('x0'), b = m[2] ? this.constAs(BigInt('0x' + m[2]), 'v', 'x1') : val('x1');
       if (!op || a === null || b === null) return fail('stub:BinaryOperation-' + m[1]);
       // relational stubs also leave eq = the result in the flags (cset w0; cmp w0, #1)
       if (/^[<>]/.test(op)) this.stubFlags = { kind: 'bool', eqTrue: usedLocal('x0') };
@@ -3688,7 +3750,9 @@ export class Raiser {
       // a stub with no key (v5 0x7dd9910 in 2.1.339 f144, a WeakMap's set): the count of the collection method the
       // site names (Map / Set / WeakMap / WeakSet take a fixed count)
       const FIXED = { get: 1, has: 1, delete: 1, add: 1, set: 2, clear: 0 };
-      const k = /\.n(\d+)/.exec(name), cnt = k ? +k[1] : st0 ? st0.count : nm !== null && FIXED[nm] !== undefined ? FIXED[nm] : null;
+      // else the argument registers the call site sets just before the call (`mov x0, x28; add x1, x27, #1; mov x9,
+      // #site; bl`: 2.1.339 f4 `argv.splice(2, 1)`), when they are x0.. with no gap
+      const k = /\.n(\d+)/.exec(name), cnt = k ? +k[1] : st0 ? st0.count : nm !== null && FIXED[nm] !== undefined ? FIXED[nm] : this.argsSetBefore(this.curCallAt);
       if (cnt === null || cnt > 6) return fail('stub:CallMethodOfBuiltinClassAtSite-count');
       const args = this.argList(cnt, F, F0, usedLocal);
       if (nm === null || thisv === null || args.includes(null)) return fail('stub:CallMethodOfBuiltinClassAtSite-args');
@@ -4617,6 +4681,7 @@ ${this.heap.prelude()}  const G = {};
   const $symt = new Map(), $sym = (n, d) => { let v = $symt.get(n); if (v === undefined) $symt.set(n, v = Symbol(d)); return v; };
   const $B = (path) => { const ps = path.split("."); if ($H && !(ps[0] in $intr)) return $H.resolve(path); let v = ps[0][0] === "%" ? $intr[ps.shift()]() : ps[0][0] === "@" ? $mod(ps.shift().slice(1)) : $glob; for (const p of ps) v = v[p]; return v; };
   // a fallback is not a JS exception of the program: a raised catch must not take it ($inTry)
+  const $swc = (M, v, d) => (typeof v === "string" && Object.prototype.hasOwnProperty.call(M, v) ? M[v] : d);
   const $fb = (why) => { const e = new Error("raise fallback: " + why); e.$fb = true; throw e; };
   // a value the raiser could not build (a data node of an unknown kind): it is not null, and any other use is the fallback
   const $opaque = (why) => new Proxy({}, { get(t, k) { if (k === Symbol.toPrimitive || k === "then") return undefined; $fb(why); }, set() { $fb(why); }, has() { $fb(why); }, ownKeys() { $fb(why); }, getPrototypeOf() { $fb(why); } });
@@ -4673,6 +4738,7 @@ ${this.heap.prelude()}  const G = {};
   const $stop = (why) => new Error("stop: " + why);
   const $isCell = (v) => (typeof v === "object" ? v !== null : typeof v === "string" || typeof v === "function" || typeof v === "symbol" || typeof v === "bigint");
   const $isObject = (v) => (typeof v === "object" ? v !== null : typeof v === "function");
+  const $chars8 = (s, at) => { let v = 0n; for (let k = 7; k >= 0; k--) v = v * 256n + BigInt(s.charCodeAt(at + k) || 0); return v; };
   const $chars = (s, at, n) => { let v = 0; for (let k = n - 1; k >= 0; k--) v = v * 256 + (s.charCodeAt(at + k) || 0); return v; };
   // for (k in o) (GetPropertyEnumerator / EnumeratorNext): the names when the loop starts; a name deleted before
   // its turn is skipped. $enumAt = the index of the name EnumeratorNext returned (its second result)

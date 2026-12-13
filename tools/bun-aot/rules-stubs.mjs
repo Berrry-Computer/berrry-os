@@ -112,6 +112,21 @@ export function refineStub(R, name, target) {
     if (a.mnemonic === 'ldur' && reg(a.ops[1].base) === 'x26' && (b.mnemonic === 'ldr' || b.mnemonic === 'ldur') && b.ops[1].t === 'mem' && reg(b.ops[1].base) === reg(a.ops[0]) && (w.mnemonic === 'mov' || w.mnemonic === 'movz') && reg(w.ops[0]) === 'x9' && w.ops[1].t === 'imm' && Number(w.ops[1].v) * 8 === b.ops[1].disp) return `BuiltinCell#${Number(w.ops[1].v)}`;
     return name;
   }
+  // v5 names the per-register site-constant entries plain `CreateConstantAtSite` (the operand is the word after
+  // the call, `udf #n`; the entry returns past it): `stp x29, x30; ...; ldur x9, [x29, #8]; ldur w9, [x9]; bl W;
+  // mov xR, x0; ...`. W = `ldur x11, [x26, #-24]; mov w12, w9; ldr x0, [x11, x12, lsl #3]` (the instance's cell
+  // table, made on first use) -> CreateConstantAtSite.BuiltinCell(xR); W = the CreateConstant.String body -> .String
+  // (2.1.339 f4: `x === <cell>` tests against a cached site word)
+  if (name === 'CreateConstantAtSite') {
+    const t = (k, a = target) => format(decode(R.img.word(a + 4 * k), a + 4 * k)).replace(/, /g, ',');
+    if (t(5) !== 'ldur x9,[x29,#8]' || t(6) !== 'ldur w9,[x9]') return name;
+    const bl = decode(R.img.word(target + 28), target + 28), mv = /^mov (x\d+),x0$/.exec(t(8));
+    if (bl.mnemonic !== 'bl' || !bl.sem || !bl.sem.br || !mv) return name;
+    const W = bl.sem.br.target;
+    if (t(0, W) === 'ldur x11,[x26,#-0x18]' && t(1, W) === 'mov w12,w9' && t(2, W).startsWith('ldr x0,[x11,x12,lsl')) return `CreateConstantAtSite.BuiltinCell(${mv[1]})`;
+    if (R.inlineSig && R.inlineSig(W) === 'CreateConstant.String') return `CreateConstantAtSite.String(${mv[1]})`;
+    return name;
+  }
   // v5 names the int64 -> JS number entries plain `BoxNumber`: `sxtw x9, w10; cmp x9, x10; b.ne; add x10, x27,
   // w10, uxtw; ret` then `scvtf d0, x10; fmov x10, d0; sub x10, x10, x27; ret` is the canary's BoxNumber.Integer
   // (2.1.339 f18: an array index + 1 boxed for GetByVal)
@@ -224,7 +239,7 @@ export function refineStub(R, name, target) {
   if (name === 'Concatenate') return concatArity(R, target) || name;
   if (name === 'ArrayLiteral') return arrayLiteralLength(R, target) || name;
   if (name === 'CallMethodById') { const n = callArgc(R, target); return n === null ? name : `CallMethodById.n${n}`; }
-  if (name === 'BinaryOperation') { const k = binaryKind(R, target); return k ? `BinaryOperation.${k}` : name; }
+  if (name === 'BinaryOperation') { const k = binaryKind(R, target); if (!k) return name; const c = thunkX1(R, target); return c === null ? `BinaryOperation.${k}` : `BinaryOperation.${k}.C${c.v.toString(16)}`; }
   // a string compare whose length was not told apart: the body's length check `ldur w17, [xS, 4]; cmp w17, #n`
   if (/^(Value|String)Equals(Characters|LiteralOfLength)$/.test(name)) { const n = lengthChecked(R, target); return n === null ? name : `${name}.n${n}`; }
   return name;
@@ -243,6 +258,21 @@ function lengthChecked(R, t) {
 }
 
 /** a stub entry past its thunk: leading register moves, then up to two unconditional jumps */
+/** a thunk that sets the right operand before the shared body (`x > 3` against a constant: `mov x1, #imm; movk
+ *  x1, ..; b body`) -> {v: the x1 word (BigInt), body}, else null */
+function thunkX1(R, t) {
+  let v = null;
+  for (let a = t, n = 0; n < 6 && a >= 0 && a + 4 <= R.img.codeSize; n++, a += 4) {
+    const i = decode(R.img.word(a), a), o = i.ops;
+    if (i.mnemonic === 'b') return v === null ? null : { v, body: i.sem.br.target };
+    if (!o[0] || o[0].t !== 'reg' || reg(o[0]) !== 'x1' || !o[1] || o[1].t !== 'imm') return null;
+    if (i.mnemonic === 'mov') v = BigInt.asUintN(64, BigInt(o[1].v));
+    else if (i.mnemonic === 'movk' && v !== null) { const sh = BigInt(o[1].shift ? o[1].shift.amount || o[1].shift : 0); v = (v & ~(0xffffn << sh)) | (BigInt(o[1].v) << sh); }
+    else return null;
+  }
+  return null;
+}
+
 function bodyOf(R, t) {
   for (let a = t, n = 0, jumps = 0; n < 8 && a >= 0 && a + 4 <= R.img.codeSize; n++, a += 4) {
     const i = decode(R.img.word(a), a);
@@ -312,7 +342,8 @@ const BIN_INT = { adds: 'Add', subs: 'Sub', smull: 'Mul', sdiv: 'Mod', and: 'Bit
 const BIN_FP = { fadd: 'Add', fsub: 'Sub', fmul: 'Mul', fdiv: 'Div' };
 const BIN_CC = { gt: 'Greater', ge: 'GreaterEq', lt: 'Less', mi: 'Less', lo: 'Less', le: 'LessEq', ls: 'LessEq' };
 export function binaryKind(R, t) {
-  t = bodyOf(R, t);
+  const th = thunkX1(R, t);
+  t = bodyOf(R, th ? th.body : t);
   // Add alone first checks both operands for strings (concatenation): tst x0, x28; b.ne; tst x1, x28
   const w = (k) => decode(R.img.word(t + 4 * k), t + 4 * k);
   const tst = (i, r) => i.mnemonic === 'tst' && reg(i.ops[0]) === r && i.ops[1].t === 'reg' && reg(i.ops[1]) === 'x28';
