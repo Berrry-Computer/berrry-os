@@ -1658,6 +1658,76 @@ Next:
 - The number-argument entry's generic branch does not copy its results back (f35's summary has no x0 definition); rare, not fixed.
 - Then `-p` (a real API round trip through `runtime/bunhost.js`) and the interactive TUI under a pty.
 
+### 7.z17 Round 19: profile-guided reach, statics initial values, module states, inlined fills (measured)
+
+**`claude --help`.** Twenty-seven raise / run tries; `--help` does not print yet. Columns: functions raised in the try (whole run), raised whole, reach (breadth-first from the entry, as in 7.z16) and its whole count, the stop. j1 to j6 use the 300 s budget; from j7 on, 120 s with `--reach-hot` (below).
+
+| try | functions | whole | reach / whole | stop |
+| --- | --- | --- | --- | --- |
+| j1, j3 | 64,976 | 46,382 | 39,974 / 27,974 | f4's handler: a module `var` read as 0, not undefined (statics initial values) |
+| j4 | 82,764 | 57,937 | 47,175 / 32,893 | the output does not load: QuickJS's 65,535 locals per function (2,411 classes, 16,283 members now raised as closures) |
+| j5 | 82,764 | 57,937 | 47,175 / 32,893 | a function on the path not raised (f6) |
+| j6 | 82,777 | 57,948 | 47,186 / 32,902 | `stub:inline` (an inlined stub with no rule) |
+| j7 | 39,434 | 27,952 | 17,329 / 12,469 | `branch:untyped-condition` |
+| j8, j10, j11 | 46,593 to 47,034 | 33,046 to 33,566 | about 18,200 / 13,100 | a call of a closure that was not raised (the warm queue fixed it) |
+| j9 | 46,611 | 32,961 | 18,251 / 13,128 | `IsNotThenable` |
+| j12 | 47,972 | 34,229 | 20,185 / 14,703 | `ReferenceError` from a `globalThis.x` read of a missing global |
+| j13, j14 | 48,077 | 34,299 | 20,301 / 14,777 | f4: `cmp:untyped`, a module state byte at a ModuleID in a register |
+| j15 | 50,288 | 35,782 | 24,161 / 17,409 | `RequireModule` with the ModuleID in x10 |
+| j16 | 50,152 | 36,119 | 19,000 / 13,927 | a module body not raised (f2162) |
+| j17 | 48,670 | 35,025 | 18,287 / 13,434 | f107547: v5 bare `LengthIs`; modules start from here on |
+| j18 | 50,914 | 36,661 | 19,396 / 14,226 | v5 bare `NewArrayOfLength` |
+| j19 | 50,997 | 36,735 | 19,458 / 14,275 | f2336: `fp:bits-move`, an inlined `Array(n).fill(v)` |
+| j20 | 49,363 | 35,552 | 18,308 / 13,463 | f1680: `TailCallOperation.None->ParseInt8` |
+| j21 | 48,914 | 35,231 | 18,265 / 13,429 | f1686: `alu`, an `and` with the not-a-cell mask register |
+| j22 | 49,318 | 35,542 | 18,119 / 13,336 | f1650: the raiser threw on an `ArrayLiteralWithInt32` length of 4,294,967,297 |
+| j23 | 49,130 | 35,418 | 18,100 / 13,324 | f1657: `mem:heap-load`, a parameter whose shape f1656 picks by a shape-range test |
+| j24 | 49,343 | 35,563 | 18,123 / 13,340 | f1609: v5 `NewTypedArrayOfArray` |
+| j25 | 49,836 | 35,910 | 18,909 / 13,879 | f1696: `mem:heap-load`, one shape tested by register before the jump to f1697 |
+| j26 | 49,129 | 35,413 | 18,603 / 13,666 | f1708's caller handler: `.native` of an imported `fs` function missing (the standalone-file wrapper dropped it) |
+| j27 | 50,901 | 36,686 | 19,349 / 14,199 | f98 from f1708 (a module body): an inlined `for (const [k, v] of map)` over a module-level `Map` |
+
+From j17 on the run starts modules: j27 starts 118 module bodies before the stop.
+
+**Try time.** A try is a raise and a run under claude-qjs. With the 300 s budget the raise took 385 to 454 s (j1 to j6: pass 1 alone used the budget, the budget pass came after), the try 6.5 to 7.6 minutes. With `BUDGET=120` and a profile the try takes 169 to 183 s (the raise about 170 s, the run 6 to 8 s): about 3 minutes. The reach no longer closes (2,155 queued at j27) and does not need to: what the run enters is raised first.
+
+What changed:
+- **Profile-guided reach.** `BUNAOT_PROFILE=FILE` makes the raised program write each raised function it enters (one number per line), `cN` for a call of closure N that was not raised, and the module bodies it tried to start that were not raised. `--reach-hot FILE` raises those first. Their references come next (a warm queue: references, lazy references, and the bodies of every module a hot function starts or imports, found by walking the module programs: op 1 = dependency, op 2 = body), then the breadth-first rest. The profiles of all tries are merged into one file; a try that stops in a new place adds that path.
+- **Statics initial values.** Descriptor `programTables.staticsInit`: rows of u32 first slot, u32 count, u64 value. A module's `var x;` is a run of undefined (10); a slot no row covers is 0. New corpus program `m19-varstatic`.
+- **Classes by FunctionID, and the `$O` array.** A v5 image has no function records: a FunctionID less the ProgramTables FunctionID base is the ClosureWords number, so constructors and members are closures by number (2.1.339: 2,411 classes, 16,283 members). That pushed the output past QuickJS's 65,535 locals per function: functions past `RAISE_FN_SCOPE` are elements of one array `$O`, assigned before anything reads them.
+- **Global bindings.** A binding word is identifier | flags: bit 31 = a bare read, which throws when the global is missing; bit 29 = asked by `typeof`; flags 0 = a read through `globalThis`, which gives undefined. `PutGlobalBinding.ByNumber` (x1 = binding number, x2 = value, every register kept) is a store to the global. New corpus program `m19-globalprop`.
+- **Module states.** The state bytes at `[x26 + 0x2590]` are also read with the ModuleID in an index register (`mov x17, #id; ldrb w0, [x0, x17]`). `RequireModule` can take the ModuleID in x10 at the call. A chunk with no program does nothing when required.
+- **Promises and numbers.** `IsNotThenable` answers "maybe a thenable" (the host's resolve adopts a thenable), `ResolvePromise` (value at [sp], promise at [sp + 8]) is the host's resolve; `ConcatenateInteger` and `DoubleToString` are template-literal parts. New corpus programs `m19-asyncret` and `m19-numtmpl`.
+- **v5 bare names, read from the stub's code.** `LengthIs`: the first `cmp x9, #N`. `ArrayLiteralWithInt32`: the low 32 bits of `mov x16, #length | capacity << 32` (the whole word was 4,294,967,297). `NewArrayOfLength`: x9 = length, x0 = an array of holes. `NewTypedArrayOfArray`: as `TypedArrayOfPlainArray` (x1 = argument, w2 = element type). `TailCallOperation.None->ParseInt8/16`: x0 = the string, w2 = the radix, the number in d0.
+- **The inlined fill.** After `bl NewArrayOfLength` the compiler inlines `.fill(v)` as a store loop over the new butterfly. A CFG pass (`fillIdioms`) replaces the loop with one `$fill x0, xV` pseudo-instruction and a jump to its exit: `x0.fill(v)`. The canary host-calls its `prelude/written-lists.ts` builtins instead (`checkedArrayLength`, `filledArray`), now mapped. New corpus program `m19-fill`.
+- **Two ALU idioms.** `eor xD, xA, xA, lsl #1; tbnz xD, #63` is a range test for [-2^62, 2^62). `and xD, xV, x28` (the not-a-cell mask register) is "not a cell". New corpus program `m19-parseint`.
+- **Entry shapes.** A function's parameter shape comes from the test in the function before it: a shape range (`ldur w1, [x0, #12]; mov w2, #K; add; cmp w1, #N; b.hs; b START`) gives the shape whose fields every other candidate also has, under the same names; one shape compared through a register (`mov w16, #-s; cmp w17, w16; b.ne THROW; b START`) gives that shape.
+- **Imports.** The wrapper that maps standalone-graph paths for `fs` functions keeps the function's own properties (`realpath.native`). New corpus program `m19-typedbuf`.
+- **Trace.** `BUNAOT_TRACE=1` prints each exception a raised catch takes and each module start on stderr; the stop of a try is now the first exception, not the one that reaches the top.
+
+**The stop now: inlined `Map` iteration.** f98 builds a string by looping over a module-level `Map` (filled by f1708 from an array of pairs). The compiler knew the static is a `Map` and inlined the iterator: it reads the map's storage (`[map + 0x10]`), walks its entry table (u32 count at storage + 8, entry size byte at + 0x16, compressed entries from + 0x18, decompressed with x25), and calls a helper when the table was rehashed during the loop. The raiser has no rule for this: it emits `$heapGet(map, 16)`, which fails at run time. Next is a CFG idiom like the fill: recognize the storage load, the entry walk and the rehash branch, and replace them with a `for...of` over the map's entries (or its keys or values, by the entry width).
+
+**Statistics.** The `reach` columns count the breadth-first reach from the entry; under `--reach-hot` the budget pass ends wherever the profile path ends, so a try's reach is smaller than round 18's while the run gets further. The comparable figure is j6 (300 s budget, round-19 raiser before profiles).
+
+| | round 18 (j19) | round 19, 300 s (j6) | round 19, 120 s + profile (j27) |
+| --- | --- | --- | --- |
+| functions raised | 64,976 | 82,777 | 50,901 |
+| raised whole | 46,382 | 57,948 | 36,686 |
+| reach / whole | 39,974 / 27,974 | 47,186 / 32,902 | 19,349 / 14,199 |
+| `stub:inline` on the reach | 3,105 (7.8%) | 3,968 (8.4%) | 1,378 (7.1%) |
+| `call:symbolic-arg` on the reach | 145 (0.36%) | 158 (0.33%) | 68 (0.35%) |
+| raise | 382 s | 454 s | 172 s |
+| try | 3.6 to 6.9 min | 6.5 to 7.6 min | 2.8 to 3.1 min |
+| `--help` stop | f28351: a chunk dependency not started | `stub:inline` | f98: inlined `Map` iteration |
+
+Corpus: **77/77** (55 ladder, speed and program entries plus 22 heap and stub entries; node, qjs where it applies, claude-qjs). Seven new programs: `m19-varstatic`, `m19-numtmpl`, `m19-asyncret`, `m19-globalprop`, `m19-fill`, `m19-parseint`, `m19-typedbuf`. Sample raisability (`--sample 500 --stats --per-fn --map`, statistics only): **389/573 = 67.9%** (round 18: 385/573 = 67.2%).
+
+Next:
+- Inlined `Map` / `Set` iteration over a static the compiler knew the class of (the `--help` stop).
+- `call:symbolic-arg` (68 on the j27 reach), WeakMap / WeakSet inlined hashing (`get` / `has`) and the cold summary cache's order dependence: not worked on this round.
+- The tries stop at one new decoding each, about 3 minutes a try. A raise that keeps the previous try's output for every function whose code and facts did not change would cut the 172 s raise to the changed functions.
+- Then `-p` (a real API round trip through `runtime/bunhost.js`) and the interactive TUI under a pty.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
@@ -1677,3 +1747,4 @@ Next:
   9. Reach-limited raise (7.z8): `node --max-old-space-size=12000 raise.mjs BIN --map M --builtins T.json --out OUT --stats --reach [FN,...] [--reach-max K] [--budget SEC] [--progress] [--no-records]`; `RAISE_SUMM_CACHE=FILE` keeps the use/def summaries between runs (90 MB for 2.1.339). Run the output with `TMPDIR=<scratch> ./runprog.sh cq OUT --version` (runprog copies the program to `$TMPDIR`). OUT, the cache and the logs describe the binary: keep them in a scratch directory.
   10. Standalone graph and other modules (7.z9): `node bunfs.mjs BIN DIR` extracts the `/$bunfs/` files, and `BUNAOT_BUNFS=DIR` makes raised code read them. Add `--start-module N` to step 9 to start module N instead of the one the header names. `zstd` on PATH lets the host decompress zstd assets. DIR describes the binary: keep it in a scratch directory.
   11. Builtin function names (7.z10): `node fnmatch.mjs refs REFS.json REF...` over canary builds with maps, `node fnmatch.mjs check REF REFS.json` (held-out image), `node fnmatch.mjs match BIN REFS.json NAMES.json`, then add `--fnames NAMES.json` to step 9. NAMES.json describes the binary: keep it in a scratch directory.
+  12. Profile-guided tries (7.z17): run the raised program with `BUNAOT_PROFILE=FILE` (the functions it entered, `cN` for an unraised closure it called) and `BUNAOT_TRACE=1` (each exception a raised catch takes, each module start; stderr), merge the profiles, then raise with `--reach-hot FILE --budget 120`. `RAISE_SPLIT_AT=N` and `RAISE_FN_SCOPE=N` lower the statics-scope and `$O` thresholds (QuickJS's 65,535 locals) to test them on a small program. The profile names the binary's functions: keep it in a scratch directory.
