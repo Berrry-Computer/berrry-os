@@ -78,9 +78,12 @@ export class HeapRules {
     const plan = [];
     for (let k = 0; k < regs.length; k++) {
       const off = disp + 8 * k, r = regs[k];
-      if (ws[k] || r.startsWith('d') || off < 16 || off % 8) return false;
-      const fw = this.fieldsAt(off);
+      if (ws[k] || r.startsWith('d') || off < 8 || off % 8) return false;
+      let fw = this.fieldsAt(off);
       if (!fw) return false;
+      // word 1 is an object's butterfly, but a scope cell's first slot ($s8; 2.1.339 f1600 stores a closure's
+      // captured variables as a pair from there): read as the scope slot (scopes hold JS values there)
+      if (off === 8) fw = { t: 'v' };
       let e = null;
       if (!isLoad) {
         const sf = F[r];

@@ -916,7 +916,7 @@ export class Raiser {
     // generic entry (called by the host): x10 callee, x8 this, x9 argument count, x0.. arguments
     const gen = this.isGenericEntry(f) || this.isClosureEntry(f);
     for (const r of S.use) init[r] = RT(r.startsWith('d') ? 'f' : gen ? (r === 'x9' ? 'w' : 'v') : '?');
-    { const me = this.rec(f); if (init.x10 && me && this.map && this.closureTable(me.unit).includes(me.id)) init.x10 = { ...init.x10, t: 'v', callee: true }; }
+    { const me = this.rec(f); if (init.x10 && ((me && this.map && this.closureTable(me.unit).includes(me.id)) || (this.noRecords && this.cwEntries.has(f)))) init.x10 = { ...init.x10, t: 'v', callee: true }; }
     // the pinned notCellMask register is numberTag | 2, i.e. also the boxed int 2 (the compiler reuses it as that constant)
     const ncm = this.desc.registers.notCellMask;
     // a method's own body (direct calls: x0 = this) knows the layout of its receiver
@@ -952,7 +952,11 @@ export class Raiser {
       const F = { ...facts };
       const st = (s) => { if (emitting) { emit(B.b, s); opsOut++; } };
       let curK = B.s;
-      const fail = (r) => { if (emitting) { fall(r, B.b); if (ENV.RAISE_DEBUG) console.error(`f${f} ${r} at 0x${c.ins[curK].addr.toString(16)}`); } };
+      // a stub that fell back throws there: nothing after it in this block runs, and its successors are not
+      // reached from it (2.1.339 f1599: an unknown slow-path call laid out just before a barrier block that a
+      // store's fast path also enters; its made-up result facts spoiled the store's object shape)
+      let dead = false;
+      const fail = (r) => { if (/^stub:/.test(r)) dead = true; if (emitting) { fall(r, B.b); if (ENV.RAISE_DEBUG) console.error(`f${f} ${r} at 0x${c.ins[curK].addr.toString(16)}`); } };
       // flags a predecessor set, read by a block that is only a conditional branch (b.vs; b.ne after fcmp)
       let flags = F.$flags && F.$flags.k === 'flags' && (B.s === B.e && CBR.has(c.ins[B.s].mnemonic) || this.heap.readsFlagsFirst(c.ins[B.s])) ? F.$flags.f : null;
       delete F.$flags;
@@ -1697,7 +1701,7 @@ export class Raiser {
           term.ret = true;
         }
       }
-      return { F, term };
+      return { F, term, dead };
     };
 
     // fixpoint over facts
@@ -1720,7 +1724,7 @@ export class Raiser {
       let changed = false;
       for (const B of c.blocks) {
         if (!entryFacts[B.b]) continue;
-        const { F, term } = runFix(B);
+        const { F, term, dead } = runFix(B);
         // exceptional edge: every block of the try region flows into the landing pad (same frame layout)
         if (H && B.b === 0 && F.sp && F.sp.k === 'sp') spBody = F.sp.off;
         if (H && B.b !== 0 && H.region.has(B.b) && F.sp && F.sp.k === 'sp' && F.sp.off === spBody) {
@@ -1729,7 +1733,7 @@ export class Raiser {
         }
         // a branch whose condition folded to a constant reaches only one successor
         if (ENV.RAISE_MEETDBG && entryFacts[B.b][ENV.RAISE_MEETDBG] && entryFacts[B.b][ENV.RAISE_MEETDBG].coll && F[ENV.RAISE_MEETDBG] && !F[ENV.RAISE_MEETDBG].coll) console.error("  lost in", (c.start + 4 * B.s).toString(16));
-        const succ = B.succ.length === 2 && (term.cond === true || term.cond === false) ? [B.succ[term.cond ? 0 : 1]] : B.succ;
+        const succ = dead && !ENV.RAISE_NODEAD ? [] : B.succ.length === 2 && (term.cond === true || term.cond === false) ? [B.succ[term.cond ? 0 : 1]] : B.succ;
         for (const s of succ) {
           const Fe = term.refine && B.succ.length === 2 ? (s === B.succ[0] ? term.refine.taken : term.refine.fall) || F : F;
           if (ENV.RAISE_EDGEDBG && (!ENV.RAISE_EDGETO || +ENV.RAISE_EDGETO === s)) console.error("  edge B" + B.b + "->B" + s, JSON.stringify(Fe[ENV.RAISE_EDGEDBG]));
@@ -1759,7 +1763,7 @@ export class Raiser {
     const T = {}, nb = {};
     for (const B of c.blocks) {
       if (!entryFacts[B.b]) continue;    // unreachable
-      const { F, term } = run(B, entryFacts[B.b], true);
+      const { F, term, dead: dead0 } = run(B, entryFacts[B.b], true), dead = dead0 && !ENV.RAISE_NODEAD;
       // materialize constants a successor sees as runtime values
       const mat = (s) => {
         const E = entryFacts[s] || {}, lines = [];   // none: the edge folded away
@@ -1778,14 +1782,16 @@ export class Raiser {
       const goto = (s) => [...mat(s), s === B.b + 1 ? '' : `pc = ${s}; continue;`].filter(Boolean).join(' ');
       const edge = (s) => ({ to: s, mat: mat(s) });
       nb[B.b] = out[B.b].length;
-      if (term.ret || B.noreturn) T[B.b] = { k: 'stop' };
+      if (term.ret || B.noreturn || dead) T[B.b] = { k: 'stop' };
       else if (term.cond === true || term.cond === false) { const [tk, ft] = B.succ.length === 2 ? B.succ : [null, B.succ[0]]; const s = term.cond ? tk : ft; if (s !== null && s !== undefined) T[B.b] = { k: 'goto', ...edge(s) }; }
       else if (term.cond === null) T[B.b] = { k: 'stop' };
       else if (term.cond !== undefined) { if (B.succ.length === 2) T[B.b] = { k: 'if', cond: term.cond, t: edge(B.succ[0]), f: edge(B.succ[1]) }; }
       else if (B.succ.length === 1) T[B.b] = { k: 'goto', ...edge(B.succ[0]) };
       else if (B.tail !== undefined) T[B.b] = { k: 'stop' };
       else if (!B.succ.length) T[B.b] = { k: 'stop' };
-      if (term.ret) {
+      if (dead) {
+        /* a stub fell back: its $fb throws */
+      } else if (term.ret) {
         // what this function returns in x0 (kind and object shape), for its callers: the meet over its returns
         if (!S.async) {
           const rf = F.x0 && F.x0.k === 'rt' ? { t: F.x0.t, shape: F.x0.shape } : null, M = this.retFacts || (this.retFacts = new Map());
@@ -2930,6 +2936,25 @@ export class Raiser {
     }
     return null;
   }
+  /** registers a slim-closure stub body stores as captures (words 2.. of the new cell, in order) */
+  slimCaptures(t) {
+    this._slimCaps ||= new Map();
+    if (this._slimCaps.has(t)) return this._slimCaps.get(t);
+    const at = [];
+    for (let a = t, n = 0; n < 24 && a + 4 <= this.img.codeSize; n++, a += 4) {
+      const i = decode(this.img.word(a), a), m = i.mnemonic, o = i.ops;
+      if (m === 'ret') break;
+      const mem = o.find((q) => q && q.t === 'mem');
+      if (!mem || rk(mem.base) !== 'x0' || mem.index) continue;
+      const w = Number(mem.disp || 0);
+      if (m === 'stp' && w >= 16) { at[(w - 16) / 8] = rk(o[0]); at[(w - 16) / 8 + 1] = rk(o[1]); }
+      else if ((m === 'stur' || m === 'str') && w >= 16 && !isW(o[0])) at[(w - 16) / 8] = rk(o[0]);
+    }
+    const out = at.length && !at.includes(undefined) ? at : [];
+    this._slimCaps.set(t, out);
+    return out;
+  }
+
   closureId(n) {
     const me = this.rec(this.curFn), unit = me ? me.unit : null;
     if (unit === null || !this.map) return n;
@@ -4138,7 +4163,16 @@ export class Raiser {
       if (bc.settle !== undefined && caps.length === 1) return set('x0', 'v', `$settler(${caps[0]}, ${bc.settle})`);
       return fail('stub:NewClosure-' + bc.name);
     }
-    if (/^NewSlimClosure/.test(name)) { const fe = F.x9; if (!fe || fe.k !== 'c') return fail('stub:NewSlimClosure-runtime'); return set('x0', 'v', `$closure(${this.closureId(Number(fe.v))})`); }
+    if (/^NewSlimClosure/.test(name)) {
+      const fe = F.x9; if (!fe || fe.k !== 'c') return fail('stub:NewSlimClosure-runtime');
+      // v5 keeps one body per capture count with no count in its name: it stores the captures from word 2 of the
+      // new cell (`stp x2, x3, [x0, #0x10]`, `stur x2, [x0, #0x10]`; 2.1.339 f144's proxy handler), read back by
+      // the closure's code at x10 + 16.. ($c[0..])
+      const caps = name === 'NewSlimClosure' ? this.slimCaptures(target) : [];   // a named canary variant stores no captures here
+      const cv = caps.map((r) => val(r));
+      if (cv.includes(null)) return fail('stub:NewSlimClosure-captures');
+      return set('x0', 'v', `$closure(${this.closureId(Number(fe.v))}${cv.length ? `, [${cv.join(', ')}]` : ''})`);
+    }
     if (stubRule(this, name, { F, F0, val, set, fail, st, emitting, usedLocal, target })) return;
     if (this.heap.stub({ name, F, F0, val, set, st, usedLocal, emitting })) return;   // rules-heap.mjs: value arithmetic stubs
     fail('stub:' + name.replace(/#\d+$/, '#N'));
