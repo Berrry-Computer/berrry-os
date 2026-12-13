@@ -2074,9 +2074,12 @@ export class Raiser {
       if (CBR.has(m)) term.cond = this.condExpr(last, flags, F, usedLocal);
       if (CBR.has(m) && flags && flags.shapeTest && (last.cc === 'eq' || last.cc === 'ne') && F[flags.shapeTest.of] === flags.shapeTest.ofFact) {
         const t = flags.shapeTest, R = { ...F, [t.of]: { ...F[t.of], shape: t.shape } };
-        term.refine = last.cc === 'eq' ? { taken: R } : { fall: R };
+        // the other edge: not that layout, but the one the code expected (a PutKnownField slow path names its
+        // field by that layout's field record; 2.1.339 f1853)
+        const N = F[t.of] && F[t.of].k === 'rt' && F[t.of].shape === undefined ? { ...F, [t.of]: { ...F[t.of], wantShape: t.shape } } : null;
+        term.refine = last.cc === 'eq' ? { taken: R, ...(N ? { fall: N } : {}) } : { fall: R, ...(N ? { taken: N } : {}) };
       }
-      if (CBR.has(m)) { const hr = this.heap.refine({ last, flags, F }); if (hr) term.refine = hr; }
+      if (CBR.has(m)) { const hr = this.heap.refine({ last, flags, F }); if (hr) term.refine = term.refine ? { taken: hr.taken || term.refine.taken, fall: hr.fall || term.refine.fall } : hr; }
       // JSType == string: the value is a string on that edge (its impl word reads as a string's)
       if (CBR.has(m) && flags && flags.kind === 'jt' && flags.c === this.desc.cell.types.string && (last.cc === 'eq' || last.cc === 'ne') && F[flags.v] && F[flags.v].k === 'rt') {
         const R = { ...F, [flags.v]: { ...F[flags.v], isStr: true } };
@@ -3917,7 +3920,7 @@ export class Raiser {
     // ---- a store into a field of a compiled layout: x0 = the object (shape known), x1 = the value, w9 = the
     // byte offset of the field's FieldData record in the LayoutData (layoutDataSize + 12 * field index)
     if ((m = /^PutKnownField(?:\.(Strict|Sloppy|Define))?(?:\.n\d+)?$/.exec(name))) {
-      const sh = F.x0 && F.x0.k === 'rt' ? F.x0.shape : undefined, at = F.x9 && F.x9.k === 'c' ? Number(F.x9.v & 0xffffffffn) : null;
+      const sh = F.x0 && F.x0.k === 'rt' ? (F.x0.shape ?? F.x0.wantShape) : undefined, at = F.x9 && F.x9.k === 'c' ? Number(F.x9.v & 0xffffffffn) : null;
       const k = at === null ? -1 : (at - this.desc.programTables.layoutDataSize) / 12, fs = typeof sh === 'number' ? [...(this.layoutFields(sh) || new Map()).values()] : [];
       const o = val('x0'), v = val('x1'), nm = Number.isInteger(k) && k >= 0 && k < fs.length ? fs[k].name : null;
       if (nm === null || o === null || v === null) return fail('stub:PutKnownField-args');
