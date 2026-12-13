@@ -21,6 +21,7 @@
  *   scroll X Y DX DY [N]    a trackpad scroll gesture of N steps (default 8)
  *   pinch X Y SCALE [N]     trackpad magnify to SCALE over N steps
  *   resize W H              content size in points
+ *   fullscreen              toggle macOS full screen (the green button)
  *   shot PATH               the window as a PNG (what the window server shows)
  *   layershot PATH          the view's layer tree rendered in process
  *   shots PREFIX N MS       N shots, MS apart: PREFIX-0.png ... (an animation)
@@ -232,6 +233,12 @@ static void swap_iosurfaces(CALayer *layer, NSMutableArray *swapped) {
         for (NSUInteger i = 0; i < a.count && i < 6; i++) v[i] = a[i].doubleValue;
         printf("drive: %s\n", line.UTF8String);
         if ([cmd isEqual:@"wait"]) { [self after:v[0]]; return; }
+        if ([cmd isEqual:@"fullscreen"]) {
+            // The green button: enter or leave macOS full screen (animated,
+            // so give it time before the next shot).
+            [self.window toggleFullScreen:nil];
+            [self after:1500]; return;
+        }
         if ([cmd isEqual:@"click"]) {
             [self mouse:NSEventTypeLeftMouseDown x:v[0] y:v[1]];
             [self mouse:NSEventTypeLeftMouseUp x:v[0] y:v[1]];
