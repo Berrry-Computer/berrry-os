@@ -273,6 +273,7 @@ const isS = (o) => o && o.t === 'reg' && o.k === 's';
 const RT = (t) => ({ k: 'rt', t });
 // a register's fact kept in a frame slot it is spilled to: the value kind and what is known of the object
 // (its shape, a collection, a string), not the facts that name another register or a local's expression
+const meetStatic = (a, b) => a && b ? { t: 'v', shape: a.shape === b.shape ? a.shape : undefined, coll: a.coll && b.coll } : null;
 const spillFact = (f) => { if (!f) return RT('?'); const r = RT(f.t); for (const k of ['shape', 'coll', 'isStr', 'str', 'callee', 'cptr', 'ta', 'gs', 'big']) if (f[k] !== undefined) r[k] = f[k]; return r; };
 const spSlot = (off) => `s${off < 0 ? 'm' + -off : off}`;
 
@@ -445,10 +446,13 @@ export class Raiser {
     // a lead-in of register moves that falls into a named shared entry (ArrayLiteral.n3 entered 4 bytes
     // early with `mov x3, x0`): the moves are an argument thunk (thunkFacts), the name is the entry's
     if (this.map && !this.map.target(t)) {
-      for (let a = t, n = 0; n < 4; n++, a += 4) {
+      for (let a = t, n = 0; n < 6; n++, a += 4) {
         if (this.img.codeFile + a + 4 > this.img.data.length) break;   // a target past the image (a v5 blob jump)
         const i = decode(this.img.word(a), a);
-        if (!(i.mnemonic === 'mov' || i.mnemonic === 'movz' || i.mnemonic === 'movk')) break;
+        // ... or that branches to one (`mov x1, x10; b PutKnownField.Define.n0`, `mov x17, #-0x900;
+        // ldr x1, [x29, x17]; b ..`: v5 shares one argument thunk per register / frame slot)
+        if (n > 0 && i.mnemonic === 'b' && i.sem && i.sem.br && typeof i.sem.br.target === 'number' && this.map.target(i.sem.br.target)) { const k2 = stubKind(this.img, i.sem.br.target); if (k2.family) return k2.family; }
+        if (!(i.mnemonic === 'mov' || i.mnemonic === 'movz' || i.mnemonic === 'movk' || (i.mnemonic === 'ldr' && i.ops[1] && i.ops[1].t === 'mem' && rk(i.ops[1].base) === 'x29'))) break;
         const mt = this.map.target(a + 4);
         if (mt) return stubKind(this.img, a + 4).family;
       }
@@ -1161,13 +1165,37 @@ export class Raiser {
   /** a cross-function fact this body read (key 'r' + function: its return facts, 's' + static: the static's
    *  stored shape, 'c' + unit:closure:capture: a captured cell's shape), recorded with the value it saw: an
    *  incremental pass raises again only the bodies whose facts changed since (factsChanged) */
+  /** a static slot's fact: the meet over what every raised function last stored there */
+  /** a field store's value fact for (layout, offset), meet over the stores of this raise (replacing what the
+   *  function's previous body stored there at the end, as for statics) */
+  noteField(key, sf) {
+    if (sf && sf.k === 'c') return;   // an immediate (the field's undefined before it is made): says nothing of the cells there
+    const nf = sf && sf.k === 'rt' && sf.t === 'v' ? { t: 'v', shape: sf.shape } : null, N = this._fieldNew || (this._fieldNew = new Map());
+    N.set(key, N.has(key) ? meetStatic(N.get(key), nf) : nf);
+  }
+  refield(key) { let m; for (const v of this.fieldBy.get(key).values()) m = m === undefined ? v : meetStatic(m, v); const FF = this.fieldFacts || (this.fieldFacts = new Map()); if (m === undefined) FF.delete(key); else FF.set(key, m); }
+  restatic(slot) { let m; for (const v of this.staticBy.get(slot).values()) m = m === undefined ? v : meetStatic(m, v); const SF = this.staticFacts || (this.staticFacts = new Map()); if (m === undefined) SF.delete(slot); else SF.set(slot, m); }
   dep(key, v) { const D = this._deps; if (D && !D.has(key)) D.set(key, v === undefined ? 'u' : JSON.stringify(v)); return v; }
-  factNow(key) { const k = key.slice(1), M = key[0] === 'r' ? this.retFacts : key[0] === 'R' ? this.retRegs : key[0] === 's' ? this.staticFacts : this.capShapes;
-    return M ? M.get(key[0] === 'c' ? k : key[0] === 's' ? k : +k) : undefined; }
+  factNow(key) { const k = key.slice(1), M = key[0] === 'r' ? this.retFacts : key[0] === 'R' ? this.retRegs : key[0] === 's' ? this.staticFacts : key[0] === 'F' ? this.fieldFacts : this.capShapes;
+    return M ? M.get(key[0] === 'c' ? k : key[0] === 's' || key[0] === 'F' ? k : +k) : undefined; }
   factsChanged(f) { const D = this.depsOf && this.depsOf.get(f); if (!D) return false;   // not raised (too large)
     for (const [k, v] of D) { const n = this.factNow(k); if ((n === undefined ? 'u' : JSON.stringify(n)) !== v) return true; } return false; }
 
+  // what this body stores into statics replaces what its previous body stored (the old one stays readable while
+  // it is raised again: a lazily made singleton is read back by the function that stores it)
   raiseFunction(f) {
+    this._staticFresh = new Set(); this._fieldNew = new Map(); this._retFresh = new Set();
+    try { return this.raiseFunction0(f); } finally {
+      const FB = this.fieldBy || (this.fieldBy = new Map()), FO = this.fieldOwn || (this.fieldOwn = new Map()), was = FO.get(f) || new Set(), now = new Set(this._fieldNew.keys());
+      for (const [key, v] of this._fieldNew) { (FB.get(key) || (FB.set(key, new Map()), FB.get(key))).set(f, v); this.refield(key); }
+      for (const key of was) if (!now.has(key)) { FB.get(key).delete(f); this.refield(key); }
+      FO.set(f, now);
+      const own = this.staticOwn && this.staticOwn.get(f);
+      if (own) for (const slot of [...own]) if (!this._staticFresh.has(slot)) { own.delete(slot); this.staticBy.get(slot).delete(f); this.restatic(slot); }
+    }
+  }
+
+  raiseFunction0(f) {
     this.curFn = f;
     this._deps = new Map(); (this.depsOf || (this.depsOf = new Map())).set(f, this._deps);
     const c = this.cfg(f);
@@ -1487,8 +1515,13 @@ export class Raiser {
                     F['@' + slot] = RT(sf ? sf.t : '?'); st(`${slot} = ${e};`);
                     if (sf && sf.k === 'rt' && sf.t === 'v') { if (sf.shape !== undefined) F['@' + slot].shape = sf.shape; if (sf.coll) F['@' + slot].coll = true; }
                     if (emitting) {
-                      const SF = this.staticFacts || (this.staticFacts = new Map()), prev = SF.get(slot), nf = sf && sf.k === 'rt' && sf.t === 'v' ? { t: 'v', shape: sf.shape, coll: !!sf.coll } : null;
-                      SF.set(slot, prev === undefined ? nf : prev && nf ? { t: 'v', shape: prev.shape === nf.shape ? prev.shape : undefined, coll: prev.coll && nf.coll } : null);
+                      // per storing function, so raising a function again replaces what its earlier body stored (a
+                      // store raised before the callee's return shape was known no longer pins the meet to no shape)
+                      const nf = sf && sf.k === 'rt' && sf.t === 'v' ? { t: 'v', shape: sf.shape, coll: !!sf.coll } : null;
+                      const SB = this.staticBy || (this.staticBy = new Map()), by = SB.get(slot) || (SB.set(slot, new Map()), SB.get(slot)), prev = by.get(this.curFn);
+                      by.set(this.curFn, prev === undefined || !this._staticFresh.has(slot) ? nf : meetStatic(prev, nf)); this._staticFresh.add(slot);
+                      (this.staticOwn || (this.staticOwn = new Map())).set(this.curFn, (this.staticOwn.get(this.curFn) || new Set()).add(slot));
+                      this.restatic(slot);
                     }
                   }
                 } else {
@@ -1585,7 +1618,7 @@ export class Raiser {
             if (/^(ldu?rb|stu?rb)$/.test(m) && !mem.index && this.boolField(isLoad, d, br, F, mem.disp || 0, setRt, st, usedLocal)) continue;
             if (['ldr', 'ldur', 'str', 'stur'].includes(m) && this.fieldAccess(isLoad, [d], [isW(o[0])], br, F, mem.disp || 0, 8, setRt, st, usedLocal, i.writeback)) continue;
             if (this.heap.mem({ m, o, F, d, i, mem, br, base, isLoad, setRt, st, usedLocal, fail, emitting })) continue;
-            fail(isLoad ? 'mem:heap-load' : 'mem:heap-store'); if (ENV.RAISE_DEBUG && emitting) console.error('  base', br, JSON.stringify(base, (k, v) => typeof v === 'bigint' ? v.toString(16) : v)); if (isLoad) F[d] = RT('?'); continue;
+            fail(isLoad ? 'mem:heap-load' : 'mem:heap-store'); if (ENV.RAISE_DEBUG && emitting) console.error('  base', (c.start + 4 * k).toString(16), m, br, JSON.stringify(base, (k, v) => typeof v === 'bigint' ? v.toString(16) : v)); if (isLoad) F[d] = RT('?'); continue;
           }
           // ---- constants and moves
           if (m === 'mov' || m === 'movz' || m === 'movn' || m === 'movk') {
@@ -1653,7 +1686,10 @@ export class Raiser {
               if (A && Bv && (A.f || Bv.f)) {
                 const both = A.f && Bv.f && A.f.isStr && Bv.f.isStr;
                 const e = cond === true ? A.e : cond === false ? Bv.e : `(${cond}) ? ${A.e} : ${Bv.e}`;
-                setRt(d, 'v', e); if (both) F[d].isStr = true; continue;
+                setRt(d, 'v', e); if (both) F[d].isStr = true;
+                // a compressed slot's two readings (`cmp w0, #0xa; csel x0, x1, x0, hi`): one shape on both sides
+                if (A.f && Bv.f && A.f.shape !== undefined && A.f.shape === Bv.f.shape) F[d].shape = A.f.shape;
+                continue;
               }
             }
             // a choice between two frame buffers (the scratch digits of a BigInt "InFrame" fast path: the one the
@@ -1806,7 +1842,7 @@ export class Raiser {
             }
             // a cell pointer compressed to 32 bits (>> 3) for a rep-2 field, and back (<< 3): the same JS value
             if (b && b.t === 'imm' && Number(b.v) === 3 && F[rk(a)] && F[rk(a)].k === 'rt' && ((m === 'lsr' && !w && F[rk(a)].t === 'v') || (m === 'lsl' && F[rk(a)].cptr))) {
-              setRt(d, 'v', usedLocal(rk(a))); if (m === 'lsr') F[d].cptr = true; continue;
+              const sa = F[rk(a)]; setRt(d, 'v', usedLocal(rk(a))); if (m === 'lsr') F[d].cptr = true; if (sa.shape !== undefined) F[d].shape = sa.shape; continue;
             }
             const ea = this.intExpr(a, F, usedLocal, w || m === 'sxtw'), eb = b ? this.intExpr(b, F, usedLocal, w) : null;
             const ec = o[3] ? this.intExpr(o[3], F, usedLocal, w) : null;
@@ -2043,7 +2079,7 @@ export class Raiser {
         const succ = dead && !ENV.RAISE_NODEAD ? [] : B.succ.length === 2 && (term.cond === true || term.cond === false) ? [B.succ[term.cond ? 0 : 1]] : B.succ;
         for (const s of succ) {
           const Fe = term.refine && B.succ.length === 2 ? (s === B.succ[0] ? term.refine.taken : term.refine.fall) || F : F;
-          if (ENV.RAISE_EDGEDBG && (!ENV.RAISE_EDGETO || +ENV.RAISE_EDGETO === s)) console.error("  edge B" + B.b + "->B" + s, JSON.stringify(Fe[ENV.RAISE_EDGEDBG]));
+          if (ENV.RAISE_EDGEDBG && (!ENV.RAISE_EDGETO || +ENV.RAISE_EDGETO === s)) console.error("  edge B" + B.b + "->B" + s, JSON.stringify(Fe[ENV.RAISE_EDGEDBG], (q, v) => typeof v === "bigint" ? v.toString(16) : v));
           const ek = B.b * 4194304 + s, el = edgeLast.get(ek);
           if (el && el.E === entryFacts[s] && el.Fe === Fe) {
             if (checkSkip && !same(meet(entryFacts[s], Fe), entryFacts[s])) { const m3 = meet(entryFacts[s], Fe), E3 = entryFacts[s]; const ks = [...new Set([...Object.keys(m3), ...Object.keys(E3)])].filter((q) => !same(m3[q], E3[q])); throw new Error(`edge skip f${f} B${B.b}->B${s} ` + JSON.stringify(ks.slice(0, 3).map((q) => [q, m3[q], E3[q]]), (a, v) => typeof v === 'bigint' ? v.toString() : v)); }
@@ -2106,11 +2142,14 @@ export class Raiser {
         // what this function returns in x0 (kind and object shape), for its callers: the meet over its returns
         if (!S.async) {
           const rf = F.x0 && F.x0.k === 'rt' ? { t: F.x0.t, shape: F.x0.shape } : null, M = this.retFacts || (this.retFacts = new Map());
-          const prev = M.get(f);
+          // the first return of this raise replaces what the function's previous body returned (a callee's
+          // shape known only now: 2.1.339 f1638 returns a field holding f1637's object)
+          const fresh = !this._retFresh || !this._retFresh.has(f); if (this._retFresh) this._retFresh.add(f);
+          const prev = fresh ? undefined : M.get(f);
           M.set(f, prev === undefined ? rf : prev && rf && prev.t === rf.t ? { t: prev.t, shape: prev.shape === rf.shape ? prev.shape : undefined } : null);
           // the object shapes other returned registers hold (2.1.339 f17 returns its option tables in x1..x3, and f4
           // reads a flag byte of one): the meet over the returns, a register only while every return agrees
-          const RR = this.retRegs || (this.retRegs = new Map()), pr = RR.get(f), cur = {};
+          const RR = this.retRegs || (this.retRegs = new Map()), pr = fresh ? undefined : RR.get(f), cur = {};
           for (const r of S.exp) if (r !== 'x0' && /^x\d+$/.test(r) && F[r] && F[r].k === 'rt' && typeof F[r].shape === 'number') cur[r] = F[r].shape;
           if (pr === undefined) RR.set(f, cur); else { const m = {}; for (const r of Object.keys(pr)) if (cur[r] === pr[r]) m[r] = pr[r]; RR.set(f, m); }
         }
@@ -3089,10 +3128,10 @@ export class Raiser {
       }
       // the same slot given a cell: its pointer >> 3 (`lsr x, x, #3; stur w`, 2.1.339 f75: a Map, Set, array).
       // A load could be either form, so only stores are raised
-      if (f.rep === 3 && !isLoad && ws[k] && !fp && F[r] && F[r].k === 'rt' && F[r].cptr) { plan.push({ r, t: 'cv', name: f.name, e: usedLocal(r) }); continue; }
+      if (f.rep === 3 && !isLoad && ws[k] && !fp && F[r] && F[r].k === 'rt' && F[r].cptr) { plan.push({ r, t: 'cv', name: f.name, e: usedLocal(r), off, sf: F[r] }); continue; }
       // a load of the 32-bit slot (rep 3): the raised field holds the JS value either form decodes to; the
       // fact keeps both readings (c3): a compressed cell (add x25, w, uxtw #3) or an immediate (cmp w, #imm)
-      if (f.rep === 3 && isLoad && ws[k] && !fp) { plan.push({ r, t: 'cv', c3: true, name: f.name }); continue; }
+      if (f.rep === 3 && isLoad && ws[k] && !fp) { plan.push({ r, t: 'cv', c3: true, name: f.name, off }); continue; }
       const t = f.rep === 2 ? (fp || !ws[k] || (!isLoad && !(F[r] && F[r].cptr)) ? null : 'cv') : [0, 1].includes(f.rep) ? (fp ? null : 'v') : [9, 10].includes(f.rep) ? (fp ? 'f' : 'fb') : [4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17].includes(f.rep) ? (fp ? null : ws[k] ? 'w' : 'i') : null;
       if (!t || (t === 'v' && ws[k])) return false;
       let e = null;
@@ -3103,7 +3142,7 @@ export class Raiser {
         else if (sf && sf.k === 'rt') e = usedLocal(r);
         if (e === null) return false;
       }
-      plan.push({ r, t, name: f.name, e, gs: !isLoad && F[r] && F[r].gs });
+      plan.push({ r, t, name: f.name, e, gs: !isLoad && F[r] && F[r].gs, off, sf: !isLoad ? F[r] : undefined });
     }
     const obj = usedLocal(br);
     if (plan.some((p) => p && p.priv !== undefined)) {
@@ -3118,7 +3157,12 @@ export class Raiser {
       if (!p) continue;
       if (p.shapeTo !== undefined) { if (base.shape !== p.shapeTo) st(`$shapes.set(${obj}, ${p.shapeTo});`); F[br] = { ...F[br], shape: p.shapeTo }; continue; }
       const acc = /^[A-Za-z_$][\w$]*$/.test(p.name) ? `${obj}.${p.name}` : `${obj}[${JSON.stringify(p.name)}]`;
-      if (isLoad && p.t === 'cv') { setRt(p.r, 'v', acc); F[p.r].cptr = true; if (p.c3) F[p.r].c3 = true; } else if (isLoad) setRt(p.r, p.t, acc);
+      // what every raised store into this field of this layout stored (a lazily made object kept in a field)
+      if (typeof shape === 'number' && p.off !== undefined) {
+        if (isLoad && (p.t === 'cv' || p.t === 'v')) { const ff = this.dep('F' + shape + ':' + p.off, this.fieldFacts && this.fieldFacts.get(shape + ':' + p.off)); if (ff && ff.shape !== undefined) p.shape = ff.shape; }
+        else if (!isLoad) this.noteField(shape + ':' + p.off, p.sf);
+      }
+      if (isLoad && p.t === 'cv') { setRt(p.r, 'v', acc); F[p.r].cptr = true; if (p.c3) F[p.r].c3 = true; if (p.shape !== undefined) F[p.r].shape = p.shape; } else if (isLoad) { setRt(p.r, p.t, acc); if (p.shape !== undefined) F[p.r].shape = p.shape; }
       else if (p.gs) st(`Object.defineProperty(${obj}, ${JSON.stringify(p.name)}, { ...${p.e}, enumerable: true, configurable: true });`);
       else st(`${acc} = ${p.e};`);
     }
@@ -4993,6 +5037,9 @@ export class Raiser {
         enqueue(src);
       } };
       bfs();
+      // RAISE_MAX_PASSES=1: the cross-function passes also after a --reach-max stop (one function's body as it
+      // comes out of a whole raise, from a short list)
+      if (stop === 'reach-max' && ENV.RAISE_MAX_PASSES) for (let pass = 2; pass <= 4; pass++) { const dirty = [...srcOf.keys()].filter((f) => this.factsChanged(f)); if (!dirty.length) break; for (const f of dirty) reraise(f); }
       // again over the same functions: facts a later function supplied (return and static-slot shapes, captured
       // scope cells) reach the functions raised before it, as in a whole-image raise; what the new bodies refer
       // to that the first pass did not is raised next, until nothing new turns up
@@ -5021,6 +5068,11 @@ export class Raiser {
       if (stop === 'budget' && O.reachPasses !== 1) {
         const again = this.stats.perFn.filter((p) => Object.keys(p.fallbacks).some((k) => /^mem:heap/.test(k)) && srcOf.has(p.f)).map((p) => p.f);
         // in raise order (nearest the entry first), for at most a third of the budget
+        // first those whose recorded cross-function facts changed, then the rest (not every fact a body reads is
+        // recorded); the profiled (hot) ones first in each
+        const ch = new Set(again.filter((f) => this.factsChanged(f))), by = (p) => again.filter((f) => p(f));
+        const order = [...by((f) => ch.has(f) && hotSet.has(f)), ...by((f) => ch.has(f) && !hotSet.has(f)), ...by((f) => !ch.has(f) && hotSet.has(f)), ...by((f) => !ch.has(f) && !hotSet.has(f))];
+        again.length = 0; again.push(...order);
         const until = Date.now() + 1000 * (O.budget || 300) / 3;
         let n = 0;
         const fresh = [], freshSeen = new Set(), addFresh = (src, f) => { for (const g of [...refsOf(src), ...(hotSet.has(f) ? lazyRefsOf(src) : [])]) if (g !== undefined && !srcOf.has(g) && !freshSeen.has(g)) { freshSeen.add(g); fresh.push(g); } };
@@ -5037,6 +5089,15 @@ export class Raiser {
           srcOf.set(g, src); fns.push(src); seenQ.add(g); k++; addFresh(src);
         }
         progress(`budget pass: ${k} new functions it refers to (${fresh.length} left)`);
+        // the profiled functions whose callees' facts the two steps above changed (a return shape from a callee
+        // raised only now, 2.1.339 f1638 -> f1637): once more, for at most a tenth of the budget
+        const until3 = Date.now() + 1000 * (O.budget || 300) / 10;
+        let h = 0;
+        for (let round = 0, more = true; more && round < 4 && Date.now() < until3; round++) {
+          more = false;
+          for (const f of srcOf.keys()) { if (Date.now() > until3) break; if (hotSet.has(f) && this.factsChanged(f)) { reraise(f); h++; more = true; } }
+        }
+        progress(`budget pass: ${h} profiled functions again`);
       }
     } else for (let f = 0; f < this.starts.length; f++) {
       if (this.hostModuleFns.has(f)) { this.stats.hostModules = (this.stats.hostModules || 0) + 1; continue; }   // the host's Node layer

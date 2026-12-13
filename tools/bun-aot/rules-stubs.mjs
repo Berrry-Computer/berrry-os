@@ -335,6 +335,9 @@ function bodyOf(R, t) {
     const i = decode(R.img.word(a), a);
     if (i.mnemonic === 'b' && jumps++ < 2) { a = i.sem.br.target - 4; continue; }
     if (i.mnemonic === 'mov' && i.ops[1] && i.ops[1].t === 'reg') continue;
+    // a far frame slot the v5 argument thunk loads (`mov x17, #-0x110; ldr x1, [x29, x17]`)
+    if ((i.mnemonic === 'mov' || i.mnemonic === 'movn' || i.mnemonic === 'movz') && reg(i.ops[0]) === 'x17' && i.ops[1] && i.ops[1].t === 'imm') continue;
+    if ((i.mnemonic === 'ldr' || i.mnemonic === 'ldur') && i.ops[1] && i.ops[1].t === 'mem' && reg(i.ops[1].base) === 'x29') continue;
     return a;
   }
   return t;
