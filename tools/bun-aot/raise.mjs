@@ -631,7 +631,8 @@ export class Raiser {
     const kc = this.desc.programTables && this.desc.programTables.keyCells, k = this.text && this.text.propertyKey(id);
     if (!k) return null;
     if (k.kind === 0 && k.text !== null) return JSON.stringify(k.text);
-    if (k.kind === 3 && kc && kc.wellKnownSymbols[k.wks]) return 'Symbol.' + kc.wellKnownSymbols[k.wks];
+    const wk = this.desc.wellKnownSymbols || (kc && kc.wellKnownSymbols);   // alphabetical: toStringTag = 13 (canary m18-nsdyn), iterator = 5
+    if (k.kind === 3 && wk && wk[k.wks]) return 'Symbol.' + wk[k.wks];
     if (k.kind === 6 && k.text !== null) return `Symbol.for(${JSON.stringify(k.text)})`;
     // one symbol per identifier: a key cell and a by-name read of the same created symbol (`const s = Symbol("s");
     // o[s]`, folded to a constant) meet on its identifier (canary m17-clone)
@@ -1195,6 +1196,9 @@ export class Raiser {
                   else if (sf && sf.k === 'c' && !src.startsWith('d') && (/^stu?r[bh]$/.test(m) || isW(o[0]))) { F['@' + slot] = RT('w'); st(`${slot} = ${Number(sf.v & (m.endsWith('b') ? 0xffn : m.endsWith('h') ? 0xffffn : 0xffffffffn))};`); }
                   // a small constant in a full word (an int64 slot: a module's `export const v = 42`): as double
                   // bits it would be a denormal, which no program stores; readers take the slot as an integer
+                  // a boxed int32 (number tag 0xfffe in the top 16 bits; as double bits a NaN, which no program stores so):
+                  // a JSValue static (`export let count = 1`), read back through the int32 test
+                  else if (sf && sf.k === 'c' && !src.startsWith('d') && !isW(o[0]) && (m === 'str' || m === 'stur') && (sf.v >> 48n) === 0xfffen) { F['@' + slot] = RT('v'); st(`${slot} = ${Number(BigInt.asIntN(32, sf.v))};`); }
                   else if (sf && sf.k === 'c' && !src.startsWith('d') && sf.v > 0n && sf.v < 1n << 32n) { this.staticInit.set(slot, sf.v); F['@' + slot] = RT('i'); st(`${slot} = ${Number(sf.v)};`); }
                   else if (sf && sf.k === 'c' && !src.startsWith('d')) { this.staticInit.set(slot, sf.v); F['@' + slot] = RT('f'); st(`${slot} = ${numText(f64bits(sf.v))};`); }
                   else {
@@ -3028,6 +3032,16 @@ export class Raiser {
     return n === null ? null : this.ident(n);
   }
 
+  /** a site's name as a key expression (a symbol identifier included), or null */
+  siteKey(x9) {
+    const S = siteTable(this);
+    if (!S || x9 === null || x9 === undefined) return null;
+    const i = (Number(x9) - S.base) / S.stride;
+    if (!Number.isInteger(i) || i < 0) return null;
+    const n = this.img.siteIdentifier(i);
+    return n === null ? null : this.keyOfIdentifier(n);
+  }
+
   ident(n) {
     if (this.idCheck && n !== null) return this.idCheck.isTextIdentifier(n) ? '$id' + n : null;
     const s = this.text && n !== null ? this.text.identifier(n) : null; return s === null ? null : s;
@@ -3262,6 +3276,9 @@ export class Raiser {
     }
     if ((m = /^ReadAtSite\w*\.Of(?:AnyValue|Cell)UnderName\w*$/.exec(name))) {
       const nm = this.siteName(F.x9 && F.x9.k === 'c' ? F.x9.v : null), o = val('x2');
+      // a site named by a symbol identifier (`ns[Symbol.toStringTag]`): the key expression
+      const sk = nm === null && o !== null && !this.idCheck ? this.siteKey(F.x9 && F.x9.k === 'c' ? F.x9.v : null) : null;
+      if (sk !== null) return set('x0', 'v', `${o}[${sk}]`);
       if (nm === null || o === null) { if (ENV.RAISE_DEBUG) console.error("  readsite", JSON.stringify([F.x9, F.x2], (k, v) => typeof v === "bigint" ? v.toString(16) : v), this.siteName(F.x9 && F.x9.k === "c" ? F.x9.v : null)); return fail("stub:ReadAtSite-args"); }
       return set('x0', 'v', this.prop(o, nm));
     }
@@ -3918,7 +3935,7 @@ export class Raiser {
     if (/->ImportModule$/.test(name)) {
       // an image without module programs (the canary) runs every module body at the start: -1 = already run
       const u = F.x1 && F.x1.k === 'c' ? Number(F.x1.v) : null, mods = this.modulePrograms();
-      if (!mods && u !== null) return set('x0', 'v', '$importModule(-1)');
+      if (!mods && u !== null) { if (this.moduleExports(u)) { (this.nsUsed || (this.nsUsed = new Set())).add(u); return set('x0', 'v', `$importRan(${u})`); } return set('x0', 'v', '$importModule(-1)'); }
       if (u === null || !mods || u >= mods.n || !mods.prog(u).length) return fail('stub:ImportModule-unit');
       (this.nsUsed || (this.nsUsed = new Set())).add(u);
       return set('x0', 'v', `$importModule(${u})`);
@@ -4230,28 +4247,70 @@ export class Raiser {
   }
 
   /** a module's exports (descriptor programTables.moduleRecords.exports: range `index` of 8-byte rows, the record's
-   *  u24 at `at` = its first row, the next record's = the end). A row: u32 identifier | kind << 24 (0 a local
+   *  u24 at `at` = its first row, the next record's = the end). A row: u32 StringID | kind << 24 (0 a local
    *  binding, 1 a namespace, 2 a re-export, 3 a field), u32 SlotData (top byte the slot representation, 0x12 = a
-   *  closure: low 24 bits its ClosureWords number; else a statics offset). Read from the canary's
-   *  JSC::AOT::ModuleTable::exports / Modules::readExport / ProgramStatics::readVariable. -> [{name, kind, slot}] */
+   *  closure: low 24 bits its FunctionID; else a statics offset). Read from the canary's
+   *  JSC::AOT::ModuleTable::exports / Modules::readExport / ProgramStatics::readVariable. -> [{name, kind, rep, slot,
+   *  closure (ClosureWords number of a 0x12 row), static (the raised static's name of a local row)}] */
   moduleExports(m) {
     const mr = this.desc.programTables && this.desc.programTables.moduleRecords, ex = mr && mr.exports;
     const R = ex && programTable(this.img, mr.index), E = ex && programTable(this.img, ex.index);
     if (!R || !E || m + 1 >= R.n) return null;
     const img = this.img, n24 = (o) => img.data[o] | img.data[o + 1] << 8 | img.data[o + 2] << 16;
     const s = n24(R.at + mr.size * m + ex.at), e = n24(R.at + mr.size * (m + 1) + ex.at), out = [];
-    for (let j = s; j < e && j < E.n; j++) { const a = img.u32(E.at + 8 * j), b = img.u32(E.at + 8 * j + 4);
-      out.push({ name: this.keyOfIdentifier(a & 0xffffff), kind: (a >>> 24) & 7, rep: b >>> 24, slot: b & 0xffffff }); }
+    const fb = this.functionIdBase(), sb = this.staticsBase();
+    for (let j = s; j < e && j < E.n; j++) { const a = img.u32(E.at + 8 * j), b = img.u32(E.at + 8 * j + 4), rep = b >>> 24, slot = b & 0xffffff, kind = (a >>> 24) & 7;
+      const x = { name: this.exportName(a & 0xffffff), kind, rep, slot };
+      if (kind === 0 && rep === 0x12 && fb !== null && slot >= fb) x.closure = slot - fb;
+      else if (kind === 0 && rep === 0 && sb !== null && slot < sb) { x.static = 'Sm' + (sb - slot).toString(16); const lz = this.lazyFunction(slot); if (lz !== null) x.lazy = lz; }
+      out.push(x); }
     return out;
   }
+  /** an export row's name: a StringID (an identifier below endOfIdentifiers, a string word or a coded text past it) */
+  exportName(id) {
+    if (!this.text) return null;
+    if (id < this.text.numbers.endOfIdentifiers) return this.keyOfIdentifier(id);
+    const t = this.text.string(id); return t === null ? null : JSON.stringify(t);
+  }
+  /** FunctionID -> ClosureWords number: FunctionIDs count from the ProgramTables header word at
+   *  programTables.functionIdBaseAt (canary ClosureTable::closure: id - [tables + 0x38] indexes range 34, one u16
+   *  per ClosureWords entry; 2.1.339: base 274,680, 168,125 entries) */
+  functionIdBase() {
+    const pt = this.desc.programTables; if (!pt || typeof pt.functionIdBaseAt !== 'number') return null;
+    const [a] = this.img.sections.ProgramTables, base = this.img.off + a;
+    return this.img.u32(base) === pt.magic ? this.img.u32(base + pt.functionIdBaseAt) : null;
+  }
+  /** x26 - statics base = static offset 0 (canary ProgramStatics::readVariable / Instance::create: the statics end
+   *  programTables.staticsBelow below the instance, rounded down by the statics size, the ProgramTables header word
+   *  at staticsSizeAt, rounded up to 64 KiB; 2.1.339: 0x10c000 + 0x1b0000 = 0x2bc000, the fitted base) */
+  staticsBase() {
+    if (this._sbase !== undefined) return this._sbase;
+    const pt = this.desc.programTables; let b = null;
+    if (pt && typeof pt.staticsBelow === 'number') { const [a] = this.img.sections.ProgramTables, base = this.img.off + a;
+      if (this.img.u32(base) === pt.magic) b = pt.staticsBelow + Math.floor((Math.max(this.img.u32(base + pt.staticsSizeAt), 1) + 0xffff) / 0x10000) * 0x10000; }
+    return (this._sbase = b);
+  }
+  /** a static holding a function declaration made on its first read (range programTables.lazyFunctions: sorted
+   *  8-byte rows u32 SlotData, u32 FunctionID; ProgramStatics::readVariable on an empty slot) -> ClosureWords number */
+  lazyFunction(slot) {
+    const pt = this.desc.programTables, r = pt && programTable(this.img, pt.lazyFunctions), fb = this.functionIdBase();
+    if (!r || fb === null) return null;
+    for (let k = 0; k < r.n; k++) if ((this.img.u32(r.at + 8 * k) & 0xffffff) === slot) { const f = this.img.u32(r.at + 8 * k + 4); return f >= fb ? f - fb : null; }
+    return null;
+  }
   /** the closures a module's namespace hands out (ClosureWords numbers) */
-  namespaceClosures(m) { return (this.moduleExports(m) || []).filter((x) => x.kind === 0 && x.rep === 0x12 && this.closureEntry.has(x.slot)).map((x) => x.slot); }
-  /** a module's namespace as runtime rows [name, getter]: a closure export is its closure; anything else (a
-   *  statics binding, a re-export) is not modelled yet and falls back when read */
+  namespaceClosures(m) { return (this.moduleExports(m) || []).flatMap((x) => [x.closure, x.lazy]).filter((k) => k !== undefined && this.closureEntry.has(k)); }
+  /** a module's namespace as runtime rows [name, getter]: a closure export is its closure, a local binding its
+   *  static (a lazily made function declaration made on the first read); anything else (a re-export, a namespace)
+   *  is not modelled yet and falls back when read. Statics it names are added to this.statics */
   namespaceRows(m) {
     const ex = this.moduleExports(m); if (!ex) return null;
-    // [name, () => value]: made once, on the first read
-    return `[${ex.filter((x) => x.name !== null).map((x) => `[${x.name}, () => ${x.kind === 0 && x.rep === 0x12 && this.closureEntry.has(x.slot) ? `$closure(${x.slot})` : `$fb(${JSON.stringify(`namespace export ${x.name} of module ${m} (kind ${x.kind}, slot ${x.rep.toString(16)}:${x.slot.toString(16)})`)})`}]`).join(', ')}]`;
+    const val = (x) => {
+      if (x.closure !== undefined && this.closureEntry.has(x.closure)) return `$closure(${x.closure})`;
+      if (x.static) { this.statics.add(x.static); return x.lazy !== undefined && this.closureEntry.has(x.lazy) ? `(${x.static} === 0 ? (${x.static} = $closure(${x.lazy})) : ${x.static})` : x.static; }
+      return `$fb(${JSON.stringify(`namespace export ${x.name} of module ${m} (kind ${x.kind}, slot ${x.rep.toString(16)}:${x.slot.toString(16)})`)})`; };
+    // [name, () => value]: a closure is made once, on the first read; a static is read each time (a live binding)
+    return `[${ex.filter((x) => x.name !== null).map((x) => `[${x.name}, () => ${val(x)}, ${x.static ? 1 : 0}]`).join(', ')}]`;
   }
 
   /** the program's main module: the runtime starts the module of the standalone graph's entry record, which is
@@ -4309,7 +4368,7 @@ export class Raiser {
       walk(n); return out; };
     // a module started by import() runs only when that code runs: its bodies are raised after every function the
     // eager references reach (lazyRefsOf), so a --budget raise spends its time on the path that runs first
-    const lazyRefsOf = (src) => [...src.matchAll(/\$importModule\((\d+)\)/g)].flatMap((m) => modFns(+m[1]).concat(this.namespaceClosures(+m[1]).map((k) => this.closureEntry.get(k))));
+    const lazyRefsOf = (src) => [...src.matchAll(/\$import(?:Module|Ran)\((\d+)\)/g)].flatMap((m) => modFns(+m[1]).concat(this.namespaceClosures(+m[1]).map((k) => this.closureEntry.get(k))));
     const refsOf = (src) => [...src.matchAll(/\$startModule\((\d+)\);/g)].flatMap((m) => modFns(+m[1])).concat([...src.matchAll(/\bf(\d+)\(\)/g)].map((m) => +m[1])).concat([...src.matchAll(/\$closureT?\((\d+)[,)]/g)].map((m) => this.closureEntry.get(+m[1])).filter((g) => g !== undefined))
       // a class's constructor and members ($MT: installed by $newClass)
       .concat([...src.matchAll(/\$newClass\((\d+),/g)].flatMap((m) => { const ci = this.classInfo(+m[1]); if (!ci) return [];
@@ -4430,6 +4489,8 @@ export class Raiser {
       for (const g of want) if (!srcOf.has(g)) { const src = `  function f${g}() { $fb("unraised f${g}"); }\n`; srcOf.set(g, src); fns.push(src); }
     }
     const closures = [...this.closureEntry].filter(([, g]) => !O.reach || srcOf.has(g)).map(([n, g]) => `${n}: f${g}`).join(', ');
+    // import() namespaces first: their rows name statics
+    const nsRows = this.nsUsed ? [...this.nsUsed].map((m) => [m, this.namespaceRows(m)]).filter(([, r]) => r !== null).map(([m, r]) => `${m}: () => ${r}`).join(', ') : '';
     // named imports of Node builtins: statics the loader fills (builtinImportStatics)
     const bis = this.statics.size ? this.builtinImports() : null;
     const statics = [...this.statics].map((s) => { const m = /^Sm([0-9a-f]+)$/.exec(s), b = m && bis ? bis.get(-parseInt(m[1], 16)) : null;
@@ -4573,10 +4634,11 @@ ${this.heap.prelude()}  const G = {};
       case 8: return;
       default: $fb("module program op " + op); } };
   // import(): the module's namespace (null prototype, getters in export order; a row's value is made when read)
-  const $NS = { ${this.nsUsed ? [...this.nsUsed].map((m) => [m, this.namespaceRows(m)]).filter(([, r]) => r !== null).map(([m, r]) => `${m}: () => ${r}`).join(', ') : ''} }, $nsMade = new Map();
+  const $NS = { ${nsRows} }, $nsMade = new Map();
   const $namespace = (n) => { if ($nsMade.has(n)) return $nsMade.get(n); const rows = $NS[n]; if (!rows) return $opaque("namespace of module " + n);
-    const ns = Object.create(null); for (const [k, make] of rows()) { let v, made = false; Object.defineProperty(ns, k, { get: () => (made ? v : ((v = make()), (made = true), v)), enumerable: true }); }
+    const ns = Object.create(null); for (const [k, make, live] of rows()) { let v, made = false; Object.defineProperty(ns, k, { get: live ? make : () => (made ? v : ((v = make()), (made = true), v)), enumerable: true }); }
     Object.defineProperty(ns, Symbol.toStringTag, { value: "Module" }); $nsMade.set(n, ns); return Object.preventExtensions(ns); };
+  const $importRan = (n) => Promise.resolve().then(() => $namespace(n));
   const $importModule = (n) => Promise.resolve().then(() => { if (n >= 0) $startModule(n); return $namespace(n); });
   const $raisedFns = new WeakSet(), $raisedFn = (f) => $raisedFns.has(f);
   const $settlers = new WeakMap();

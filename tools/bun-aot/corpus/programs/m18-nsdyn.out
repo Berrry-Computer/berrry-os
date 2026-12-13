@@ -1,0 +1,8 @@
+Box bump count greet label twice
+greet function hello 3
+twice function 6
+count number 1
+Box function 5
+label string lib-12
+count after bump 21
+Module true
