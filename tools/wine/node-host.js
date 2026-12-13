@@ -7,6 +7,9 @@
 //        --exe /path/ski32.exe --seconds 5 --png out.png
 //
 // --png needs no npm package: a tiny stored-deflate PNG writer is inlined.
+// --blocks N: run until the guest has executed N blocks instead of --seconds,
+// without composing in between, and print the process CPU (the fixed-work
+// counterpart of the runner's benchBlocks param, docs/berrry-wine.md).
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -16,6 +19,17 @@ const args = process.argv.slice(2);
 const arg = (k, d) => { const i = args.indexOf('--' + k); return i >= 0 ? args[i + 1] : d; };
 const has = k => args.includes('--' + k);
 
+// The engine resolves bare '_wine*' names from os/lib (_wine.js itself
+// requires _wine_ordinals and others): do the same before loading it.
+{
+  const Module = require('module');
+  const libDir = path.join(__dirname, '../../os/lib');
+  const origResolve = Module._resolveFilename;
+  Module._resolveFilename = function (req, ...rest) {
+    if (/^_wine/.test(req)) return path.join(libDir, req + '.js');
+    return origResolve.call(this, req, ...rest);
+  };
+}
 const Wine = require(path.join(__dirname, '../../os/lib/_wine.js'));
 
 function writePng(file, w, h, rgba) {
@@ -66,14 +80,9 @@ async function main() {
       readBytes: p => { try { return new Uint8Array(fs.readFileSync(path.join(dataDir, p))); } catch (e) { return null; } },
       read: p => { try { return fs.readFileSync(path.join(dataDir, p), 'utf8'); } catch (e) { return null; } },
       stat: p => { try { const st = fs.statSync(path.join(dataDir, p)); return { size: st.size, isDir: st.isDirectory() }; } catch (e) { return null; } },
+      readDirStat: p => { try { return fs.readdirSync(path.join(dataDir, p), { withFileTypes: true }).map(d => ({ name: d.name, isDir: d.isDirectory(), size: d.isDirectory() ? 0 : fs.statSync(path.join(dataDir, p, d.name)).size })); } catch (e) { return null; } },
     } };
-    const Module = require('module');
     const libDir = path.join(__dirname, '../../os/lib');
-    const origResolve = Module._resolveFilename;
-    Module._resolveFilename = function (req, ...rest) {
-      if (/^_wine/.test(req)) return path.join(libDir, req + '.js');
-      return origResolve.call(this, req, ...rest);
-    };
     const WineApps = require(path.join(libDir, '_wine_apps.js'));
     const a = WineApps.app(arg('app'));
     if (!a || !a.files) throw new Error('no catalog program ' + arg('app'));
@@ -116,7 +125,8 @@ async function main() {
   const clicks = (arg('click', '') || '').split(';').filter(Boolean)
     .map(s => s.split(',').map((v, i) => i < 3 ? Number(v) : v));
   let frames = 0;
-  while (Date.now() - t0 < seconds * 1000 && !w.exited && !w.fatal) {
+  const benchBlocks = +arg('blocks', '0');
+  while ((benchBlocks ? w.stats.blocks < benchBlocks : Date.now() - t0 < seconds * 1000) && !w.exited && !w.fatal) {
     let idle = false;
     try { idle = w.run(16); } catch (err) {
       const e = w.exports, hx = v => '0x' + (v >>> 0).toString(16);
@@ -139,8 +149,14 @@ async function main() {
       else if (op === 's') { const m = w.mainWindow(); if (m) w.sysCommand(m.hwnd, x); }
       else { w.pointerDown(x, y, 1); w.pointerUp(x, y, 1); }
     }
+    if (benchBlocks) { if (idle) await new Promise(r => setImmediate(r)); continue; }
     w.compose(); frames++;
     if (idle) await new Promise(r => setTimeout(r, 4));
+  }
+  if (benchBlocks) {
+    const cu = process.cpuUsage();
+    console.log(`[node-host] bench blocks=${w.stats.blocks} wall-ms=${Date.now() - t0} guest-run-ms=${w.stats.ms} ` +
+      `runs=${w.stats.runs} cpu-user-ms=${Math.round(cu.user / 1000)} cpu-sys-ms=${Math.round(cu.system / 1000)}`);
   }
   const f = w.compose();
   console.log(`[node-host] ${seconds}s: runs=${w.stats.runs} blocks=${w.stats.blocks} ` +

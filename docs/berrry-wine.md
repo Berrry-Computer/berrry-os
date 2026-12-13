@@ -237,6 +237,96 @@ Notes:
 - Build cost: `wa.c` is ~30 MB; clang -O2 takes ~41 s on the Mac, one
   object of ~6 MB.
 
+#### Re-run 2026-12-13 on wine-assembly e8e4bd206 (branch `wine-w2c-bench-20261213`, not on main)
+
+The Nov table above measured blocks/s, and wine-assembly's block counter
+has since changed meaning (the µop tier counts differently: TUNNEL now
+reports 5-11 M blocks/s). Blocks/s cannot be compared across guest builds.
+This re-run uses fixed work instead.
+
+- **Laptop, Berrry runner, TUNNEL** (shape only: M1, load 3-4, 3 reps):
+  the new `benchBlocks` param of `wine@full` runs the guest to a fixed
+  block count (60 M) in the first slice and logs `[wine] bench`. User CPU, ms:
+
+  | runner | rep 0 | rep 1 | rep 2 | median | vs O2 |
+  | --- | --- | --- | --- | --- | --- |
+  | wasm2c 1.0.37 -O2, guard pages | 9920 | 10510 | 10760 | 10510 | 1.00 |
+  | -O2, `WASM_RT_MEMCHECK_BOUNDS_CHECK` | 13090 | 11400 | 13810 | 13090 | 1.25 |
+  | -O3, guard pages | 8400 | 9480 | 10290 | 9480 | 0.90 |
+
+  `BERRRY_GPS=null` (the null GPS executor) so the rows time the guest,
+  not the GL backend. There is no V8 row: `node-host.js` has no GPS
+  executor, and TUNNEL now traps without one (see below).
+- **Box, x86-64, quotable**: wine-assembly's `tools/wasm-replay.js`
+  replays recorded windows (exact guest work, end-hash checked) under d8,
+  sm and wasm2c 1.0.42 builds of the same module. Numbers and the profile
+  are in wine-assembly `docs/wasm-replay.md` ("Results, 2026-12-13");
+  summary, pure guest time relative to d8 (V8 16.1) on the same window:
+
+  | wasm2c 1.0.42, compat build | Heroes II | StarCraft | Spelunky | UT2003 |
+  | --- | --- | --- | --- | --- |
+  | clang -O2, guard pages | 0.52 | 0.53 | 0.81 | 0.68 |
+  | clang -O2, bounds checks | 0.81 | 0.64 | 1.09 | 0.85 |
+  | clang -O3 | 0.48 | 0.45 | 0.77 | 0.70 |
+  | gcc -O2 | 0.51 | 0.49 | 0.89 | 0.77 |
+
+  AOT wins most where V8 pays wasm-JS crossings (Heroes II, StarCraft)
+  and least on pure emulator work (Spelunky's µop compiler, UT's
+  SSE/x87). Bounds checks cost +21-57%, far above Nov's 5-8%: a 32-bit
+  host (Kindle) runs ~1.25-1.5x slower than a 64-bit one with guard
+  pages.
+
+Pin recommendation: do not move the pin to e8e4bd206 as is. The runner
+builds and TUNNEL runs (with a GPS executor), but items 5 and 6 below
+are behaviour changes for apps in the catalog. Move it once the 15
+imports are implemented and D3D apps on the Kindle get the CPU executor
+by default.
+
+What broke moving the pin from b4470851b to e8e4bd206, and the fixes on
+the branch:
+
+1. `wine_threads.c` copied `x87_island_predecode` into new guest threads;
+   upstream deleted it (x87 folds removed). The inherited-globals list
+   now matches upstream's `lib/worker-imports.js`: delphi_fold, gm_fold,
+   uop_evict and uop.
+2. New import `voice_refresh_ring` (upstream reports a DirectSound Unlock
+   as its own call): `wine_audio.c` and `_wine_audio.js` re-arm the ring
+   like `voice_play_ring`; the mixer reads the ring from guest memory.
+3. `engine/wine/gps/gps_layout.h` regenerated from upstream
+   `lib/gpu-stream.generated.js` (additive: API ids, fog table, stats,
+   texture descriptors, ring KICK words).
+4. `tools/wine/node-host.js` had bitrotted: the `_wine*` resolver hook
+   ran after the `require` it serves ("Cannot find module
+   '_wine_ordinals'"), and `--app` lacked `readDirStat`. Fixed; it also
+   gained `--blocks N` (fixed-work CPU report). node-host must load the
+   unshared twin of the module (shared memory is a LinkError there).
+5. **Not fixed, a pin-bump risk:** of the 16 new imports (diff of the
+   generated binding), 15 have no Berrry implementation and fall to the
+   logging stub that returns 0:
+   bass_music_control, bass_music_load, check_input_extra_info,
+   com_is_initialized, cs_released, di_mouse_receipt, fs_disk_path_error,
+   fs_file_attributes_ex, get_dialog_item, getclientrect_foreign,
+   getwindowrect_foreign_retired, is_child, map_window_points_nc,
+   publish_clip_cursor, shared_heap.
+   Upstream's rule is that stubs fail fast; these should be implemented
+   (or crash) before the pin moves.
+6. **D3DIM needs a GPS executor now.** Upstream deleted the software
+   D3DIM rasteriser behind the GPS producer. With no executor
+   (`BERRRY_GPS=0`, the Kindle default, and node-host) TUNNEL traps in
+   `$d3g_fail` (`unreachable`, eip 0x40d6a5) on its first draw. The CPU
+   executor (`gps_soft.c`) or GL must be on for D3D apps.
+7. `JS_FreeRuntime` asserts `list_empty(&rt->gc_obj_list)` at runner exit
+   on this build and on a plain render; it happens after the run and did
+   not affect results.
+
+Tail calls: wasm2c 1.0.37 rejects the tail-call build (`unexpected opcode
+0x12`); with `--enable-tail-call` it emits C that does not compile (21
+type errors in the `return_call` import fallbacks). wasm2c **1.0.42**
+plus wine-assembly's local patch (atomics as host calls, a tail-callee
+locals fix) compiles the tail-call build and replays it hash-exact; see
+the box numbers for what it costs. The compat build stays the right
+choice for Berrry.
+
 ### wasm2c workarounds (all in `tools/wine/`)
 
 1. `patches/wabt-atomic-wait.patch`: stock wasm2c aborts on
