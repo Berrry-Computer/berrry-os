@@ -81,6 +81,11 @@ sha256() {
 if [ -z "$WASM" ]; then
   . "$ROOT/tools/wine/wine-assembly.lock"
   WASM="$OUT/cache/$WINE_WASM_SHA256.wasm"
+  # A file:// pin is a guest built from source (no deployed site has it
+  # yet): build it when this checkout has not.
+  case "$WINE_WASM_URL" in
+    file://*) [ -f "$WASM" ] || [ -f "${WINE_WASM_URL#file://}" ] || bash "$ROOT/tools/wine/build-guest-wasm.sh" >/dev/null ;;
+  esac
   if [ ! -f "$WASM" ]; then
     echo "[wine] fetching guest v$WINE_SITE_VERSION: $WINE_WASM_URL" >&2
     mkdir -p "$OUT/cache"

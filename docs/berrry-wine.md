@@ -276,11 +276,11 @@ This re-run uses fixed work instead.
   host (Kindle) runs ~1.25-1.5x slower than a 64-bit one with guard
   pages.
 
-Pin recommendation: do not move the pin to e8e4bd206 as is. The runner
-builds and TUNNEL runs (with a GPS executor), but items 5 and 6 below
-are behaviour changes for apps in the catalog. Move it once the 15
-imports are implemented and D3D apps on the Kindle get the CPU executor
-by default.
+Pin: moved to e8e4bd206 on main (2026-12-13, owner's call). Item 6 is
+covered (the CPU executor is the default wherever GL is missing); item 5
+is not finished, see "Imports still stubbed" below. A diff of the binding
+does not catch every break: the guest also changed what existing imports
+mean (item 8).
 
 What broke moving the pin from b4470851b to e8e4bd206, and the fixes on
 the branch:
@@ -315,9 +315,38 @@ the branch:
    (`BERRRY_GPS=0`, the Kindle default, and node-host) TUNNEL traps in
    `$d3g_fail` (`unreachable`, eip 0x40d6a5) on its first draw. The CPU
    executor (`gps_soft.c`) or GL must be on for D3D apps.
+8. **Fixed on merge:** `ini_read_result` gained kinds 3-8 (guest
+   addresses for app/key/default/file; 7 and 8 read the default profile
+   with a wasm-address file name) and `ini_write_string` modes 2/3/4.
+   `_wine.js` answered every new kind as kind 0, so each
+   GetPrivateProfileInt returned 0: Minesweeper read Color=0 and drew its
+   black-and-white bitmaps. `ini_get_string/int/section` and
+   `ini_prepare_read` (silent stubs) are implemented too.
 7. `JS_FreeRuntime` asserts `list_empty(&rt->gc_obj_list)` at runner exit
    on this build and on a plain render; it happens after the run and did
    not affect results.
+
+Imports still stubbed at the e8e4bd206 merge: of the 320 guest imports, 78
+have no JS definition and are not served in C (gen-bind.py's native
+sets), so they fall to `_wine.js`'s logging stub that returns 0:
+arrange_windows, audio_mixer_{get,set}_{mute,volume}, audio_mixer_get_peak,
+bass_music_{control,load}, beep_{cancel,process_begin,retire_thread,
+shutdown,start,status,thread_begin}, broadcast_registered_message, cmos_io,
+com_{create_instance,get_pending_dll,interface_operation,interface_result,
+is_initialized,localserver_information,proxy_stub,register_class_object,
+revoke_class_object}, da_image_{blit,resolve}, di_keyboard_buffer,
+di_mouse_receipt, draw_animated_rects, draw_rect, draw_text, exit_windows,
+file_download, find_window, fs_file_attributes_ex, fs_set_volume_label,
+fs_volume_{label,serial,size}, get_dialog_item, getclientrect_foreign,
+getwindowrect_foreign_retired, input_pump_idle, io_fill_sync, is_child,
+map_window_points_nc, menu_{append,create,destroy,remove}, message_beep,
+notify_icon, pick_file_upload, pit_io, play_sound, process_ctl,
+process_spawn, queue_{keyboard,mouse}_input, read_file, richedit_stream,
+send_ctrl_msg, set_wallpaper, shared_heap, shell_about, shell_execute,
+shell_extract_icon_resource, show_find_dialog, socket_event,
+wave_error_text, wave_in_{open,close,start,stop,reset,add_buffer}.
+Most predate this pin (wave-in, shell, COM local servers); every one should
+get wine-assembly's behaviour (its `lib/` and `host.js`) or fail fast.
 
 Tail calls: wasm2c 1.0.37 rejects the tail-call build (`unexpected opcode
 0x12`); with `--enable-tail-call` it emits C that does not compile (21
@@ -1985,7 +2014,16 @@ version N's files after later deploys too; berrry-server
 `src/subdomain-handler.js`) and its sha256. `build-wine.sh` downloads it once
 into `build/wine/cache/<sha256>.wasm`, refuses a file whose sha256 differs, and
 rebuilds `wa.c` whenever the guest's sha256 changes (`build/wine/wa.c.sha256`),
-not only when it is newer. Now: site v701 (build `05dcbecfa+`, 2026-11-14; moved from v695 for the CreateWindowEx WM_SIZE fix that opens WordPad at its real size).
+not only when it is newer. Now: wine-assembly `e8e4bd206` (2026-12-13),
+newer than any deployed site, so the lock's URL is `file://` and
+`WINE_ASSEMBLY_REV` names the commit: `tools/wine/build-guest-wasm.sh`
+clones wine-assembly into `build/wa-<rev>`, runs its `tools/build.sh` and
+checks the compat wasm against the lock's sha256 (reproduced bit for bit
+on 2026-12-13); `build-wine.sh` runs it when the file is missing.
+`WINE_ASSEMBLY_REPO=/path/to/wine-assembly` clones a local checkout
+instead of GitHub. Once a berrry.app version >= e8e4bd206 is deployed, point
+the URL there and keep the sha256 if it matches. Site data (catalog,
+compat, registry seed) stays v701 (build `05dcbecfa+`, 2026-11-14).
 To move, put another version's URL and sha256 in the lock
 (`curl -sI <url>` shows it as the etag), rebuild and rerun the programs.
 `WINE_WASM=/path/to/x.compat.wasm` builds a local wine-assembly build instead;

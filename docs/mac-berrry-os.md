@@ -63,7 +63,7 @@ built. M4 (Developer ID) and M5 onward are design. Written 2026-11-29.
     `maps`, `openUrl`, `share`, `appList`, `appLaunch`, `pty`, `terminal`,
     clipboard, and `appGl` since M5. Still no `audio`, `camera`, `gps`, `webview`.
   - **Test driver:** `BERRRY_MAC_DRIVE=<file>` (`hosts/mac/MacDriver.m`)
-    plays click/drag/type/key/scroll/pinch/resize/open, `keydown`/`keyup`/
+    plays click/drag/type/key/scroll/pinch/resize/fullscreen/open, `keydown`/`keyup`/
     `keyhold NAME MS` (letters, digits, Space, arrows, F1-F12), `move X Y`
     (hover), `rclick X Y`, and `source PATH` (splices in a file's lines,
     waiting up to 30 s for it: look at a shot, then decide the next input),
@@ -447,6 +447,15 @@ Verified with the driver: SkiFree held Down accelerates, F3 pauses, the
 mouse steers; Solitaire card drags to the foundations; Notepad types; DONUT,
 BOIDS and FLIP3DTL animate (ANGLE, and FLIP3DTL on `gps_soft`); DX-Ball's
 paddle follows hover; StarCraft Demo boots to the mission briefing.
+
+A program holding a display mode larger than the guest screen it booted
+with (Blobby Volley's 800x600 on a portrait window's 640x772) is shown
+whole: while the mode is held, `_wine.js` `screenExtent()` is the larger
+of the two, so its window is not clamped to the boot screen. Verified at
+600x800, 1000x640, 700x700, after a live resize and in macOS full screen
+(driver `fullscreen`), letterboxed and centred; clicks land on the menu
+items ("English Please", "Start Game"). Minesweeper is in colour again
+(the profile-read fix, docs/berrry-wine.md item 8).
 
 ---
 
