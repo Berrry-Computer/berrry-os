@@ -3781,6 +3781,13 @@ export class Raiser {
     // the index of v (x2) in array x1 (String.*: v a string; .Values, .ValuesAndHoles: the storage kind), -1 when absent; -2 = not decided here (NaN, undefined: holes and SameValueZero
     // differ from indexOf), the caller then runs Array.prototype.includes
     if (/^ArrayIndexOf(Value|String)(\.\w+)?$/.test(name)) { const a = val('x1'), v = val('x2'); if (a === null || v === null) return fail('stub:ArrayIndexOfValue-args'); return set('x0', 'i', `((${v}) !== (${v}) || (${v}) === undefined ? -2 : ${a}.indexOf(${v}))`); }
+    // a.slice(start, end) called directly (x1 = the array, x2 / x3 = raw 64-bit start / end, negative = from the
+    // end) -> the new array, 0 when not done here (the caller then calls slice by value); 2.1.339 f1810: slice(0, -1)
+    if (/^ArraySlice(\.\w+)*$/.test(name)) {   // canary: ArraySlice.Bounded.KeepsNoFPRs
+      const a = val('x1'), b = this.intExpr({ t: 'reg', k: 'x', i: 2 }, F, usedLocal, false), e = this.intExpr({ t: 'reg', k: 'x', i: 3 }, F, usedLocal, false);
+      if (a === null || !b || !e) return fail('stub:ArraySlice-args');
+      return set('x0', 'v', `(Array.isArray(${a}) ? ${a}.slice(${b.e}, ${e.e}) : 0)`);
+    }
     if (/^ArrayGetAtNumber(\.|$)/.test(name)) { const a = val('x1'), i = val('d0'); if (a === null || i === null) return fail('stub:ArrayGetAtNumber-args'); return set('x0', 'v', `${a}[${i}]`); }
     if (/^UnaryOperation\.ToString(\.|$)/.test(name)) { const v = val('x0'); if (v === null) return fail('stub:ToString-args'); return set('x0', 'v', `String(${v})`); }
     if ((m = /^CreateConstant\.String\((x\d+)\)$/.exec(name))) {
