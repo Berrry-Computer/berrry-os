@@ -665,6 +665,7 @@ the same guest (a local build, sha256 `196667d2...`; the lock now pins site v701
 | Android arm64 | yes | `build/libs/arm64-v8a/libvibe.so`, `build/vibe-os.apk` | .so 2.13 MB / 10.25 MB; APK 1.22 MB / 4.04 MB | no (not installed) |
 | Android loader APK | yes | `build/vibe-os-loader.apk` | 248 KB both (it carries only the loader; the guest is in the pushed `libvibe_real.so`) | no |
 | iOS iphoneos (Debug) | yes | `build/ios/Build/Products/Debug-iphoneos/Berrry.app`, `build/wine/ios-iphoneos/libberrry_wine.a` (9.8 MB) | `Berrry.debug.dylib` 3.54 MB / 11.40 MB; .app 417 MB / 424 MB | yes: iPad Air 5, iOS 16.5 (the 512 MB reservation is accepted) |
+| Mac app (Berrry.app, arm64) | yes | `build/mac/Berrry.app`, `build/wine/mac-arm64-angle/libberrry_wine.a` | guard pages | yes: SkiFree, Solitaire, Notepad, DX-Ball, DONUT/BOIDS/FLIP3DTL, StarCraft Demo with keyboard and mouse (`docs/mac-berrry-os.md`) |
 | Kindle armhf | yes | `hosts/kindle/artifacts/berrry-js-runner-wine` (static, stripped) | 1.44 MB / 9.15 MB | no (not copied) |
 | Bare-metal x86 (i586) | yes | `build/baremetal/zig-out/bin/berrry-boot.elf` (`-Dwine=true`) | boot ELF 2.91 MB / 10.79 MB | yes: Solitaire and Notepad in QEMU and DOSBox-X |
 | Bare-metal aarch64 (QEMU virt) | yes | `build/baremetal-aarch64-virt/zig-out/bin/berrry.elf` (`-Dwine=true`) | kernel 80 MB (17 MB without) | yes: Solitaire, Notepad (type, save, reopen), Moorhuhn and Pinball (threads + sound on virtio-sound) under hvf |
@@ -696,6 +697,11 @@ How each one is built:
   `Runtime.m`'s `install_env` (`berrry_ios_install_services`) calls the hook.
   The guest runs inside widget `render()`, so it is on the JS thread, never
   on main.
+- **Mac app.** `BERRRY_WINE=1 bash scripts/build-mac.sh`.
+  `tools/wine/build-wine-mac.sh` builds the guest with
+  `xcrun clang -target arm64-apple-macos14.0` (guard pages) into
+  `libberrry_wine.a`, force-loaded; `hosts/mac/MacPCM.m` is the sound sink.
+  With ANGLE the GPU stream runs on its worker; without, on `gps_soft`.
 - **Kindle.** `BERRRY_WINE=1 hosts/kindle/build-berrry-js-runner.sh kindle`
   cross-compiles the guest with
   `zig cc -target arm-linux-musleabihf -mcpu=cortex_a53` into

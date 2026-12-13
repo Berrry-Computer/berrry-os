@@ -13,6 +13,11 @@
  *   type TEXT               one keyDown per character (rest of the line)
  *   key NAME                Enter Escape Backspace Tab Up Down Left Right
  *   ctrl C                  ctrl+letter (the terminal's ^C)
+ *   keydown NAME / keyup NAME  a key's press or release alone (a game holding
+ *                           it); NAME as for key, or F1-F12, Space, a letter
+ *   keyhold NAME MS         press, auto-repeat every 50 ms, release after MS
+ *   move X Y                the pointer moves there, no button (hover)
+ *   rclick X Y [MS]         right button down, up after MS (default 120)
  *   scroll X Y DX DY [N]    a trackpad scroll gesture of N steps (default 8)
  *   pinch X Y SCALE [N]     trackpad magnify to SCALE over N steps
  *   resize W H              content size in points
@@ -22,6 +27,9 @@
  *   open SPEC               berrry://SPEC (a deep link, as from another app)
  *   menu TITLE              perform the menu item with that title
  *   log TEXT                print a marker on stdout
+ *   source PATH             the commands in PATH, read when this line is
+ *                           reached (a test writes them after reading an
+ *                           earlier shot); a missing file is waited for, 30 s
  *   quit                    Cmd-Q (state is saved)
  */
 #import <AppKit/AppKit.h>
@@ -34,6 +42,7 @@
 @interface BerrryMacDriver : NSObject
 @property(nonatomic, strong) NSArray<NSString *> *lines;
 @property(nonatomic) NSUInteger next;
+@property(nonatomic) int sourceWaits;
 @property(nonatomic, weak) NSWindow *window;
 @property(nonatomic, weak) BerrryMacView *view;
 @end
@@ -57,10 +66,44 @@ static NSPoint window_point(NSWindow *window, double x, double y) {
 }
 
 - (void)key:(NSString *)chars code:(unsigned short)code mods:(NSEventModifierFlags)mods {
-    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:mods
+    [self key:chars code:code mods:mods type:NSEventTypeKeyDown repeat:NO];
+}
+- (void)key:(NSString *)chars code:(unsigned short)code mods:(NSEventModifierFlags)mods
+       type:(NSEventType)type repeat:(BOOL)repeat {
+    NSEvent *event = [NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:mods
         timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.window.windowNumber context:nil
-        characters:chars charactersIgnoringModifiers:chars isARepeat:NO keyCode:code];
+        characters:chars charactersIgnoringModifiers:chars isARepeat:repeat keyCode:code];
     [self.window sendEvent:event];
+}
+
+/* keydown/keyup/keyhold names: (Mac key code, characters). */
+static BOOL named_key(NSString *name, unsigned short *code, NSString **chars) {
+    static NSDictionary *codes, *texts;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        unichar f[12];
+        for (int i = 0; i < 12; i++) f[i] = (unichar)(NSF1FunctionKey + i);
+        codes = @{@"Enter": @36, @"Escape": @53, @"Backspace": @51, @"Tab": @48, @"Space": @49,
+                  @"Left": @123, @"Right": @124, @"Down": @125, @"Up": @126,
+                  @"F1": @122, @"F2": @120, @"F3": @99, @"F4": @118, @"F5": @96, @"F6": @97,
+                  @"F7": @98, @"F8": @100, @"F9": @101, @"F10": @109, @"F11": @103, @"F12": @111};
+        NSMutableDictionary *t = [@{@"Enter": @"\r", @"Escape": @"\x1b", @"Backspace": @"\x7f", @"Tab": @"\t",
+            @"Space": @" ", @"Left": [NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey],
+            @"Right": [NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey],
+            @"Down": [NSString stringWithFormat:@"%C", (unichar)NSDownArrowFunctionKey],
+            @"Up": [NSString stringWithFormat:@"%C", (unichar)NSUpArrowFunctionKey]} mutableCopy];
+        for (int i = 0; i < 12; i++) t[[NSString stringWithFormat:@"F%d", i + 1]] = [NSString stringWithCharacters:&f[i] length:1];
+        texts = t;
+    });
+    NSNumber *c = codes[name];
+    if (c) { *code = c.unsignedShortValue; *chars = texts[name]; return YES; }
+    // One letter or digit: its US-layout key code.
+    static const char *order = "asdfhgzxcv\001bqweryt123465=97-80]ou[ip\001lj'k;\\,/nm.";
+    if (name.length == 1) {
+        char ch = (char)tolower([name characterAtIndex:0]);
+        for (int i = 0; order[i]; i++) if (order[i] == ch) { *code = (unsigned short)i; *chars = name.lowercaseString; return YES; }
+    }
+    return NO;
 }
 
 /* Steps spread over ms, then `then` runs. */
@@ -218,13 +261,55 @@ static void swap_iosurfaces(CALayer *layer, NSMutableArray *swapped) {
             [self after:120]; return;
         }
         if ([cmd isEqual:@"key"]) {
-            NSDictionary *codes = @{@"Enter": @36, @"Escape": @53, @"Backspace": @51, @"Tab": @48,
-                                    @"Left": @123, @"Right": @124, @"Down": @125, @"Up": @126};
-            NSDictionary *chars = @{@"Enter": @"\r", @"Escape": @"\x1b", @"Backspace": @"\x7f", @"Tab": @"\t",
-                                    @"Left": @"", @"Right": @"", @"Down": @"", @"Up": @""};
-            NSNumber *code = codes[rest];
-            if (code) [self key:chars[rest] code:code.unsignedShortValue mods:0];
-            [self after:120]; return;
+            // A press: down, then up 40 ms later (any named_key name).
+            unsigned short code = 0; NSString *chars = @"";
+            if (!named_key(rest, &code, &chars)) { printf("drive: unknown key %s\n", rest.UTF8String); continue; }
+            [self key:chars code:code mods:0 type:NSEventTypeKeyDown repeat:NO];
+            __weak typeof(self) weak = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                [weak key:chars code:code mods:0 type:NSEventTypeKeyUp repeat:NO];
+                [weak after:80];
+            });
+            return;
+        }
+        if ([cmd isEqual:@"keydown"] || [cmd isEqual:@"keyup"] || [cmd isEqual:@"keyhold"]) {
+            NSString *name = a.count ? a[0] : @"";
+            unsigned short code = 0; NSString *chars = @"";
+            if (!named_key(name, &code, &chars)) { printf("drive: unknown key %s\n", name.UTF8String); continue; }
+            if ([cmd isEqual:@"keyhold"]) {
+                double ms = a.count > 1 ? v[1] : 500;
+                int n = (int)(ms / 50);
+                [self key:chars code:code mods:0 type:NSEventTypeKeyDown repeat:NO];
+                __weak typeof(self) weak = self;
+                [self steps:n every:50 do:^(int i) { (void)i;
+                    [weak key:chars code:code mods:0 type:NSEventTypeKeyDown repeat:YES];
+                } then:^{
+                    [weak key:chars code:code mods:0 type:NSEventTypeKeyUp repeat:NO];
+                    [weak after:120];
+                }];
+                return;
+            }
+            [self key:chars code:code mods:0 type:[cmd isEqual:@"keyup"] ? NSEventTypeKeyUp : NSEventTypeKeyDown repeat:NO];
+            [self after:60]; return;
+        }
+        if ([cmd isEqual:@"move"]) {
+            // The window hands a real move to the tracking area's owner, a
+            // synthesized one to no one: give it to the view.
+            NSEvent *event = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:window_point(self.window, v[0], v[1])
+                modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.window.windowNumber
+                context:nil eventNumber:0 clickCount:0 pressure:0];
+            [self.view mouseMoved:event];
+            [self after:30]; return;
+        }
+        if ([cmd isEqual:@"rclick"]) {
+            double rx = v[0], ry = v[1], ms = a.count > 2 ? v[2] : 120;
+            [self mouse:NSEventTypeRightMouseDown x:rx y:ry];
+            __weak typeof(self) weak = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(ms * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                [weak mouse:NSEventTypeRightMouseUp x:rx y:ry];
+                [weak after:120];
+            });
+            return;
         }
         if ([cmd isEqual:@"ctrl"]) {
             unichar c = (unichar)([rest.lowercaseString characterAtIndex:0] - 'a' + 1);
@@ -290,6 +375,17 @@ static void swap_iosurfaces(CALayer *layer, NSMutableArray *swapped) {
             [self after:200]; return;
         }
         if ([cmd isEqual:@"log"]) continue;
+        if ([cmd isEqual:@"source"]) {
+            NSString *text = [NSString stringWithContentsOfFile:rest encoding:NSUTF8StringEncoding error:nil];
+            if (!text && self.sourceWaits++ < 300) { self.next--; [self after:100]; return; }
+            self.sourceWaits = 0;
+            if (!text) { printf("drive: no %s\n", rest.UTF8String); continue; }
+            NSMutableArray *lines = [self.lines mutableCopy];
+            [lines insertObjects:[text componentsSeparatedByString:@"\n"]
+                       atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(self.next, [text componentsSeparatedByString:@"\n"].count)]];
+            self.lines = lines;
+            continue;
+        }
         if ([cmd isEqual:@"quit"]) {
             // From a run-loop timer, not this main-queue block: terminate
             // waits for the save in a nested run loop, and the save's reply
