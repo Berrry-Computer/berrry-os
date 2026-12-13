@@ -541,7 +541,17 @@ export class Raiser {
     const ins = (a) => decode(this.img.word(a), a), txt = (i) => format(i).replace(/, /g, ',');
     // a target's name from the map or a recognized v5 body (MapGet.AnyValue), never this recognizer again
     const named = (g) => { if (this.map && this.map.target(g)) return stubKind(this.img, g).family; return this.inlineSig(g); };
-    if (this.img.codeFile + t + 4 > this.img.data.length || txt(ins(t)) !== 'tst x8,x28') return null;
+    if (this.img.codeFile + t + 4 > this.img.data.length) return null;
+    // the by-value entry in front of a by-name one (`cbz x10, NAMED`, NAMED = CallMethodOfBuiltinClass.FORM.nN#N):
+    // x10 = the method value the code read (a function: called; else the form's fast path), x8 = this, x0.. the
+    // arguments -> ...ByValue.FORM.nN (2.1.339 f1737: a string's replaceAll read off the value, then called)
+    // (the cbz lands past NAMED's own `cbnz x10, CallValue`)
+    { const i0 = ins(t); const g = i0.mnemonic === 'cbz' && rk(i0.ops[0]) === 'x10' && i0.sem && i0.sem.br ? i0.sem.br.target : null;
+      const h = g === null || !this.map ? null : this.map.target(g) ? g : this.map.target(g - 4) && ins(g - 4).mnemonic === 'cbnz' ? g - 4 : null;
+      if (h !== null) {
+      const q = /^CallMethodOfBuiltinClass\.(\w+)\.n(\d+)(#N|#\d+)?$/.exec(this.stubName(h) || '');
+      return q ? `CallMethodOfBuiltinClassByValue.${q[1]}.n${q[2]}` : null; } }
+    if (txt(ins(t)) !== 'tst x8,x28') return null;
     // a fast path that answers 0 when it cannot (`tst x8, x28; b.ne Z`, Z = `mov x0, #0; ret`): the caller tests
     // `cbz x0` and makes the call itself (2.1.339 f54931, an array's `includes`) -> InlineOrZero, x0 = 0
     { const b1 = ins(t + 4); if (b1.mnemonic === 'b.ne' && b1.sem && b1.sem.br) { const z = b1.sem.br.target;
