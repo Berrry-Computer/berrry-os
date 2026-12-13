@@ -632,6 +632,10 @@
    "prelude/array-sort.ts:sort": "Array.prototype.sort"
   }
  },
+ "structure": {
+  "heapBaseStatic": -16, "prototype": 56,
+  "note": "a cell's Structure is its structure id (u32 at 0) or'd with the structure heap base (the static word at x26 - 0x10); the Structure's prototype is the word at +0x38 (Object.getPrototypeOf inlined: 2.1.339 f144, canary m17-protoof)"
+ },
  "enumerator": {
   "cacheStatic": 9704, "emptyStatic": 13608,
   "words": { "8": "names", "16": "structure", "20": "indexedLength", "24": "structureStart", "28": "fastEnd", "32": "end", "36": "inlineCapacity", "44": "flagsWord", "48": "flagsMask", "52": "structureEnd" },

@@ -674,6 +674,10 @@
   },
   "names": {}
  },
+ "structure": {
+  "heapBaseStatic": -16, "prototype": 56,
+  "note": "a cell's Structure is its structure id (u32 at 0) or'd with the structure heap base (the static word at x26 - 0x10); the Structure's prototype is the word at +0x38 (Object.getPrototypeOf inlined: 2.1.339 f144, canary m17-protoof)"
+ },
  "construct": {
   "protoCacheStatic": 9376,
   "note": "a base class constructor's instance prototype: a static table of prototypes indexed by allocation number (protoCacheStatic, [x26 + 0x24a0][n]); a miss (0) calls CallOperationPreservingRegisters ->GetConstructPrototype with new.target (result in x10), then AllocateInstance.n2 takes the prototype in x2. Raised code reads every entry as a miss. v6 canary 0x24a0 (m17-forin)"
