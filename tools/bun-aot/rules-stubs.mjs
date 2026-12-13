@@ -16,7 +16,7 @@
 // (tools/bun-aot/corpus) built with the public canary; RAISE_FAMILY_NAMES=1 makes raise.mjs see only
 // the family of every stub refineStub handles, which is how the v5 naming looks, so the corpus also
 // checks the refinement.
-import { decode } from './arm64-decode.mjs';
+import { decode, format } from './arm64-decode.mjs';
 import { slotName } from './bunops.mjs';
 const FAMILY_NAMES = process.env.RAISE_FAMILY_NAMES;   // read once
 
@@ -111,6 +111,14 @@ export function refineStub(R, name, target) {
     const a = decode(R.img.word(target), target), b = decode(R.img.word(target + 4), target + 4), w = decode(R.img.word(target + 16), target + 16);
     if (a.mnemonic === 'ldur' && reg(a.ops[1].base) === 'x26' && (b.mnemonic === 'ldr' || b.mnemonic === 'ldur') && b.ops[1].t === 'mem' && reg(b.ops[1].base) === reg(a.ops[0]) && (w.mnemonic === 'mov' || w.mnemonic === 'movz') && reg(w.ops[0]) === 'x9' && w.ops[1].t === 'imm' && Number(w.ops[1].v) * 8 === b.ops[1].disp) return `BuiltinCell#${Number(w.ops[1].v)}`;
     return name;
+  }
+  // v5 names the int64 -> JS number entries plain `BoxNumber`: `sxtw x9, w10; cmp x9, x10; b.ne; add x10, x27,
+  // w10, uxtw; ret` then `scvtf d0, x10; fmov x10, d0; sub x10, x10, x27; ret` is the canary's BoxNumber.Integer
+  // (2.1.339 f18: an array index + 1 boxed for GetByVal)
+  if (name === 'BoxNumber') {
+    const want = ['sxtw x9,w10', 'cmp x9,x10', 'b.ne ', 'add x10,x27,w10', 'ret', 'scvtf d0,x10', 'fmov x10,d0', 'sub x10,x10,x27', 'ret'];
+    const ok = want.every((p, k) => { const i = decode(R.img.word(target + 4 * k), target + 4 * k); return format(i).replace(/, /g, ',').startsWith(p); });
+    return ok ? 'BoxNumber.Integer' : name;
   }
   // a literal compare's length is the one its body tests (`ldur w17, [xS, #4]; cmp w17, #n`: the string's length
   // word): a matched map can carry a look-alike's length (2.1.339: "true" matched as .n1)

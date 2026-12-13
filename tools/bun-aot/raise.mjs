@@ -34,7 +34,7 @@ import fs from 'fs';
 import { createRequire, builtinModules } from 'module';
 import { Image } from './aotimage.mjs';
 import { ImageText } from './imagetext.mjs';
-import { decode } from './arm64-decode.mjs';
+import { decode, format } from './arm64-decode.mjs';
 import { stubKind, slotName } from './bunops.mjs';
 import { structureFunction, splitWebs, aliasBuiltins } from './structure.mjs';
 import { refineStub, stubRule, siteTable, stubEntryReads } from './rules-stubs.mjs';
@@ -193,6 +193,10 @@ function jsConst(v, desc) {
   if (v & NT) { const b = new DataView(new ArrayBuffer(8)); b.setBigUint64(0, (v - (1n << 49n)) & M64); return numText(b.getFloat64(0)); }
   return null;
 }
+// a builtin-method form (v5 blob) -> the method it does, where the form's name does not say it; and arities
+const BUILTIN_FORM_METHOD = { MapGet: 'get', MapSet: 'set', MapHas: 'has', MapDelete: 'delete', SetAdd: 'add', SetHas: 'has', SetDelete: 'delete',
+  WeakMapGet: 'get', WeakMapSet: 'set', WeakMapHas: 'has', StringReplaceRegExpMayNotMatch: 'replace', StringReplaceRegExp: 'replace' };
+const BUILTIN_METHOD_ARITY = { get: 1, set: 2, has: 1, delete: 1, add: 1, replace: 2 };
 // unnamed v5 blob entries recognized by their first instructions (labels left out): name -> code
 const INLINE_SIGS = [
   // (a pattern ending in '#' matches any immediate)
@@ -449,8 +453,56 @@ export class Raiser {
     if (k.kind === 'keyed') return k.family;
     // a runtime-table slot thunk: the operation from the descriptor's Entry order (x0 = Instance, arguments from x1)
     if (k.kind === 'slot') { const nm = slotName(this.desc, k.slot), pre = k.preserving ? 'CallOperationPreservingRegisters.Slot->' : 'CallOperation.Slot->'; return nm ? pre + nm : 'slot#' + k.slot; }
-    return this.inlineSig(t) || this.inlineThunk(t) || 'inline@' + t.toString(16);
+    return this.inlineSig(t) || this.inlineThunk(t) || this.builtinMethodEntry(t) || 'inline@' + t.toString(16);
   }
+
+  /** a v5 blob entry for one builtin method call (receiver x8, arguments x0..): `tst x8, x28` and checks of the
+   *  receiver's class, then a jump to the named form (ArraySlice, MapGet.AnyValue) on the fast path. The slow path
+   *  names the call: `mov w9, #identifier; b GENERIC` (by name -> CallMethodOfBuiltinClass.FORM.nN#identifier),
+   *  or it ends in CallValue with the method value the code read in x10 (by value -> ...ByValue.FORM.nN), maybe
+   *  through the next receiver class's entry. 2.1.339 f4: `argv.slice(n)` (x0 = n, tested int32; end 2^32) =
+   *  ArraySlice.n1#identifier. Argument count: the x0..x7 the entry reads, at least the method's own arity */
+  builtinMethodEntry(t) {
+    if (this.map && this.map.target(t)) return null;
+    const ins = (a) => decode(this.img.word(a), a), txt = (i) => format(i).replace(/, /g, ',');
+    // a target's name from the map or a recognized v5 body (MapGet.AnyValue), never this recognizer again
+    const named = (g) => { if (this.map && this.map.target(g)) return stubKind(this.img, g).family; return this.inlineSig(g); };
+    if (this.img.codeFile + t + 4 > this.img.data.length || txt(ins(t)) !== 'tst x8,x28') return null;
+    let form = null, slow = null, n = 0;
+    const written = new Set();
+    for (let a = t, k = 0; k < 48 && form === null; k++, a += 4) {
+      const i = ins(a), m = i.mnemonic;
+      if (m === 'b' && i.sem && i.sem.br) { const g = i.sem.br.target; form = named(g); if (!form) return null; break; }
+      if (/^(b\.|cbn?z|tbn?z)/.test(m) && i.sem && i.sem.br && slow === null) slow = i.sem.br.target;
+      if (m === 'ret' || m === 'br' || m === 'bl' || m === 'blr') return null;
+      for (const r of (i.sem && i.sem.reads) || []) { const q = /^[xw]([0-7])$/.exec(r); if (q && !written.has(+q[1])) n = Math.max(n, +q[1] + 1); }
+      for (const r of (i.sem && i.sem.writes) || []) { const q = /^[xw]([0-7])$/.exec(r); if (q) written.add(+q[1]); }
+    }
+    const fam = form && form.replace(/\..*$/, ''), meth = fam && (BUILTIN_FORM_METHOD[fam] || this.builtinMethodName(fam));
+    if (!meth || slow === null) return null;
+    n = Math.max(n, BUILTIN_METHOD_ARITY[meth] || 0);
+    // the slow path: a by-name call, or CallValue (the method value in x10), maybe past the next class's checks
+    const how = (g, depth) => {
+      for (let a = g, k = 0; k < 48; k++, a += 4) {
+        if (this.img.codeFile + a + 8 > this.img.data.length) return null;
+        const i = ins(a), m = i.mnemonic;
+        if (m === 'mov' && rk(i.ops[0]) === 'x9' && i.ops[1].t === 'imm' && ins(a + 4).mnemonic === 'b') return { id: Number(i.ops[1].v) };
+        if (m === 'b' || (k === 1 && m === 'b.ne' && txt(ins(g)) === 'tst x8,x28')) {
+          const h = i.sem.br.target, nm = named(h);
+          if (nm === 'CallValue' || nm === 'CallMethodOfBuiltinClassByValue') return { byValue: true };
+          if (m === 'b') return depth < 4 && !nm ? how(h, depth + 1) : null;
+          const r = depth < 4 && !nm ? how(h, depth + 1) : null; if (r) return r; continue;
+        }
+        if (m === 'ret' || m === 'br' || m === 'bl' || m === 'blr') return null;
+      }
+      return null;
+    };
+    const w = how(slow, 0);
+    if (!w) return null;
+    if (w.id !== undefined) return this.ident(w.id) === meth || this.idCheck ? `CallMethodOfBuiltinClass.${fam}.n${n}#${w.id}` : null;
+    return `CallMethodOfBuiltinClassByValue.${fam}.n${n}`;
+  }
+
 
   /** a v5 per-site thunk into an unnamed blob body: register / frame-slot loads (`mov x1, x19`, or `mov x17,
    *  #-k; ldr x1, [x29, x17]`, or `mov x1, #imm`), then `b BODY` where INLINE_SIGS names BODY (PutById):
@@ -898,8 +950,18 @@ export class Raiser {
   }
 
   // ---------------------------------------------------------------- raise one function
+  /** a cross-function fact this body read (key 'r' + function: its return facts, 's' + static: the static's
+   *  stored shape, 'c' + unit:closure:capture: a captured cell's shape), recorded with the value it saw: an
+   *  incremental pass raises again only the bodies whose facts changed since (factsChanged) */
+  dep(key, v) { const D = this._deps; if (D && !D.has(key)) D.set(key, v === undefined ? 'u' : JSON.stringify(v)); return v; }
+  factNow(key) { const k = key.slice(1), M = key[0] === 'r' ? this.retFacts : key[0] === 's' ? this.staticFacts : this.capShapes;
+    return M ? M.get(key[0] === 'c' ? k : key[0] === 's' ? k : +k) : undefined; }
+  factsChanged(f) { const D = this.depsOf && this.depsOf.get(f); if (!D) return false;   // not raised (too large)
+    for (const [k, v] of D) { const n = this.factNow(k); if ((n === undefined ? 'u' : JSON.stringify(n)) !== v) return true; } return false; }
+
   raiseFunction(f) {
     this.curFn = f;
+    this._deps = new Map(); (this.depsOf || (this.depsOf = new Map())).set(f, this._deps);
     const c = this.cfg(f);
     const fb = {};
     this.inlinePromise = false;
@@ -1111,6 +1173,7 @@ export class Raiser {
             if (base && base.k === 'rt' && base.callee && m.startsWith('ld') && (m === 'ldur' || m === 'ldr') && !isW(o[0]) && !mem.index && (mem.disp || 0) >= 16 && (mem.disp || 0) % 8 === 0) {
               setRt(d, 'v', `${usedLocal(br)}.$c[${(mem.disp - 16) / 8}]`);
               const me = this.rec(f), ck = me && `${me.unit}:${me.id}:${(mem.disp - 16) / 8}`;
+              if (ck) this.dep('c' + ck, this.capShapes.get(ck));
               if (ck && this.capShapes.has(ck)) { if (typeof this.capShapes.get(ck) === 'number') F[d].shape = this.capShapes.get(ck); } else if (ck) this.capAsked.add(f);
               continue;
             }
@@ -1176,7 +1239,7 @@ export class Raiser {
                   // a static every raised store filled with one kind of object (a module's `const x = require(..)`)
                   // what this body stored there (its layout: a lazily made object's fields are read after the store)
                   if (base.k === 'st' && sf && sf.k === 'rt' && !d.startsWith('d')) { if (sf.shape !== undefined) F[d].shape = sf.shape; if (sf.coll) F[d].coll = true; }
-                  const gs = base.k === 'st' && (!sf || (sf.k === 'rt' && sf.t === 'v' && sf.shape === undefined)) && !d.startsWith('d') && this.staticFacts ? this.staticFacts.get(slot) : null;
+                  const gs = base.k === 'st' && (!sf || (sf.k === 'rt' && sf.t === 'v' && sf.shape === undefined)) && !d.startsWith('d') ? this.dep('s' + slot, this.staticFacts && this.staticFacts.get(slot)) : null;
                   if (gs) { F[d].t = gs.t; if (gs.shape !== undefined) F[d].shape = gs.shape; if (gs.coll) F[d].coll = true; }   // a module's `const s = new Set(..)`
                   if (emitting) { usedLocal(d); if (base.k === 'sp') usedLocal(slot); st(`${d} = ${slot};`); }
                 }
@@ -2220,7 +2283,7 @@ export class Raiser {
     st(`${sets.join(' ')} ${C.async ? usedLocal('x0') + ' = ' : ''}f${g}();`);
     for (const r of C.def) { F[r] = RT(r.startsWith('d') ? 'f' : '?'); if (C.exp.has(r) && !(C.async && r === 'x0')) st(`${usedLocal(r)} = G.${r};`); }
     if (C.async) F.x0 = RT('v');
-    else if (C.def.has('x0') && this.retFacts && this.retFacts.get(g)) { const rf = this.retFacts.get(g); F.x0 = RT(rf.t); if (rf.shape !== undefined) F.x0.shape = rf.shape; }
+    else if (C.def.has('x0') && this.dep('r' + g, this.retFacts && this.retFacts.get(g))) { const rf = this.retFacts.get(g); F.x0 = RT(rf.t); if (rf.shape !== undefined) F.x0.shape = rf.shape; }
   }
 
   /** call of a Bun JS builtin compiled into the image: the host's own builtin, x0 = this, x1..xk =
@@ -4375,13 +4438,15 @@ export class Raiser {
         for (const u of new Set([ci.unit, ...ci.members.map((q) => q.unit)])) if (u !== undefined) this.closureTable(u);
         return [ci.ctorId, ...ci.members.map((q) => q.id)].filter((id) => id !== undefined).map((id) => this.closureEntry.get(id)).filter((g) => g !== undefined); }));
     // raise f again in place: its old statistics out, the new body where the old one was
+    const posOf = new Map();   // f -> its body's index in fns (fns only grows, except a full pass)
     const reraise = (f) => {
       const S = this.stats, oi = S.perFn.findIndex((p) => p.f === f), old = S.perFn[oi];
       if (old) { S.perFn.splice(oi, 1); S.functions--; S.insIn -= old.insIn; S.opsOut -= old.opsOut;
         if (!Object.keys(old.fallbacks).length) S.raised--;
         for (const k of Object.keys(old.fallbacks)) { const key = k.replace(/@.*$/, ''); if (!--S.fallbacks[key]) delete S.fallbacks[key]; } }
       let src; try { src = this.raiseFunction(f); } catch (e) { src = `  function f${f}() { $fb(${JSON.stringify('raiser crash in f' + f)}); }\n`; }
-      fns[fns.indexOf(srcOf.get(f))] = src; srcOf.set(f, src);
+      let i = posOf.get(f); if (i === undefined || fns[i] !== srcOf.get(f)) i = fns.indexOf(srcOf.get(f));
+      fns[i] = src; srcOf.set(f, src); posOf.set(f, i);
     };
     const t0 = Date.now(), O = this.opts, progress = (msg) => { if (O.progress) process.stderr.write(`[${((Date.now() - t0) / 1000).toFixed(1)}s] ${msg}\n`); };
     // a function past RAISE_MAX_INS instructions (default 100,000) is left to the runtime fallback: 2.1.339 f191478
@@ -4417,8 +4482,16 @@ export class Raiser {
       // again over the same functions: facts a later function supplied (return and static-slot shapes, captured
       // scope cells) reach the functions raised before it, as in a whole-image raise; what the new bodies refer
       // to that the first pass did not is raised next, until nothing new turns up
-      for (let pass = 2; !stop && srcOf.size > 1 && O.reachPasses !== 1 && pass <= 6; pass++) {
-        const order = [...srcOf.keys()];
+      // incremental (default): only the bodies whose recorded cross-function facts changed (RAISE_FULL_PASSES=1: all)
+      for (let pass = 2; !stop && srcOf.size > 1 && O.reachPasses !== 1 && !ENV.RAISE_FULL_PASSES && pass <= 12; pass++) {
+        const order = [...srcOf.keys()], dirty = order.filter((f) => this.factsChanged(f));
+        for (const f of dirty) { reraise(f); enqueue(srcOf.get(f)); }
+        progress(`pass ${pass}: ${dirty.length} of ${order.length} functions again, ${queue.length} new`);
+        if (!dirty.length && !queue.length && !lazyQ.length) break;
+        bfs();
+      }
+      for (let pass = 2; !stop && srcOf.size > 1 && O.reachPasses !== 1 && ENV.RAISE_FULL_PASSES && pass <= 6; pass++) {
+        const order = [...srcOf.keys()]; posOf.clear();
         Object.assign(this.stats, { insIn: 0, opsOut: 0, functions: 0, raised: 0, fallbacks: {}, perFn: [], structured: 0 });
         fns.length = 0; srcOf.clear();
         for (const f of order) { let src; try { src = this.raiseFunction(f); } catch (e) { src = `  function f${f}() { $fb(${JSON.stringify('raiser crash in f' + f)}); }\n`; } srcOf.set(f, src); fns.push(src);
