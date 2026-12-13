@@ -30,7 +30,8 @@ var _r = null;         // GL resources on the live engine
 var _surfaces = {};    // 'w×h' -> surface, reused across sizes on this engine
 var _batchSig = '';
 var _geoSig = '';
-var _heights = null;   // per cell: the top of what stands there (picking)
+var _heights = null;   // per cell: the top of what stands there
+var _aabbs = [];       // picking: [x0, y0, z0, x1, y1, z1, c, r] per solid box
 var _cam = null;       // last camera {vp, ivp, eye, rect}
 var _orbit = null;     // live drag/pinch start
 var CHUNKS = 4, CHUNK_ROWS = 8, MAX_V = 65000;
@@ -175,6 +176,7 @@ function buildGeometry(s) {
   var ground = new Mesh(), chunks = [], glow = [], gq = 0;
   for (var ci = 0; ci < CHUNKS; ci++) chunks.push(new Mesh());
   var heights = new Float32Array(COLS * ROWS);
+  _aabbs = [];
   var pop = 0;
   for (var i = 0; i < K.length; i++) if (K[i] === G.K_RES) pop += G.POP[Lv[i]];
 
@@ -299,8 +301,14 @@ function building(Q, kind, lvl, c, r, S, v, addGlow) {
   var hs = S > 1 ? S * 0.7 : 1;
   for (var b = 0; b < boxes.length; b++) {
     var o = boxes[b];
-    if (o.tree) { tree(Q, c + o.fx * S, r + o.fy * S, 0.7, v + b); top = Math.max(top, 0.4); continue; }
+    if (o.tree) {
+      var tx = c + o.fx * S, tz = r + o.fy * S;
+      tree(Q, tx, tz, 0.7, v + b); top = Math.max(top, 0.4);
+      _aabbs.push([tx - 0.1, 0, tz - 0.1, tx + 0.1, 0.4, tz + 0.1, c, r]);
+      continue;
+    }
     var x0 = c + o.fx * S, z0 = r + o.fy * S, x1 = x0 + o.fw * S, z1 = z0 + o.fd * S, h = o.h * hs;
+    _aabbs.push([x0, 0, z0, x1, Math.max(0.03, h + (o.roof === 'gable' ? Math.min(x1 - x0, z1 - z0) * 0.42 : 0) + (o.mast ? 0.3 : 0)), z1, c, r]);
     var wall = WALL[o.wall] || WALL.windows, roof = ROOF[o.roof] || ROOF.flat;
     if (kind === G.K_POLICE) wall = hex('#C8CFDA');
     if (kind === G.K_SCHOOL) wall = hex('#E4CF8E');
@@ -641,19 +649,89 @@ function stats() { return _r && _r.stats; }
 // ── Input ───────────────────────────────────────────────────────────────
 // The cell under window point (x, y), marching the ray through the cells'
 // heights; null off the map.
-function pickAt(x, y) {
-  if (!_cam || !_heights) return null;
-  var R = _cam.rect, nx = (x - R.x) / R.w * 2 - 1, ny = 1 - (y - R.y) / R.h * 2;
-  var ray = M.ray(_cam.ivp, nx, ny), o = ray.o, d = ray.d;
-  if (!o || !d) return null;
-  for (var t = 0; t < 260; t += 0.04) {
-    var px = o[0] + d[0] * t, py = o[1] + d[1] * t, pz = o[2] + d[2] * t;
-    if (py < -0.1) return null;
-    var c = Math.floor(px), r = Math.floor(pz);
-    if (!G.inMap(c, r)) { if (py < 0.05) return null; continue; }
-    if (py <= _heights[G.idx(c, r)] + 0.001 || py <= 0) return { c: c, r: r };
+// The nearest of: a building box the ray enters (slab test against every
+// recorded box), or the ground cell under the ray. -> {c, r, ground, x, z}
+function rayHit(o, d, groundOnly) {
+  var best = Infinity, hit = null;
+  if (!groundOnly) for (var i = 0; i < _aabbs.length; i++) {
+    var b = _aabbs[i], t0 = 0, t1 = best, ok = true;
+    for (var a = 0; a < 3 && ok; a++) {
+      if (Math.abs(d[a]) < 1e-9) { if (o[a] < b[a] || o[a] > b[a + 3]) ok = false; continue; }
+      var ta = (b[a] - o[a]) / d[a], tb = (b[a + 3] - o[a]) / d[a];
+      if (ta > tb) { var tt = ta; ta = tb; tb = tt; }
+      if (ta > t0) t0 = ta;
+      if (tb < t1) t1 = tb;
+      if (t0 > t1) ok = false;
+    }
+    if (ok && t0 < best) { best = t0; hit = { c: b[6], r: b[7], ground: false }; }
   }
-  return null;
+  if (d[1] < -1e-6) {
+    var tg = -o[1] / d[1];
+    if (tg < best) {
+      var gx = o[0] + d[0] * tg, gz = o[2] + d[2] * tg, gc = Math.floor(gx), gr = Math.floor(gz);
+      if (G.inMap(gc, gr)) hit = { c: gc, r: gr, ground: true, x: gx, z: gz };
+    }
+  }
+  return hit;
+}
+function rayAt(x, y) {
+  if (!_cam) return null;
+  var R = _cam.rect, nx = (x - R.x) / R.w * 2 - 1, ny = 1 - (y - R.y) / R.h * 2;
+  var ray = M.ray(_cam.ivp, nx, ny);
+  return ray && ray.o && ray.d ? ray : null;
+}
+function pickAt(x, y) {
+  var ray = rayAt(x, y);
+  return ray ? rayHit(ray.o, ray.d, false) : null;
+}
+// The ground cell under a window point (editing): buildings ignored.
+function groundAt(x, y) {
+  var ray = rayAt(x, y);
+  return ray ? rayHit(ray.o, ray.d, true) : null;
 }
 
-module.exports = { setup: setup, available: available, render: render, input: input, stats: stats, pickAt: pickAt };
+// One input event while the night view is up. -> true (repaint), 'pick'
+// with s.inspect set, or null when it is not ours.
+function input(env, ev, s, L, rect) {
+  var inp = env.input, c = camState(s, L);
+  var tg = tapGesture(env, ev);
+  if (tg && tg.kind === 'doubletap' && inRect(rect, tg.x, tg.y)) { s.ncam = defaultCam(s, L); s.inspect = null; return true; }
+  if (ev.kind === 'pinch' && ev.pinch) {
+    var p = ev.pinch;
+    if (p.began || !_orbit || !_orbit.pinch) _orbit = { pinch: true, dist: c.dist };
+    c.dist = _orbit.dist / Math.max(0.2, +p.scale || 1);
+    if (p.ended || p.cancelled) _orbit = null;
+    return true;
+  }
+  var d = inp.drag;
+  if (d && (ev.kind === 'drag' || ev.kind === 'dragend') && inRect(rect, d.startX, d.startY)) {
+    var gid = inp.touch && inp.touch.gestureId;
+    if (!_orbit || _orbit.g !== gid) _orbit = { g: gid, yaw: c.yaw, pitch: c.pitch };
+    if (_orbit.pinch) return false;
+    var px = Math.max(rect.w, 1);
+    c.yaw = _orbit.yaw - (d.x - d.startX) / px * Math.PI * 1.4;
+    c.pitch = _orbit.pitch + (d.y - d.startY) / Math.max(rect.h, 1) * 1.6;
+    if (ev.kind === 'dragend' || d.ended) _orbit = null;
+    return true;
+  }
+  if (ev.kind === 'cancel') { _orbit = null; return false; }
+  if (inp.hit === 'map') {
+    var cell = pickAt(inp.touch.x, inp.touch.y);
+    if (!cell) { s.inspect = null; return true; }
+    s.inspect = (s.inspect && s.inspect.c === cell.c && s.inspect.r === cell.r) ? null : cell;
+    return true;
+  }
+  var k = inp.key, t = inp.text || '';
+  if (k === 'ArrowLeft') { c.yaw += 0.2; return true; }
+  if (k === 'ArrowRight') { c.yaw -= 0.2; return true; }
+  if (k === 'ArrowUp') { c.pitch += 0.12; return true; }
+  if (k === 'ArrowDown') { c.pitch -= 0.12; return true; }
+  if (t === '+' || t === '=') { c.dist /= 1.2; return true; }
+  if (t === '-') { c.dist *= 1.2; return true; }
+  if (t === '0') { s.ncam = defaultCam(s, L); return true; }
+  if (t === 't' || t === 'T') { s.nskew = ((+s.nskew || 0) + 12) % 96; return true; }
+  return null;
+}
+function inRect(R, x, y) { return x >= R.x && y >= R.y && x < R.x + R.w && y < R.y + R.h; }
+
+module.exports = { setup: setup, available: available, render: render, input: input, stats: stats, pickAt: pickAt, groundAt: groundAt };
