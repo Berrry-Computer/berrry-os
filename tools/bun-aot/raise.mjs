@@ -477,6 +477,26 @@ export class Raiser {
     return { cases: { ...cases }, def };
   }
 
+  /** a number-argument entry just before a function that takes that argument unboxed (2.1.339 f34 -> f36):
+   *  `cmp xR, x27; b.hs I; tst xR, #-2^49; b.eq H; add xR, xR, x27; fmov dN, xR; b G; I: scvtf dN, wR; G:`.
+   *  A number goes to G with dN = the number; any other value to H (a function start: the generic version)
+   *  -> {g, h, r, d} or null */
+  numberEntry(t) {
+    this._numEntry ||= new Map();
+    if (this._numEntry.has(t)) return this._numEntry.get(t);
+    let r = null;
+    if (t >= 0 && t + 32 <= this.img.codeSize && !this.startSet.has(t)) {
+      const i = Array.from({ length: 8 }, (_, k) => decode(this.img.word(t + 4 * k), t + 4 * k)), x = (q) => q.mnemonic + ' ' + q.ops.map((o) => o.t === 'reg' ? rk(o) : o.t === 'imm' ? String(o.v) : '?').join(',');
+      const R = i[0].ops[0] && i[0].ops[0].t === 'reg' ? rk(i[0].ops[0]) : null, D = i[5].ops[0] && i[5].ops[0].t === 'reg' ? rk(i[5].ops[0]) : null;
+      const g = this.startSet.get(t + 32), h = i[3].sem && i[3].sem.br ? this.startSet.get(i[3].sem.br.target) : undefined;
+      if (R && D && /^d\d+$/.test(D) && g !== undefined && h !== undefined && x(i[0]) === `cmp ${R},x27` && i[1].mnemonic === 'b.hs' && i[1].sem.br.target === t + 28
+        && i[2].mnemonic === 'tst' && rk(i[2].ops[0]) === R && i[3].mnemonic === 'b.eq' && x(i[4]) === `add ${R},${R},x27` && i[5].mnemonic === 'fmov' && rk(i[5].ops[1]) === R
+        && i[6].mnemonic === 'b' && i[6].sem.br.target === t + 32 && i[7].mnemonic === 'scvtf' && rk(i[7].ops[0]) === D && rk(i[7].ops[1]) === R) r = { g, h, r: R, d: D };
+    }
+    this._numEntry.set(t, r);
+    return r;
+  }
+
   /** the x0..x5 the straight-line code before a call at `at` writes (back to the previous call, branch or label,
    *  at most 12 instructions): their count when they are x0..x(n-1) with no gap, else null */
   argsSetBefore(at) {
@@ -503,6 +523,10 @@ export class Raiser {
     // a target's name from the map or a recognized v5 body (MapGet.AnyValue), never this recognizer again
     const named = (g) => { if (this.map && this.map.target(g)) return stubKind(this.img, g).family; return this.inlineSig(g); };
     if (this.img.codeFile + t + 4 > this.img.data.length || txt(ins(t)) !== 'tst x8,x28') return null;
+    // a fast path that answers 0 when it cannot (`tst x8, x28; b.ne Z`, Z = `mov x0, #0; ret`): the caller tests
+    // `cbz x0` and makes the call itself (2.1.339 f54931, an array's `includes`) -> InlineOrZero, x0 = 0
+    { const b1 = ins(t + 4); if (b1.mnemonic === 'b.ne' && b1.sem && b1.sem.br) { const z = b1.sem.br.target;
+      if (this.img.codeFile + z + 8 <= this.img.data.length && txt(ins(z)) === 'mov x0,#0' && ins(z + 4).mnemonic === 'ret') return 'InlineOrZero'; } }
     // an entry that does the whole method inline (`argv.includes(s)`: no form, a `ret` before the slow path at
     // the body's end): CallMethodOfBuiltinClass.Inline.nN#identifier, N from the straight-line reads before it
     let form = null, slow = null, n = 0, inline = false, counting = true;
@@ -555,7 +579,9 @@ export class Raiser {
     for (let a = t, n = 0; n < 4; n++, a += 4) {
       if (a < 0 || this.img.codeFile + a + 4 > this.img.data.length) return null;
       const i = decode(this.img.word(a), a), m = i.mnemonic;
-      if (m === 'b' && i.sem && i.sem.br) return n > 0 ? this.inlineSig(i.sem.br.target) : null;
+      // the body a recognized v5 signature, or a stub the map names (GetByValCached: `mov x0, x20; ldr x1, [x29, #-k];
+      // b GetByValCached`, 2.1.339 f34)
+      if (m === 'b' && i.sem && i.sem.br) { if (n === 0) return null; const g = i.sem.br.target; return this.inlineSig(g) || (this.map && this.map.target(g) && /^GetByVal(Cached)?(Cells)?$/.test(stubKind(this.img, g).family) ? stubKind(this.img, g).family : null); }
       if (m === 'mov' || m === 'movz' || m === 'movk') continue;
       if ((m === 'ldr' || m === 'ldur') && i.ops[1].t === 'mem' && rk(i.ops[1].base) === 'x29') continue;
       return null;
@@ -806,7 +832,7 @@ export class Raiser {
       if (T.s === T.e && ins[T.s].mnemonic === 'b' && ins[T.s].sem.br && idx.has(ins[T.s].sem.br.target)) T = blocks[blockOf[idx.get(ins[T.s].sem.br.target)]];
       if (!T) continue;
       if (T.operand === undefined || ins[T.s].mnemonic !== 'bl') continue;
-      const m = /^CreateConstantAtSite\.(String|BuiltinCell)\((x\d+)\)$/.exec(this.stubName(ins[T.s].sem.br.target));
+      const mt = ins[T.s].sem.br.target, m = /^CreateConstantAtSite\.(String|BuiltinCell)\((x\d+)\)$/.exec(refineStub(this, this.stubName(mt), mt) || '');   // v5: the bare name, refined by the entry's code
       if (!m) continue;
       const R = rk(i.ops[0]);
       let lo = null, base = null, off = null;
@@ -946,6 +972,8 @@ export class Raiser {
           const br = i.sem.br;
           const hostCall = br && (br.kind === 'call' || (i.mnemonic === 'b' && k === B.e && B.tail !== undefined)) && this.hostFnAt(br.target) >= 0;
           if (!hostCall && br && br.kind === 'call' && this.startSet.has(br.target)) { calls.push({ at: k, callee: this.startSet.get(br.target), defsBefore: new Set(local) }); continue; }
+          const ne = !hostCall && br && br.kind === 'call' && !this.startSet.has(br.target) ? this.numberEntry(br.target) : null;
+          if (ne) { if (!local.has(ne.r)) use.add(ne.r); calls.push({ at: k, callee: ne.h, defsBefore: new Set(local) }); calls.push({ at: k, callee: ne.g, defsBefore: new Set([...local, ne.d]) }); continue; }
           const ce = !hostCall && br && br.kind === 'call' && !this.startSet.has(br.target) ? this.heap.tailEntry(br.target) : null;
           if (ce) { for (const [, dst] of ce.moves) if (!local.has(dst)) use.add(dst); calls.push({ at: k, callee: ce.g, defsBefore: new Set([...local, ...ce.moves.map(([src]) => src)]) }); continue; }
           // a tail jump to another function: a call whose results are this function's results
@@ -1735,6 +1763,21 @@ export class Raiser {
             const t = i.sem.br.target;
             if (this.hostFnAt(t) >= 0) { this.callHost(this.hostFnAt(t), F, st, usedLocal, fail); continue; }
             if (this.startSet.has(t)) { this.callFunction(this.startSet.get(t), F, st, usedLocal, fail); continue; }
+            const ne = this.numberEntry(t);
+            if (ne) {
+              const fr = F[ne.r];
+              if (!fr || fr.k !== 'rt') { fail('call:number-entry-arg'); continue; }
+              const v = usedLocal(ne.r), F1 = { ...F };
+              st(`if (typeof ${v} !== "number") {`);
+              this.callFunction(ne.h, F1, st, usedLocal, fail);
+              st('} else {');
+              F[ne.d] = RT('f'); usedLocal(ne.d); st(`${ne.d} = ${v};`);
+              this.callFunction(ne.g, F, st, usedLocal, fail);
+              st('}');
+              for (const r of Object.keys(F1)) if (F1[r] !== F[r] && /^[xd]\d+$/.test(r)) F[r] = RT(r.startsWith('d') ? 'f' : '?');
+              if (F1.x0 && F.x0 && F1.x0.k === 'rt' && F.x0.k === 'rt' && F1.x0.t === F.x0.t) F.x0 = F1.x0;
+              continue;
+            }
             if (this.heap.tailEntry(t)) { this.heap.tailCall(t, F, st, usedLocal); this.callFunction(this.heap.tailEntry(t).g, F, st, usedLocal, fail); continue; }   // past the callee's argument moves
             this.curOperand = k === B.e ? B.operand : undefined;
             this.stubFlags = null; this.curCallAt = i.addr;
@@ -3327,6 +3370,8 @@ export class Raiser {
       if (it === null) return fail('stub:NewFromIterable-args');
       return set('x0', 'v', `new ${m[1]}(${it})`);
     }
+    // a fast path the caller tests with `cbz x0` (0 = not done, the caller's own slow path makes the call)
+    if (name === 'InlineOrZero') { F0.x0 = { k: 'c', v: 0n }; return; }
     // ---- `switch (v)` over string cases: x11 = the value, x9 = the case table in the image; w0 = the case index
     if (name === 'ValueSwitchCase') {
       // an entry one word earlier moves the value in (`mov x11, xR`)
@@ -4063,6 +4108,12 @@ export class Raiser {
       // an image without module programs (the canary) runs every module body at the start: -1 = already run
       const u = F.x1 && F.x1.k === 'c' ? Number(F.x1.v) : null, mods = this.modulePrograms();
       if (!mods && u !== null) { if (this.moduleExports(u)) { (this.nsUsed || (this.nsUsed = new Set())).add(u); return set('x0', 'v', `$importRan(${u})`); } return set('x0', 'v', '$importModule(-1)'); }
+      // a module with no program: a Node-compat module the host provides (`import("node:x")`), by its record's path
+      if (u !== null && mods && u < mods.n && !mods.prog(u).length) {
+        const recs = this.moduleRecords(), p = recs && recs[u] ? recs[u].path : null, hm = this.desc.hostModules;
+        const hn = p && hm && hm.modules && hm.modules[p] ? hm.modules[p] : p && /^node:[\w/]+$/.test(p) ? p : null;
+        if (hn) return set('x0', 'v', `$importHost(${JSON.stringify(hn)})`);
+      }
       if (u === null || !mods || u >= mods.n || !mods.prog(u).length) return fail('stub:ImportModule-unit');
       (this.nsUsed || (this.nsUsed = new Set())).add(u);
       return set('x0', 'v', `$importModule(${u})`);
@@ -4778,6 +4829,7 @@ ${this.heap.prelude()}  const G = {};
     const ns = Object.create(null); for (const [k, make, live] of rows()) { let v, made = false; Object.defineProperty(ns, k, { get: live ? make : () => (made ? v : ((v = make()), (made = true), v)), enumerable: true }); }
     Object.defineProperty(ns, Symbol.toStringTag, { value: "Module" }); $nsMade.set(n, ns); return Object.preventExtensions(ns); };
   const $importRan = (n) => Promise.resolve().then(() => $namespace(n));
+  const $importHost = (m) => Promise.resolve().then(() => { const x = $mod(m); return Object.assign(Object.create(null), x, { default: x }); });
   const $importModule = (n) => Promise.resolve().then(() => { if (n >= 0) $startModule(n); return $namespace(n); });
   const $raisedFns = new WeakSet(), $raisedFn = (f) => $raisedFns.has(f);
   const $settlers = new WeakMap();

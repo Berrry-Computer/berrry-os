@@ -71,7 +71,7 @@ function readsSiteTable(R, t) {
 }
 
 // the operand registers of stubs these rules raise (a caller may pass its own argument straight through)
-const OPERANDS = [[/^UnaryOperation(\.|$)/, ['x0']], [/^BinaryOperation(\.|$)/, ['x0', 'x1']], [/^GetByValAtKnownIndex\./, ['x0']], [/^ValueIsTruthy\(x\d+\)$/, null], [/^ToBoolean\(x\d+\)$/, null], [/^ToBoolean$/, ['x0']], [/^ValueIsTruthy$/, ['x0']], [/^Equal\./, ['x0', 'x1']], [/^DistinctStringsAreEqual(\.|$)/, ['x11', 'x12']],
+const OPERANDS = [[/^StringEqualsValue$/, ['x11', 'x12']], [/^UnaryOperation(\.|$)/, ['x0']], [/^BinaryOperation(\.|$)/, ['x0', 'x1']], [/^GetByValAtKnownIndex\./, ['x0']], [/^ValueIsTruthy\(x\d+\)$/, null], [/^ToBoolean\(x\d+\)$/, null], [/^ToBoolean$/, ['x0']], [/^ValueIsTruthy$/, ['x0']], [/^Equal\./, ['x0', 'x1']], [/^DistinctStringsAreEqual(\.|$)/, ['x11', 'x12']],
   [/^GetByVal(Cached)?(Cells)?KeepingRegisters(\.|$)/, ['x0', 'x1']], [/^ReadLengthAtSite(\.|$)/, ['x2']], [/^ArrayPush(\.|$)/, ['x1', 'x2']], [/^BoxNumber\.DoubleToX10$/, ['d0']], [/^PutById(AtSite)?(\.(Strict|Sloppy|Define))?(\.n\d+)?$/, ['x0', 'x1', 'x9']]];
 const ENTRY_READS = /^((Value|String)Equals(LiteralOfLength|Characters)(\.|$)|ReadTruthAtSite)/;   // v5: the bare family name (2.1.339 f1669)
 
@@ -146,6 +146,9 @@ export function refineStub(R, name, target) {
     }
     return name;
   }
+  // a by-name read for a test (v5 names it like the plain read): its fast path leaves the truth in the flags
+  // (`cmp x0, #10; b.hi slow; tst w0, #1; ret`: a boolean's low bit), and the call is followed by a b.cond
+  if (/^ReadAtSite(AskingStructureFirst)?\.Of(AnyValue|Cell)UnderName\w*$/.test(name) && truthRead(R, target)) return 'ReadTruth' + name.slice(4);
   // a by-name property read whose variant was not told apart (v5: the shared body `ReadAtSite.OfAnyValue`)
   if ((fam === 'ReadAtSite' || fam === 'ReadAtSiteAskingStructureFirst') && !/UnderName/.test(name)) {
     const of = /\.OfCell/.test(name) ? 'OfCell' : 'OfAnyValue';
@@ -271,6 +274,16 @@ function thunkX1(R, t) {
     else return null;
   }
   return null;
+}
+
+/** a read entry whose fast path ends `tst w0, #1; ret` (the value's truth in Z) */
+function truthRead(R, t) {
+  for (let a = t, n = 0; n < 24 && a + 8 <= R.img.codeSize; n++, a += 4) {
+    const i = decode(R.img.word(a), a);
+    if (i.mnemonic === 'ret') return false;
+    if (i.mnemonic === 'tst' && reg(i.ops[0]) === 'x0' && i.ops[1].t === 'imm' && immOf(i.ops[1]) === 1 && decode(R.img.word(a + 4), a + 4).mnemonic === 'ret') return true;
+  }
+  return false;
 }
 
 function bodyOf(R, t) {
@@ -485,6 +498,13 @@ export function stubRule(R, name, c) {
     if (nm === null || o === null) { fail('stub:ReadTruthAtSite-args'); return true; }
     set('x0', 'v', R.prop(o, nm));
     return flags(`!${c.val('x0')}`);
+  }
+  // ---- a string (x11) against any value (x12): w0 = 1 when the value is an equal string (v5, a string switch's
+  // fallback compare: same cell, or a string cell with the same characters)
+  if (name === 'StringEqualsValue') {
+    const a = val('x11'), b = val('x12');
+    if (a === null || b === null) { fail('stub:StringEqualsValue-args'); return true; }
+    set('x0', 'w', `(${a} === ${b} ? 1 : 0)`); return true;
   }
   // ---- the value in register r as a boolean -> w0 = 0/1
   if ((m = /^ToBoolean(?:\((x\d+)\))?$/.exec(name))) {
