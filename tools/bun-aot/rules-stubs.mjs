@@ -146,9 +146,9 @@ export function refineStub(R, name, target) {
     }
     return name;
   }
-  // v5 leaves CallBoxedBuiltin bare: the receiver checks, then `mov x1, x8; b FORM` on the fast path (2.1.339 f4:
+  // v5 leaves CallBoxedBuiltin and CallMethodOfBuiltinClassByValue (the method value in x10, 2.1.339 f2) bare: the receiver checks, then `mov x1, x8; b FORM` on the fast path (2.1.339 f4:
   // ArraySlice, the arguments the int32 tests before it read: x0, x1) -> CallBoxedBuiltin.FORM.nN
-  if (name === 'CallBoxedBuiltin') {
+  if (name === 'CallBoxedBuiltin' || name === 'CallMethodOfBuiltinClassByValue') {
     let n = 0;
     for (let a = target, k = 0; k < 40 && a + 8 <= R.img.codeSize; k++, a += 4) {
       const i = decode(R.img.word(a), a), o = i.ops;
@@ -157,7 +157,7 @@ export function refineStub(R, name, target) {
         const b = decode(R.img.word(a + 4), a + 4);
         if (b.mnemonic !== 'b' || !b.sem.br || !R.map || !R.map.target(b.sem.br.target)) return name;
         const fam = R.stubName(b.sem.br.target);
-        return /^[A-Z]\w+$/.test(fam || '') ? `CallBoxedBuiltin.${fam}.n${n}` : name;
+        return /^[A-Z]\w+$/.test(fam || '') ? `${name}.${fam}.n${n}` : name;
       }
       if (i.mnemonic === 'ret' || i.mnemonic === 'bl') return name;
     }
@@ -166,6 +166,21 @@ export function refineStub(R, name, target) {
   // a string method with no arguments the map leaves `CallOperation` (v5, 2.1.339 f4): `tst x8, x28; b.ne G; ldurb
   // w17, [x8, #5]; cmp w17, #2; b.ne G; mov x1, x8; b CallOperation...->String*; G: mov w9, #identifier; b generic`
   // -> CallMethodOfBuiltinClass.Inline.n0#identifier (x8.name())
+  // the same shape for a promise method (2.1.339 f4: `.catch(fn)`, a fast path for a promise and a function
+  // argument, an unnamed entry): `tst x8, x28; b.ne G; ...; G: mov w9, #identifier; b generic`, the generic the
+  // by-name call (its stack check, then the receiver's TypeInfo byte); the arguments are the registers the fast path
+  // tests for a cell -> CallMethodOfBuiltinClass.Inline.nN#identifier
+  if (/^inline@/.test(name)) {
+    const i0 = decode(R.img.word(target), target), i1 = decode(R.img.word(target + 4), target + 4);
+    if (format(i0).replace(/, /g, ',') !== 'tst x8,x28' || i1.mnemonic !== 'b.ne') return name;
+    const g = i1.sem.br.target, m = decode(R.img.word(g), g), j = decode(R.img.word(g + 4), g + 4);
+    if (g <= target || g - target > 0x200 || m.mnemonic !== 'mov' || reg(m.ops[0]) !== 'x9' || m.ops[1].t !== 'imm' || j.mnemonic !== 'b' || !j.sem.br) return name;
+    const gt = j.sem.br.target, gw = [0, 1, 3, 5].map((k) => format(decode(R.img.word(gt + 4 * k), gt + 4 * k)).replace(/, /g, ','));
+    if (gw[0] !== 'ldur x17,[x26,#0x28]' || gw[1] !== 'cmp sp,x17' || gw[2] !== 'tst x8,x28' || gw[3] !== 'ldurb w17,[x8,#0xf]') return name;
+    let n = 0;
+    for (let a = target + 8; a < g; a += 4) { const t = format(decode(R.img.word(a), a)).replace(/, /g, ','), q = /^tst x([0-5]),x28$/.exec(t); if (q) n = Math.max(n, +q[1] + 1); }
+    return `CallMethodOfBuiltinClass.Inline.n${n}#${immOf(m.ops[1])}`;
+  }
   if (name === 'CallOperation') {
     const t = (k) => format(decode(R.img.word(target + 4 * k), target + 4 * k)).replace(/, /g, ',');
     const i1 = decode(R.img.word(target + 4), target + 4), b6 = decode(R.img.word(target + 24), target + 24);

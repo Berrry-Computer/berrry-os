@@ -2115,6 +2115,12 @@ export class Raiser {
       const fe = (op) => { if (op.t === 'imm' || op.t === 'fp') return String(Number(op.v)); const r = rk(op), sf = F[r]; if (sf && sf.k === 'c') return numText(f64bits(sf.v)); return usedLocal(r); };
       return { kind: 'f', a: fe(o[0]), b: fe(o[1]) };
     }
+    // a string's inline flags tested against the atom bits (2.1.339 f2: `ldurb w2, [s, #6]; mov w3, #0x90; tst w2, w3`):
+    // zero, so the code compares the characters instead of the atom's address against the identifier table
+    if (m === 'tst' && fa && fa.k === 'tif' && F[fa.of] && F[fa.of].isStr) {
+      const mk = o[1].t === 'imm' ? BigInt(o[1].v) : F[rk(o[1])] && F[rk(o[1])].k === 'c' ? F[rk(o[1])].v : null;
+      if (mk !== null && (mk & 0x90n) === mk && mk) return { kind: 'const', eq: true };
+    }
     if (m === 'tst' && fa && fa.k === 'ntag' && o[1].t === 'reg' && F[rk(o[1])] === fa) return { kind: 'bool', ne: `typeof ${fa.of} === "number"` };
     // JS value tests
     if (fa && fa.k === 'rt' && fa.t === 'v' || fa && fa.k === 'rt' && fa.t === '?' && (m === 'tst' || m === 'cmp' && rk(o[1]) === regs.numberTag)) {
@@ -4151,6 +4157,9 @@ export class Raiser {
         const hn = p && hm && hm.modules && hm.modules[p] ? hm.modules[p] : p && /^node:[\w/]+$/.test(p) ? p : null;
         if (hn) return set('x0', 'v', `$importHost(${JSON.stringify(hn)})`);
       }
+      // a chunk with an export table and no program of its own (2.1.339: 130 records with flags 6): nothing to
+      // run, its namespace reads the statics and closures its rows name
+      if (u !== null && mods && u < mods.n && !mods.prog(u).length && this.moduleExports(u)?.length) { (this.nsUsed || (this.nsUsed = new Set())).add(u); return set('x0', 'v', `$importRan(${u})`); }
       if (u === null || !mods || u >= mods.n || !mods.prog(u).length) return fail('stub:ImportModule-unit');
       (this.nsUsed || (this.nsUsed = new Set())).add(u);
       return set('x0', 'v', `$importModule(${u})`);
@@ -4477,7 +4486,7 @@ export class Raiser {
     for (let j = s; j < e && j < E.n; j++) { const a = img.u32(E.at + 8 * j), b = img.u32(E.at + 8 * j + 4), rep = b >>> 24, slot = b & 0xffffff, kind = (a >>> 24) & 7;
       const x = { name: this.exportName(a & 0xffffff), kind, rep, slot };
       if (kind === 0 && rep === 0x12 && fb !== null && slot >= fb) x.closure = slot - fb;
-      else if (kind === 0 && rep === 0 && sb !== null && slot < sb) { x.static = 'Sm' + (sb - slot).toString(16); const lz = this.lazyFunction(slot); if (lz !== null) x.lazy = lz; }
+      else if (kind === 0 && rep === 0 && sb !== null && slot < sb) { x.static = 'Sm' + (sb - slot).toString(16); const lz = this.lazyFunction(slot); if (lz !== null) x.lazy = lz; else { const w = this.staticFiller(sb - slot); if (w !== null) x.init = w; } }
       out.push(x); }
     return out;
   }
@@ -4505,6 +4514,34 @@ export class Raiser {
       if (this.img.u32(base) === pt.magic) b = pt.staticsBelow + Math.floor((Math.max(this.img.u32(base + pt.staticsSizeAt), 1) + 0xffff) / 0x10000) * 0x10000; }
     return (this._sbase = b);
   }
+  /** the function that fills a static below x26 (`sub xT, x26, #hi, lsl #12; str xV, [xT, #lo]`) when it is the
+   *  only one that does and nothing calls it directly (staticFiller): a chunk's initializer that the module that owns the chunk
+   *  runs (2.1.339: module 4676 has an export table and no program; f2166 makes its exported Set, which the import()
+   *  of the chunk reads from the namespace). Null otherwise. The whole code is scanned once */
+  staticFiller(off) {
+    if (!this._stw) {
+      const M = new Map(), img = this.img, S = this.starts, called = new Set(); let fi = 0;
+      for (let a = 0; a + 8 <= img.codeSize; a += 4) {
+        const w = img.word(a);
+        if ((w & 0xfc000000) >>> 0 === 0x94000000) { const t = a + (((w << 6) >> 6) * 4); if (this.startSet.has(t)) called.add(this.startSet.get(t)); continue; }
+        if (((w & 0xffc003e0) >>> 0) !== 0xd1400340) continue;   // sub xT, x26, #imm, lsl #12
+        const rt = w & 31, hi = ((w >>> 10) & 0xfff) * 4096;
+        for (let k = 1; k <= 2; k++) {
+          const n = img.word(a + 4 * k);
+          if (((n & 0xffc00000) >>> 0) === 0xf9000000 && ((n >>> 5) & 31) === rt) {   // str xV, [xT, #lo]
+            while (fi + 1 < S.length && S[fi + 1] <= a) fi++;
+            const o = hi - ((n >>> 10) & 0xfff) * 8, e = M.get(o);
+            if (e === undefined) M.set(o, fi); else if (e !== fi) M.set(o, -1);
+            break;
+          }
+          if ((n & 31) === rt) break;
+        }
+      }
+      this._stw = { M, called };
+    }
+    const g = this._stw.M.get(off);
+    return g === undefined || g < 0 || this._stw.called.has(g) || this.hostFns.has(g) ? null : g;
+  }
   /** a static holding a function declaration made on its first read (range programTables.lazyFunctions: sorted
    *  8-byte rows u32 SlotData, u32 FunctionID; ProgramStatics::readVariable on an empty slot) -> ClosureWords number */
   lazyFunction(slot) {
@@ -4515,6 +4552,8 @@ export class Raiser {
   }
   /** the closures a module's namespace hands out (ClosureWords numbers) */
   namespaceClosures(m) { return (this.moduleExports(m) || []).flatMap((x) => [x.closure, x.lazy]).filter((k) => k !== undefined && this.closureEntry.has(k)); }
+  /** the static initializers a module's namespace runs (staticFiller), function indices */
+  namespaceInits(m) { return (this.moduleExports(m) || []).map((x) => x.init).filter((g) => g !== undefined); }
   /** a module's namespace as runtime rows [name, getter]: a closure export is its closure, a local binding its
    *  static (a lazily made function declaration made on the first read); anything else (a re-export, a namespace)
    *  is not modelled yet and falls back when read. Statics it names are added to this.statics */
@@ -4522,6 +4561,7 @@ export class Raiser {
     const ex = this.moduleExports(m); if (!ex) return null;
     const val = (x) => {
       if (x.closure !== undefined && this.closureEntry.has(x.closure)) return `$closure(${x.closure})`;
+      if (x.static && x.init !== undefined && this.raisedSet && this.raisedSet.has(x.init)) { this.statics.add(x.static); return `(${x.static} === 0 ? (f${x.init}(), ${x.static}) : ${x.static})`; }
       if (x.static) { this.statics.add(x.static); return x.lazy !== undefined && this.closureEntry.has(x.lazy) ? `(${x.static} === 0 ? (${x.static} = $closure(${x.lazy})) : ${x.static})` : x.static; }
       return `$fb(${JSON.stringify(`namespace export ${x.name} of module ${m} (kind ${x.kind}, slot ${x.rep.toString(16)}:${x.slot.toString(16)})`)})`; };
     // [name, () => value]: a closure is made once, on the first read; a static is read each time (a live binding)
@@ -4583,7 +4623,7 @@ export class Raiser {
       walk(n); return out; };
     // a module started by import() runs only when that code runs: its bodies are raised after every function the
     // eager references reach (lazyRefsOf), so a --budget raise spends its time on the path that runs first
-    const lazyRefsOf = (src) => [...src.matchAll(/\$import(?:Module|Ran)\((\d+)\)/g)].flatMap((m) => modFns(+m[1]).concat(this.namespaceClosures(+m[1]).map((k) => this.closureEntry.get(k))));
+    const lazyRefsOf = (src) => [...src.matchAll(/\$import(?:Module|Ran)\((\d+)\)/g)].flatMap((m) => modFns(+m[1]).concat(this.namespaceClosures(+m[1]).map((k) => this.closureEntry.get(k)), this.namespaceInits(+m[1])));
     const refsOf = (src) => [...src.matchAll(/\$startModule\((\d+)\);/g)].flatMap((m) => modFns(+m[1])).concat([...src.matchAll(/\bf(\d+)\(\)/g)].map((m) => +m[1])).concat([...src.matchAll(/\$closureT?\((\d+)[,)]/g)].map((m) => this.closureEntry.get(+m[1])).filter((g) => g !== undefined))
       // a class's constructor and members ($MT: installed by $newClass)
       .concat([...src.matchAll(/\$newClass\((\d+),/g)].flatMap((m) => { const ci = this.classInfo(+m[1]); if (!ci) return [];
@@ -4715,6 +4755,7 @@ export class Raiser {
     }
     const closures = [...this.closureEntry].filter(([, g]) => !O.reach || srcOf.has(g)).map(([n, g]) => `${n}: f${g}`).join(', ');
     // import() namespaces first: their rows name statics
+    this.raisedSet = srcOf;   // namespaceRows: a static initializer is called only when it was raised
     const nsRows = this.nsUsed ? [...this.nsUsed].map((m) => [m, this.namespaceRows(m)]).filter(([, r]) => r !== null).map(([m, r]) => `${m}: () => ${r}`).join(', ') : '';
     // named imports of Node builtins: statics the loader fills (builtinImportStatics)
     const bis = this.statics.size ? this.builtinImports() : null;
