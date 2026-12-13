@@ -427,7 +427,10 @@ checks: the Mac has no competing SIGSEGV handler), force-loaded so its
 `berrry_wine_install` replaces Runtime.m's weak no-op. Guest threads are
 `wine_threads.c` pthreads; sound goes through `hosts/mac/MacPCM.m` (the iOS
 native PCM sink without AVAudioSession, an AVAudioSourceNode on an
-AVAudioEngine; `BERRRY_MUTE=1` keeps it closed); Glide/OpenGL/D3D programs
+AVAudioEngine; `BERRRY_MUTE=1` keeps it closed; `BERRRY_PCM_CAPTURE=<path>`
+runs it at mixer volume 0 and writes, at exit, `<path>.wav` (what CoreAudio
+pulled) and `<path>.json` (frames, underruns, peak, RMS): DX-Ball 34 s and
+StarCraft 48 s through the briefing, 0 underrun frames); Glide/OpenGL/D3D programs
 draw through the GPU stream on ANGLE's worker (the app's own EGL context).
 Without a GL context (`BERRRY_APP_GL=0`, or no ANGLE) the CPU executor
 `gps_soft` runs the same stream, now the default wherever GL is missing
@@ -456,6 +459,15 @@ of the two, so its window is not clamped to the boot screen. Verified at
 (driver `fullscreen`), letterboxed and centred; clicks land on the menu
 items ("English Please", "Start Game"). Minesweeper is in colour again
 (the profile-read fix, docs/berrry-wine.md item 8).
+
+Bigger games (2026-12-13, M1, 1000x750, `stats=1` fps = changed guest
+frames/s): Diablo menu -> Single Player -> class select (20-24 fps);
+Quake II menu -> Escape -> console (22-27); Half-Life intro -> New game
+difficulty menu (22-24); Heroes II menu -> New Game panel (7-8, a mostly
+still menu); SimCity 2000 splash -> city, arrows scroll (21-24 splash,
+5-10 in the city); Solitaire, FreeCell, SkiFree in colour. Open: NFS II
+SE races (clock runs) but a held Up never moves the car, and fps falls
+from ~25 to ~5 about 30 s in.
 
 ---
 

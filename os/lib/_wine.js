@@ -148,6 +148,22 @@ function create(opts) {
     return s;
   }
 
+  // Beep ownership (the beep_* imports): unsigned 64-bit ids as [hi, lo].
+  var beepState = { epoch: null, owners: {}, stopped: false };
+  var hostMenus = {};   // menu_* imports: handle -> items
+  function id64cmp(a, b) { return a[0] !== b[0] ? (a[0] < b[0] ? -1 : 1) : a[1] !== b[1] ? (a[1] < b[1] ? -1 : 1) : 0; }
+  function beepRetire(tid, root) {
+    var o = beepState.owners[tid];
+    if (!o || id64cmp(o.root, root) !== 0) return 0;
+    o.retired = true;
+    return 1;
+  }
+  function beepShutdown() {
+    beepState.stopped = true;
+    for (var k in beepState.owners) beepState.owners[k].retired = true;
+    return 1;
+  }
+
   function stub(name, ret) {
     return function () {
       if (!self.stubsHit[name]) {
@@ -257,6 +273,101 @@ function create(opts) {
     // Only SendInput-style injection carries one on the web; this host's
     // events come from the screen, which never sets it.
     check_input_extra_info: function () { return 0; },
+    // A message-pump query found nothing (PeekMessage / GetMessage idle).
+    // The web uses it to complete a hover it holds back until the guest has
+    // looked (renderer-input.js nativeInputPumpIdle marks pending pointer
+    // moves polled). This host queues pointer moves as plain input events
+    // that check_input hands over in order, so no move is ever held: there
+    // is nothing to complete.
+    input_pump_idle: function () {},
+    // Process control (host.js process_ctl). This host runs no child
+    // processes (process_spawn), so a pid names none: query/terminate -1,
+    // duplicate ERROR_NOT_SUPPORTED, handle ops ERROR_INVALID_HANDLE, the
+    // WinExec readiness ops (9/10/12) -1, as lib/host-imports.js answers.
+    // Op 11 is this process telling the host it is ready for input (the end
+    // of WaitForInputIdle's startup): recorded, answered 1 as on the web.
+    process_ctl: function (op, pid, arg) {
+      if (op === 11) { self.inputIdleReady = true; return 1; }
+      return op === 3 ? -50 : (op >= 4 && op <= 7 ? -6 : -1);
+    },
+    // Beep's ownership protocol (lib/host-audio.js _beep*): a process epoch,
+    // per-thread owners (root identity, retired), tones as tokens. The
+    // bookkeeping is the web's, so the guest sees the same accept/refuse
+    // answers; beep_start has no tone output on this host and answers
+    // ERROR_NOT_SUPPORTED (-50), the web's answer when its AudioContext is
+    // not running. 64-bit identities are compared as [hi, lo] pairs.
+    beep_process_begin: function (lo, hi) {
+      var ep = [hi >>> 0, lo >>> 0], B = beepState;
+      if (!(ep[0] || ep[1]) || (B.epoch && id64cmp(ep, B.epoch) <= 0)) return -995;
+      beepShutdown();
+      B.epoch = ep; B.owners = {}; B.stopped = false;
+      return 1;
+    },
+    beep_thread_begin: function (tid, lo, hi, epLo, epHi) {
+      tid >>>= 0;
+      var B = beepState, root = [hi >>> 0, lo >>> 0], prior = B.owners[tid];
+      if (tid < 1 || tid > 16 || !(root[0] || root[1]) || B.stopped || !B.epoch ||
+          id64cmp([epHi >>> 0, epLo >>> 0], B.epoch) !== 0 ||
+          (prior && (id64cmp(root, prior.root) < 0 || (id64cmp(root, prior.root) === 0 && prior.retired)))) return -995;
+      if (prior && id64cmp(root, prior.root) === 0) return 1;
+      if (prior) beepRetire(tid, prior.root);
+      B.owners[tid] = { root: root, retired: false };
+      return 1;
+    },
+    beep_retire_thread: function (tid, lo, hi) { return beepRetire(tid >>> 0, [hi >>> 0, lo >>> 0]); },
+    beep_shutdown: function () { return beepShutdown(); },
+    beep_start: function (freq, dur, tid, lo, hi) {
+      freq >>>= 0; dur >>>= 0;
+      var B = beepState, owner = B.owners[tid >>> 0];
+      if (B.stopped || !owner || owner.retired || id64cmp(owner.root, [hi >>> 0, lo >>> 0]) !== 0) return -995;
+      if (freq < 37 || freq > 32767 || dur === 0) return -87;
+      return -50;
+    },
+    // No token is ever issued (beep_start), so every token is unknown.
+    beep_status: function () { return -6; },
+    beep_cancel: function () { return -6; },
+    // FindWindow's desktop-wide query (host-window.js find_window): -1 is
+    // "this host has no shared desktop", and the guest answers from its own
+    // window table (find_window_local_match). One program runs per guest
+    // here, so its table is the whole desktop. 0 would mean "searched, no
+    // match" and hide the program's own windows from it.
+    find_window: function () { return -1; },
+    // DirectInput mouse receipts belong to the web's guarded-input harness;
+    // an unarmed host answers 0, as lib/host-window.js does.
+    di_mouse_receipt: function () { return 0; },
+    // Host-side menus (CreateMenu/AppendMenu/RemoveMenu/DestroyMenu bookkeeping,
+    // lib/host-window.js menu_*): handles from 0x800001, items in order.
+    menu_create: function () {
+      var h = self.nextHostMenu || 0x800001;
+      self.nextHostMenu = h + 1;
+      hostMenus[h] = [];
+      return h;
+    },
+    menu_destroy: function (hMenu) { delete hostMenus[hMenu >>> 0]; return 1; },
+    menu_append: function (hMenu, flags, idOrSub, textWA, isWide) {
+      var h = hMenu >>> 0, f = flags >>> 0;
+      if (!hostMenus[h]) hostMenus[h] = [];
+      hostMenus[h].push({ flags: f, id: idOrSub >>> 0, submenu: f & 0x10 ? idOrSub >>> 0 : 0,
+        popup: !!(f & 0x10), separator: !!(f & 0x800), disabled: !!(f & 3),
+        text: textWA ? readWide(textWA, isWide) : '', isWide: !!isWide });
+      return 1;
+    },
+    menu_remove: function (hMenu, item, flags, destroySub) {
+      var items = hostMenus[hMenu >>> 0];
+      if (!items) return 0;
+      var idx = -1;
+      if ((flags >>> 0) & 0x400) idx = item | 0;   // MF_BYPOSITION
+      else for (var i = 0; i < items.length; i++) if (items[i].id === item >>> 0) { idx = i; break; }
+      if (idx < 0 || idx >= items.length) return 0;
+      var removed = items.splice(idx, 1)[0];
+      if (destroySub && removed && removed.submenu) (function drop(h) {
+        var kids = hostMenus[h >>> 0];
+        if (!kids) return;
+        for (var k = 0; k < kids.length; k++) if (kids[k] && kids[k].submenu) drop(kids[k].submenu);
+        delete hostMenus[h >>> 0];
+      })(removed.submenu);
+      return 1;
+    },
     // ClipCursor's barrier: the web flushes queued cursor warps to the
     // renderer before the guest reads the point. This host delivers pointer
     // events into the guest synchronously, so nothing is queued.
