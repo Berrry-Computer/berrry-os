@@ -204,7 +204,8 @@ export class HeapRules {
         const top = Math.max(...sc.map((x) => x[1])); c = [...new Set(sc.filter((x) => x[1] === top).map((x) => x[0]))]; }
       if (c.length === 1) n = c[0]; }
     if (n === undefined) $fb("heap word " + off + " of an object with no field there"); return n; };
-  const $heapGet = (o, off) => o[$heapName(o, off)];
+  // a closure's captures are words 2.. of its cell (an inlined call of a known closure reads them: 2.1.339's lazy module holders)
+  const $heapGet = (o, off) => (typeof o === "function" && o.$c !== undefined && off >= 16 ? o.$c[(off - 16) >> 3] : o[$heapName(o, off)]);
   const $heapSet = (o, off, v) => { o[$heapName(o, off)] = v; };
 `;
   }
