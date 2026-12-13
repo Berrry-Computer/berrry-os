@@ -1796,6 +1796,69 @@ Next:
 - `call:symbolic-arg` (13 on the j29 reach) and WeakMap / WeakSet inlined hashing: not worked on this round.
 - Then `-p` (a real API round trip through `runtime/bunhost.js`) and the interactive TUI under a pty.
 
+### 7.z19 Round 21: run-once holders, super calls, int slots with undefined, own-key modes, a module-count yardstick (measured)
+
+**Yardstick.** `modcount.mjs` (new) counts the module bodies a run enters, from a raised run's profile or from a qemu trace of the real binary (`aotcalltrace.c` with `execmin=`, new: the code is the first executable mapping of at least N bytes). The real binary enters **M = 1,046** module bodies for `--help` (of 4,931 modules, 3,120 with a body; 3,996 functions entered). Every try this round that got past its own regressions entered **141 of 1,046** before its stop (161 `start module` trace lines, the figure 7.z18 gives as "modules"): all of round 21's stops are inside one module body (f1825), in the first calls it makes through f22 (lazily made singletons, a derived class, a re-export copy loop). `--help` does not print yet.
+
+**`claude --help`.** Eighteen raise / run tries (j1 to j18). Every try uses `--reach-hot` with the merged profile; j1 to j5 `BUDGET=120`, j6 300, j7 600, j8 on 400. Columns: functions raised in the try, raised whole, reach (breadth-first from the entry) and its whole count, `stub:inline` and `call:symbolic-arg` on the reach, the stop. The machine's load average went from 6 to 176 during the round (other jobs), so wall times are not comparable across tries.
+
+| try | wall | functions / whole | reach / whole | stub:inline / symbolic-arg | stop |
+| --- | --- | --- | --- | --- | --- |
+| j1 | 198 s | 33,913 / 25,174 | 10,363 / 8,052 | 628 / 11 | f1830: `TryReExportFields` |
+| j2 | 202 s | 33,718 / 25,028 | 10,280 / 7,988 | 620 / 11 | f67100: `alu:operand-not-int` |
+| j3 | 192 s | 35,323 / 26,294 | 10,936 / 8,488 | 672 / 13 | f1835: `DefineMethod` (48 module bodies: a regression) |
+| j4 | 571 s | 21,742 / 16,720 | 6,253 / 5,081 | 292 / 3 | f1638: `mem:heap-store` (105 module bodies) |
+| j5, j6 | 165 s, 588 s | 2,716 to 4,178 / 2,619 to 3,975 | 6 / 0 | - | unraised f6: the entry was on the profile but the budget ran out on hot functions first (1 module body) |
+| j7 | 820 s | 16,036 / 12,514 | 4,826 / 3,909 | 212 / 2 | unraised f1892 |
+| j8 | 635 s | 29,219 / 21,912 | 8,358 / 6,648 | 448 / 5 | f1892: `PutByValAtKnownIndex` |
+| j9 | 639 s | 42,210 / 31,408 | 15,079 / 11,627 | 939 / 14 | f1840: bare `CallInternalFunction` |
+| j10 | 549 s | 84,031 / 63,419 | 43,720 / 32,279 | 3,096 / 49 | f1894: heap word 40 of a class with no field there |
+| j11 | 920 s | 115,058 / 86,242 | 58,651 / 43,428 | 4,461 / 67 | "value is not iterable" in a raised catch: `new Map(x)` given a raw undefined word as its argument (f1896) |
+| j12 | 613 s | 103,259 / 77,117 | 49,320 / 36,371 | 3,659 / 53 | f67147: bare `CallOperationPreservingRegisters` |
+| j13 | 609 s | 72,160 / 55,571 | 32,672 / 24,530 | 2,245 / 37 | f1853: `PutKnownField` operands |
+| j14 | 586 s | 94,925 / 72,543 | 47,694 / 35,761 | 3,389 / 52 | f1899: `GetClassPrototype` operands |
+| j15 | 587 s | 102,329 / 77,792 | 49,476 / 37,014 | 3,692 / 53 | f1872: `stub:inline`, an unnamed `PutById` thunk |
+| j16 | 604 s | 109,140 / 83,124 | 55,200 / 41,326 | 4,034 / 59 | f20: `mem:heap-load`, an inlined own-keys listing |
+| j17 | 582 s | 53,095 / 40,688 | 20,711 / 16,020 | 1,244 / 21 | f136: `mem:heap-load`, a boolean byte of a run-once holder |
+| j18 | 641 s | 52,751 / 40,277 | 20,487 / 15,731 | 1,382 / 24 | f133: `cmp:untyped`, a header flag byte |
+
+From j7 on a raise gets a 400 to 600 s budget: at 120 s under the round's load the budget pass did not reach the functions the run needed. The function counts swing with load (j11 115,058, j17 53,095 at the same budget), so the stop, not the count, is the progress measure.
+
+**Try time and the re-raise cache.** A try takes 549 to 641 s at `BUDGET=400` (j10 to j18; 920 s for j11 under a load average above 100); the run is 11 to 23 s. Raising only the functions that changed since the previous try was checked and not built: a raised function's text depends on the constant pool order, the side tables (statics, field and return facts, capture shapes) and the raiser's own code, and all three change from try to try, so a per-function cache keyed by the code bytes would replay stale facts. The one-function raise (`one.sh`: `--reach-hot` of that function, `--reach-max 1`) checks a fix in 30 to 60 s, and every stop this round was fixed that way before its try.
+
+What changed:
+- **Run-once holders and classes.** A v5 bare `NewSlimClosure` records its capture shapes (the lazy holder of 7.z18's f22 stop); a hand-filled class cell (an empty-layout `AllocateCell` whose words 0x28 and up are captures, then `NewClass` with that cell) keeps its captures on the raised class (`$capw`); a static that one path stored and another did not reads the statics' facts; a lazy static getter's `new C()` takes the class from x1 in the cached `TailCallOperation.Instance` form of `GetClassPrototype`; a boolean byte field of an object whose layout is not known at raise time is named at run time by the object's shape, as `$heapGet` does for value words.
+- **Super calls.** A bare `CallOperationPreservingRegisters` thunk `mov x1, xN; mov x2, #0; b BODY` whose body loads [[Prototype]] is `GetSuperBase` of xN; `ConstructWithArray` (`.SuperCall`, `.NewExpression`) is `Reflect.construct(x10, x1, x0)`; a callee's code-identity word (+0x24, compared with one compiled function's) is taken as different, so the generic path runs.
+- **Arguments.** A JSValue immediate (undefined 10, null 2, false 6, true 7) passed in a register to a direct callee is passed as the JS value only when the callee's first use of that register tests it as a value (`tst` with the number tag, `cmp` with an immediate); direct calls also pass raw integers, and converting every immediate broke four programs. Rest parameters through the generic entry (`NewArrayFromBuffer`).
+- **Stores and calls.** `PutByValAtKnownIndex` (index from the stub's name or the body's `mov w1, #K`); bare `CallInternalFunction` (arity from the named `.Call.nN` / `.Construct.nN` entry before it, by address); an unnamed jump-only thunk into a body that hands small identifier numbers to a named family's body takes that family (`PutById` for identifier numbers above 0xfffe); the failed edge of a layout test keeps the layout the code expected, so a `PutKnownField` slow path names its field (and a shape-range refinement no longer drops the other edge's facts); butterfly load pairs (`ldp x, y, [bf, #d]`); `DefineMethod`; `TryReExportFields` 0 = generic; own-property `InByValCached`; `RequireModule` of a Node module the image does not carry; `import.meta.require`; a string-constant cache read.
+- **Integer slots holding undefined and null.** A 32-bit integer slot (rep 5) stores undefined as 0x80000002 and null as 0x80000003; a whole-word integer slot (rep 8) as 0x4000 << 48 and 0x4001 << 48. Stores of those words are the JS values, loads read the JS values back as those words for the code's own tests (`$isent5`, `$isent8`), and `cmp w, #imm; b.vs` (32-bit overflow) is raised. Before this, `o.x = undefined` into a field a literal made with an integer stored -2147483646 (found by `m21-singleton`).
+- **Own keys.** `OwnPropertyKeys` takes its mode (x2, or x11 in the register-preserving form): 0 `Object.keys`, 1 `Object.getOwnPropertyNames`, 2 `Object.getOwnPropertySymbols`, 3 `Reflect.ownKeys`. The rule raised every mode as `Object.keys` before. An inlined listing's two structure caches (`ldur w, [o]; ...; ldur x, [s, #0x48]`, then a hashed table) are replaced by a jump to the call that the probe's own branches reach on a miss.
+- **Raise order.** `--reach-hot` raises the named entries first (not with `--reach-max`); the `'@S'` static facts meet takes the side that stored.
+
+**The stop now: a header flag byte.** f133 reads a lazily made static object, checks its structure id, then tests bits 0xc0 of the cell header's byte 6 (`ldurb w1, [x0, #6]; tst w1, #0xc0`) before reading a field; the raiser has no meaning for that byte (`cmp:untyped`). Next: give the type-info flags byte of an object with a known plain layout its constant value, so the fast path folds.
+
+**Statistics.** r20's j29 and r21's j18 are both at the end of their rounds; r21's j16 is the largest reach before the stop moved into code that the profile had not yet seen.
+
+| | round 20 (j29) | round 21 (j16) | round 21 (j18) |
+| --- | --- | --- | --- |
+| functions raised | 36,662 | 109,140 | 52,751 |
+| raised whole | 27,214 | 83,124 | 40,277 |
+| reach / whole | 11,665 / 9,003 | 55,200 / 41,326 | 20,487 / 15,731 |
+| `stub:inline` on the reach | 722 (6.2%) | 4,034 (7.3%) | 1,382 (6.7%) |
+| `call:symbolic-arg` on the reach | 13 (0.11%) | 59 (0.11%) | 24 (0.12%) |
+| module bodies entered (of 1,046) | 141 | 141 | 141 |
+| budget | 120 s | 400 s | 400 s |
+| try | 3.3 min | 10.1 min | 10.7 min |
+| `--help` stop | f22: lazily made value in a holder | f20: inlined own-keys listing | f133: header flag byte |
+
+Corpus: **94/94** (node, qjs where it applies, claude-qjs; 89 + 5 new). New programs: `m21-exportstar`, `m21-classmethods`, `m21-undefarg` (fails with the argument rule off), `m21-singleton` (a lazy static getter, a derived default constructor, `o.x = undefined` into integer slots; fails with the integer-slot rule off), `m21-intsentinel` (32-bit and whole-word integer slots given undefined and null, read back), `m21-ownkeys` (the four modes and an esbuild-style copy loop; fails with the mode rule off). Checked on the binary only (the canary does not emit them): `PutByValAtKnownIndex` (the canary folds the literal into `ArrayPutAtIndex.Value`), bare `CallInternalFunction`, the hand-filled class cell, the bare `GetSuperBase` thunk and `ConstructWithArray`, the code-identity guard, the `PutKnownField` slow path, the cached `GetClassPrototype` form, the large-identifier `PutById` body, and the boolean byte of an unknown layout. Sample raisability (`--sample 500 --stats --per-fn --map`, statistics only): 414/573 = 72.3% (round 20: 403/573 = 70.3%).
+
+Next:
+- The header flag byte (the `--help` stop), then the rest of f1825's calls; 141 of 1,046 module bodies is where every try this round stopped.
+- The budget: under a load average above 100 a 120 s budget does not reach the functions the run needs; tries now take about 10 min. A cache of raised text needs the constant pool and side-table entries a function used to be part of its key.
+- `call:symbolic-arg` (24 on the j18 reach) and WeakMap / WeakSet inlined hashing: not worked on this round. The summary cache's order dependence: not worked on; a summary rule change still needs `summ.json` deleted.
+- Then `-p` (a real API round trip through `runtime/bunhost.js`) and the interactive TUI under a pty.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
@@ -1816,3 +1879,4 @@ Next:
   10. Standalone graph and other modules (7.z9): `node bunfs.mjs BIN DIR` extracts the `/$bunfs/` files, and `BUNAOT_BUNFS=DIR` makes raised code read them. Add `--start-module N` to step 9 to start module N instead of the one the header names. `zstd` on PATH lets the host decompress zstd assets. DIR describes the binary: keep it in a scratch directory.
   11. Builtin function names (7.z10): `node fnmatch.mjs refs REFS.json REF...` over canary builds with maps, `node fnmatch.mjs check REF REFS.json` (held-out image), `node fnmatch.mjs match BIN REFS.json NAMES.json`, then add `--fnames NAMES.json` to step 9. NAMES.json describes the binary: keep it in a scratch directory.
   12. Profile-guided tries (7.z17): run the raised program with `BUNAOT_PROFILE=FILE` (the functions it entered, `cN` for an unraised closure it called) and `BUNAOT_TRACE=1` (each exception a raised catch takes, each module start; stderr), merge the profiles, then raise with `--reach-hot FILE --budget 120`. `RAISE_SPLIT_AT=N` and `RAISE_FN_SCOPE=N` lower the statics-scope and `$O` thresholds (QuickJS's 65,535 locals) to test them on a small program. The profile names the binary's functions: keep it in a scratch directory.
+  13. Module yardstick (7.z19): trace the real binary under qemu-user with `aotcalltrace.c` and `execmin=N` (the first executable mapping of at least N bytes is the code), then `node modcount.mjs BIN ENTRIES [OUT]` counts the module bodies entered; the same script takes a raised run's `BUNAOT_PROFILE` file. Both outputs name the binary's functions: keep them in a scratch directory.
