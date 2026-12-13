@@ -724,6 +724,7 @@ module.exports = {
       { spec: 'app.sfevents@full()', label: 'Bay Events', section: 'More' },
       // Layers + app GLSL demos (shader on LCD hosts, 1-bit on e-ink, CPU on Kindle).
       { spec: 'app.tidepool@full()', label: 'Tide Garden', section: 'More', newApp: true },
+      { spec: 'app.beer@full()', label: 'Beer', section: 'More', newApp: true },
       { spec: 'app.orrery@full()', label: 'Orrery', section: 'More' },
       { spec: 'app.lantern@full()', label: 'Lantern', section: 'More' },
       { spec: 'app.lavalamp@full()', label: 'Lava Lamp', section: 'More' },
@@ -742,6 +743,7 @@ module.exports = {
       { spec: 'app.synthwave@full()', label: 'Synthwave', section: 'Games' },
       { spec: 'app.neonvice@full()', label: 'Neon Vice', section: 'Games' },
       { spec: 'app.lighthouse@full()', label: 'Lighthouse', section: 'Games', newApp: true },
+      { spec: 'app.ski@full()', label: 'Cross Country', section: 'Games', newApp: true },
       // Dev -- hidden unless Settings > Developer tools is on (see _withoutDevApps).
       // Hidden for release, code kept: Voicemail (a design doc, not an app),
       // Email (needs a self-hosted proxy), Digest (same content as home page 0),
