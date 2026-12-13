@@ -62,6 +62,14 @@ export class HeapRules {
       F[r1] = { k: 'c', v: 0x7fffffffn };
       return this.hit('heap:bf-length-pair');
     }
+    // two elements read through a butterfly (`ldp x3, x4, [bf, #0x30]`, a captured array of known length read by
+    // constant index): obj[6], obj[7] (2.1.339 f1894)
+    if (m === 'ldp' && bb && bb.k === 'rt' && bb.t === 'bf' && !bb.str && (mem.disp || 0) >= 0 && (mem.disp || 0) % 8 === 0 && !isW(o[0]) && !isW(o[1]) && !this.off('bf-load-pair')) {
+      const r0 = rk(o[0]), r1 = rk(o[1]), obj = usedLocal(rk(mem.base)), k0 = (mem.disp || 0) / 8;
+      if (r0 === rk(mem.base) || r0 === r1) return false;
+      setRt(r0, r0.startsWith('d') ? 'f' : 'v', `${obj}[${k0}]`); setRt(r1, r1.startsWith('d') ? 'f' : 'v', `${obj}[${k0 + 1}]`);
+      return this.hit('heap:bf-load-pair');
+    }
     // two elements stored through a butterfly (`stp x2, x3, [bf, #16]`, an array the caller fills): obj[2], obj[3]
     if (m === 'stp' && bb && bb.k === 'rt' && bb.t === 'bf' && !bb.str && (mem.disp || 0) >= 0 && (mem.disp || 0) % 8 === 0 && !isW(o[0]) && !isW(o[1]) && !this.off('bf-store-pair')) {
       const es = [rk(o[0]), rk(o[1])].map((r) => { const sf = F[r]; return r === 'zr' || r.startsWith('d') ? null : sf && sf.k === 'c' ? this.R.constAs(sf.v, 'v', r) : sf && sf.k === 'rt' ? usedLocal(r) : null; });
