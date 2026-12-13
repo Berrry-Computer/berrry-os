@@ -632,7 +632,9 @@
    "prelude/iterator-consumers.ts:openIterator": "%IteratorConsumers%.openIterator",
    "prelude/iterator-consumers.ts:wayToStepIterator": "=10",
    "prelude/iterator-consumers.ts:stepIteratorInWay": "%IteratorConsumers%.stepIteratorInWay",
-   "prelude/iterator-consumers.ts:stepIterator": "%IteratorConsumers%.stepIterator"
+   "prelude/iterator-consumers.ts:stepIterator": "%IteratorConsumers%.stepIterator",
+   "prelude/written-lists.ts:checkedArrayLength": "%WrittenLists%.checkedArrayLength",
+   "prelude/written-lists.ts:filledArray": "%WrittenLists%.filledArray"
   },
   "arity": {
    "prelude/iterator-consumers.ts:openIterator": 0

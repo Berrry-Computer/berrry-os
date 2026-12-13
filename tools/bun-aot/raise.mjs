@@ -790,6 +790,7 @@ export class Raiser {
     // a function that ends in a conditional branch falls into the next one (a ParameterGuard into its Body,
     // canary m17-protoof): that edge is a tail jump there, a synthetic `b <end>` after the last instruction
     if (ins.length && CBR.has(ins[ins.length - 1].mnemonic) && this.startSet.has(end)) { idx.set(end, ins.length); ins.push({ ...decode(0x14000000, end), synthTail: true }); }
+    this.fillIdioms(ins, idx);
     const n = ins.length, lead = new Set([0]);
     const tgt = (i) => (i.sem.br && i.sem.br.target !== undefined ? i.sem.br.target : null);
     ins.forEach((i, k) => {
@@ -822,6 +823,36 @@ export class Raiser {
     for (const B of blocks) for (const s of B.succ) blocks[s].pred.push(B.b);
     this.findSiteConstants(ins, idx, blocks, blockOf);
     return { start, end, ins, idx, blocks, blockOf };
+  }
+
+  /** an inlined fill of a fresh array (`Array(n).fill(v)`; 2.1.339 f2336): `bl NewArrayOfLength` (x0 = n holes),
+   *  then a test of its indexing type byte, and per type a vector loop (`fmov dA, xV; fmov dB, xV; mov vA.d[1],
+   *  vB.d[0]`, four `stur q` a round) plus a tail loop (`str xV, [xB, xI, lsl #3]; ...; b.lo`) over the butterfly,
+   *  joining after the last tail loop. Raised code has no butterfly: the two words after the call become the
+   *  pseudo instruction `$fill x0, xV` (x0.fill(xV)) and `b join`; the loops are then unreachable. */
+  fillIdioms(ins, idx) {
+    for (let k = 0; k + 2 < ins.length; k++) {
+      const i = ins[k];
+      if (i.mnemonic !== 'bl' || !i.sem.br || this.startSet.has(i.sem.br.target) || this.stubName(i.sem.br.target) !== 'NewArrayOfLength') continue;
+      const t = ins[k + 1], mem = t.ops && t.ops[1];
+      if (t.mnemonic !== 'ldurb' || !mem || mem.t !== 'mem' || rk(mem.base) !== 'x0' || mem.disp !== 4) continue;
+      let V = null, q = -1;
+      for (let j = k + 2; j + 2 < ins.length && j < k + 80; j++) {
+        const a = ins[j], b = ins[j + 1];
+        if (a.mnemonic === 'fmov' && b.mnemonic === 'fmov' && a.ops[1] && a.ops[1].k === 'x' && b.ops[1] && rk(b.ops[1]) === rk(a.ops[1]) && ins[j + 2].mnemonic === 'mov' && ins[j + 2].sem.writes.some((r) => r.startsWith('v'))) { V = rk(a.ops[1]); break; }
+      }
+      if (V === null) continue;
+      for (let j = k + 2; j + 3 < ins.length && j < k + 160; j++) {
+        const a = ins[j], am = a.ops && a.ops[1];
+        if (a.mnemonic === 'str' && rk(a.ops[0]) === V && am && am.t === 'mem' && am.index && am.amt === 3) {
+          for (let z = j + 1; z < j + 5 && z < ins.length; z++) if (ins[z].mnemonic === 'b.lo') { q = z; break; }
+        }
+      }
+      if (q < 0 || !idx.has(ins[q].addr + 4)) continue;
+      const a1 = ins[k + 1].addr, a2 = ins[k + 2].addr, join = ins[q].addr + 4;
+      ins[k + 1] = { addr: a1, mnemonic: '$fill', ops: [{ t: 'reg', k: 'x', i: 0, r: 'x0' }, { t: 'reg', k: 'x', i: +V.slice(1), r: V }], cc: null, writeback: false, sem: { reads: ['x0', V], writes: [], flagsR: false, flagsW: false } };
+      ins[k + 2] = decode(0x14000000 | (((join - a2) >> 2) & 0x3ffffff), a2);
+    }
   }
 
   /** a constant made once per site and cached in a statics word: `add xA, x26, #hi, lsl #12; ldr wB, [xA, #lo];
@@ -1108,6 +1139,8 @@ export class Raiser {
         curK = k; if (ENV.RAISE_TRACE && (emitting || ENV.RAISE_TRACE_ALL) && (c.start + 4 * k).toString(16) === ENV.RAISE_TRACE.split(":")[0]) console.error("  trace", m, ENV.RAISE_TRACE.split(":").slice(1).map((r) => r + "=" + JSON.stringify(F[r], (q, v) => typeof v === "bigint" ? v.toString(16) : v)).join(" "));
         const d = rk(o[0]);
         try {
+          // an inlined fill of a fresh array (fillIdioms)
+          if (m === '$fill') { const r = rk(o[1]), fe = F[r], a = fe && fe.k === 'c' ? this.constAs(fe.v, 'v', r) : fe && fe.k === 'rt' ? usedLocal(fe.alias || r) : null; if (a === null) { fail('fill:value'); continue; } if (emitting) st(`${usedLocal('x0')}.fill(${a});`); continue; }
           // ---- frames, polls, stack
           if (m === 'stp' || m === 'ldp') {
             const mem = o[2];
@@ -1656,6 +1689,8 @@ export class Raiser {
               if (m === 'orr' && imm === 1 && step === 1) { F[d] = { k: 'fbq', of: src, n: 2 }; continue; }
               if (m === 'lsl' && imm === 51 && step === 2) { setRt(d, 'fb', src); continue; }
             }
+            // a value's not-cell bits (`and xD, xV, <notCellMask>; cbnz xD`, 2.1.339 f1686): nonzero = not a cell
+            if (m === 'and' && !w && b && b.t === 'reg' && !b.shift && rk(b) === this.desc.registers.notCellMask && F[rk(a)] && F[rk(a)].k === 'rt' && (F[rk(a)].t === 'v' || F[rk(a)].t === '?')) { setRt(d, 'i', `($isCell(${usedLocal(rk(a))}) ? 0 : 1)`); continue; }
             // a value's number-tag bits (`and x2, x1, #numberTag`, then tst x2, x2): nonzero = a number
             if (m === 'and' && !w && b && b.t === 'imm' && BigInt.asUintN(64, BigInt(b.v) << BigInt(immShift(b))) === BigInt(this.desc.jsvalue.numberTag) && F[rk(a)] && F[rk(a)].k === 'rt' && (F[rk(a)].t === 'v' || F[rk(a)].t === '?')) { F[d] = { k: 'ntag', of: usedLocal(rk(a)) }; continue; }
             if (m === 'sub' && b && b.t === 'imm' && F[rk(a)] && F[rk(a)].k === 'rt' && F[rk(a)].t === 'v') { F[d] = { k: 'jm', of: rk(a), c: Number(b.v) }; continue; }
@@ -1718,6 +1753,9 @@ export class Raiser {
             }
             // sign mask (asr #63) and the abs / conditional-not idiom built on it: x ^ mask = mask ? ~x : x
             if (!w && m === 'asr' && eb && eb.c === 63n) { setRt(d, 'i', `(${A} < 0 ? -1 : 0)`); F[d].signOf = rk(a); continue; }
+            // `eor xD, xA, xA, lsl #1; tbnz xD, #63`: bits 63 and 62 of A differ, i.e. A is outside [-2^62, 2^62)
+            // (a value fcvtzs made, checked before it is boxed or shifted; 2.1.339 f1680)
+            if (!w && m === 'eor' && b && b.t === 'reg' && b.shift === 'lsl' && b.amt === 1 && rk(b) === rk(a)) { setRt(d, 'i', `(${A} < -4611686018427387904 || ${A} >= 4611686018427387904 ? -1 : 0)`); continue; }
             if (!w && m === 'eor' && b && b.t === 'reg' && !b.shift && F[rk(b)] && F[rk(b)].signOf === rk(a)) { setRt(d, 'i', `(${Bv} ? -${A} - 1 : ${A})`); continue; }
             // the overflow fix-up after adds/subs + b.vs (sign-extend, flip the high word) gives back the
             // exact sum, which an exact register already holds
@@ -2685,6 +2723,27 @@ export class Raiser {
       for (let a = S[f - 1]; a < t; a += 4) {
         const i = dec(a);
         if (!(i.sem && i.sem.br && i.sem.br.target === t)) continue;
+        // a shape range test (`ldur w1, [x0, #12]; mov w2, #K; add w1, w1, w2; cmp w1, #N; b.hs THROW; b START`,
+        // 2.1.339 f1656 -> f1657): shapes K-N+1..K; the one whose fields every other has (same names); an
+        // `undefined` test that jumps to the same `b START` is ignored
+        const q = [dec(a - 20), dec(a - 16), dec(a - 12), dec(a - 8), dec(a - 4)];
+        if (i.mnemonic === 'b' && q[4].mnemonic === 'b.hs' && q[3].mnemonic === 'cmp' && q[3].ops[1].t === 'imm' && q[2].mnemonic === 'add' && q[1].mnemonic === 'mov' && q[1].ops[1].t === 'imm'
+          && q[0].mnemonic === 'ldur' && rk(q[0].ops[1].base) === 'x0' && q[0].ops[1].disp === w0 && isW(q[0].ops[0]) && rk(q[2].ops[1]) === rk(q[0].ops[0]) && rk(q[2].ops[2]) === rk(q[1].ops[0]) && rk(q[3].ops[0]) === rk(q[0].ops[0])) {
+          const K = Number(q[1].ops[1].v) * 2 ** immShift(q[1].ops[1]), N = Number(q[3].ops[1].v);
+          const cands = Array.from({ length: N }, (_, j) => K - j).filter((sh) => this.layoutFields(sh));
+          const sub = (x, y) => [...this.layoutFields(x)].every(([o, fd]) => this.layoutFields(y).has(o) && this.layoutFields(y).get(o).name === fd.name && this.layoutFields(y).get(o).rep === fd.rep);
+          const pick = N > 0 && N <= 8 && cands.length === N ? cands.find((x) => cands.every((y) => sub(x, y))) : undefined;
+          if (pick === undefined) { shapes = null; break; }
+          shapes.push(pick); continue;
+        }
+        // one shape by register (`ldur w17, [x0, #12]; mov w16, #-s; cmp w17, w16; b.ne THROW; b START`, f1696 -> f1697)
+        if (i.mnemonic === 'b' && q[4].mnemonic === 'b.ne' && q[3].mnemonic === 'cmp' && q[3].ops[1].t === 'reg' && q[2].mnemonic === 'mov' && q[2].ops[1].t === 'imm'
+          && q[1].mnemonic === 'ldur' && rk(q[1].ops[1].base) === 'x0' && q[1].ops[1].disp === w0 && isW(q[1].ops[0]) && rk(q[3].ops[0]) === rk(q[1].ops[0]) && rk(q[3].ops[1]) === rk(q[2].ops[0])) {
+          const sh = -Number(BigInt.asIntN(32, BigInt(q[2].ops[1].v) * 2n ** BigInt(immShift(q[2].ops[1]))));
+          if (!(sh > 0) || !this.layoutFields(sh)) { shapes = null; break; }
+          shapes.push(sh); continue;
+        }
+        if (i.mnemonic === 'b.eq' && q[4].mnemonic === 'cmp' && q[4].ops[1].t === 'imm' && Number(q[4].ops[1].v) === 0xa && rk(q[4].ops[0]) === 'x0' && dec(i.sem.br.target).mnemonic === 'b' && dec(i.sem.br.target).sem.br.target === t) continue;
         const p = [dec(a - 12), dec(a - 8), dec(a - 4)];
         const ok = i.mnemonic === 'b.eq' && p[0].mnemonic === 'ldur' && rk(p[0].ops[1].base) === 'x0' && p[0].ops[1].disp === w0 && isW(p[0].ops[0])
           && p[1].mnemonic === 'orr' && p[1].ops[2].t === 'imm' && BigInt(p[1].ops[2].v) === 0x800000n && p[2].mnemonic === 'cmn' && p[2].ops[1].t === 'imm'
@@ -3640,6 +3699,13 @@ export class Raiser {
       if (callee === null || thisv === null || args.includes(null)) return fail('stub:CallHost-args');
       return set('x0', 'v', `${callee}.call(${thisv}${args.map((a) => ', ' + a).join('')})`);
     }
+    // an inlined parseInt(s, radix) of a flat string (v5, 2.1.339 f1680): x0 = its characters (type 'sch': the local
+    // holds the string), w1 = the length, w2 = the radix; d0 = the number (NaN when nothing parses)
+    if (/^TailCallOperation\.None->ParseInt(8|16)$/.test(name)) {
+      const sc = F.x0, rx = F.x2 && F.x2.k === 'c' ? String(Number(F.x2.v & 0xffffffffn)) : F.x2 && F.x2.k === 'rt' ? usedLocal(F.x2.alias || 'x2') : null;
+      if (!sc || sc.k !== 'rt' || sc.t !== 'sch' || rx === null) return fail('stub:ParseInt-args');
+      return set('d0', 'f', `parseInt(${usedLocal(sc.alias || 'x0')}, ${rx})`);
+    }
     if (name === 'TailCallOperation.Instance->EnterBodyThatRunsOnce') return;
     if (/^TailCallOperation\.Instance->StopAtNativeResult/.test(name) || /^ThrowAtSite|^ThrowAtFault|^ThrowStackOverflow|^PollAtPrologue/.test(name)) {
       if (emitting) st(`throw $stop(${JSON.stringify(fam)});`);
@@ -3743,6 +3809,9 @@ export class Raiser {
     }
     // v5 names the shared entry bare (`IsCallableCell`, the cell in x0; flags eq = callable)
     if ((m = /^IsCallableCell(?:\((x\d+)\))?$/.exec(name))) { const v = val(m[1] || 'x0'); if (v === null) return fail('stub:IsCallableCell-args'); this.stubFlags = { kind: 'bool', eqTrue: `typeof ${v} === "function"` }; return; }
+    // v5 bare `ArrayLiteralWithInt32` (2.1.339 f1680): the element count is the length half of the butterfly header
+    // it writes (`mov x16, #length; movk x16, #capacity, lsl #32`, or one `mov x16, #0x100000001`)
+    if (name === 'ArrayLiteralWithInt32') { for (let a = target, k = 0; k < 16; k++, a += 4) { const i = decode(this.img.word(a), a); if ((i.mnemonic === 'mov' || i.mnemonic === 'movz') && rk(i.ops[0]) === 'x16' && i.ops[1].t === 'imm' && !immShift(i.ops[1])) { name = 'ArrayLiteralWithInt32.n' + Number(BigInt(i.ops[1].v) & 0xffffffffn); break; } } }
     // v5 bare `LengthIs` (2.1.339 f107547): the length it tests is the first `cmp w9, #N` of its body
     if (name === 'LengthIs') { for (let a = target, k = 0; k < 16; k++, a += 4) { const i = decode(this.img.word(a), a); if (i.mnemonic === 'cmp' && rk(i.ops[0]) === 'x9' && i.ops[1].t === 'imm') { name = 'LengthIs.n' + Number(i.ops[1].v); break; } } }
     if ((m = /^LengthIs\.n(\d+)$/.exec(name))) { const v = val('x0'); if (v === null) return fail('stub:LengthIs-args'); this.stubFlags = { kind: 'bool', eqTrue: `${v}.length === ${m[1]}` }; return; }   // a capacity hint
@@ -4229,7 +4298,9 @@ export class Raiser {
       if (!k || !n) return fail('stub:NewTypedArray-args');
       set('x0', 'v', `new ${k}(${n.e} >>> 0)`); F0.x0.typedArray = k; return;
     }
-    if (/->TypedArrayOfPlainArray$/.test(name)) {
+    // (v5 names the stub `NewTypedArrayOfArray`: the same x1 / w2, and x1 may be any constructor argument, e.g. a
+    // buffer: `new Int32Array(new SharedArrayBuffer(4))`, 2.1.339 f1609)
+    if (/->TypedArrayOfPlainArray$/.test(name) || name === 'NewTypedArrayOfArray') {
       const T = [null, 'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float16Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array'];
       const k = F.x2 && F.x2.k === 'c' ? T[Number(F.x2.v & 0xffffffffn)] : null, a = val('x1');
       if (!k || a === null) return fail('stub:TypedArrayOfPlainArray-args');
@@ -4426,6 +4497,13 @@ export class Raiser {
     if (/^NewArrayWithLength(\.(Contiguous|Int32|Double))?$/.test(name) && F.x9 && F.x9.k === 'c') {
       const len = Number(F.x9.v & ((1n << BigInt(this.desc.newArrayWithLength ? this.desc.newArrayWithLength.lengthBits : 8)) - 1n));
       return set('x0', 'v', `new Array(${len})`);
+    }
+    // ---- v5 NewArrayOfLength: x9 = the length (int32), x0 = an array of that many holes the caller fills through
+    // its butterfly (2.1.339 f2334, an array map)
+    if (name === 'NewArrayOfLength') {
+      const fe = F.x9, n = fe && fe.k === 'c' ? String(Number(fe.v & 0xffffffffn)) : fe && fe.k === 'rt' ? `(${usedLocal(fe.alias || 'x9')} >>> 0)` : null;
+      if (n === null) return fail('stub:NewArrayOfLength-args');
+      return set('x0', 'v', `new Array(${n})`);
     }
     // ---- array literal: elements x1..xN -> x0
     if ((m = /^ArrayLiteral\.n(\d+)(?:\.\w+)?$/.exec(name))) {
@@ -4879,12 +4957,16 @@ ${this.heap.prelude()}  const G = {};
   const $iterc = { openIterator() { const f = this == null ? undefined : this[Symbol.iterator]; return typeof f === "function" ? f.call(this) : undefined; },
     wayToStepIterator() { return undefined; }, stepIteratorInWay() { $fb("stepIteratorInWay"); },
     stepIterator() { const r = this.next(); return r.done ? $VM.iterationDone : r.value; } };
+  // Bun's prelude/written-lists.ts (x0 = this = the length): a checked array length (RangeError otherwise) and
+  // a fresh array of that many copies of a value
+  const $alen = (n) => { n = Number(n); if (!(n >= 0 && n <= 0xffffffff && Math.floor(n) === n)) throw new RangeError("Invalid array length"); return n; };
+  const $wlists = { checkedArrayLength() { return $alen(this); }, filledArray(v) { return new Array($alen(this)).fill(v); } };
   const $VM = { iterationDone: Symbol("iteration done") };
   const $intr = { "%ArrayIterator%": () => $itp([][Symbol.iterator]()), "%StringIterator%": () => $itp(""[Symbol.iterator]()),
     "%MapIterator%": () => $itp(new Map()[Symbol.iterator]()), "%SetIterator%": () => $itp(new Set()[Symbol.iterator]()),
     "%RegExpStringIterator%": () => $itp("".matchAll(/a/g)), "%Generator%": () => Object.getPrototypeOf(function* () {}),
     "%AsyncGenerator%": () => Object.getPrototypeOf(async function* () {}), "%GeneratorFunction%": () => Object.getPrototypeOf(function* () {}).constructor,
-    "%IteratorConsumers%": () => $iterc,
+    "%IteratorConsumers%": () => $iterc, "%WrittenLists%": () => $wlists,
     "%AsyncFunction%": () => Object.getPrototypeOf(async function () {}).constructor, "%TypedArray%": () => Object.getPrototypeOf(Uint8Array) };
   // @module.name: an export of the host's Node layer (claude-qjs: hosts/ios/ClaudeHost/js/node.js; node: its own modules)
   const $mod = (m) => { const r = typeof require === "function" ? require : $glob.require; if (!r) $fb("host module " + m + " (no require on this host)"); return r(m); };
@@ -4896,7 +4978,11 @@ ${this.heap.prelude()}  const G = {};
   const $bunfs = (typeof process === "object" && process.env && process.env.BUNAOT_BUNFS) || $glob.__bunAotBunfs || null;
   const $bfp = (p) => (typeof p === "string" && p.startsWith("/$bunfs/") ? $bunfs + p.slice(7) : p);
   const $imp = (m, n) => { let v; try { v = $mod(m)[n]; } catch (e) { return undefined; }
-    return $bunfs && typeof v === "function" && (m === "node:fs" || m === "node:fs/promises") ? function (...a) { return v.apply(this, a.map($bfp)); } : v; };
+    if (!($bunfs && typeof v === "function" && (m === "node:fs" || m === "node:fs/promises"))) return v;
+    // (the wrapper keeps the function's own properties, wrapped the same way: fs.realpath.native)
+    const w = function (...a) { return v.apply(this, a.map($bfp)); };
+    for (const k of Object.keys(v)) { const q = v[k]; w[k] = typeof q === "function" ? function (...a) { return q.apply(this, a.map($bfp)); } : q; }
+    return w; };
   // import.meta of module n (ModuleBuiltinCell %ImportMeta%): a compiled program's modules live under /$bunfs/root;
   // a v5 image names no module files, so the file is module-n.js unless the host supplies __bunAotImportMeta(n)
   const $metas = new Map(), $importMeta = (n) => { if ($metas.has(n)) return $metas.get(n);
