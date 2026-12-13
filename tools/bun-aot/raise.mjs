@@ -1275,6 +1275,9 @@ export class Raiser {
       for (const k of keys) {
         const a = A[k], b = B[k];
         if (a && b && same(a, b)) R[k] = a;
+        // a static one path stored and the other did not: what the static holds (its load reads the statics'
+        // facts), not a value of no layout (2.1.339 f1638: `x ??= makeHolder()`, then a field of x)
+        else if ((!a || !b) && k.startsWith('@S')) continue;
         else if ((a && a.k !== 'rt' && a.k !== 'c') || (b && b.k !== 'rt' && b.k !== 'c')) R[k] = { k: 'conflict' };
         else { if (a && a.shapeOf) (cand || (cand = [])).push(k); R[k] = RT((a && a.k === 'rt' ? a.t : null) || (b && b.k === 'rt' ? b.t : null) || '?'); if (a && b && a.coll && b.coll) R[k].coll = true; if (a && b && a.big && b.big) R[k].big = true; if (a && b && a.str && b.str) R[k].str = true; if (a && b && a.ta && b.ta) R[k].ta = true;
           // one object of either path's shape (a merge after a shape guard): the union of the shapes
@@ -5171,7 +5174,10 @@ export class Raiser {
       const hotQ = [];
       if (O.reachHot) { let txt = ''; try { txt = fs.readFileSync(O.reachHot, 'utf8'); } catch (e) { progress(`--reach-hot: ${e.message}`); }
         for (const t of txt.split(/\s+/)) { const g = t[0] === 'c' ? this.closureEntry.get(+t.slice(1)) ?? -1 : +t; if (t && Number.isInteger(g) && g >= 0 && g < this.starts.length && !seenQ.has(g)) { seenQ.add(g); hotQ.push(g); } }
-        progress(`--reach-hot: ${hotQ.length} functions first`); }
+        progress(`--reach-hot: ${hotQ.length} functions first`);
+        // the entries themselves before them: a profiled entry was skipped above (already seen), and a budget
+        // spent on the profile never reached it in the breadth-first queue (r21 j5 / j6 under load: unraised f6)
+        if (hotQ.length) hotQ.unshift(...roots); }
       const enqueue = (src) => { for (const g of refsOf(src)) if (!seenQ.has(g)) { seenQ.add(g); queue.push(g); }
         for (const g of lazyRefsOf(src)) if (!seenQ.has(g)) lazyQ.push(g); };
       const max = O.reachMax || Infinity, budget = O.budget ? O.budget * 1000 : Infinity;
