@@ -1,0 +1,23 @@
+has_with_scope (every assignment and call in sloppy mode) walked the whole
+scope chain looking for a with scope: quadratic on long let/const chains.
+Use the scope chain index from quickjs-zzz-scope-chain.patch. Same as the
+has_with_scope hunk posted upstream (quickjs-ng #2001 e236ddb, bellard #658).
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -26305,6 +26305,15 @@
+         /* no with in strict mode */
+         if (!(s->js_mode & JS_MODE_STRICT)) {
+             int scope_idx = s->scopes[scope_level].first;
++            int idx, end;
++            /* every assignment and call in sloppy mode asks: use the
++               scope chain index instead of walking a long chain */
++            if (scope_chain_find(s->ctx, s, scope_idx, JS_ATOM__with_,
++                                 SCOPE_CHAIN_FIND_NAME, &idx, &end)) {
++                if (idx >= 0)
++                    return TRUE;
++                scope_idx = -1; /* no _with_ on the chain */
++            }
+             while (scope_idx >= 0) {
+                 JSVarDef *vd = &s->vars[scope_idx];
+                 if (vd->var_name == JS_ATOM__with_)
