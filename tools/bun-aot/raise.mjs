@@ -854,6 +854,7 @@ export class Raiser {
     this.fillIdioms(ins, idx);
     this.collectionIdioms(ins, idx);
     this.cloneIdioms(ins, idx);
+    this.ownKeysIdioms(ins, idx);
     this.builderIdioms(ins, idx);
     const n = ins.length, lead = new Set([0]);
     const tgt = (i) => (i.sem.br && i.sem.br.target !== undefined ? i.sem.br.target : null);
@@ -932,6 +933,37 @@ export class Raiser {
    *  C: cmp xI, #END; b.lo L`, a raw copy of the field slots. Raised objects have no slots: the `mov xI, #0x10`
    *  becomes a jump to the checks' slow path (the last conditional branch before it), which copies through
    *  CopyAllDataProperties */
+  /** an inlined own-keys listing first probes two caches of the object's structure (`ldur wS, [xO];
+   *  ldur xT, [x26, #-0x10]; orr xS, xS, xT; ldur xS, [xS, #0x48]`, then a hashed table) and calls the
+   *  operation only on a miss: jump straight to that call (`bl` the register-preserving OwnPropertyKeys with
+   *  x10 = xO). 2.1.339 f20 (a module re-export copy loop), m21-ownkeys */
+  ownKeysIdioms(ins, idx) {
+    if (this.heap && this.heap.off('ownkeys-idiom')) return;
+    let calls = null;
+    for (let k = 0; k + 3 < ins.length; k++) {
+      const i = ins[k], j = ins[k + 1], o = ins[k + 2], l = ins[k + 3];
+      if (!(i.mnemonic === 'ldur' && isW(i.ops[0]) && i.ops[1].t === 'mem' && !i.ops[1].disp && !i.ops[1].index)) continue;
+      if (!(j.mnemonic === 'ldur' && j.ops[1].t === 'mem' && rk(j.ops[1].base) === 'x26' && j.ops[1].disp === -0x10)) continue;
+      if (!(o.mnemonic === 'orr' && l.mnemonic === 'ldur' && l.ops[1].t === 'mem' && l.ops[1].disp === 0x48 && rk(l.ops[1].base) === rk(o.ops[0]))) continue;
+      const O = rk(i.ops[1].base);
+      if (calls === null) calls = ins.filter((q) => q.mnemonic === 'bl' && q.sem.br && /PreservingRegisters.*->OwnPropertyKeys$/.test(this.stubName(q.sem.br.target) || ''));
+      // the call this probe misses to: the first such `bl` the probe's own branches reach (several listings of
+      // one object share a register, each with its own mode)
+      const want = new Set(calls.filter((q) => (this.thunkMov(q.sem.br.target, 'x10') || 'x10') === O).map((q) => q.addr));
+      let c = null; const seen = new Set(), todo = [i.addr + 16];
+      while (todo.length && seen.size < 64 && c === null) {
+        const a = todo.shift(); if (seen.has(a) || !idx.has(a)) continue; seen.add(a);
+        if (want.has(a)) { c = ins[idx.get(a)]; break; }
+        const q = ins[idx.get(a)];
+        if (q.mnemonic === 'ret' || q.mnemonic === 'br' || q.mnemonic === 'bl' || q.mnemonic === 'blr') continue;
+        if (q.sem && q.sem.br && typeof q.sem.br.target === 'number') todo.push(q.sem.br.target);
+        if (q.mnemonic !== 'b') todo.push(a + 4);
+      }
+      if (!c) continue;
+      ins[k] = decode(0x14000000 | (((c.addr - i.addr) >> 2) & 0x3ffffff), i.addr);
+    }
+  }
+
   cloneIdioms(ins, idx) {
     for (let k = 0; k + 11 < ins.length; k++) {
       const i = ins[k], j = ins[k + 1];
@@ -3848,7 +3880,7 @@ export class Raiser {
     // the [[Prototype]] of the running constructor (x0), the callee of its super(...) -> x10
     // a slot thunk passes its arguments from x1 (the Instance in x0): operations whose rule reads the
     // preserving-registers convention (x0 / x10 in, x10 out) do not apply to it
-    if (/^CallOperation\.Slot->(GetSuperBase|IsCallable|NewArrayWithIndexingType|Catch|StringToNumber(8|16)|ToString|GetClassPrototype|OwnPropertyKeys|AreHeldFieldsFilled)$/.test(name)) return fail('stub:slot-convention');
+    if (/^CallOperation\.Slot->(GetSuperBase|IsCallable|NewArrayWithIndexingType|Catch|StringToNumber(8|16)|ToString|GetClassPrototype|AreHeldFieldsFilled)$/.test(name)) return fail('stub:slot-convention');
     // NewRuntimeError(errorKind) / NewRuntimeErrorWithName(errorKind, identifier): the error object the throw path throws
     if ((m = /->NewRuntimeError(WithName)?$/.exec(name))) {
       const k = F.x1 && F.x1.k === 'c' ? Number(F.x1.v & 0xffffffffn) : null, n = m[1] ? (F.x2 && F.x2.k === 'c' ? this.ident(Number(F.x2.v & 0xffffffffn)) : null) : undefined;
@@ -4458,7 +4490,12 @@ export class Raiser {
       // the register-preserving operation copy takes its operand in x10 and leaves the result there
       const pres = /PreservingRegisters/.test(name), src = this.thunkMov(target, pres ? 'x10' : 'x1') || (pres ? 'x10' : 'x1'), o = val(src);
       if (o === null) return fail('stub:OwnKeys-args');
-      return set(pres ? 'x10' : 'x0', 'v', `Object.keys(${o})`);
+      // the operation's mode (x2, x11 when preserving): 0 Object.keys, 1 getOwnPropertyNames, 2 the symbols,
+      // 3 every key (the canary's order of keys / names / symbols / Reflect.ownKeys; m21-ownkeys)
+      const mr = pres ? 'x11' : 'x2', mi = name === 'ListOwnKeys' ? 0 : this.thunkImmOf(target, mr) ?? (F[mr] && F[mr].k === 'c' ? Number(F[mr].v) : null);
+      const fnm = this.heap.off('ownkeys-mode') ? 'Object.keys' : ['Object.keys', 'Object.getOwnPropertyNames', 'Object.getOwnPropertySymbols', 'Reflect.ownKeys'][mi];
+      if (!fnm) return fail('stub:OwnKeys-mode');
+      return set(pres ? 'x10' : 'x0', 'v', `${fnm}(${o})`);
     }
     // x.toString() at a call site (x8 = the receiver, no arguments)
     if (name === 'CallToStringAtSite') { const t = val('x8'); if (t === null) return fail('stub:CallToStringAtSite-args'); return set('x0', 'v', `${t}.toString()`); }
