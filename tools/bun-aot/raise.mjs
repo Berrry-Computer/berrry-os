@@ -1359,6 +1359,8 @@ export class Raiser {
             // a per-class prototype cache (a table a static word points at): empty in raised code, so the code
             // falls into its ->GetClassPrototype call
             if (mem.index && m.startsWith('ld') && !isW(o[0]) && c.ins[k + 1] && c.ins[k + 1].mnemonic === 'cbnz' && rk(c.ins[k + 1].ops[0]) === d && this.missCalls(c.start + 4 * (k + 2), /->GetClassPrototype$/)) { F[d] = { k: 'c', v: 0n }; continue; }
+            // the same with the call out of line (`cbz xD, L`, L: the register-preserving thunk; 2.1.339 f1601)
+            if (mem.index && m.startsWith('ld') && !isW(o[0]) && c.ins[k + 1] && c.ins[k + 1].mnemonic === 'cbz' && rk(c.ins[k + 1].ops[0]) === d && this.missCalls(c.ins[k + 1].sem.br.target, /->GetClassPrototype$/)) { F[d] = { k: 'c', v: 0n }; continue; }
             // a builtin value slot (a table a static word points at, indexed or through a precomputed address):
             // filled by ->Fill[Watched]BuiltinValue on the cbz path
             if (m.startsWith('ld') && !isW(o[0]) && c.ins[k + 1] && c.ins[k + 1].mnemonic === 'cbz' && rk(c.ins[k + 1].ops[0]) === d) {
@@ -1615,6 +1617,7 @@ export class Raiser {
             if (sf && sf.isStr) F[d].isStr = true;
             if (sf && sf.cptr) F[d].cptr = true;     // a compressed cell pointer (decoded later against x25)
             if (sf && sf.ctorProto) F[d].ctorProto = true;   // GetConstructPrototype's answer (AllocateInstance's prototype)
+            if (sf && typeof sf.staticOff === 'number') F[d].staticOff = sf.staticOff;   // a copy-on-write literal's storage moved to x11 (2.1.339 f1603)
             continue;
           }
           if (m === 'movi') { F[d] = { k: 'c', v: BigInt(o[1].v) }; continue; }
@@ -3338,6 +3341,8 @@ export class Raiser {
       const mem = o.find((q) => q && q.t === 'mem');
       if (!mem || rk(mem.base) !== 'x0' || mem.index) continue;
       const w = Number(mem.disp || 0);
+      // a zero word after the captures (`stur xzr, [x0, #0x18]`, v5 NewSlimClosureInFrame) is no capture
+      if ((m === 'stur' || m === 'str') && rk(o[0]) === 'zr') continue;
       if (m === 'stp' && w >= 16) { at[(w - 16) / 8] = rk(o[0]); at[(w - 16) / 8 + 1] = rk(o[1]); }
       else if ((m === 'stur' || m === 'str') && w >= 16 && !isW(o[0])) at[(w - 16) / 8] = rk(o[0]);
     }
@@ -3689,6 +3694,18 @@ export class Raiser {
       if (nm === null || o === null) { if (ENV.RAISE_DEBUG) console.error("  readsite", JSON.stringify([F.x9, F.x2], (k, v) => typeof v === "bigint" ? v.toString(16) : v), this.siteName(F.x9 && F.x9.k === "c" ? F.x9.v : null)); return fail("stub:ReadAtSite-args"); }
       return set('x0', 'v', this.prop(o, nm));
     }
+    // `name in o` (x2 = o, the name from site x9) -> w0 = 1 / 0 (the inline answer from the structure's cache,
+    // else InById; 2.1.339 f1603)
+    if (/^FindsNameAtSite(\.\w+)?$/.test(name)) {   // the canary's .InAskingStructureFirst: the same registers
+      const nm = this.siteName(F.x9 && F.x9.k === 'c' ? F.x9.v : null), o = val('x2');
+      if (nm === null || o === null) return fail('stub:FindsNameAtSite-args');
+      return set('x0', 'w', `(${JSON.stringify(nm)} in ${o} ? 1 : 0)`);
+    }
+    // ToNumber of x1 -> x0 (an int32 passes through, undefined is NaN, a boolean / null 0 or 1, a cell the runtime's)
+    if (name === 'NumberOfAnyValue') { const v = val('x1'); if (v === null) return fail('stub:NumberOfAnyValue-args'); return set('x0', 'v', `(+${v})`); }
+    // list[d0] (the list in x1, moved there by the per-register thunk): the fast path's miss (a hole, an index out
+    // of range or not an integer, a list not as made)
+    if (/^ArrayGetAtNumber(\.|$)/.test(name)) { const a = val('x1'), i = val('d0'); if (a === null || i === null) return fail('stub:ArrayGetAtNumber-args'); return set('x0', 'v', `${a}[${i}]`); }
     if (/^UnaryOperation\.ToString(\.|$)/.test(name)) { const v = val('x0'); if (v === null) return fail('stub:ToString-args'); return set('x0', 'v', `String(${v})`); }
     if ((m = /^CreateConstant\.String\((x\d+)\)$/.exec(name))) {
       const fe = F[m[1]];
@@ -4447,7 +4464,8 @@ export class Raiser {
       return set('x10', 'v', `$B(${JSON.stringify(nm)})`);
     }
     // a class's prototype (x0 = the class) -> x10, filled into the per-class cache the caller reads first
-    if (/->GetClassPrototype$/.test(name)) { const c = val('x0'); if (c === null) return fail('stub:GetClassPrototype-args'); return set('x10', 'v', `${/^-?\d/.test(c) ? `(${c})` : c}.prototype`); }
+    // (the register-preserving form takes the class in x1, often reloaded from the frame by its per-site thunk)
+    if (/->GetClassPrototype$/.test(name)) { const c = val(/^CallOperationPreservingRegisters/.test(name) ? 'x1' : 'x0'); if (c === null) return fail('stub:GetClassPrototype-args'); return set('x10', 'v', `${/^-?\d/.test(c) ? `(${c})` : c}.prototype`); }
     // instanceof: x0 = the value, x1 = the class (Constructor: through its Symbol.hasInstance) or the prototype -> w0
     if (name === 'InstanceOf.GlobalBinding') {
       const v = val('x0'), b = this.globalBinding(null, F.x1);
@@ -4682,7 +4700,7 @@ export class Raiser {
       // v5 keeps one body per capture count with no count in its name: it stores the captures from word 2 of the
       // new cell (`stp x2, x3, [x0, #0x10]`, `stur x2, [x0, #0x10]`; 2.1.339 f144's proxy handler), read back by
       // the closure's code at x10 + 16.. ($c[0..])
-      const caps = name === 'NewSlimClosure' ? this.slimCaptures(target) : [];   // a named canary variant stores no captures here
+      const caps = name === 'NewSlimClosure' || name === 'NewSlimClosureInFrame' ? this.slimCaptures(target) : [];   // a named canary variant stores no captures here
       const cv = caps.map((r) => val(r));
       if (cv.includes(null)) return fail('stub:NewSlimClosure-captures');
       return set('x0', 'v', `$closure(${this.closureId(Number(fe.v))}${cv.length ? `, [${cv.join(', ')}]` : ''})`);
