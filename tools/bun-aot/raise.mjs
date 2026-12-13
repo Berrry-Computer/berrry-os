@@ -456,6 +456,9 @@ export class Raiser {
     const wide = this.wideSiteThunk(t);
     if (wide) return wide;
     const k = stubKind(this.img, t);
+    // an unnamed argument thunk (`mov x1, x19; mov x2, x22; b E`) into a runtime-table entry: v5 maps name the
+    // entry but not the thunk (2.1.339 f98: MapNext)
+    if (k.kind !== 'keyed' && this.map && !this.map.target(t)) { const op = this.tailSlotOp(t); if (op) return 'TailCallOperation.Instance->' + op; }
     if (k.kind === 'keyed' && k.family === 'TailCallOperation') { const op = this.tailSlotOp(t); if (op) return 'TailCallOperation.Instance->' + op; }
     if (k.kind === 'keyed') return k.family;
     // a runtime-table slot thunk: the operation from the descriptor's Entry order (x0 = Instance, arguments from x1)
@@ -791,6 +794,8 @@ export class Raiser {
     // canary m17-protoof): that edge is a tail jump there, a synthetic `b <end>` after the last instruction
     if (ins.length && CBR.has(ins[ins.length - 1].mnemonic) && this.startSet.has(end)) { idx.set(end, ins.length); ins.push({ ...decode(0x14000000, end), synthTail: true }); }
     this.fillIdioms(ins, idx);
+    this.collectionIdioms(ins, idx);
+    this.builderIdioms(ins, idx);
     const n = ins.length, lead = new Set([0]);
     const tgt = (i) => (i.sem.br && i.sem.br.target !== undefined ? i.sem.br.target : null);
     ins.forEach((i, k) => {
@@ -852,6 +857,100 @@ export class Raiser {
       const a1 = ins[k + 1].addr, a2 = ins[k + 2].addr, join = ins[q].addr + 4;
       ins[k + 1] = { addr: a1, mnemonic: '$fill', ops: [{ t: 'reg', k: 'x', i: 0, r: 'x0' }, { t: 'reg', k: 'x', i: +V.slice(1), r: V }], cc: null, writeback: false, sem: { reads: ['x0', V], writes: [], flagsR: false, flagsW: false } };
       ins[k + 2] = decode(0x14000000 | (((join - a2) >> 2) & 0x3ffffff), a2);
+    }
+  }
+
+  /** an inlined iteration of a Map or Set the compiler knew the class of (`for (const [k, v] of map)`, `.keys()`,
+   *  `.values()`, `set.forEach(f)`; 2.1.339 f98): the code reads the collection's storage (`ldur xS, [xM, #0x10]`,
+   *  null read as 2), walks its entry table (u32 count at +8, entry width byte at +0x16, compressed entries from
+   *  +0x18) and, when the storage it started from is no longer the collection's (a rehash), calls
+   *  `TailCallOperation.Instance->MapNext / SetNext` (x1 = the collection, x3 = the next index, x4 = an out area:
+   *  [x4] = key, [x4 + 8] = value; x0 = 0 when done, x1 = the entry's index). Raised code has no storage: every
+   *  storage read becomes a non-null placeholder and the head's `cmp old, new; b.ne rehash` an unconditional
+   *  jump, so each step goes through the helper, which raised code runs over the collection's own iterator. */
+  collectionIdioms(ins, idx) {
+    const helper = ins.some((i) => i.mnemonic === 'bl' && i.sem.br && !this.startSet.has(i.sem.br.target) && /->(Map|Set)Next$/.test(this.stubName(i.sem.br.target) || ''));
+    if (!helper) return;
+    const movz1 = (r, a) => decode(0xd2800020 | +r.slice(1), a);
+    for (let k = 0; k + 3 < ins.length; k++) {
+      const i = ins[k], mem = i.ops && i.ops[1];
+      if (i.mnemonic !== 'ldur' && i.mnemonic !== 'ldr') continue;
+      if (!mem || mem.t !== 'mem' || mem.index || mem.disp !== 0x10 || i.writeback || i.ops[0].k !== 'x' || ['sp', 'x26', 'x29'].includes(rk(mem.base))) continue;
+      const D = rk(i.ops[0]), a = ins[k + 1], b = ins[k + 2], c = ins[k + 3];
+      // the storage, null read as 2: ldur xD, [xM, #0x10]; mov xT, #2; tst xD, xD; csel xX, xD, xT, ne
+      const tstAt = [a, b].findIndex((j) => j.mnemonic === 'tst' && rk(j.ops[0]) === D && j.ops[1].t === 'reg' && rk(j.ops[1]) === D);
+      if (tstAt >= 0) {
+        const cs = ins[k + 2 + tstAt];
+        if (cs && cs.mnemonic === 'csel' && cs.cc === 'ne' && rk(cs.ops[1]) === D) { ins[k] = movz1(D, i.addr); continue; }
+      }
+      // the loop head: ldur xD, [xM, #0x10]; cmp xS, xD; b.ne rehash
+      if (a.mnemonic === 'cmp' && a.ops[1].t === 'reg' && (rk(a.ops[0]) === D || rk(a.ops[1]) === D) && b.mnemonic === 'b.ne' && b.sem.br && idx.has(b.sem.br.target)) {
+        ins[k] = movz1(D, i.addr);
+        ins[k + 2] = decode(0x14000000 | (((b.sem.br.target - b.addr) >> 2) & 0x3ffffff), b.addr);
+      }
+      void c;
+    }
+  }
+
+  /** a string built on the stack (`s += x` in a loop, a template's parts; `StackStringBuilder*` operations): the
+   *  builder is a frame area {cursor, end, start} over a frame buffer, its characters written by
+   *  `StackStringBuilderAppendString` (x1 = the builder, x2 = the cursor, x3 = a string; x0 = the new cursor), by
+   *  inline stores of constant bytes at the cursor (`mov w2, #0x3d; sturb w2, [x0]; add x2, x0, #1`), each followed
+   *  by a bounds check against the end (`ldur xE, [xB, #8]; cmp xC, xE; b.hi grow`), and made a string by
+   *  `->StackStringBuilderFinish` (x2 = the cursor). Raised code keeps the cursor as the string built so far: the
+   *  buffer start becomes `$sbnew xS` (""), an inline literal `$sbcat xD, xC, "text"`, and the bounds check goes
+   *  (the builder never fills). */
+  builderIdioms(ins, idx) {
+    const uses = ins.some((i) => i.mnemonic === 'bl' && i.sem.br && !this.startSet.has(i.sem.br.target) && /StackStringBuilder/.test(this.stubName(i.sem.br.target) || ''));
+    if (!uses) return;
+    const nop = (a) => decode(0xd503201f, a);
+    const imm = (o) => BigInt(o.v) << BigInt(immShift(o));
+    const CF = new Set(['b', 'br', 'ret', 'bl', 'blr', 'udf', 'brk', 'cbz', 'cbnz', 'tbz', 'tbnz', ...CBR]);
+    for (let k = 0; k + 3 < ins.length; k++) {
+      const i = ins[k], o = i.ops;
+      // the buffer start: add xS, sp, #A; stur xS, [sp, #B]; add xE, sp, #C; stp xE, xS, [sp, #B + 8]
+      if (i.mnemonic === 'add' && o[1] && rk(o[1]) === 'sp' && o[2] && o[2].t === 'imm') {
+        const S = rk(o[0]), a = ins[k + 1], b = ins[k + 2], c = ins[k + 3];
+        if (/^stu?r$/.test(a.mnemonic) && rk(a.ops[0]) === S && a.ops[1].t === 'mem' && rk(a.ops[1].base) === 'sp'
+          && b.mnemonic === 'add' && rk(b.ops[1]) === 'sp' && c.mnemonic === 'stp' && rk(c.ops[1]) === S && rk(c.ops[0]) === rk(b.ops[0])
+          && c.ops[2].t === 'mem' && rk(c.ops[2].base) === 'sp' && c.ops[2].disp === (a.ops[1].disp || 0) + 8) {
+          ins[k] = { addr: i.addr, mnemonic: '$sbnew', ops: [o[0]], cc: null, writeback: false, sem: { reads: [], writes: [S], flagsR: false, flagsW: false } };
+        }
+        continue;
+      }
+      // the bounds check after an inline write: ldur xE, [xB, #8]; cmp xC, xE; b.hi grow
+      if (/^ldu?r$/.test(i.mnemonic) && o[1].t === 'mem' && o[1].disp === 8 && !o[1].index && i.ops[0].k === 'x') {
+        const E = rk(o[0]), a = ins[k + 1], b = ins[k + 2];
+        if (a.mnemonic === 'cmp' && a.ops[1].t === 'reg' && rk(a.ops[1]) === E && b.mnemonic === 'b.hi') { ins[k + 1] = nop(a.addr); ins[k + 2] = nop(b.addr); }
+        // or the fitting case taken: cmp xC, xE; b.ls fits; b grow
+        if (a.mnemonic === 'cmp' && a.ops[1].t === 'reg' && rk(a.ops[1]) === E && b.mnemonic === 'b.ls' && b.sem.br && idx.has(b.sem.br.target)) { ins[k + 1] = nop(a.addr); ins[k + 2] = decode(0x14000000 | (((b.sem.br.target - b.addr) >> 2) & 0x3ffffff), b.addr); }
+        continue;
+      }
+      // an inline literal: constant stores at [xC + d] covering [0, N), then add xD, xC, #N
+      if (i.mnemonic === 'add' && o[2] && o[2].t === 'imm' && !o[3] && o[0].k === 'x' && !['sp', 'x26', 'x29', 'x28', 'x25'].includes(rk(o[1]))) {
+        const C = rk(o[1]), N = Number(imm(o[2]));
+        if (!(N >= 1 && N <= 64)) continue;
+        let s = k;
+        while (s > 0 && k - s < 24 && !CF.has(ins[s - 1].mnemonic) && !(idx.has(ins[s - 1].addr) && false)) s--;
+        const consts = new Map(), bytes = new Array(N).fill(null), stores = [];
+        let bad = false;
+        for (let j = s; j < k && !bad; j++) {
+          const x = ins[j], xo = x.ops, xm = x.mnemonic;
+          if ((xm === 'mov' || xm === 'movz') && xo[1] && xo[1].t === 'imm') { consts.set('x' + xo[0].i, imm(xo[1]) & (xo[0].k === 'w' ? 0xffffffffn : (1n << 64n) - 1n)); continue; }
+          if (xm === 'movk' && consts.has('x' + xo[0].i)) { const sh = BigInt(immShift(xo[1])), v = consts.get('x' + xo[0].i); consts.set('x' + xo[0].i, (v & ~(0xffffn << sh)) | (BigInt(xo[1].v) << sh)); continue; }
+          if (/^stu?r[bh]?$/.test(xm) && xo[1].t === 'mem' && rk(xo[1].base) === C && !xo[1].index && !x.writeback) {
+            const w = xm.endsWith('b') ? 1 : xm.endsWith('h') ? 2 : xo[0].k === 'w' ? 4 : 8, d = xo[1].disp || 0, v = consts.get(rk(xo[0]));
+            if (v === undefined || d < 0 || d + w > N) { bad = true; break; }
+            for (let q = 0; q < w; q++) bytes[d + q] = Number((v >> BigInt(8 * q)) & 0xffn);
+            stores.push(j); continue;
+          }
+          for (const r of x.sem.writes || []) consts.delete(r.replace(/^w/, 'x'));
+          if ((x.sem.writes || []).some((r) => r.replace(/^w/, 'x') === C)) { bad = true; break; }
+        }
+        if (bad || !stores.length || bytes.includes(null)) continue;
+        for (const j of stores) ins[j] = nop(ins[j].addr);
+        ins[k] = { addr: i.addr, mnemonic: '$sbcat', ops: [o[0], o[1], { t: 'str', v: String.fromCharCode(...bytes) }], cc: null, writeback: false, sem: { reads: [C], writes: [rk(o[0])], flagsR: false, flagsW: false } };
+      }
     }
   }
 
@@ -1141,6 +1240,9 @@ export class Raiser {
         try {
           // an inlined fill of a fresh array (fillIdioms)
           if (m === '$fill') { const r = rk(o[1]), fe = F[r], a = fe && fe.k === 'c' ? this.constAs(fe.v, 'v', r) : fe && fe.k === 'rt' ? usedLocal(fe.alias || r) : null; if (a === null) { fail('fill:value'); continue; } if (emitting) st(`${usedLocal('x0')}.fill(${a});`); continue; }
+          // a stack string builder's buffer start and inline literals (builderIdioms): the cursor is the string so far
+          if (m === '$sbnew') { setRt(d, 'v', '""'); continue; }
+          if (m === '$sbcat') { const fe = F[rk(o[1])], a = fe && fe.k === 'rt' ? usedLocal(fe.alias || rk(o[1])) : null; if (a === null) { fail('builder:cursor'); F[d] = RT('?'); continue; } setRt(d, 'v', `${a} + ${JSON.stringify(o[2].v)}`); continue; }
           // ---- frames, polls, stack
           if (m === 'stp' || m === 'ldp') {
             const mem = o[2];
@@ -2435,6 +2537,10 @@ export class Raiser {
       // TypeInfo-flags byte (tif) and a value minus a tag constant (jm: `sub x1, x0, #6` of a boolean test,
       // f58578 before ToBoolean f38): compare scratch or addresses, never a JS value or an unboxed number
       else if (fe && ((fe.k === 'st' && /^x(9|1[0-7])$/.test(r)) || fe.k === 'tif' || fe.k === 'jm')) { /* scratch */ }
+      // a host call's ignored result (CallDirectFunction.WithHostFrame: x0 'stop') or the caller's frame address (the
+      // argument area of that call, x1): raised functions take JS values in registers, never a frame pointer, so a
+      // callee's read of either is a stub summary's conservative use (canary m20-mapiter: console.log(..) then f())
+      else if (fe && (fe.k === 'stop' || fe.k === 'sp')) { /* scratch */ }
       else if (!fe || fe.k === 'conflict' || fe.k === 'nullish') { /* never defined here, or defined differently on merging paths: native code would read garbage, so the callee's read is dead (a stub summary's conservative use) */ }
       else { fail('call:symbolic-arg'); if (ENV.RAISE_DEBUG) console.error('  symbolic', r, JSON.stringify(fe), 'callee f' + g, [...C.use].join(',')); }
     }
@@ -3345,7 +3451,8 @@ export class Raiser {
       if (m === 'movk' && T[d] && T[d].k === 'c') { const sh = BigInt(immShift(i.ops[1])), mask = 0xffffn << sh; T[d] = { k: 'c', v: (T[d].v & ~mask) | ((BigInt(i.ops[1].v) << sh) & mask) }; continue; }
       // a frame slot the thunk reloads (ReturnAsyncResult: the coroutine's promise from [x29 - k]; a far slot
       // through `mov x17, #-k; ldr xN, [x29, x17]`)
-      if ((m === 'ldur' || m === 'ldr') && !isW(i.ops[0]) && i.ops[1].t === 'mem' && rk(i.ops[1].base) === 'x29' && !i.writeback && F.x29 && F.x29.k === 'sp') {
+      // (a 32-bit reload too: the index of an inlined Map iteration, `ldur w3, [x29, #-0x1c]`, canary m20-mapiter)
+      if ((m === 'ldur' || m === 'ldr') && i.ops[1].t === 'mem' && rk(i.ops[1].base) === 'x29' && !i.writeback && F.x29 && F.x29.k === 'sp') {
         const ix = i.ops[1].index;
         if (ix && !(T[rk(ix)] && T[rk(ix)].k === 'c' && !i.ops[1].amt)) return F;
         const off = ix ? Number(BigInt.asIntN(64, T[rk(ix)].v)) : (i.ops[1].disp || 0);
@@ -3738,6 +3845,26 @@ export class Raiser {
       return;
     }
     if (/^NewPromise(\.|$)/.test(name)) { this.inlinePromise = true; set('x0', 'v', '$newPromise()'); F0.x0.newPromise = true; return; }
+    // the step of an inlined Map / Set iteration (collectionIdioms): x1 = the collection, x3 = the next index, x4 = the
+    // out area ([x4] = key, [x4 + 8] = value); x0 = 0 when done, x1 = the index of the entry returned
+    if ((m = /->(Map|Set)Next$/.exec(name))) {
+      const c = val('x1'), i = F.x3 && F.x3.k === 'c' ? String(Number(F.x3.v & 0xffffffffn)) : F.x3 && F.x3.k === 'rt' ? `(${usedLocal(F.x3.alias || 'x3')} | 0)` : null, out = F.x4;
+      if (c === null || i === null || !out || out.k !== 'sp') return fail('stub:CollectionNext-args');
+      set('x0', 'w', `$collNext(${c}, ${i})`);
+      set('x1', 'w', '$collAt');
+      const ks = spSlot(out.off), vs = spSlot(out.off + 8);
+      F0['@' + ks] = RT('v'); F0['@' + vs] = RT('v');
+      if (emitting) { usedLocal(ks); usedLocal(vs); st(`${ks} = $collKey; ${vs} = $collValue;`); }
+      return;
+    }
+    // a stack string builder (builderIdioms): x2 = the cursor (the string so far), x3 = the string appended; x0 = the
+    // new cursor. Finish: the string
+    if (/^StackStringBuilderAppendString(\.|$)/.test(name)) {
+      const a = val('x2'), s = val('x3');
+      if (a === null || s === null) return fail('stub:StackStringBuilderAppendString-args');
+      return set('x0', 'v', `${a} + ${s}`);
+    }
+    if (/->StackStringBuilderFinish$/.test(name)) { const a = val('x2'); if (a === null) return fail('stub:StackStringBuilderFinish-args'); return set('x0', 'v', a); }
     // ---- keyed collections (receiver x8, key x0, value x1; result x0)
     // [...set] / [...map.keys()] / [...map.values()] (AOTMapSetBuiltinOperations.cpp operationAOTAppendMembers:
     // x1 = the array, x2 = the Set (its members) or Map (its keys); nothing returned, x1 still the array)
@@ -3801,10 +3928,15 @@ export class Raiser {
     // object standing in for a Bun builtin (a Node-layer module's function) is taken as that closure
     // object standing in for a Bun builtin (a Node-layer module's function) is taken as that closure where
     // the mismatch throws; where it has a generic path (a call of whatever the function is) that path is taken
-    if (/^ChangedClosureHasNumber(\.|$)/.test(name)) {
-      const v = val('x0'), a = this.curCallAt + 4, nx = decode(this.img.word(a), a);
+    // A raised closure carries its number ($n, the $CL key): the same closure is the inlined callee (v5 names the
+    // function's register, `.Slim(x10)`; m20-concat: a call through an array element inlined, the miss throws)
+    if ((m = /^ChangedClosureHasNumber(?:\.\w+)?(?:\((x\d+)\))?$/.exec(name))) {
+      const v = val(m[1] || 'x0'), a = this.curCallAt + 4, nx = decode(this.img.word(a), a);
       const nePath = nx.mnemonic === 'b.ne' ? nx.sem.br.target : nx.mnemonic === 'b.eq' ? a + 4 : null;
-      this.stubFlags = v === null || nePath === null || !this.missCalls(nePath, /Throw/) ? { kind: 'const', eq: false } : { kind: 'bool', eqTrue: `(typeof ${v} === "function" && !$raisedFn(${v}))` };
+      const conds = [];
+      if (v !== null && nePath !== null && this.missCalls(nePath, /Throw/)) conds.push(`!$raisedFn(${v})`);
+      if (v !== null && F.x17 && F.x17.k === 'c') conds.push(`${v}.$n === ${JSON.stringify(this.closureId(Number(F.x17.v)))}`);
+      this.stubFlags = !conds.length ? { kind: 'const', eq: false } : { kind: 'bool', eqTrue: `(typeof ${v} === "function" && (${conds.join(' || ')}))` };
       return;
     }
     // v5 names the shared entry bare (`IsCallableCell`, the cell in x0; flags eq = callable)
@@ -4206,7 +4338,8 @@ export class Raiser {
       return set('d0', 'f', `Number(${sv})`);
     }
     if (name === 'RopeCharacters') { const sv = val('x0'); if (sv === null) return fail('stub:RopeCharacters-args'); return set('x0', 'sch', sv); }
-    if (/^IntegerToString(\.|$)/.test(name)) { const v = val('x11'); if (v === null) return fail('stub:IntegerToString-args'); return set('x0', 'v', `String(${v})`); }
+    // (a constant x11 is the raw integer: 2 is "2", not the null word; canary m20-mapiter, an unrolled String(i))
+    if (/^IntegerToString(\.|$)/.test(name)) { const v = F.x11 && F.x11.k === 'c' ? String(Number(BigInt.asIntN(32, F.x11.v & 0xffffffffn))) : val('x11'); if (v === null) return fail('stub:IntegerToString-args'); return set('x0', 'v', `String(${v})`); }
     // a plain operation call (x0 = the instance, x1 = the value; x0 = the string); the register-preserving one takes x10
     // ArraySpeciesCreate(original x2, length x1 = a JS number): the slow path of an inlined map / filter when
     // the receiver's species is not proven (operationAOTArraySpeciesCreate, profile build)
@@ -4439,6 +4572,14 @@ export class Raiser {
       const n = F.x11 && F.x11.k === 'c' ? Number(F.x11.v) : null, v = val('x12');
       if (n === null || v === null) return fail('stub:ConcatenateInteger-args');
       return set('x0', 'v', m[1] === 'ConstantThenInteger' ? `${this.strConst(n)} + String(${v})` : `String(${v}) + ${this.strConst(n)}`);
+    }
+    // three parts around an int32 (v5 names, read off the stub: x11, String(int32 x12), x3; Constant = a site string
+    // constant's number, String = a string; 2.1.339 f1602 `${a}${n}${b}`)
+    if ((m = /^ConcatenateInteger\.(Constant|String)Integer(Constant|String)(\.|$)/.exec(name))) {
+      const part = (r, kind) => kind === 'Constant' ? (F[r] && F[r].k === 'c' ? this.strConst(Number(F[r].v)) : null) : val(r) === null ? null : `$str(${val(r)})`;
+      const a = part('x11', m[1]), c = part('x3', m[2]), v = F.x12 && F.x12.k === 'c' ? String(Number(BigInt.asIntN(32, F.x12.v & 0xffffffffn))) : val('x12');
+      if (a === null || c === null || v === null) return fail('stub:ConcatenateInteger-args');
+      return set('x0', 'v', `${a} + String(${v} | 0) + ${c}`);
     }
     // const(x11) + String(x12) + x3
     if (/^ConvertAndConcatenate\.AddendBetweenConstantAndString(\.|$)/.test(name)) {
@@ -5073,7 +5214,7 @@ ${this.heap.prelude()}  const G = {};
   const $CL = { ${ovFix(closures)} };
   const $MF = { ${this.startModule !== undefined ? [...new Set([...entries, ...(this.modulesUsed ? [...this.modulesUsed].flatMap((m) => this.modulePrograms().prog(m).filter(([op]) => op === 2).map(([, a]) => a)) : [])])].filter((g) => srcOf.has(g)).map((g) => ovFix(`${g}: f${g}`)).join(', ') : ''} };
   const $closure = (n, caps) => { const e = $CL[n]; if (!e) return function () { if ($PF) $PF("c" + n); $fb("generic call of closure " + n); };
-    const fn = function (...a) { G.x10 = fn; G.x8 = this; G.x9 = a.length; for (let i = 0; i < 8; i++) G["x" + i] = a[i]; G.$sa = a.slice(8); e(); return G.x0; }; fn.$c = caps; $raisedFns.add(fn); return fn; };
+    const fn = function (...a) { G.x10 = fn; G.x8 = this; G.x9 = a.length; for (let i = 0; i < 8; i++) G["x" + i] = a[i]; G.$sa = a.slice(8); e(); return G.x0; }; fn.$c = caps; fn.$n = n; $raisedFns.add(fn); return fn; };
   // a closure table word (a unit's function objects, made once on first use): the same function object every time
   // (canary m17-protoof: a hidden constructor whose .prototype is set once, then used by a later allocation)
   // a builtin's fast form from the direct-function table (descriptor directFunctions)
@@ -5103,6 +5244,16 @@ ${this.heap.prelude()}  const G = {};
   const $raisedFns = new WeakSet(), $raisedFn = (f) => $raisedFns.has(f);
   const $settlers = new WeakMap();
   const $appendElements = (t, s) => { for (let i = 0, n = s.length; i < n; i++) t.push(s[i]); };
+  // an inlined Map / Set iteration step (collectionIdioms): entry i of the collection's own iterator (live: the
+  // iterator sees deletes and adds made during the loop); 0 when done, else 1 with $collKey / $collValue / $collAt
+  const $collIters = new WeakMap(); let $collKey, $collValue, $collAt = 0;
+  const $collNext = (c, i) => {
+    let s = $collIters.get(c);
+    if (!s || s.pos !== i) { s = { it: c.entries(), pos: 0 }; while (s.pos < i && !s.it.next().done) s.pos++; $collIters.set(c, s); }
+    const r = s.it.next();
+    if (r.done) { $collIters.delete(c); return 0; }
+    $collAt = s.pos++; $collKey = r.value[0]; $collValue = r.value[1]; return 1;
+  };
   const $privToken = () => [];
   const $privMap = (t, i) => t[i] || (t[i] = new WeakMap());
   const $privDefine = (o, t, i, v) => { const w = $privMap(t, i); if (w.has(o)) throw new TypeError("Cannot initialize private field twice on the same object"); w.set(o, v); };

@@ -72,7 +72,7 @@ function readsSiteTable(R, t) {
 
 // the operand registers of stubs these rules raise (a caller may pass its own argument straight through)
 const OPERANDS = [[/^StringEquals(Value|Nullable)$/, ['x11', 'x12']], [/^UnaryOperation(\.|$)/, ['x0']], [/^BinaryOperation(\.|$)/, ['x0', 'x1']], [/^GetByValAtKnownIndex\./, ['x0']], [/^ValueIsTruthy\(x\d+\)$/, null], [/^ToBoolean\(x\d+\)$/, null], [/^ToBoolean$/, ['x0']], [/^ValueIsTruthy$/, ['x0']], [/^Equal\./, ['x0', 'x1']], [/^DistinctStringsAreEqual(\.|$)/, ['x11', 'x12']],
-  [/^GetByVal(Cached)?(Cells)?KeepingRegisters(\.|$)/, ['x0', 'x1']], [/^ReadLengthAtSite(\.|$)/, ['x2']], [/^ArrayPush(\.|$)/, ['x1', 'x2']], [/^BoxNumber\.DoubleToX10$/, ['d0']], [/^PutById(AtSite)?(\.(Strict|Sloppy|Define))?(\.n\d+)?$/, ['x0', 'x1', 'x9']]];
+  [/^GetByVal(Cached)?(Cells)?KeepingRegisters(\.|$)/, ['x0', 'x1']], [/^ReadLengthAtSite(\.|$)/, ['x2']], [/^ArrayPush(\.|$)/, ['x1', 'x2']], [/^BoxNumber\.DoubleToX10$/, ['d0']], [/^DoubleToString(\.|$)/, ['d0']], [/^PutById(AtSite)?(\.(Strict|Sloppy|Define))?(\.n\d+)?$/, ['x0', 'x1', 'x9']]];
 const ENTRY_READS = /^((Value|String)Equals(LiteralOfLength|Characters)(\.|$)|ReadTruthAtSite)/;   // v5: the bare family name (2.1.339 f1669)
 
 /** registers a stub entry reads before it writes them: its thunk moves (`mov x11, x0`) and the first
