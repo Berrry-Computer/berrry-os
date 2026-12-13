@@ -1460,6 +1460,59 @@ Next:
 - Data nodes of kinds 1 to 3 and 5, and rep-2 fields in kind-4 nodes.
 - Patch `BigInt.asUintN` in claude-qjs.
 
+### 7.z14 Round 16: a 3.3x faster raiser, 32-bit slots, more data nodes (measured)
+
+**Raiser speed.** A reach-limited raise took about 8 min, which capped a round at a dozen tries. Profiled with `node --cpu-prof` on a deterministic `--help` reach (`--reach --reach-max 12135`, no budget, warm summary cache; M-series Mac with other jobs running, load 8 to 17):
+
+| | before | after |
+| --- | --- | --- |
+| reach raise, wall / user CPU | 231.5 s / 243.9 s | 71.1 s / 81.3 s |
+| same, under the profiler | 247.3 s | 55.8 s |
+| cold summaries (whole image, one function raised), wall / user CPU | 178.5 s / 218.9 s | 106.0 s / 128.9 s |
+| output | | byte-identical (39,360,332 bytes, `cmp`); summary cache identical |
+
+Top 5 by self time, before: `same` 51.4%, `raiseFunction` 9.5%, `meet` 8.2%, `run` 7.6%, `same`'s key callback 4.1%. After: `raiseFunction` 27.2%, `meet` 15.4%, `run` 11.7%, `thunkFacts` 4.5%, GC 4.1% (`same` 4.0%). Phases after: the fact fixpoint (`run` + `meet` + `same`, total) is about 54% of the time, decoding 5.8%, `thunkFacts` 4.9%, GC 4.1%, `cfg` 2.4%, loading the summary cache 1.8%, structuring 1.5%, emission and the file write under 1%. Before, `same` alone was 55% (total) and `meet` 44%.
+
+What changed (all in `raise.mjs`):
+- `same(a, b)` compared two fact maps by `JSON.stringify` of both. It is now a structural walk with the same answer (key order counts, as it did in the strings), and `meet` builds its key list without a spread and a Set.
+- `process.env` was read inside the fixpoint loops (debug switches); in node each read is a call into C++. The environment is copied once at load (`ENV`); `rules-heap.mjs` and `rules-stubs.mjs` read theirs once too.
+- The fixpoint re-ran every block every iteration. A block whose entry facts are the same object as last time reuses its last result, and an edge whose source facts and target facts are both unchanged since a meet that changed nothing is skipped. `meet` is not idempotent on a key whose value is `undefined` (the first meet copies it, the second turns it into an unknown), so an edge is only recorded as settled when the meet changed nothing. `RAISE_CHECK_SKIP=1` recomputes every skipped block and edge and throws on a difference: 0 differences over a 315-function set (77.7 s to 26.3 s there).
+- The summaries decoded every function twice (a second pass only to find async bodies); once now.
+
+The rest of the run is the fixpoint itself (about 20 s of `raiseFunction` self time is its inlined edge loop and per-instruction rules). With the same 300 s budget a `--help` raise now covers 27,659 to 31,873 functions instead of 12,135 (the count moves with machine load).
+
+**32-bit slots (the f109 stop).** A load from a rep-3 slot (32-bit JSValue) of a raised object is the value itself: the slot holds an immediate (null 2, false 6, true 7, undefined 10) or a compressed cell, and both read back as the property. Plain and private layouts. The word is never 0 in a raised object (0 is the empty word, a field not yet defined), so `cbz`/`cbnz` on it is constant. Calls that pass scratch in x9..x17 (a statics address, a tag word) or a value the raiser knows only as an inline-cache or jump-table address no longer stop the call (`call:symbolic-arg`).
+
+**Data nodes, kinds 1, 2, 3 and 5** (read from the canary's `buildNode` / `buildObject` / `buildOrdinaryObject`):
+- Kinds 1 and 2: an object made with allocation `arg`; `count` full data words, then one u16 per value (four to a word) naming its field by index in the layout's FieldData list. Kind 2 adds one last data word pointing at a kind-3 node.
+- Kind 3: the extra properties of a kind-2 object (properties its layout does not hold): `count` values, then one u32 identifier per value (two to a word). Only reached through kind 2.
+- Kind 5: an ordinary object, the same layout as kind 3.
+- Kind 4, rep 2/3 fields: below 0x200000 the word is an immediate; otherwise w - 0x200000 = index << 2 | tag, tag 1 a string constant, 2 a BigInt constant, 3 a data node. A rep-0/1 word of 0 is a field this object does not have (an optional property): skipped. Fields are emitted in slot order, which is the creation order (the FieldData list is sorted by name: `k0, k1, k10, ...`).
+- Kind 1 and 4 objects carry their layout's shape (`Object.assign($alloc(shape), {...})`): code that reads an element of a constant array tests its shape word against a range of shapes.
+
+A scan of every node the request table and nested words reach: top-level kind 0 7,410 of 7,480 decoded, kind 4 489 of 493, nested kind 4 2,514 of 2,515, nested kind 0 2,364 of 2,367 (round 15: 364 of 584 kind 4, failures mostly rep 2 and nesting). `NewFromData` now raises kinds 1, 2, 4 and 5 instead of an opaque value.
+
+**Smaller rules.** `ArrayLiteralWithDouble.nN` (elements in d0..dN-1; the canary build of the new program used it before the literal moved into a data node). v5 `RegExpMatchLiteral` with no form suffix: w9 = the literal's record, x1 = its cached RegExp, x0 = the string, JS boolean back in x0; recognised by `mov x2, x0` at the entry and the `mov x0, #7 / #6; ret` answers, raised as `re.test(s)` on the cached object. After a budget stop, the second pass raised functions again but did not follow what their new bodies referred to; a closure made past a store that fell back the first time stayed unraised (f111, made in f109). That pass now raises those references for at most a tenth of the budget.
+
+**QuickJS patch.** `hosts/kindle/quickjs-zzzzz-bigint-asuintn.patch`: `BigInt.asUintN(bits, x)` with x < 0 and bits at least x's width returned x; it is 2^bits + x. A masked result with the top bit set gets one more zero limb, so it is not read back as negative. 12 cases (64, 65, 128, 200 bits, short and long BigInts) match node.
+
+**`claude --help`.** Past f109 (round 15's stop), f111 (the closure the budget pass skipped) and f119 (the regex test), through the module bodies after them, to f142, which calls f21: an inlined `for (k in obj)` over an object with an enumerator cache (`GetPropertyEnumerator`, `EnumeratorNext`, and a structure test of the cached enumerator, `branch:untyped-condition`). Four raise / run tries; each raise is 300 s plus about 100 to 185 s of budget pass; each run is 3.9 to 4.7 s user CPU.
+
+| | round 15 | round 16 |
+| --- | --- | --- |
+| functions on the `--help` reach (300 s budget) | 12,332 | 27,659 |
+| raised whole | 7,969 | 18,157 |
+| `stub:inline` | 1,509 | 3,562 |
+| `--help` stop | f109 | f142 → f21 |
+| deterministic reach (12,135 functions), wall | 231.5 s | 71.1 s |
+
+Corpus: **61/61** (39 ladder, speed and program entries plus 22 heap and stub entries; node, qjs, claude-qjs with the asUintN patch). New program `m16-datanodes` (constant objects with optional fields, extra properties, an object of 80 fields, integer keys, nested arrays with doubles and -0, a class instance). Sample raisability (`--sample 500 --stats --per-fn --map`, statistics only): **355/573 = 62.0%**, 8.2 s. Round 15's tree gives 354 with the same command and a summary cache rebuilt for it (its 353 was taken with an older cache).
+
+Next:
+- `for (k in obj)`: `GetPropertyEnumerator`, `EnumeratorNext` (x1 enumerator, x2 object, x3 index) and the inlined enumerator-cache test (the f21 stop).
+- Calls whose arguments are a stack-allocated vector (`x1 = sp + n`, 40 of the 172 remaining `call:symbolic-arg` sites on the reach); no call with only double arguments was found among them.
+- The fixpoint is now the whole cost: an instruction-level transfer cache, or worker threads per function (the reach order is breadth-first, so a batch of queued functions is independent).
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).

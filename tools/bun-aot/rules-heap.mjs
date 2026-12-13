@@ -13,6 +13,7 @@
 
 import { programTable } from './raise.mjs';
 import { decode } from './arm64-decode.mjs';
+const HEAP_OFF = (process.env.RAISE_HEAP_OFF || '').split(',');   // read once (off() runs per rule per instruction)
 
 const M32 = 0xffffffffn, M64 = (1n << 64n) - 1n;
 const f64 = (v) => { const b = new DataView(new ArrayBuffer(8)); b.setBigUint64(0, v & M64); return b.getFloat64(0); };
@@ -335,7 +336,7 @@ export class HeapRules {
     }
     return null;
   }
-  off(rule) { return (process.env.RAISE_HEAP_OFF || '').split(',').includes(rule); }
+  off(rule) { return HEAP_OFF.includes(rule); }
   hit(rule) { this.counts[rule] = (this.counts[rule] || 0) + 1; return true; }
 
   // ---------------------------------------------------------------- shape words

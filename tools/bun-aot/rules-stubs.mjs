@@ -18,12 +18,13 @@
 // checks the refinement.
 import { decode } from './arm64-decode.mjs';
 import { slotName } from './bunops.mjs';
+const FAMILY_NAMES = process.env.RAISE_FAMILY_NAMES;   // read once
 
 const reg = (o) => (o && o.t === 'reg' ? (o.k === 'sp' || o.k === 'wsp' ? 'sp' : 'x' + o.i) : null);
 const immOf = (o) => Number(o.v) * 2 ** (typeof o.shift === 'number' ? o.shift : o.shift === 'lsl' ? o.amt : 0);
 
 /** families refineStub resolves from code (RAISE_FAMILY_NAMES degrades these to the family) */
-const REFINED = /^(BuiltinCell|CallMethodById|ArrayLiteral|StoreStringConstant|Concatenate|BinaryOperation|ValueEqualsCharacters|StringEqualsCharacters|ValueEqualsLiteralOfLength|StringEqualsLiteralOfLength|UnaryOperation|AllocateCell|CallValue|CallValueWithoutThis|CallValueCell|CallValueCellWithoutThis|CallMethodAtSite|CallMethodAtSiteLending|ReadAtSite|ReadAtSiteAskingStructureFirst|WriteBarrier)$/;
+const REFINED = /^(BuiltinCell|CallMethodById|ArrayLiteral|StoreStringConstant|Concatenate|BinaryOperation|ValueEqualsCharacters|StringEqualsCharacters|ValueEqualsLiteralOfLength|StringEqualsLiteralOfLength|UnaryOperation|AllocateCell|CallValue|CallValueWithoutThis|CallValueCell|CallValueCellWithoutThis|CallMethodAtSite|CallMethodAtSiteLending|ReadAtSite|ReadAtSiteAskingStructureFirst|WriteBarrier|RegExpMatchLiteral)$/;
 
 /** the family part of a stub name (`CallValue.Ordinary.n2` -> CallValue) */
 const familyOf = (name) => name.replace(/->.*$/, '').replace(/#\d+$/, '').split('.')[0];
@@ -102,7 +103,7 @@ export function stubEntryReads(R, t) {
 /** family / body name -> the variant name raise.mjs's rules key on (or the name unchanged) */
 export function refineStub(R, name, target) {
   if (!name || target === undefined) return name;
-  if (process.env.RAISE_FAMILY_NAMES && REFINED.test(familyOf(name)) && !name.includes('->')) name = familyOf(name);
+  if (FAMILY_NAMES && REFINED.test(familyOf(name)) && !name.includes('->')) name = familyOf(name);
   const fam = familyOf(name);
   // a builtin cell whose number the map does not carry (v5): `ldur x0, [x26, #-24]; ldr x0, [x0, #8n]; cbz x0,
   // slow; ret` + slow `mov w9, #n`: the entry reads cell n of the instance's cell table
@@ -209,6 +210,7 @@ export function refineStub(R, name, target) {
     return n ? `NewClosure.n${n}` : name;
   }
   if (name === 'AllocateCell') return 'AllocateCell.Any';
+  if (name === 'RegExpMatchLiteral') return regExpTestOfX0(R, target) ? 'RegExpMatchLiteral.TestOfX0' : name;
   if (name === 'UnaryOperation') return unaryKind(R, target) || name;
   if (name === 'StoreStringConstant') return storeStringSlot(R, target) || name;
   if (name === 'Concatenate') return concatArity(R, target) || name;
@@ -253,6 +255,19 @@ function storeStringSlot(R, t) {
       return `StoreStringConstant.n${o[1].disp / 8}(${reg(o[1].base)})`;
   }
   return null;
+}
+
+/** v5 RegExpMatchLiteral (w9 = the literal's record, x1 = its cached RegExp, x0 = the string): a test when the
+ *  body starts `mov x2, x0` and its fast path answers the JS booleans `mov x0, #7; ret` / `mov x0, #6; ret` */
+function regExpTestOfX0(R, t) {
+  const first = decode(R.img.word(t), t);
+  if (first.mnemonic !== 'mov' || reg(first.ops[0]) !== 'x2' || reg(first.ops[1]) !== 'x0') return false;
+  const seen = new Set();
+  for (let a = t + 4, n = 0; n < 120 && a + 8 <= R.img.codeSize; n++, a += 4) {
+    const i = decode(R.img.word(a), a), j = decode(R.img.word(a + 4), a + 4);
+    if (i.mnemonic === 'mov' && reg(i.ops[0]) === 'x0' && i.ops[1].t === 'imm' && j.mnemonic === 'ret') seen.add(immOf(i.ops[1]));
+  }
+  return seen.has(7) && seen.has(6);
 }
 
 /** ArrayLiteral: the butterfly header it writes, `mov x16, #(capacity << 32 | length)` -> ArrayLiteral.n<length> */
