@@ -2518,6 +2518,12 @@ export class Raiser {
       if (flags.ne !== undefined) return cc === 'ne' ? flags.ne : cc === 'eq' ? `!(${flags.ne})` : null;
       if (flags.hs !== undefined) return cc === 'hs' ? flags.hs : cc === 'lo' ? `!(${flags.hs})` : null;
     }
+    // 32-bit signed overflow of `cmp w, #imm` (a subtraction): w - imm leaves the int32 range. `cmp w, #5; b.vs`
+    // tests a 32-bit integer slot (rep 5) for its undefined / null words 0x80000000..0x80000004 (m21-intsentinel)
+    if (flags.kind === 'i' && flags.w && (cc === 'vs' || cc === 'vc') && flags.b && flags.b.c !== undefined && flags.b.c < 4096n && flags.a && flags.a.e) {
+      const d = `((${flags.a.e} | 0) - ${Number(flags.b.c)})`;
+      return cc === 'vs' ? `(${d} < -2147483648)` : `(${d} >= -2147483648)`;
+    }
     // 64-bit signed overflow of a JS-number-sized integer (|x| < 2^53, from fcvtzs / an int32) against a small
     // immediate: never (`cmn x1, #1; cinc x1, x1, vs` undoes fcvtzs saturation at INT64_MAX)
     if (flags.kind === 'i' && !flags.w && (cc === 'vs' || cc === 'vc') && flags.b && flags.b.c !== undefined && BigInt.asIntN(64, flags.b.c) > -(1n << 32n) && BigInt.asIntN(64, flags.b.c) < (1n << 32n)) return cc === 'vc';
@@ -3233,6 +3239,14 @@ export class Raiser {
       }
       if (f === 'internal') { plan.push(null); continue; }                       // an engine word of the new cell: not JS-visible
       const r = regs[k], fp = r.startsWith('d');
+      // an integer slot that also holds undefined / null (rep 5, 32-bit: 0x80000002 / 0x80000003; rep 8, a whole
+      // word: 0x4000 / 0x4001 << 48, 0x4002 << 48 being the not-defined marker): those words are the JS values
+      // (`o.x = undefined` into a field the literal made with an integer; m21-singleton)
+      if ((f.rep === 5 || f.rep === 8) && !isLoad && !fp && F[r] && F[r].k === 'c' && !r.startsWith('d') && !this.heap.off('int-sentinels')) {
+        const v = ws[k] ? F[r].v & 0xffffffffn : BigInt.asUintN(64, F[r].v), base = f.rep === 5 && ws[k] ? 0x80000000n : f.rep === 8 && !ws[k] ? 0x4000n << 48n : null;
+        const step = f.rep === 5 ? 1n : 1n << 48n, sv = base === null ? null : v === base + 2n * (f.rep === 5 ? 1n : 0n) ? 'undefined' : v === base + (f.rep === 5 ? 3n : step) ? 'null' : null;
+        if (sv) { plan.push({ r, t: 'v', name: f.name, e: sv }); continue; }
+      }
       // a 32-bit JSValue slot (SlotData representation 3, 2.1.339: `meter`, `atStart` set to undefined by a
       // 32-bit store): a stored immediate (null 2, false 6, true 7, undefined 10) is that JS value
       if (f.rep === 3 && !isLoad && ws[k] && !fp && F[r] && F[r].k === 'c' && [2n, 6n, 7n, 10n].includes(F[r].v & 0xffffffffn)) {
@@ -3254,7 +3268,9 @@ export class Raiser {
         else if (sf && sf.k === 'rt') e = usedLocal(r);
         if (e === null) return false;
       }
-      plan.push({ r, t, name: f.name, e, gs: !isLoad && F[r] && F[r].gs, off, sf: !isLoad ? F[r] : undefined });
+      // a load of such a slot: undefined / null read back as their words, for the code's own tests
+      const sent = isLoad && !this.heap.off('int-sentinels') && ((f.rep === 5 && ws[k] && t === 'w') || (f.rep === 8 && !ws[k] && t === 'i')) ? f.rep : undefined;
+      plan.push({ r, t, name: f.name, e, gs: !isLoad && F[r] && F[r].gs, off, sf: !isLoad ? F[r] : undefined, sent });
     }
     const obj = usedLocal(br);
     if (plan.some((p) => p && p.priv !== undefined)) {
@@ -3275,7 +3291,7 @@ export class Raiser {
         if (isLoad && (p.t === 'cv' || p.t === 'v')) { const ff = this.dep('F' + shape + ':' + p.off, this.fieldFacts && this.fieldFacts.get(shape + ':' + p.off)); if (ff && ff.shape !== undefined) p.shape = ff.shape; }
         else if (!isLoad) this.noteField(shape + ':' + p.off, p.sf);
       }
-      if (isLoad && p.t === 'cv') { setRt(p.r, 'v', acc); F[p.r].cptr = true; if (p.c3) F[p.r].c3 = true; if (p.shape !== undefined) F[p.r].shape = p.shape; } else if (isLoad) { setRt(p.r, p.t, acc); if (p.shape !== undefined) F[p.r].shape = p.shape; }
+      if (isLoad && p.t === 'cv') { setRt(p.r, 'v', acc); F[p.r].cptr = true; if (p.c3) F[p.r].c3 = true; if (p.shape !== undefined) F[p.r].shape = p.shape; } else if (isLoad) { setRt(p.r, p.t, p.sent ? `$isent${p.sent}(${acc})` : acc); if (p.shape !== undefined) F[p.r].shape = p.shape; }
       else if (p.gs) st(`Object.defineProperty(${obj}, ${JSON.stringify(p.name)}, { ...${p.e}, enumerable: true, configurable: true });`);
       else st(`${acc} = ${p.e};`);
     }
@@ -4769,7 +4785,9 @@ export class Raiser {
     }
     // a class's prototype (x0 = the class) -> x10, filled into the per-class cache the caller reads first
     // (the register-preserving form takes the class in x1, often reloaded from the frame by its per-site thunk)
-    if (/->GetClassPrototype$/.test(name)) { const c = val(/^CallOperationPreservingRegisters/.test(name) ? 'x1' : 'x0'); if (c === null) return fail('stub:GetClassPrototype-args'); return set('x10', 'v', `${/^-?\d/.test(c) ? `(${c})` : c}.prototype`); }
+    // (the TailCallOperation.Instance form looks the class's structure up in a cache first: x1 = the class;
+    // 2.1.339 f1899, `new C()` in a lazy static getter)
+    if (/->GetClassPrototype$/.test(name)) { const c = val(/^(CallOperationPreservingRegisters|TailCallOperation\.Instance)/.test(name) ? 'x1' : 'x0'); if (c === null) return fail('stub:GetClassPrototype-args'); return set('x10', 'v', `${/^-?\d/.test(c) ? `(${c})` : c}.prototype`); }
     // instanceof: x0 = the value, x1 = the class (Constructor: through its Symbol.hasInstance) or the prototype -> w0
     if (name === 'InstanceOf.GlobalBinding') {
       const v = val('x0'), b = this.globalBinding(null, F.x1);
@@ -5531,6 +5549,8 @@ ${this.heap.prelude()}  const G = {};
       Object.defineProperty(o, k, d); }
     return c; };
   // a capture word stored into a cell that becomes a class (see fieldAccess): kept as the cell's $c
+  const $isent5 = (v) => (v === undefined ? -2147483646 : v === null ? -2147483645 : v);
+  const $isent8 = (v) => (v === undefined ? 4611686018427387904 : v === null ? 4611967493404098560 : v);
   const $capw = (o, k, v) => { if (!Object.prototype.hasOwnProperty.call(o, "$c")) Object.defineProperty(o, "$c", { value: [], writable: true, configurable: true }); o.$c[k] = v; };
   const $defMethod = (c, k, f, fl) => { const o = fl & 1 ? c : c.prototype, d = Object.getOwnPropertyDescriptor(o, k) || { configurable: true, enumerable: false };
     if (fl & 2) { delete d.value; delete d.writable; d.get = f; } else if (fl & 4) { delete d.value; delete d.writable; d.set = f; } else { delete d.get; delete d.set; d.value = f; d.writable = true; }
