@@ -71,7 +71,7 @@ function readsSiteTable(R, t) {
 }
 
 // the operand registers of stubs these rules raise (a caller may pass its own argument straight through)
-const OPERANDS = [[/^StringEqualsValue$/, ['x11', 'x12']], [/^UnaryOperation(\.|$)/, ['x0']], [/^BinaryOperation(\.|$)/, ['x0', 'x1']], [/^GetByValAtKnownIndex\./, ['x0']], [/^ValueIsTruthy\(x\d+\)$/, null], [/^ToBoolean\(x\d+\)$/, null], [/^ToBoolean$/, ['x0']], [/^ValueIsTruthy$/, ['x0']], [/^Equal\./, ['x0', 'x1']], [/^DistinctStringsAreEqual(\.|$)/, ['x11', 'x12']],
+const OPERANDS = [[/^StringEquals(Value|Nullable)$/, ['x11', 'x12']], [/^UnaryOperation(\.|$)/, ['x0']], [/^BinaryOperation(\.|$)/, ['x0', 'x1']], [/^GetByValAtKnownIndex\./, ['x0']], [/^ValueIsTruthy\(x\d+\)$/, null], [/^ToBoolean\(x\d+\)$/, null], [/^ToBoolean$/, ['x0']], [/^ValueIsTruthy$/, ['x0']], [/^Equal\./, ['x0', 'x1']], [/^DistinctStringsAreEqual(\.|$)/, ['x11', 'x12']],
   [/^GetByVal(Cached)?(Cells)?KeepingRegisters(\.|$)/, ['x0', 'x1']], [/^ReadLengthAtSite(\.|$)/, ['x2']], [/^ArrayPush(\.|$)/, ['x1', 'x2']], [/^BoxNumber\.DoubleToX10$/, ['d0']], [/^PutById(AtSite)?(\.(Strict|Sloppy|Define))?(\.n\d+)?$/, ['x0', 'x1', 'x9']]];
 const ENTRY_READS = /^((Value|String)Equals(LiteralOfLength|Characters)(\.|$)|ReadTruthAtSite)/;   // v5: the bare family name (2.1.339 f1669)
 
@@ -143,6 +143,35 @@ export function refineStub(R, name, target) {
       if ((i.mnemonic === 'ldur' || i.mnemonic === 'ldr') && reg(i.ops[0]) === 'x17' && i.ops[0].k === 'w' && i.ops[1].t === 'mem' && Number(i.ops[1].disp) === 4 && !i.ops[1].index
         && j.mnemonic === 'cmp' && reg(j.ops[0]) === 'x17' && j.ops[1].t === 'imm') return name.replace(/\.n\d+/, '.n' + Number(j.ops[1].v));
       if (i.mnemonic === 'ret') break;
+    }
+    return name;
+  }
+  // v5 leaves CallBoxedBuiltin bare: the receiver checks, then `mov x1, x8; b FORM` on the fast path (2.1.339 f4:
+  // ArraySlice, the arguments the int32 tests before it read: x0, x1) -> CallBoxedBuiltin.FORM.nN
+  if (name === 'CallBoxedBuiltin') {
+    let n = 0;
+    for (let a = target, k = 0; k < 40 && a + 8 <= R.img.codeSize; k++, a += 4) {
+      const i = decode(R.img.word(a), a), o = i.ops;
+      if (i.mnemonic === 'cmp' && o[0].t === 'reg' && /^x[0-5]$/.test(reg(o[0])) && o[1].t === 'reg' && reg(o[1]) === 'x27') n = Math.max(n, +reg(o[0]).slice(1) + 1);
+      if (i.mnemonic === 'mov' && reg(o[0]) === 'x1' && o[1].t === 'reg' && reg(o[1]) === 'x8') {
+        const b = decode(R.img.word(a + 4), a + 4);
+        if (b.mnemonic !== 'b' || !b.sem.br || !R.map || !R.map.target(b.sem.br.target)) return name;
+        const fam = R.stubName(b.sem.br.target);
+        return /^[A-Z]\w+$/.test(fam || '') ? `CallBoxedBuiltin.${fam}.n${n}` : name;
+      }
+      if (i.mnemonic === 'ret' || i.mnemonic === 'bl') return name;
+    }
+    return name;
+  }
+  // a string method with no arguments the map leaves `CallOperation` (v5, 2.1.339 f4): `tst x8, x28; b.ne G; ldurb
+  // w17, [x8, #5]; cmp w17, #2; b.ne G; mov x1, x8; b CallOperation...->String*; G: mov w9, #identifier; b generic`
+  // -> CallMethodOfBuiltinClass.Inline.n0#identifier (x8.name())
+  if (name === 'CallOperation') {
+    const t = (k) => format(decode(R.img.word(target + 4 * k), target + 4 * k)).replace(/, /g, ',');
+    const i1 = decode(R.img.word(target + 4), target + 4), b6 = decode(R.img.word(target + 24), target + 24);
+    if (t(0) === 'tst x8,x28' && i1.mnemonic === 'b.ne' && t(2) === 'ldurb w17,[x8,#5]' && t(3) === 'cmp w17,#2' && t(5) === 'mov x1,x8' && b6.mnemonic === 'b') {
+      const g = i1.sem.br.target, m = decode(R.img.word(g), g), j = decode(R.img.word(g + 4), g + 4);
+      if (m.mnemonic === 'mov' && reg(m.ops[0]) === 'x9' && m.ops[1].t === 'imm' && j.mnemonic === 'b') return `CallMethodOfBuiltinClass.Inline.n0#${immOf(m.ops[1])}`;
     }
     return name;
   }
@@ -501,9 +530,9 @@ export function stubRule(R, name, c) {
   }
   // ---- a string (x11) against any value (x12): w0 = 1 when the value is an equal string (v5, a string switch's
   // fallback compare: same cell, or a string cell with the same characters)
-  if (name === 'StringEqualsValue') {
+  if (name === 'StringEqualsValue' || name === 'StringEqualsNullable') {
     const a = val('x11'), b = val('x12');
-    if (a === null || b === null) { fail('stub:StringEqualsValue-args'); return true; }
+    if (a === null || b === null) { fail('stub:' + name + '-args'); return true; }
     set('x0', 'w', `(${a} === ${b} ? 1 : 0)`); return true;
   }
   // ---- the value in register r as a boolean -> w0 = 0/1

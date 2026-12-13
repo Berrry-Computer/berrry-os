@@ -1025,7 +1025,7 @@ export class Raiser {
    *  stored shape, 'c' + unit:closure:capture: a captured cell's shape), recorded with the value it saw: an
    *  incremental pass raises again only the bodies whose facts changed since (factsChanged) */
   dep(key, v) { const D = this._deps; if (D && !D.has(key)) D.set(key, v === undefined ? 'u' : JSON.stringify(v)); return v; }
-  factNow(key) { const k = key.slice(1), M = key[0] === 'r' ? this.retFacts : key[0] === 's' ? this.staticFacts : this.capShapes;
+  factNow(key) { const k = key.slice(1), M = key[0] === 'r' ? this.retFacts : key[0] === 'R' ? this.retRegs : key[0] === 's' ? this.staticFacts : this.capShapes;
     return M ? M.get(key[0] === 'c' ? k : key[0] === 's' ? k : +k) : undefined; }
   factsChanged(f) { const D = this.depsOf && this.depsOf.get(f); if (!D) return false;   // not raised (too large)
     for (const [k, v] of D) { const n = this.factNow(k); if ((n === undefined ? 'u' : JSON.stringify(n)) !== v) return true; } return false; }
@@ -1956,6 +1956,11 @@ export class Raiser {
           const rf = F.x0 && F.x0.k === 'rt' ? { t: F.x0.t, shape: F.x0.shape } : null, M = this.retFacts || (this.retFacts = new Map());
           const prev = M.get(f);
           M.set(f, prev === undefined ? rf : prev && rf && prev.t === rf.t ? { t: prev.t, shape: prev.shape === rf.shape ? prev.shape : undefined } : null);
+          // the object shapes other returned registers hold (2.1.339 f17 returns its option tables in x1..x3, and f4
+          // reads a flag byte of one): the meet over the returns, a register only while every return agrees
+          const RR = this.retRegs || (this.retRegs = new Map()), pr = RR.get(f), cur = {};
+          for (const r of S.exp) if (r !== 'x0' && /^x\d+$/.test(r) && F[r] && F[r].k === 'rt' && typeof F[r].shape === 'number') cur[r] = F[r].shape;
+          if (pr === undefined) RR.set(f, cur); else { const m = {}; for (const r of Object.keys(pr)) if (cur[r] === pr[r]) m[r] = pr[r]; RR.set(f, m); }
         }
         const exp = [...S.exp].filter((r) => locals.has(r) || F[r]);
         for (const r of exp) if (F[r] && F[r].k === 'opaque') fall(F[r].why, B.b);
@@ -2014,6 +2019,9 @@ export class Raiser {
 
   constAs(v, t, where) {
     if (t === 'v') { const j = jsConst(v, this.desc); if (j !== null) return j; }
+    // an untyped merge of a boxed int32 (tag 0xfffe in the top 16 bits) and a value: the int32 (2.1.339 f54932, an
+    // index of -1 boxed as `mov x22, #-0x1ffff00000001`; as a raw integer that word is -2^49 + low, never a count)
+    if (t === '?' && (BigInt.asUintN(64, v) >> 48n) === 0xfffen) return String(Number(BigInt.asIntN(32, v)));
     const n = BigInt.asIntN(64, v);
     if (n >= -(2n ** 53n) && n <= 2n ** 53n) return String(n);
     return `$wide("${BigInt.asUintN(64, v).toString(16)}")`;   // a raw word with no JS meaning (dead, or a fallback where used)
@@ -2379,6 +2387,9 @@ export class Raiser {
     st(`${sets.join(' ')} ${C.async ? usedLocal('x0') + ' = ' : ''}f${g}();`);
     for (const r of C.def) { F[r] = RT(r.startsWith('d') ? 'f' : '?'); if (C.exp.has(r) && !(C.async && r === 'x0')) st(`${usedLocal(r)} = G.${r};`); }
     if (C.async) F.x0 = RT('v');
+    const rr = this.dep('R' + g, this.retRegs && this.retRegs.get(g));
+    if (rr) for (const [r, sh] of Object.entries(rr)) if (C.def.has(r) && F[r] && F[r].k === 'rt' && (F[r].t === 'v' || F[r].t === '?')) F[r].shape = sh;
+    if (C.async) { /* x0 is the promise */ }
     else if (C.def.has('x0') && this.dep('r' + g, this.retFacts && this.retFacts.get(g))) { const rf = this.retFacts.get(g); F.x0 = RT(rf.t); if (rf.shape !== undefined) F.x0.shape = rf.shape; }
   }
 
@@ -2579,6 +2590,28 @@ export class Raiser {
     for (let k = 0; k < nf; k++) { const w = img.u32(L + T.layoutDataSize + 12 * k + 8); M.set(w & 0xffffff, { k, rep: w >>> 24 }); }
     this.privSlotCache.set(shape, M);
     return M;
+  }
+  /** a method kept in an object literal's layout (SlotData representation 0x12, 2.1.339 f17's option table): a
+   *  u32 word at the field's slot (0 when made) and the scope cell it closes over, compressed (>> 3), in the
+   *  unnamed slot 4 bytes after it. The layout's operand words after its FieldData give the closure: the word
+   *  before (rep 2 << 24 | scope slot) is its closure number (the one NewSlimClosure's x9 uses).
+   *  -> {at: 'word' | 'scope', name, closure} for a slot of such a field, else null */
+  methodSlot(shape, off) {
+    if (typeof shape !== 'number') return null;
+    this.methodSlotCache ||= new Map();
+    const key = shape + ':' + off;
+    if (this.methodSlotCache.has(key)) return this.methodSlotCache.get(key);
+    let r = null;
+    const T = this.desc.programTables || {}, lays = programTable(this.img, T.layoutsIndex), img = this.img, fs = this.layoutFields(shape);
+    const own = fs && fs.get(off), prev = fs && fs.get(off - 4), fld = own && own.rep === 0x12 ? own : !own && prev && prev.rep === 0x12 ? prev : null;
+    if (fld && lays && shape < lays.n && img.u32(lays.at + 4 * shape) && !fs.get(0)?.scope) {
+      const L = img.off + img.sections.ProgramTables[0] + img.u32(lays.at + 4 * shape), nf = img.dv.getUint16(L + 16, true), E = L + T.layoutDataSize + 12 * nf;
+      const scope = (fld === own ? off + 4 : off) | (2 << 24), n = img.u32(E), hits = [];
+      for (let k = 2; k <= 2 * Math.min(n, 64); k++) if (img.u32(E + 4 * k) === scope) hits.push(img.u32(E + 4 * k - 4));
+      if (hits.length === 1 && hits[0] > 0 && hits[0] < 0x1000000) r = { at: fld === own ? 'word' : 'scope', name: fld.name, closure: hits[0] };
+    }
+    this.methodSlotCache.set(key, r);
+    return r;
   }
   layoutFields(shape) {
     this.layoutCache ||= new Map();
@@ -2847,6 +2880,10 @@ export class Raiser {
       }
       const sf0 = off < 16 && typeof shape === 'number' ? this.layoutFields(shape) : null;
       if (off < 16 && !(sf0 && sf0.get(off)?.scope)) { if (isLoad || shape === undefined) return false; plan.push(null); continue; }   // header words of a new cell
+      // a layout method's two words (methodSlot): the word is 0 when made, the scope slot gives the closure
+      const ms = !isLoad && ws[k] ? this.methodSlot(shape, off) : null;
+      if (ms && ms.at === 'word' && regs[k] === 'zr') { plan.push(null); continue; }
+      if (ms && ms.at === 'scope' && F[regs[k]] && F[regs[k]].k === 'rt' && F[regs[k]].cptr) { plan.push({ r: regs[k], t: 'v', name: ms.name, e: `$closure(${this.closureId(ms.closure)}, [${usedLocal(regs[k])}])` }); continue; }
       const f = this.fieldAt(off, shape);
       if (!f || (f === 'internal' && isLoad)) return false;
       if (f === 'internal') { plan.push(null); continue; }                       // an engine word of the new cell: not JS-visible
