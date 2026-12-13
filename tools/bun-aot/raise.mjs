@@ -2287,6 +2287,10 @@ export class Raiser {
     // a JS value against an empty cache row's key (0, never a JS value's word): the cache misses
     if (m === 'cmp' && fa && fbE && ((fa.k === 'rt' && fa.t === 'v' && fbE.k === 'c' && fbE.emptyCache) || (fbE.k === 'rt' && fbE.t === 'v' && fa.k === 'c' && fa.emptyCache))) return { kind: 'const', eq: false };
     if ((fa && fa.k === 'structw') || (o[1] && o[1].t === 'reg' && F[rk(o[1])] && F[rk(o[1])].k === 'structw')) return { kind: 'structw' };
+    // an array's storage pointer against a literal's shared copy-on-write storage (a static + 16): the guard of
+    // an inlined `literal.includes(v)`; a JS array has no storage identity, so taken as different and the
+    // generic search runs (2.1.339 f1752)
+    if (m === 'cmp' && fa && fbE && fa.k === 'rt' && fa.t === 'bf' && fbE.k === 'rt' && fbE.t === 'i') return { kind: 'const', eq: false };
     // a function's structure id against the instance's ordinary-function structure (an inlined
     // f.bind(...) allocating the bound function itself): not taken as equal, the code's generic bind runs
     if (m === 'cmp' && fa && o[1] && o[1].t === 'reg' && F[rk(o[1])] && ((fa.k === 'sid' && F[rk(o[1])].k === 'ifld' && F[rk(o[1])].name === 'functionStructure') || (fa.k === 'ifld' && fa.name === 'functionStructure' && F[rk(o[1])].k === 'sid'))) return { kind: 'const', eq: false };
@@ -3764,6 +3768,9 @@ export class Raiser {
     if (name === 'NumberOfAnyValue') { const v = val('x1'); if (v === null) return fail('stub:NumberOfAnyValue-args'); return set('x0', 'v', `(+${v})`); }
     // list[d0] (the list in x1, moved there by the per-register thunk): the fast path's miss (a hole, an index out
     // of range or not an integer, a list not as made)
+    // the index of v (x2) in array x1 (String.*: v a string; .Values, .ValuesAndHoles: the storage kind), -1 when absent; -2 = not decided here (NaN, undefined: holes and SameValueZero
+    // differ from indexOf), the caller then runs Array.prototype.includes
+    if (/^ArrayIndexOf(Value|String)(\.\w+)?$/.test(name)) { const a = val('x1'), v = val('x2'); if (a === null || v === null) return fail('stub:ArrayIndexOfValue-args'); return set('x0', 'i', `((${v}) !== (${v}) || (${v}) === undefined ? -2 : ${a}.indexOf(${v}))`); }
     if (/^ArrayGetAtNumber(\.|$)/.test(name)) { const a = val('x1'), i = val('d0'); if (a === null || i === null) return fail('stub:ArrayGetAtNumber-args'); return set('x0', 'v', `${a}[${i}]`); }
     if (/^UnaryOperation\.ToString(\.|$)/.test(name)) { const v = val('x0'); if (v === null) return fail('stub:ToString-args'); return set('x0', 'v', `String(${v})`); }
     if ((m = /^CreateConstant\.String\((x\d+)\)$/.exec(name))) {
@@ -4619,7 +4626,7 @@ export class Raiser {
     // (a trailing #N: the thunk family whose call site sets w9; the form already names the method)
     if ((m = /^CallMethodOf(?:Proven)?BuiltinClass(?:AtSite)?(ByValue|WithSharedPattern)?\.(\w+)\.n(\d+)(?:#N)?$/.exec(name))) {
       const nm = this.builtinMethodName(m[2]), thisv = val('x8'), args = this.argList(+m[3], F, F0, usedLocal);
-      if (!nm || thisv === null || args.includes(null)) return fail('stub:CallMethodOfBuiltinClass-args');
+      if ((!nm && !(m[1] === 'ByValue' && m[2] === 'Any')) || thisv === null || args.includes(null)) return fail('stub:CallMethodOfBuiltinClass-args');
       if (m[1] === 'ByValue') { const fn = val('x10'); if (fn === null) return fail('stub:CallMethodOfBuiltinClass-args'); return set('x0', 'v', `${fn}.call(${[thisv, ...args].join(', ')})`); }
       return set('x0', 'v', `${thisv}[${JSON.stringify(nm)}](${args.join(', ')})`);
     }

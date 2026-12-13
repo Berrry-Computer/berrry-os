@@ -166,7 +166,17 @@ export function refineStub(R, name, target) {
         const fam = R.stubName(b.sem.br.target);
         return /^[A-Z]\w+$/.test(fam || '') ? `${name}.${fam}.n${n}` : name;
       }
-      if (i.mnemonic === 'ret' || i.mnemonic === 'bl') return name;
+      if (i.mnemonic === 'ret' || i.mnemonic === 'bl') break;
+    }
+    // no single form (2.1.339 f1736: an inlined concat behind several receiver checks): the receiver test's slow
+    // path is the plain call of the method value, `b.ne CallValue`, whose argument count is the call's ->
+    // CallMethodOfBuiltinClassByValue.Any.nN (x10.call(x8, x0..))
+    if (name === 'CallMethodOfBuiltinClassByValue') {
+      const i0 = decode(R.img.word(target), target), i1 = decode(R.img.word(target + 4), target + 4);
+      if (format(i0).replace(/, /g, ',') === 'tst x8,x28' && i1.mnemonic === 'b.ne' && i1.sem.br && R.map && R.map.target(i1.sem.br.target) && /^CallValue(\.|$)/.test(R.stubName(i1.sem.br.target) || '')) {
+        const c = callArgc(R, i1.sem.br.target);
+        if (c !== null) return `${name}.Any.n${c}`;
+      }
     }
     return name;
   }
