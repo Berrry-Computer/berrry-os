@@ -79,6 +79,13 @@ const ENTRY_READS = /^((Value|String)Equals(LiteralOfLength|Characters)(\.|$)|Re
  *  straight-line stretch of its body, through unconditional jumps (up to the first branch or call).
  *  raise.mjs's summaries count them as uses of the caller, so an argument only a stub reads is passed in. */
 export function stubEntryReads(R, t) {
+  // a named entry that starts with argument moves (`mov x2, x0` four bytes ahead of v5's ReadAtSite.OfAnyValue,
+  // 2.1.339 f1642): the moved-from registers are read, whatever the body reads
+  const lead = R.thunkMoves && t >= 0 && t + 4 <= R.img.codeSize ? R.thunkMoves(t).map(([, from]) => from).filter((r) => typeof r === 'string' && /^x([0-9]|1[0-5])$/.test(r)) : [];
+  const rest = stubEntryReads0(R, t);
+  return lead.length ? [...new Set([...rest, ...lead])] : rest;
+}
+function stubEntryReads0(R, t) {
   // only the stubs these rules raise whose entry moves an argument (`mov x11, x0`): other stub bodies read
   // scratch registers in their prologue, which would make every caller pass them all
   const nm = R.stubName(t) || '';

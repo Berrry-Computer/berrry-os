@@ -357,6 +357,10 @@ export class Raiser {
     this.hostModuleFns = new Set();
     this.hostBodyFns = new Set();
     this.hostRestFns = new Set();
+    // a static Object function's Body (Object.fromEntries after a map(), canary m20-fromentries, 2.1.339 f2177):
+    // no this, its arguments from x0 (the host-module Body convention)
+    const staticBody = (r) => r && r.kind === 'Body' && /\/ObjectConstructor\.ts$/.test(r.source || '');
+    if (jb) this.hostFns.forEach((_, f) => { if (staticBody(this.rec(f))) this.hostBodyFns.add(f); });
     if (hm) this.starts.forEach((_, f) => {
       const r = this.rec(f);
       if (!r || !r.source || !hm.prefixes.some((p) => r.source.startsWith(p))) return;
@@ -404,6 +408,7 @@ export class Raiser {
         if (!hp || (hp[0] !== '%' && hp[0] !== '=' && hp[0] !== '@' && hp.split('.').reduce((o, k) => (o == null ? o : o[k]), globalThis) === undefined)) continue;
         this.fnRecs.set(+f, r);
         this.hostFns.set(+f, hp);
+        if (staticBody(r)) this.hostBodyFns.add(+f);
       }
       this.closureEntry.forEach((g, k) => { if (this.fnRecs.has(g)) this.closureEntry.delete(k); });
       this.stats.namedBuiltins = this.fnRecs.size;
@@ -2727,6 +2732,7 @@ export class Raiser {
   thunkMoves(t) {
     const out = [];
     for (let a = t, n = 0; n < 6; n++) {
+      if (a < 0 || a + 4 > this.img.codeSize) break;
       const i = decode(this.img.word(a), a);
       if (i.mnemonic === 'mov' && i.ops[0].t === 'reg' && i.ops[1].t === 'reg' && !isW(i.ops[0]) && !isW(i.ops[1]) && rk(i.ops[1]) !== 'sp') { out.push([rk(i.ops[0]), rk(i.ops[1])]); a += 4; continue; }
       if (i.mnemonic === 'b' && i.sem && i.sem.br && n > 0 && out.length) { a = i.sem.br.target; continue; }
