@@ -5,6 +5,7 @@
 // read instead of an empty list. Seeded once (starterSeeded), never re-added:
 // deleting it is the expected way to finish reading it.
 var STARTER_TITLE = 'Welcome to Berrry OS'
+var PAGE_LIMIT = 32
 var STARTER_BODY = [
   '# Welcome to Berrry OS',
   '',
@@ -52,7 +53,8 @@ module.exports = {
     // Never reopen with the soft keyboard up from a previous session, whether
     // on the list or inside a note.
     if (softKeyboardHost(env)) { env.state.focus = null; env.state.keyboardOpen = false }
-    seedStarter(env)
+    // Existing notebooks retain their notes; a new notebook starts empty.
+    env.state.starterSeeded = true
   },
 
   // Input is handled here; render() is draw-only. Note rows are addressed by
@@ -89,13 +91,15 @@ module.exports = {
       if (filtered.length > 0) {
         s.activeId = filtered[0].id
         s.keyboardOpen = true
-      } else if (s.query.length > 0) {
+      } else if (s.query.length > 0 && s.notes.length < PAGE_LIMIT) {
         var id = s.nextId++
         s.notes.push({ id: id, title: s.query, modified: Date.now() })
         env.fs.write('notes/' + id + '.txt', s.query + '\n')
         s.query = ''
         s.activeId = id
         s.keyboardOpen = true
+      } else if (s.query.length > 0) {
+        s.notebookFull = true
       }
       return true
     }
@@ -188,7 +192,35 @@ module.exports = {
     ctx.clear('#FFFFFF')
     ctx.setColor('#000000')
 
-    var ly = layoutY(drawHeader(ctx, env, 'Notes'))
+    var ly = layoutY(drawHeader(ctx, env, 'Notebook'))
+
+    // A compact binder spine and index tabs evoke an organizer while leaving
+    // room for the search field and the actual pages on small screens.
+    var coverH = Math.max(uiPx(env, 90), uiMinTouchPx(env) * 2)
+    var coverY = ly.reserve(coverH)
+    ctx.setColor('#000000')
+    ctx.fillRect(PAD, coverY, W - PAD * 2, coverH)
+    ctx.setColor('#FFFFFF')
+    ctx.fillRect(PAD + GAP * 3, coverY + GAP * 2, W - PAD * 2 - GAP * 5, coverH - GAP * 4)
+    ctx.setColor('#000000')
+    ctx.setFont(FONT.section)
+    ctx.fillText('ORGANIZER', PAD + GAP * 5, coverY + GAP * 4)
+    ctx.setFont(FONT.small)
+    ctx.fillText(s.notes.length >= PAGE_LIMIT ? 'Full · 32 pages' : s.notes.length + ' / ' + PAGE_LIMIT + ' pages used', PAD + GAP * 5, coverY + coverH - GAP * 5)
+    ly.gap(GAP * 2)
+
+    var tabH = Math.max(uiPx(env, 28), FONT.small + GAP * 2)
+    var tabY = ly.reserve(tabH)
+    var tabW = Math.floor((W - PAD * 2) / 3)
+    ctx.setColor('#000000')
+    ctx.fillRect(PAD, tabY, tabW, tabH)
+    ctx.setColor('#FFFFFF')
+    ctx.setFont(FONT.small)
+    ctx.fillText('NOTES', PAD + GAP * 2, midTextY(ctx, tabY, tabH))
+    ctx.setColor('#000000')
+    ctx.strokeRect(PAD + tabW, tabY, tabW * 2, tabH)
+    ctx.fillText('INDEX', PAD + tabW + GAP * 2, midTextY(ctx, tabY, tabH))
+    ctx.fillRect(PAD, tabY + tabH - RULE, W - PAD * 2, RULE)
 
     // Search/create field (round 4: the todo field's natural height)
     var fieldH = Math.max(uiPx(env, 44), uiMinTouchPx(env) - GAP)
@@ -201,7 +233,7 @@ module.exports = {
       h: fieldH,
       focused: fieldFocusOpt(env),
       managed: true,
-      placeholder: 'New note or search...'
+      placeholder: 'Page title or search...'
     })
 
     // drawTextField only paints its placeholder while unfocused -- so an empty
@@ -209,7 +241,7 @@ module.exports = {
     // caret (an unfocused field already shows the placeholder).
     if (!s.query && (!softKeyboardHost(env) || s.focus === 'search')) {
       // Same gray hint the stdlib field draws.
-      drawFieldPlaceholder(ctx, 'New note or search...', PAD + GAP * 2, fy, W - PAD * 2 - GAP * 3, fieldH, { env: env })
+      drawFieldPlaceholder(ctx, 'Page title or search...', PAD + GAP * 2, fy, W - PAD * 2 - GAP * 3, fieldH, { env: env })
     }
 
     ly.gap(GAP * 2)
@@ -229,11 +261,11 @@ module.exports = {
 
     if (filtered.length === 0 && s.query.length > 0) {
       ctx.setFont(FONT.body)
-      centerText(ctx, 'Enter to create "' + s.query + '"', ly.y + PAD, W)
+      centerText(ctx, s.notes.length >= PAGE_LIMIT ? 'Notebook full — 32 pages' : 'Press Enter to make a page', ly.y + PAD, W)
     } else if (filtered.length === 0) {
       drawEmptyState(ctx, env, ly.y, {
-        title: 'No notes yet',
-        body: 'Type a title in the field above and press Enter to start a note. Notes are saved as plain text files.'
+        title: 'A fresh notebook',
+        body: 'Type a page title above and press Enter to begin. Your pages are saved as plain text.'
       })
     }
 
@@ -255,12 +287,14 @@ module.exports = {
       ctx.fillText(dateStr, W - PAD - dateW, midTextY(ctx, iy, itemH - RULE))
 
       ctx.setFont(FONT.body)
-      ctx.fillText(truncateText(ctx, note.title || 'Untitled', W - PAD * 2 - dateW - GAP * 3), PAD,
+      ctx.fillText(truncateText(ctx, note.title || 'Untitled', W - PAD * 2 - dateW - GAP * 6), PAD + GAP * 3,
                    midTextY(ctx, iy, itemH - RULE))
 
       if (isPressed) ctx.setColor('#000000')
 
+      // A punched margin and ruled rows suggest loose-leaf organizer pages.
       ctx.fillRect(PAD, iy + itemH - RULE, W - PAD * 2, RULE)
+      ctx.strokeRect(PAD + GAP, iy + Math.floor(itemH / 2) - GAP / 2, GAP, GAP)
 
       env.hitZone(0, iy, W, itemH, 'note:' + note.id)
     }
@@ -314,6 +348,7 @@ module.exports = {
     var s = env.state
     if (!s.notes) s.notes = []
     if (!s.nextId) s.nextId = 1
+    if (s.notes.length >= PAGE_LIMIT) { s.notebookFull = true; return }
 
     var id = s.nextId
     while (this._findNote(s.notes, id)) id++

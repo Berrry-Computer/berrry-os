@@ -451,10 +451,23 @@ function _tileNode(env, t) {
   return {
     key: t.key, x: t.x, y: t.y, w: t.w, h: t.h, z: t.z, hit: t.hit,
     deps: [t.w, t.h, t.spec, t.label.text, t.label.size, t.iconX, t.iconY, t.iconSize,
-           t.labelX, t.labelY, !!t.pressed],
+           t.labelX, t.labelY, !!t.pressed, !!t.isNew],
     draw: function(ctx, ox, oy) {
       if (t.pressed) _drawPressed(ctx, ox + t.iconX, oy + t.iconY, t.iconSize);
       env.renderIcon(t.spec, { x: ox + t.iconX, y: oy + t.iconY, w: t.iconSize, h: t.iconSize });
+      if (t.isNew) {
+        ctx.setFont(FONT.tiny);
+        var badgeW = Math.ceil(ctx.measureText('NEW').width) + 10;
+        var badgeH = FONT.tiny + 6;
+        var badgeX = ox + Math.min(t.w - badgeW, t.iconX + t.iconSize - badgeW / 2);
+        var badgeY = oy + t.iconY;
+        ctx.setColor('#FFFFFF');
+        ctx.fillRect(badgeX - 2, badgeY - 2, badgeW + 4, badgeH + 4);
+        ctx.setColor('#000000');
+        ctx.fillRect(badgeX, badgeY, badgeW, badgeH);
+        ctx.setColor('#FFFFFF');
+        ctx.fillText('NEW', badgeX + 5, badgeY + 3);
+      }
       ctx.setColor('#000000');
       ctx.setFont(t.label.size);
       ctx.fillText(t.label.text, ox + t.labelX, oy + t.labelY);
@@ -554,6 +567,7 @@ module.exports = {
     // _gridPages): Essentials on grid page 1, More after it, then Games.
     // `section` names the group; an empty section (everything filtered out
     // by `requires` on Kindle/iOS) is skipped, never drawn as a blank page.
+    var previousApps = s.apps;
     s.apps = [
       // Essentials
       { spec: 'app.phone@full()', label: 'Phone', section: 'Essentials', requires: ['callHandoff'] },
@@ -595,6 +609,7 @@ module.exports = {
       { spec: 'app.converter@full()', label: 'Converter', section: 'More' },
       { spec: 'app.files@full()', label: 'Files', section: 'More' },
       { spec: 'app.grill@full()', label: 'Grill', section: 'More' },
+      { spec: 'app.beer@full()', label: 'Beer', section: 'More', newApp: true },
       { spec: 'app.habits@full()', label: 'Habits', section: 'More' },
       { spec: 'app.wifi@full()', label: 'Connectivity', section: 'More', requires: ['networkStatus'] },
       { spec: 'app.sound@full()', label: 'Sound', section: 'More', requires: ['volumeStatus'] },
@@ -604,6 +619,7 @@ module.exports = {
       { spec: 'app.soccer@full()', label: 'Soccer', section: 'More', requires: ['network'] },
       { spec: 'app.sfevents@full()', label: 'Bay Events', section: 'More' },
       // Games
+      { spec: 'app.ski@full()', label: 'Cross Country', section: 'Games' },
       { spec: 'app.solitaire@full()', label: 'Solitaire', section: 'Games' },
       { spec: 'app.chess@full()', label: 'Chess', section: 'Games' },
       { spec: 'app.minesweeper@full()', label: 'Mines', section: 'Games' },
@@ -640,6 +656,24 @@ module.exports = {
       { spec: 'tool.fonttest@full()', label: 'FontTest', section: 'Lab', dev: true },
       { spec: 'test.egl-service@full()', label: 'EGL Test', section: 'Lab', dev: true, requires: ['opengl'] }
     ];
+    // Keep badges until the app is opened, including across launcher reloads.
+    if (!s.knownApps) {
+      s.knownApps = {};
+      var baseline = previousApps || s.apps;
+      for (var bi = 0; bi < baseline.length; bi++) s.knownApps[baseline[bi].spec] = true;
+    }
+    if (!s.newApps) s.newApps = {};
+    if (!s.newAppsInitialized) {
+      for (var ni = 0; ni < s.apps.length; ni++) {
+        if (s.apps[ni].newApp) s.newApps[s.apps[ni].spec] = true;
+      }
+      s.newAppsInitialized = true;
+    }
+    for (var ai = 0; ai < s.apps.length; ai++) {
+      var appSpec = s.apps[ai].spec;
+      if (!s.knownApps[appSpec]) s.newApps[appSpec] = true;
+      s.knownApps[appSpec] = true;
+    }
     _pruneRecent(s, s.apps);
     _maybeShowWelcome(env);
   },
@@ -673,6 +707,7 @@ module.exports = {
         });
         return true;
       }
+      if (s.newApps) delete s.newApps[launchApp.spec];
       _pushRecent(s, launchApp.spec);
       env.navigate(launchApp.spec);
       return true;
@@ -681,6 +716,7 @@ module.exports = {
     if (input.hit && input.hit.indexOf('recent:') === 0) {
       var rspec = s.recent[parseInt(input.hit.slice(7))];
       if (rspec) {
+        if (s.newApps) delete s.newApps[rspec];
         _pushRecent(s, rspec);
         env.navigate(rspec);
         return true;
@@ -1178,7 +1214,8 @@ module.exports = {
         z: isPressed ? 60 : 40 - Math.min(row, 20),
         x: zx0, y: iy - pad, w: zx1 - zx0, h: rowH + pad,
         iconX: ix - zx0, iconY: pad, iconSize: iconSize, label: lbl,
-        labelX: lx - zx0, labelY: pad + iconSize + GAP, pressed: isPressed
+        labelX: lx - zx0, labelY: pad + iconSize + GAP, pressed: isPressed,
+        isNew: !!(s.newApps && s.newApps[apps[pi].spec])
       }));
     }
     return nodes;
