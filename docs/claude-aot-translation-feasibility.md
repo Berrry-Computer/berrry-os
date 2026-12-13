@@ -1405,6 +1405,61 @@ Next:
 - Loads from rep-3 slots, which can hold either an immediate or a compressed cell.
 - The 0x2f254 data nodes.
 
+### 7.z13 Round 15: BigInt constants, data nodes, the first callbacks (measured)
+
+**Compile time on the real raised program.** Round 14's numbers were for one raise; this round re-measured them on round 14's last raise of `--version` (CPU, user + sys):
+
+| claude-qjs, mode | CPU |
+| --- | --- |
+| binary from before round 14, wrapped | 48.9 s |
+| current binary, wrapped | 4.0 s |
+| current binary, chunks, cold (compile + run) | 2.9 s |
+| current binary, cached bytecode | 0.29 s |
+
+So a compile of the whole raised program is about 2 to 3 s of CPU, and a cached run is under 0.3 s. Each `--help` try this round ran in 1.4 to 2.9 s CPU, against about 8 min for the raise itself.
+
+**BigInt constants.** ProgramTables range 56 holds one StringID per BigInt constant; the string is the constant's decimal text (the runtime parses it on first use). The per-instance cache of the made BigInts is the static at `[x26 + tableStatic]` (canary 9088, v5 9608; descriptor `programTables.bigInts`). The inlined read is `ldr` from the cache, `cbz` to `BigIntConstant(n)`; the raiser emits the literal for either path. Data words with tag & 5 == 1 are BigInt constants too (`constantOfDataWord` dispatches on tag & 5: 0 a string, 1 a BigInt, 4 a data node). Raised besides: the `Value<Op>` slow paths on BigInts, the `Try<Op>BigInts[InFrame]` fast paths (0 = does not fit, take the slow path), negate / increment / decrement, and the inlined compare that reads a JSBigInt's length and first digit (unsigned 64-bit magnitudes). New program `m14-bigints` (small, negative, zero and wide literals as module statics, arithmetic, `BigInt.asUintN(32, ...)`, and loop compares past 2^64 and below zero).
+
+A claude-qjs bug found on the way: `BigInt.asUintN(bits, x)` with bits >= 64 and a negative x returns x unchanged (`js_bigint_asUintN` in the vendored QuickJS 2026-06-04; upstream has the fix). The test program avoids that case; the engine is not patched yet.
+
+**Data nodes, and 0x2f254 decoded.** A node's first word is count (low 32 bits) and kind | arg << 3 (high word); round 14's guess that 0x2f254 was a byte offset into range 0 was wrong.
+- Kind 0: an array; arg = indexing type (0x48 = kind 0, arg 9). A second header word, then the elements.
+- Kind 4: an object made with allocation `arg` (allocation row → shape → layout). The words are the cell body from byte 16, each field at its slot offset in its rep: rep 0/1 a data word, rep 4 int32, rep 8 int64, rep 9/10 double, rep 13 a bool byte (6/7). Rep 2 (a 32-bit compressed cell pointer) cannot be decoded and stays a stub.
+- Kinds 1 to 3 and 5 (ordinary objects) are not decoded.
+
+0x2f254 is kind 4, allocation 0x5e4a: an object of 21 int32 fields holding 0 to 20, an enum-like table. A scan of all request words decodes 364 of 584 kind-4 nodes and 7,648 of 10,005 kind-0 nodes; the kind-4 failures are mostly rep 2 fields and nested nodes.
+
+**Rules added on the way to `--help`**, in the order the run hit them:
+- `CallMethodOfBuiltinClass...` thunks with the wide-identifier `#N` suffix (`Function.prototype.bind`).
+- An inlined `Array.from(string, fn)`: the string walk tests the rope bit (`and x, impl, #1`) of a value known to be a flat string, so the test is constant 0; `mov` now keeps the string facts; `ubfx` on w registers.
+- `ResolveCallValue` (x10 = the callable → x11 = the code) and the `blr x11` after it: a call with x10 = callee, x8 = this, w9 = argc, arguments in x0 up. Raised as `callee.call(this, ...)`.
+- `ArraySpeciesCreate` (x1 = length, x2 = the source array) from an inlined `map`, raised through a spec-shaped `$speciesCreate`.
+- **Closure slot vs closure number.** The inlined closure read is `ldr w1, [table + slot * 4]`, then on 0 `mov x1, #number; bl ClosureOfTable`. The slot is not the closure number (in one case slot 0x8ef held closure 0xaad). The raiser used the slot, so a `map` callback became an unrelated getter. It now reads the number from the slow path.
+- `Int32ToStringWithRadix` (w1, w2) and `NumberToStringWithRadix` (d0, w1): `n.toString(radix)`.
+- `scvtf` from a w register converts the signed 32-bit value (it was read unsigned, so a negative int became 2^32 - n).
+- `CallMethodThatMayBeUnread[InTailPosition]`: `fn.call(this, ...)`.
+- JSType 74 (RegExpObject) and 75 (JSDate): `instanceof RegExp` / `instanceof Date` (the result check after an inlined `new RegExp`); descriptor `types.regexp` / `types.date`.
+- `mov` keeps the compressed-cell-pointer fact, so `lsr x, x, #3; mov y, x; add z, x25, wy, uxtw #3` decodes back to the same value.
+
+New program `m15-arrayfrom` (`Array.from(string, fn)` with surrogate pairs, `toString(radix)` on ints, doubles and negative ints, `new RegExp` and `Date` checks).
+
+**`claude --help` does not print yet.** It now gets past round 14's stop (f23, the BigInt literal), through the next two module bodies (f95/f96 with their `bind`, `Array.from` and `map` callbacks f99, f100, f101), and into the body of the module after them (f109, about 2,300 instructions of object and regex literals). It stops there at a load of a 32-bit slot (rep 2/3) of an object it just made: round 14's open item, loads from compressed slots. Eleven raise / run tries; each raise is reach-limited (12,321 to 12,332 functions, about 8 min); each run is 1.4 to 2.9 s CPU.
+
+| | round 14 | round 15 |
+| --- | --- | --- |
+| functions on the `--help` reach | 11,901 | 12,332 |
+| raised whole | 7,573 | 7,969 |
+| `stub:inline` | 1,456 | 1,509 |
+| `--help` stop | f23 | f109 |
+
+Corpus: **60/60** (38 ladder, speed and program entries plus 22 heap and stub entries; node, qjs, claude-qjs). New programs `m14-bigints`, `m15-arrayfrom`. Sample raisability (`--sample 500 --stats --per-fn --map`, statistics only): **353/573 = 61.6%**. Round 14's tree gives 348 with the same command (its 349 was taken with other flags).
+
+Next:
+- Loads from rep-2/3 (32-bit) slots: either an immediate or a compressed cell (the f109 stop).
+- Calls whose arguments are doubles (a callee specialized for d0/d1 arguments while x0 is dead: `call:symbolic-arg`).
+- Data nodes of kinds 1 to 3 and 5, and rep-2 fields in kind-4 nodes.
+- Patch `BigInt.asUintN` in claude-qjs.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).

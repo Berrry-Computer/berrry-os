@@ -255,7 +255,7 @@ const isS = (o) => o && o.t === 'reg' && o.k === 's';
 const RT = (t) => ({ k: 'rt', t });
 // a register's fact kept in a frame slot it is spilled to: the value kind and what is known of the object
 // (its shape, a collection, a string), not the facts that name another register or a local's expression
-const spillFact = (f) => { if (!f) return RT('?'); const r = RT(f.t); for (const k of ['shape', 'coll', 'isStr', 'str', 'callee', 'cptr', 'ta', 'gs']) if (f[k] !== undefined) r[k] = f[k]; return r; };
+const spillFact = (f) => { if (!f) return RT('?'); const r = RT(f.t); for (const k of ['shape', 'coll', 'isStr', 'str', 'callee', 'cptr', 'ta', 'gs', 'big']) if (f[k] !== undefined) r[k] = f[k]; return r; };
 const spSlot = (off) => `s${off < 0 ? 'm' + -off : off}`;
 
 /** argument registers a stub rule reads that the caller may never write itself (it passes them through) */
@@ -595,6 +595,15 @@ export class Raiser {
     return null;
   }
 
+  /** BigInt constant n (descriptor programTables.bigInts: range = one StringID per constant, its decimal text)
+   *  -> a JS BigInt literal, or null */
+  bigIntConst(n) {
+    const bi = this.desc.programTables && this.desc.programTables.bigInts, r = bi && programTable(this.img, bi.index);
+    if (!r || n === null || n < 0 || n >= r.n || !this.text) return null;
+    const t = this.text.string(this.img.u32(r.at + 4 * n));
+    return t !== null && /^[0-9]+$/.test(t) ? t + 'n' : null;
+  }
+
   strConst(n) {
     if (!this.consts.has(n)) { this.consts.set(n, this.K.length); this.K.push(this.text ? this.text.stringConstant(n) : null); }
     return `K[${this.consts.get(n)}]`;
@@ -851,7 +860,7 @@ export class Raiser {
         const a = A[k], b = B[k];
         if (a && b && same(a, b)) R[k] = a;
         else if ((a && a.k !== 'rt' && a.k !== 'c') || (b && b.k !== 'rt' && b.k !== 'c')) R[k] = { k: 'conflict' };
-        else { R[k] = RT((a && a.k === 'rt' ? a.t : null) || (b && b.k === 'rt' ? b.t : null) || '?'); if (a && b && a.coll && b.coll) R[k].coll = true; if (a && b && a.ta && b.ta) R[k].ta = true;
+        else { R[k] = RT((a && a.k === 'rt' ? a.t : null) || (b && b.k === 'rt' ? b.t : null) || '?'); if (a && b && a.coll && b.coll) R[k].coll = true; if (a && b && a.big && b.big) R[k].big = true; if (a && b && a.str && b.str) R[k].str = true; if (a && b && a.ta && b.ta) R[k].ta = true;
           // one object of either path's shape (a merge after a shape guard): the union of the shapes
           else if (a && b && a.k === 'rt' && b.k === 'rt' && a.t === b.t && a.shape != null && b.shape != null) { const u = [...new Set([a.shape, b.shape].flat())]; R[k].shape = u.length === 1 ? u[0] : u; }
           else if (process.env.RAISE_MEETDBG && k === process.env.RAISE_MEETDBG) console.error('  meet', k, JSON.stringify([a, b], (q, v) => typeof v === 'bigint' ? v.toString(16) : v)); }
@@ -931,6 +940,24 @@ export class Raiser {
               if ((!mem.index || (ix && ix.k === 'c' && !mem.amt)) && this.desc.vm.fields[at]) { setRt(d, 'v', `$VM.${this.desc.vm.fields[at]}`); continue; }
             }
             if (base && (base.k === 'icw' || (base.k === 'ifld' && base.name === 'vm')) && m.startsWith('ld')) { F[d] = { k: 'icw' }; continue; }
+            // a BigInt constant from the per-instance cache (descriptor programTables.bigInts): read as made, the
+            // literal itself (the cbz to BigIntConstant(n) is then never taken)
+            // (or the cache with a constant byte offset, `lsl x10, x10, #3; ldr x0, [x10, x0]`)
+            const bigAt = !mem.index || !m.startsWith('ld') || isW(o[0]) ? null
+              : base && base.k === 'bigtab' && F[rk(mem.index)] && F[rk(mem.index)].k === 'c' ? (mem.amt === 3 ? Number(F[rk(mem.index)].v) : !mem.amt ? Number(F[rk(mem.index)].v) / 8 : null)
+              : base && base.k === 'c' && !mem.amt && F[rk(mem.index)] && F[rk(mem.index)].k === 'bigtab' ? Number(base.v) / 8 : null;
+            if (bigAt !== null && Number.isInteger(bigAt)) {
+              const e = this.bigIntConst(bigAt);
+              if (e !== null) { setRt(d, 'v', e); F[d].big = true; continue; }
+            }
+            // the fields of a value known to be a BigInt (a JSBigInt cell), read by inlined compares: the number of
+            // 64-bit digits (+8), the sign byte (+6, bit 7 = negative) and the lowest digit's magnitude (+16)
+            if (base && base.k === 'rt' && base.big && !mem.index && m.startsWith('ld') && m !== 'ldp') {
+              const v = usedLocal(br), at = mem.disp || 0;
+              if (at === 8 && isW(o[0]) && (m === 'ldur' || m === 'ldr')) { setRt(d, 'w', `$bigLen(${v})`); continue; }
+              if (at === 6 && (m === 'ldurb' || m === 'ldrb')) { setRt(d, 'w', `(${v} < 0n ? 128 : 0)`); continue; }
+              if (at === 16 && !isW(o[0]) && (m === 'ldur' || m === 'ldr')) { setRt(d, 'big64', `BigInt.asUintN(64, ${v} < 0n ? -${v} : ${v})`); continue; }
+            }
             if (base && base.k === 'structw' && m.startsWith('ld')) { F[d] = { k: 'structw' }; if (m === 'ldp') F[rk(o[1])] = { k: 'structw' }; continue; }
             // one-character strings by a computed char code
             if (mem.index && base && base.k === 'ifld' && base.name === 'singleCharacterStrings' && m.startsWith('ld') && !isW(o[0]) && mem.amt === 3) {
@@ -962,7 +989,12 @@ export class Raiser {
               const n = m.endsWith('b') ? 1 : m.endsWith('h') ? 2 : isW(o[0]) ? 4 : 8, sv = usedLocal(br);
               setRt(d, 'w', `$chars(${sv}[0], ${sv}[1] + ${mem.disp || 0}, ${n})`); continue;
             }
-            if (mem.index && base && base.k === 'ifld' && base.name === 'closureTable' && m.startsWith('ld') && isW(o[0]) && F[rk(mem.index)] && F[rk(mem.index)].k === 'c') { F[d] = { k: 'ctw', n: Number(F[rk(mem.index)].v) }; continue; }
+            if (mem.index && base && base.k === 'ifld' && base.name === 'closureTable' && m.startsWith('ld') && isW(o[0]) && F[rk(mem.index)] && F[rk(mem.index)].k === 'c') {
+              // the table index is a slot, not the closure number: in an image without records the number is the
+              // one the empty-slot path passes to ClosureOfTable (x1); 2.1.339 f101: slot 0x8ef, closure 0xaad
+              const nx = c.ins[k + 1], num = this.noRecords && nx && nx.mnemonic === 'cbz' && rk(nx.ops[0]) === d ? this.closureOfTableAt(nx.sem.br.target) : null;
+              F[d] = num !== null ? { k: 'ctw', n: num, num: true } : { k: 'ctw', n: Number(F[rk(mem.index)].v) }; continue;
+            }
             // a closure's captured values (words 2.. of the callee cell; x10 at entry)
             if (base && base.k === 'rt' && base.callee && m.startsWith('ld') && (m === 'ldur' || m === 'ldr') && !isW(o[0]) && !mem.index && (mem.disp || 0) >= 16 && (mem.disp || 0) % 8 === 0) {
               setRt(d, 'v', `${usedLocal(br)}.$c[${(mem.disp - 16) / 8}]`);
@@ -1001,6 +1033,7 @@ export class Raiser {
               if (inst && isLoad && this.desc.instance.constants && this.desc.instance.constants[off] !== undefined) { F[d] = { k: 'c', v: BigInt(this.desc.instance.constants[off]) }; continue; }
               if (inst && isLoad && this.desc.instance.fields && this.desc.instance.fields[off]) { F[d] = { k: 'ifld', name: this.desc.instance.fields[off] }; continue; }
               if (inst && isLoad) { fail('statics:instance-field@' + off.toString(16)); F[d] = RT('?'); continue; }
+              if (isLoad && base.k === 'st' && !isW(o[0]) && m !== 'ldp' && this.desc.programTables?.bigInts && off === this.desc.programTables.bigInts.tableStatic) { F[d] = { k: 'bigtab' }; continue; }
               if (isLoad && base.k === 'st' && isW(o[0]) && this.siteSlots && this.siteSlots.has(off)) { F[d] = { k: 'csite', ...this.siteSlots.get(off) }; continue; }
               // a static word the loader fills (descriptor instance.staticValues): its JS value
               const sv = this.desc.instance.staticValues;
@@ -1093,7 +1126,7 @@ export class Raiser {
             if (isLoad && (m === 'ldur' || m === 'ldr') && isW(o[0]) && this.desc.cell.layoutFlagsWord !== undefined && mem.disp === this.desc.cell.layoutFlagsWord && !mem.index && base && base.k === 'rt' && typeof base.shape === 'number') { F[d] = { k: 'c', v: 0n }; continue; }
             if (isLoad && base && base.k === 'ifld' && (m === 'ldr' || m === 'ldur')) {
               const e = this.instanceTableLoad(base.name, mem.disp || 0);
-              if (e !== null) { setRt(d, 'v', e); continue; }
+              if (e !== null) { setRt(d, 'v', e); F[d].big = true; continue; }
             }
             // JSC object layout read as JS: the indexing-type byte is taken as "contiguous array" (every
             // element a JS value), the butterfly word becomes the object itself (type 'bf'), and the
@@ -1172,6 +1205,10 @@ export class Raiser {
             setRt(d, sf ? sf.t : '?', usedLocal(s));
             if (sf && sf.coll) F[d].coll = true;
             if (sf && sf.shape !== undefined) F[d].shape = sf.shape;
+            if (sf && sf.big) F[d].big = true;
+            if (sf && sf.str) F[d].str = true;       // a string's impl word
+            if (sf && sf.isStr) F[d].isStr = true;
+            if (sf && sf.cptr) F[d].cptr = true;     // a compressed cell pointer (decoded later against x25)
             continue;
           }
           if (m === 'movi') { F[d] = { k: 'c', v: BigInt(o[1].v) }; continue; }
@@ -1210,6 +1247,9 @@ export class Raiser {
                 setRt(d, 'v', e); if (both) F[d].isStr = true; continue;
               }
             }
+            // a choice between two frame buffers (the scratch digits of a BigInt "InFrame" fast path: the one the
+            // operand does not live in): scratch the raised operation never reads
+            if (m === 'csel' && !w && o[1].t === 'reg' && o[2].t === 'reg' && F[rk(o[1])] && F[rk(o[1])].k === 'sp' && F[rk(o[2])] && F[rk(o[2])].k === 'sp') { F[d] = { k: 'opaque', why: 'frame-buffer choice' }; continue; }
             const ie = (op) => this.intExpr(op, F, usedLocal, w);
             let e;
             if (m === 'cset' || m === 'csetm') e = `(${cond}) ? ${m === 'cset' ? 1 : -1} : 0`;
@@ -1265,7 +1305,7 @@ export class Raiser {
           if (m === 'add' && !isW(o[0]) && rk(o[1]) === 'x25' && o[2].t === 'reg' && Number(o[2].amt) === 3 && (o[2].shift === 'lsl' || o[2].ext === 'uxtw' || o[2].shift === 'uxtw') && F[rk(o[2])] && F[rk(o[2])].k === 'rt' && F[rk(o[2])].cptr) {
             const sf = F[rk(o[2])]; setRt(d, 'v', usedLocal(rk(o[2]))); for (const k of ['shape', 'coll', 'isStr']) if (sf[k] !== undefined) F[d][k] = sf[k]; continue;
           }
-          if (m === 'add' && rk(o[1]) === 'x25' && o[2].t === 'reg' && F[rk(o[2])] && F[rk(o[2])].k === 'ctw') { setRt(d, 'v', `$closure(${this.closureId(F[rk(o[2])].n)})`); continue; }
+          if (m === 'add' && rk(o[1]) === 'x25' && o[2].t === 'reg' && F[rk(o[2])] && F[rk(o[2])].k === 'ctw') { setRt(d, 'v', `$closure(${F[rk(o[2])].num ? F[rk(o[2])].n : this.closureId(F[rk(o[2])].n)})`); continue; }
           if (m === 'add' && rk(o[1]) === 'x25' && o[2].t === 'reg' && F[rk(o[2])] && F[rk(o[2])].k === 'csite') {
             const cs = F[rk(o[2])];
             if (cs.kind === 'String') { setRt(d, 'v', this.strConst(cs.n)); continue; }
@@ -1279,9 +1319,22 @@ export class Raiser {
           if (m === 'orr' && o[2] && o[2].t === 'reg' && !o[2].amt && [rk(o[1]), rk(o[2])].some((r) => F[r] && F[r].k === 'sid') && [rk(o[1]), rk(o[2])].some((r) => F[r] && (F[r].k === 'sid' || (F[r].k === 'rt' && typeof F[r].staticOff === 'number')))) { F[d] = { k: 'structw' }; continue; }
           // ---- integer ALU
           if (m === 'sub' && o[2].t === 'imm' && !o[2].shift && F[rk(o[1])] && F[rk(o[1])].k === 'jt' && F[rk(o[1])].sub === undefined) { F[d] = { ...F[rk(o[1])], sub: Number(o[2].v) }; continue; }
+          // a string's impl word & 1 (the rope bit): never a rope in raised code (same as `tbz x, #0` below). The
+          // compiler tests bit 0 of word 8 only on a string (an object's butterfly is 8-aligned), also when it
+          // proved the value a string without a type test (Array.from(s, fn) inlined for a string parameter), so
+          // the word becomes a string's impl word
+          if (m === 'and' && o[2].t === 'imm' && BigInt(o[2].v) === 1n && F[rk(o[1])] && F[rk(o[1])].k === 'rt' && F[rk(o[1])].t === 'bf') { F[rk(o[1])] = { ...F[rk(o[1])], str: true }; F[d] = { k: 'c', v: 0n }; continue; }
           if (m === 'and' && !isW(o[0]) && o[2].t === 'reg' && !o[2].shift && [rk(o[1]), rk(o[2])].every((r) => F[r] && F[r].k === 'rt' && F[r].t === 'v')) { F[d] = { k: 'both', a: rk(o[1]), b: rk(o[2]) }; continue; }
           if (m === 'and' && !isW(o[0]) && o[2].t === 'imm' && BigInt.asUintN(64, BigInt(o[2].v)) === 0xfffffffffffffff7n && F[rk(o[1])] && F[rk(o[1])].k === 'rt' && (F[rk(o[1])].t === 'v' || F[rk(o[1])].t === '?')) { F[d] = { k: 'nullish', of: rk(o[1]) }; continue; }
           if (this.heap.alu({ m, o, F, d, i, setRt, st, usedLocal, fail, emitting })) continue;
+          // a 32-bit unsigned bit field of an int (the high surrogate of a code point: ubfx w1, w1, #10, #10)
+          if (m === 'ubfx' && isW(o[0]) && o[2].t === 'imm' && o[3] && o[3].t === 'imm') {
+            const ea = this.intExpr(o[1], F, usedLocal, true), lsb = Number(o[2].v), wd = Number(o[3].v);
+            if (ea && lsb + wd <= 32 && wd < 32) {
+              if (ea.c !== undefined) { F[d] = { k: 'c', v: (BigInt.asUintN(32, ea.c) >> BigInt(lsb)) & ((1n << BigInt(wd)) - 1n) }; continue; }
+              setRt(d, 'w', `(${ea.e} >>> ${lsb}) & ${2 ** wd - 1}`); continue;
+            }
+          }
           if (['add', 'sub', 'mul', 'and', 'orr', 'eor', 'lsl', 'lsr', 'asr', 'sxtw', 'neg', 'madd', 'msub', 'sdiv', 'udiv', 'mneg', 'mvn'].includes(m)) {
             const w = isW(o[0]);
             const a = o[1], b = o[2];
@@ -1325,7 +1378,7 @@ export class Raiser {
             }
             const ea = this.intExpr(a, F, usedLocal, w || m === 'sxtw'), eb = b ? this.intExpr(b, F, usedLocal, w) : null;
             const ec = o[3] ? this.intExpr(o[3], F, usedLocal, w) : null;
-            if (ea === null || (b && eb === null) || (o[3] && ec === null)) { fail('alu:operand-not-int'); F[d] = RT('?'); continue; }
+            if (ea === null || (b && eb === null) || (o[3] && ec === null)) { if (process.env.RAISE_DEBUG) console.error('  alu', m, (c.start + 4 * k).toString(16), JSON.stringify([a, b, o[3]].map((x) => x && x.t === 'reg' ? F[rk(x)] : x), (q, v) => typeof v === 'bigint' ? String(v) : v)); fail('alu:operand-not-int'); F[d] = RT('?'); continue; }
             // constant fold
             if (ea.c !== undefined && (!b || eb.c !== undefined) && m !== 'madd' && m !== 'msub') {
               const r = this.foldInt(m, ea.c, eb ? eb.c : 0n, w);
@@ -1407,7 +1460,7 @@ export class Raiser {
             if (isS(o[0])) { fail('fp:single'); F[d] = RT('?'); continue; }
             const A = fe(o[1]), Bv = o[2] ? fe(o[2]) : null;
             const e = { fadd: `${A} + ${Bv}`, fsub: `${A} - ${Bv}`, fmul: `${A} * ${Bv}`, fdiv: `${A} / ${Bv}`, fabs: `Math.abs(${A})`, fneg: `-${A}`,
-              fsqrt: `Math.sqrt(${A})`, scvtf: A, ucvtf: isW(o[1]) ? `${A} >>> 0` : A, fmax: `Math.max(${A}, ${Bv})`, fmin: `Math.min(${A}, ${Bv})`,
+              fsqrt: `Math.sqrt(${A})`, scvtf: isW(o[1]) && !/^-?\d+$/.test(A) ? `(${A} | 0)` : A, ucvtf: isW(o[1]) ? `${A} >>> 0` : A, fmax: `Math.max(${A}, ${Bv})`, fmin: `Math.min(${A}, ${Bv})`,
               fcvtzs: `$toInt${isW(o[0]) ? 32 : 64}(${A})`, frintm: `Math.floor(${A})`, frintp: `Math.ceil(${A})`, frintz: `Math.trunc(${A})` }[m];
             setRt(d, m === 'fcvtzs' ? 'i' : 'f', e); continue;
           }
@@ -1437,6 +1490,16 @@ export class Raiser {
             }
             this.callStub(this.stubName(t), F, st, usedLocal, fail, emitting, t);
             if (this.stubFlags) flags = this.stubFlags;
+            continue;
+          }
+          // a call through ResolveCallValue's code word (x11, type 'ce'): this = x8, w9 = argument count, x0..
+          if (m === 'blr' && F[rk(o[0])] && F[rk(o[0])].k === 'rt' && F[rk(o[0])].t === 'ce' && F.x9 && F.x9.k === 'c' && Number(F.x9.v & 0xffffffffn) <= 6) {
+            const val = (r) => { const fe = F[r]; if (fe && fe.k === 'c') return this.constAs(fe.v, 'v', r); if (fe && fe.k === 'rt') return usedLocal(fe.alias || r); return null; };
+            const thisv = val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, Number(F.x9.v & 0xffffffffn)).map(val);
+            if (thisv === null || args.includes(null)) { fail('call:blr-args'); F.x0 = RT('?'); continue; }
+            const callee = usedLocal(rk(o[0]));
+            for (let r = 0; r <= 17; r++) delete F['x' + r];   // a JS call: the caller-saved registers are gone
+            setRt('x0', 'v', `${callee}.call(${[thisv, ...args].join(', ')})`);
             continue;
           }
           if (m === 'udf' || m === 'brk' || m === 'nop') continue;
@@ -1677,6 +1740,9 @@ export class Raiser {
     if ((fa && fa.k === 'structw') || (o[1] && o[1].t === 'reg' && F[rk(o[1])] && F[rk(o[1])].k === 'structw')) return { kind: 'structw' };
     const tags = { undefined: 0xa, false: 6, numberTag: this.desc.jsvalue.numberTag }, regs = this.desc.registers;
     if (m === 'tst' && fa && fa.k === 'rt' && fa.mapOf && o[1].t === 'imm') return { kind: 'const', eq: false };
+    // two BigInt digit magnitudes (an inlined BigInt compare): unsigned 64-bit, as BigInts
+    if (m === 'cmp' && !isW(o[0]) && fa && fa.k === 'rt' && fa.t === 'big64' && o[1].t === 'reg' && F[rk(o[1])] && F[rk(o[1])].k === 'rt' && F[rk(o[1])].t === 'big64')
+      return { kind: 'i', a: { e: usedLocal(ra) }, b: { e: usedLocal(rk(o[1])) }, w: false };
     // bit 0 of a boxed boolean (false 6, true 7): the boolean itself
     if (m === 'tst' && fa && fa.k === 'rt' && fa.bool && o[1].t === 'imm' && BigInt(o[1].v) === 1n) return { kind: 'bool', ne: usedLocal(ra) };
     // a field word against itself: the empty word (0) marks a field not yet set, read as undefined; a raised
@@ -1853,6 +1919,9 @@ export class Raiser {
       if (ty.symbol !== undefined && flags.c === ty.symbol && (cc === 'eq' || cc === 'ne')) return `typeof ${t} ${cc === 'eq' ? '===' : '!=='} "symbol"`;
       // a native promise (the await fast path): any host promise
       if (ty.promise !== undefined && flags.c === ty.promise && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? `${t} instanceof Promise` : `!(${t} instanceof Promise)`;
+      // a RegExp / Date object (the result check after an inlined new RegExp): a host one of that class
+      for (const [k, C] of [['regexp', 'RegExp'], ['date', 'Date']])
+        if (ty[k] !== undefined && flags.c === ty[k] && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? `${t} instanceof ${C}` : `!(${t} instanceof ${C})`;
       if (ty.array !== undefined && flags.c === ty.array && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? `Array.isArray(${t})` : `!Array.isArray(${t})`;
       // one typed-array JSType: a host typed array of that kind (a Buffer is a Uint8Array)
       if (ty.typedArrays && flags.c >= ty.typedArrays[0] && flags.c < ty.typedArrays[0] + ty.typedArrays[1].length && (cc === 'eq' || cc === 'ne')) {
@@ -2427,9 +2496,40 @@ export class Raiser {
     const NCM = BigInt(this.desc.jsvalue.numberTag) | 2n;
     if (w === 0n || (w & NCM) !== 0n) return jsConst(w, this.desc);              // Immediate (0 = hole)
     const tag = Number(w & 7n), operand = Number(w >> 3n) - 1;
-    if (tag === 0) { const t = this.text ? this.text.stringConstant(operand) : null; return t === null ? null : JSON.stringify(t); }
-    if (tag === 4 && depth < 16) { const els = this.dataArray(operand, depth + 1); return els && `[${els.join(', ')}]`; }
-    return null;                                                                  // BigInt constants, object nodes: not yet
+    // constantOfDataWord (profile build) dispatches on tag & 5: 0 a string constant, 1 a BigInt constant
+    // (bit 1 is not looked at there), 4 a node (buildNode)
+    if ((tag & 5) === 0) { const t = this.text ? this.text.stringConstant(operand) : null; return t === null ? null : JSON.stringify(t); }
+    if ((tag & 5) === 1) return this.bigIntConst(operand);
+    if (tag === 4 && depth < 16) return this.dataNode(operand, depth + 1);
+    return null;
+  }
+  /** a node of ProgramTables.data -> JS source, or null. Header word (DataTableWriter::appendNode): count in the
+   *  low word, kind | arg << 3 in the high word. Kind 0 = an array (arg = its indexing type; a second header
+   *  word, then the element words). Kind 4 = an object made from an allocation (arg = allocation number ->
+   *  shape -> layout): the words are the cell's body from byte 16, each field at its slot offset in its
+   *  representation, JSValue slots holding data words (buildNode, profile build) */
+  dataNode(node, depth = 0) {
+    const d = programTable(this.img, this.desc.programTables && this.desc.programTables.dataIndex);
+    if (!d || node < 1 || node >= d.n) return null;
+    const hdr = this.img.dv.getBigUint64(d.at + 8 * node, true), hi = Number(hdr >> 32n), kind = hi & 7, count = Number(hdr & 0xffffffffn);
+    if (kind === 0) { const els = this.dataArray(node, depth); return els && `[${els.join(', ')}]`; }
+    if (kind !== 4 || node + 1 + count > d.n) return null;
+    const shape = this.allocationShape(hi >>> 3), fields = shape === null ? null : this.layoutFields(shape);
+    if (!fields || [...fields.values()].some((q) => q.scope)) return null;
+    const body = d.at + 8 * (node + 1), end = 8 * count, props = [];
+    for (const [off, q] of fields) {
+      const at = off - 16, rep = q.rep;
+      if (at < 0) return null;
+      let e = null;
+      if (rep === 4 && at + 4 <= end) e = String(this.img.dv.getInt32(body + at, true));
+      else if ((rep === 0 || rep === 1) && at + 8 <= end) e = this.dataWord(this.img.dv.getBigUint64(body + at, true), depth);
+      else if (rep === 8 && at + 8 <= end) e = String(Number(this.img.dv.getBigInt64(body + at, true)));
+      else if ((rep === 9 || rep === 10) && at + 8 <= end) e = numText(f64bits(this.img.dv.getBigUint64(body + at, true)));
+      else if (rep === (this.desc.programTables.layoutReps || {}).boolByte && at + 1 <= end) e = String((this.img.data[body + at] & 1) === 1);
+      if (e === null || e === undefined) return null;
+      props.push(`${JSON.stringify(q.name)}: ${e}`);
+    }
+    return `{ ${props.join(', ')} }`;
   }
   /** an Array node of ProgramTables.data: u32 count, a second header word, then the element words */
   dataArray(first, depth = 0) {
@@ -2490,6 +2590,18 @@ export class Raiser {
   /** a closure number (x9 at NewSlimClosure: 1-based among the closures the unit makes, in id order) -> the
    *  map id of its GenericCallEntry, the key of $CL. Checked on 03/06/s2/p3: every x9 = 1 is the unit's first
    *  generic entry. A number with no such entry keeps its value (the old id reading). */
+  /** the closure number an empty closure-table slot's path makes: `mov x1, #n; [movk x1, #n >> 16, lsl 16;]
+   *  bl ClosureOfTable` within 8 instructions of the cbz target, else null */
+  closureOfTableAt(a) {
+    let x1 = null;
+    for (let k = 0; k < 8; k++, a += 4) {
+      const x = decode(this.img.word(a), a), o = x.ops || [];
+      if (x.mnemonic === 'mov' && o[0] && o[0].r === 'x1' && o[1] && o[1].t === 'imm') x1 = Number(o[1].v);
+      else if (x.mnemonic === 'movk' && o[0] && o[0].r === 'x1' && x1 !== null && o[1] && o[1].t === 'imm') x1 += Number(o[1].v) * 2 ** Number(o[1].shift ? o[1].shift.amount || o[1].shift : 0);
+      else if (x.mnemonic === 'bl') return x1 !== null && /^ClosureOfTable$/.test(this.stubName(x.sem.br.target) || '') ? x1 : null;
+    }
+    return null;
+  }
   closureId(n) {
     const me = this.rec(this.curFn), unit = me ? me.unit : null;
     if (unit === null || !this.map) return n;
@@ -2598,6 +2710,15 @@ export class Raiser {
       const callee = val('x10'), thisv = m[2] ? 'undefined' : val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[3]).map(val);
       if (callee === null || thisv === null || args.includes(null)) return fail('stub:CallValue-args');
       return set('x0', 'v', `${callee}.call(${[thisv, ...args].join(', ')})`);
+    }
+    // ---- a callable value resolved once for a loop of calls (Array.from(s, fn) inlined): x10 = the value; x11 =
+    // the code to `blr` (x10 = callee, x8 = this, w9 = argument count, arguments x0..), other registers kept.
+    // Raised as x11 = the callee (type 'ce'); the blr is a call of it
+    if (name === 'ResolveCallValue') {
+      const fe = F['x10'];
+      if (!fe || fe.k !== 'rt') return fail('stub:ResolveCallValue-callee');
+      F0.x11 = RT('ce'); if (emitting) { usedLocal('x11'); st(`x11 = ${usedLocal(fe.alias || 'x10')};`); }
+      return;
     }
     // ---- store a field that may not be there yet (PutSlotOrAdd.InCell.nK#N): the thunk moves the object and the
     // value into place and jumps to a body for one slot offset, `ldur x11, [xO, #off]; cbz x11, add; stur xV,
@@ -2764,6 +2885,13 @@ export class Raiser {
       if (n === null) return fail('stub:CreateConstant.String-runtime-index');
       set('x0', 'v', this.strConst(n)); F.x0.isStr = true; return;
     }
+    // BigIntConstant(n): the canary's register-preserving call (x10 in and out) or v5's runtime-table entry (x1 = n, x0)
+    if (/->BigIntConstant$/.test(name)) {
+      const r = /^CallOperationPreservingRegisters/.test(name) ? 'x10' : 'x1', fe = F[r];
+      const e = fe && fe.k === 'c' ? this.bigIntConst(Number(fe.v)) : null;
+      if (e === null) return fail('stub:BigIntConstant-' + (fe && fe.k === 'c' ? 'unknown' : 'runtime-index'));
+      set(r === 'x10' ? 'x10' : 'x0', 'v', e); F0[r === 'x10' ? 'x10' : 'x0'].big = true; return;
+    }
     if ((m = /^CreateConstant\.Key\((x\d+)\)$/.exec(name))) {
       const fe = F[m[1]], e = fe && fe.k === 'c' ? this.keyConst(Number(fe.v)) : null;
       if (e === null) return fail('stub:CreateConstant.Key-' + (fe && fe.k === 'c' ? 'kind' : 'runtime-index'));
@@ -2899,6 +3027,30 @@ export class Raiser {
       if (r === null || k === null || v === null) return fail('stub:' + m[1] + m[2] + '-args');
       return set('x0', 'v', `${r}.${m[2].toLowerCase()}(${k}${m[2] === 'Set' ? ', ' + v : ''})`);
     }
+    // ---- generic value operations through the runtime table (x0 = Instance; operands x1, x2 -> x0)
+    if ((m = /^CallOperation\.(?:ValueWithInstance|Slot)->(?:Value(Add|Sub|Mul|Div|Mod|Pow|BitAnd|BitOr|BitXor|LShift|RShift|URShift|Negate|BitNot)|(Increment|Decrement))$/.exec(name))) {
+      const a = val('x1'), b = m[1] && !/^(Negate|BitNot)$/.test(m[1]) ? val('x2') : '';
+      if (a === null || b === null) return fail('stub:Value' + (m[1] || m[2]) + '-args');
+      const big = F.x1 && F.x1.big && (b === '' || (F.x2 && F.x2.big));   // on BigInts: a BigInt
+      if (m[2]) set('x0', 'v', `$step(${a}, ${m[2] === 'Increment' ? 1 : -1})`);
+      else if (m[1] === 'Negate') set('x0', 'v', `-${a}`);
+      else if (m[1] === 'BitNot') set('x0', 'v', `~${a}`);
+      else set('x0', 'v', `${a} ${{ Add: '+', Sub: '-', Mul: '*', Div: '/', Mod: '%', Pow: '**', BitAnd: '&', BitOr: '|', BitXor: '^', LShift: '<<', RShift: '>>', URShift: '>>>' }[m[1]]} ${b}`);
+      if (big) F0.x0.big = true;
+      return;
+    }
+    // ---- BigInt fast paths: Try<Op>BigInts[InFrame](x0, x1) -> x0, 0 when the result does not fit the fast path
+    // (the cbz to the generic operation is then never taken: the raised result is the operation itself)
+    if ((m = /->Try(Add|Sub|Mul|Div|Mod)BigInts(?:InFrame)?$/.exec(name))) {
+      const a = val('x0'), b = val('x1');
+      if (a === null || b === null) return fail('stub:Try' + m[1] + 'BigInts-args');
+      set('x0', 'v', `${a} ${{ Add: '+', Sub: '-', Mul: '*', Div: '/', Mod: '%' }[m[1]]} ${b}`); F0.x0.big = true; return;
+    }
+    if ((m = /->Try(Negate|Increment|Decrement)BigInt(?:InFrame)?$/.exec(name))) {
+      const a = val('x0');
+      if (a === null) return fail('stub:Try' + m[1] + 'BigInt-args');
+      set('x0', 'v', m[1] === 'Negate' ? `-${a}` : `${a} ${m[1] === 'Increment' ? '+' : '-'} 1n`); F0.x0.big = true; return;
+    }
     // ---- generic operators on JS values (x0 op x1 -> x0)
     if ((m = /^BinaryOperation\.(\w+?)(?:AfterInt32Check)?$/.exec(name))) {
       const op = { Add: '+', Sub: '-', Mul: '*', Div: '/', Mod: '%', BitAnd: '&', BitOr: '|', BitXor: '^', LShift: '<<', RShift: '>>', URShift: '>>>', Less: '<', LessEq: '<=', Greater: '>', GreaterEq: '>=' }[m[1]];
@@ -2906,7 +3058,8 @@ export class Raiser {
       if (!op || a === null || b === null) return fail('stub:BinaryOperation-' + m[1]);
       // relational stubs also leave eq = the result in the flags (cset w0; cmp w0, #1)
       if (/^[<>]/.test(op)) this.stubFlags = { kind: 'bool', eqTrue: usedLocal('x0') };
-      return set('x0', 'v', `${a} ${op} ${b}`);
+      const big = F.x0 && F.x0.big && F.x1 && F.x1.big && !/^[<>]/.test(op);   // BigInt op BigInt: a BigInt
+      set('x0', 'v', `${a} ${op} ${b}`); if (big) F0.x0.big = true; return;
     }
     // ---- regular expressions: literal records come from the image (RegExps section)
     const reLit = (rec, flags) => {
@@ -3061,7 +3214,7 @@ export class Raiser {
       return set('x0', 'w', '1');
     }
     // TruncateNewArray (register-preserving: x10 = a fresh array, x11 = its length): the array cut to that length
-    if (/^CallOperationPreservingRegisters.*->TruncateNewArray$/.test(name)) { const arr = val('x10'), n = val('x11'); if (arr === null || n === null) return fail('stub:TruncateNewArray-args');
+    if (/^CallOperationPreservingRegisters.*->TruncateNewArray$/.test(name)) { const arr = val('x10'), n = F.x11 && F.x11.k === 'c' ? String(Number(F.x11.v)) : F.x11 && F.x11.k === 'rt' && F.x11.t !== 'v' ? usedLocal(F.x11.alias || 'x11') : null;   // a raw length if (arr === null || n === null) return fail('stub:TruncateNewArray-args');
       if (emitting) st(`${arr}.length = ${n};`); return; }
     if (/->NewClassToken$/.test(name)) return set('x0', 'v', '$privToken()');
     if ((m = /->Private(Define|Has|Get|Set)$/.exec(name)) || (m = /^Private(Get)\.n\d+$/.exec(name))) {
@@ -3111,12 +3264,12 @@ export class Raiser {
     if (/->NewFromData$/.test(name)) {
       const r = programTable(this.img, this.desc.programTables && this.desc.programTables.requestsIndex), q = F.x1 && F.x1.k === 'c' ? Number(F.x1.v) : -1;
       if (!r || q < 0 || q % 4 || q / 4 + 2 > r.n) return fail('stub:NewFromData-request');
-      // the node kind is the header's high word: 0x48 = an array (v5 and the canary); other kinds (2.1.339:
-      // 0x2f254, 0x2f27c, apparently object nodes) are not decoded yet
+      // the node kind is the low 3 bits of the header's high word (dataNode): 0x48 = an array of indexing type 9,
+      // kind 4 = an object of an allocation's layout (2.1.339: 0x2f254 = allocation 0x5e4a, 21 int32 fields)
       const d = programTable(this.img, this.desc.programTables.dataIndex), node = this.img.u32(r.at + q);
       const kind = d && node < d.n ? Number(this.img.dv.getBigUint64(d.at + 8 * node, true) >> 32n) : -1;
-      const els = kind === 0x48 ? this.dataArray(node) : null;
-      if (els) return set('x0', 'v', `[${els.join(', ')}]`);
+      const e = kind === 0x48 || (kind & 7) === 4 ? this.dataNode(node) : null;
+      if (e) return set('x0', 'v', e);
       this.stats.opaqueData = (this.stats.opaqueData || 0) + 1;
       return set('x0', 'v', `$opaque("stub:NewFromData-node ${node}")`);
     }
@@ -3197,6 +3350,26 @@ export class Raiser {
     if (name === 'RopeCharacters') { const sv = val('x0'); if (sv === null) return fail('stub:RopeCharacters-args'); return set('x0', 'sch', sv); }
     if (/^IntegerToString(\.|$)/.test(name)) { const v = val('x11'); if (v === null) return fail('stub:IntegerToString-args'); return set('x0', 'v', `String(${v})`); }
     // a plain operation call (x0 = the instance, x1 = the value; x0 = the string); the register-preserving one takes x10
+    // ArraySpeciesCreate(original x2, length x1 = a JS number): the slow path of an inlined map / filter when
+    // the receiver's species is not proven (operationAOTArraySpeciesCreate, profile build)
+    if (/^CallOperation\.Value\w*->ArraySpeciesCreate$/.test(name)) {
+      const n = val('x1'), o = val('x2');
+      if (n === null || o === null) return fail('stub:ArraySpeciesCreate-args');
+      return set('x0', 'v', `$speciesCreate(${o}, ${n})`);
+    }
+    // number.toString(radix) on a double: d0 = the number, w1 = the radix (2.1.339 f100)
+    if (/^CallOperation\.(Value\w*|Slot)->NumberToStringWithRadix$/.test(name)) {
+      const fd = F.d0, r = this.intExpr({ t: 'reg', k: 'w', i: 1 }, F, usedLocal, true);
+      const v = fd && fd.k === 'c' ? numText(f64bits(fd.v)) : fd && fd.k === 'rt' ? usedLocal(fd.alias || 'd0') : null;
+      if (v === null || !r) return fail('stub:NumberToStringWithRadix-args');
+      return set('x0', 'v', `(${v}).toString(${r.c !== undefined ? String(r.c) : r.e})`);
+    }
+    // number.toString(radix) on an int32: x1 = the int, x2 = the radix (both raw ints)
+    if (/^CallOperation\.(Value\w*|Slot)->Int32ToStringWithRadix$/.test(name)) {
+      const v = this.intExpr({ t: 'reg', k: 'w', i: 1 }, F, usedLocal, true), r = this.intExpr({ t: 'reg', k: 'w', i: 2 }, F, usedLocal, true);
+      if (!v || !r) return fail('stub:Int32ToStringWithRadix-args');
+      return set('x0', 'v', `(${v.c !== undefined ? String(BigInt.asIntN(32, v.c)) : `${v.e} | 0`}).toString(${r.c !== undefined ? String(r.c) : r.e})`);
+    }
     if (/^CallOperation\.Value\w*->ToString$/.test(name)) { const v = val('x1'); if (v === null) return fail('stub:ToString-args'); return set('x0', 'v', `$toStr(${v})`); }
     if (/->ToString$/.test(name)) { const v = val('x10'); if (v === null) return fail('stub:ToString-args'); return set('x10', 'v', `String(${v})`); }
     // a site constant (operand x11 = its number) joined with a value: FirstOfTwo = constant + x12, else x12 + constant
@@ -3335,8 +3508,16 @@ export class Raiser {
       if (!nm || thisv === null || fn === null || args.includes(null)) return fail('stub:CallMethodOfAnyReceiverThatMayBeUnread-args');
       return set('x0', 'v', `(${fn} === 0 ? ${thisv}[${JSON.stringify(nm)}](${args.join(', ')}) : ${fn}.call(${[thisv, ...args].join(', ')}))`);
     }
+    // a method value the code read (x10, maybe not the builtin: user code can replace Function.prototype.bind)
+    // called on x8 with x0.. in tail position (the caller's frame is gone; the generic tail-stub path returns x0)
+    if ((m = /^CallMethodThatMayBeUnread(?:InTailPosition)?\.(\w+)\.n(\d+)$/.exec(name))) {
+      const thisv = val('x8'), fn = val('x10'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[2]).map(val);
+      if (thisv === null || fn === null || args.includes(null)) return fail('stub:CallMethodThatMayBeUnread-args');
+      return set('x0', 'v', `${fn}.call(${[thisv, ...args].join(', ')})`);
+    }
     // a builtin class's method: this = x8 (ByValue: the method value in x10), arguments x0..
-    if ((m = /^CallMethodOf(?:Proven)?BuiltinClass(?:AtSite)?(ByValue|WithSharedPattern)?\.(\w+)\.n(\d+)$/.exec(name))) {
+    // (a trailing #N: the thunk family whose call site sets w9; the form already names the method)
+    if ((m = /^CallMethodOf(?:Proven)?BuiltinClass(?:AtSite)?(ByValue|WithSharedPattern)?\.(\w+)\.n(\d+)(?:#N)?$/.exec(name))) {
       const nm = this.builtinMethodName(m[2]), thisv = val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[3]).map(val);
       if (!nm || thisv === null || args.includes(null)) return fail('stub:CallMethodOfBuiltinClass-args');
       if (m[1] === 'ByValue') { const fn = val('x10'); if (fn === null) return fail('stub:CallMethodOfBuiltinClass-args'); return set('x0', 'v', `${fn}.call(${[thisv, ...args].join(', ')})`); }
@@ -3406,8 +3587,9 @@ export class Raiser {
     if (name === 'TypeOf') { const v = val('x0'); if (v === null) return fail('stub:TypeOf-args'); return set('x0', 'v', `typeof ${v}`); }
     // ---- a new array the caller fills itself (v5 NewArrayWithLength: x9 = capacity << 8 | length, zeroed words
     // = holes, x0 = the array or 0 when the inline allocation fails; the caller then stores through its butterfly)
-    if (name === 'NewArrayWithLength' && F.x9 && F.x9.k === 'c' && this.desc.newArrayWithLength) {
-      const len = Number(F.x9.v & ((1n << BigInt(this.desc.newArrayWithLength.lengthBits)) - 1n));
+    // (the canary names it by indexing type: NewArrayWithLength.Contiguous / .Int32 / .Double, the same x9)
+    if (/^NewArrayWithLength(\.(Contiguous|Int32|Double))?$/.test(name) && F.x9 && F.x9.k === 'c') {
+      const len = Number(F.x9.v & ((1n << BigInt(this.desc.newArrayWithLength ? this.desc.newArrayWithLength.lengthBits : 8)) - 1n));
       return set('x0', 'v', `new Array(${len})`);
     }
     // ---- array literal: elements x1..xN -> x0
@@ -3708,6 +3890,10 @@ ${this.heap.prelude()}  const G = {};
   // a value the raiser could not build (a data node of an unknown kind): it is not null, and any other use is the fallback
   const $opaque = (why) => new Proxy({}, { get(t, k) { if (k === Symbol.toPrimitive || k === "then") return undefined; $fb(why); }, set() { $fb(why); }, has() { $fb(why); }, ownKeys() { $fb(why); }, getPrototypeOf() { $fb(why); } });
   const $wide = (bits) => undefined;
+  // ++ / -- on any value: ToNumeric, then one step (a BigInt steps by 1n)
+  const $bigLen = (v) => { if (v < 0n) v = -v; let n = 0; while (v) { v >>= 64n; n++; } return n; };
+  const $speciesCreate = (o, n) => { if (!Array.isArray(o)) return new Array(n); let C = o.constructor; if (C !== null && (typeof C === "object" || typeof C === "function")) { C = C[Symbol.species]; if (C === null) C = undefined; } if (C === undefined) return new Array(n); if (typeof C !== "function") throw new TypeError("species is not a constructor"); return new C(n); };
+  const $step = (v, k) => { v = typeof v === "bigint" ? v : +v; return typeof v === "bigint" ? v + BigInt(k) : v + k; };
   // a class whose constructor the compiled code never calls (it builds instances itself)
   // instances of a class the compiled code lays out get the class's prototype (class ordinal by shape)
   const $ICLS = ${JSON.stringify(Object.fromEntries([...(this.allocShapes || [])].filter((sh) => this.instanceClasses().has(sh)).map((sh) => [sh, this.instanceClasses().get(sh)])))}, $classProto = [];

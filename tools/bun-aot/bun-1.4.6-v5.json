@@ -535,6 +535,7 @@
     "globalBindingsIndex": 64,
   "moduleRecords": { "index": 66, "size": 40, "flagsAt": 12, "dirIndex": 67, "entryPointBit": 6, "linkedWithEntryBit": 11, "note": "module records (AOTModuleData.h ModuleData, 40 bytes; checked on 2.1.339 and canary builds with 3 entry points): +0 u32 publicPathOrName (StringID), +4 Number24 directory (range dirIndex: 6-byte {parent24, name24 StringID}, parent 0xFFFFFF = root '/'), +12 u16 flags (bit 6 IsEntryPoint, bit 11 IsLinkedWithEntryPoint); range n = modules + 1 end record. The standalone graph's entry record is named after the outfile (/$bunfs/root/<out>), every other entry point keeps its path, so the main module is the entry-point module whose full path is not a bunfs record (2.1.339: module 1, src/entrypoints/cli.js; confirmed under gdb: the start thunk reads [x26+0x25a0] = 2 on --version); without the graph, the entry point that is also IsLinkedWithEntryPoint (v5)" },
   "keyCells": { "index": 55, "wellKnownSymbols": ["hasInstance", "isConcatSpreadable", "asyncIterator", "iterator", "match", "matchAll", "replace", "search", "species", "split", "toPrimitive", "toStringTag", "unscopables", "dispose", "asyncDispose"], "note": "keyCellIdentifiers (AOTConstantTables.cpp): CreateConstant.Key(xN) with xN = n returns the property-key cell of identifier range[n] & 0xffffff. Its kind is the low 3 bits of the identifier's byte in Identifiers: 0 text, 3 well-known symbol (byte >> 3 = JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_WELL_KNOWN_SYMBOL order; 15 on canary probe w.js), 4 created symbol Symbol(text), 6 registered symbol Symbol.for(text); text = ImageText::textOfListedIdentifier (imagetext.mjs listedText). Index 55 in v5 and canary (m4-symbolsets)" },
+  "bigInts": { "index": 56, "tableStatic": 9608, "note": "BigInt literals (ProgramStrings::bigIntConstant, profile build): range 56 = one StringID per BigInt constant, its decimal text (ImageText string, JSBigInt::parseInt); [x26 + tableStatic] = the per-instance cache, one JSBigInt* per constant, 0 until made. Code reads `ldr xT, [x26, #tableStatic]; ldr xV, [xT, xN, lsl #3]; cbz xV, make`, make = BigIntConstant(n) (canary: CallOperationPreservingRegisters, x10 in and out; v5: TailCallOperation entry, x1 = n, x0 = the BigInt). Checked on 2.1.339: the same load in its ProgramStrings::bigIntConstant body" },
   "dataIndex": 57,
   "requestsIndex": 58,
   "layoutsIndex": 2,
@@ -591,6 +592,7 @@
    "symbol": 4,
    "firstObject": 34,
    "array": 48,
+   "regexp": 74, "date": 75, "regexpNote": "JSType.h: ModuleNamespaceObject, ShadowRealm, RegExpObject 74, JSDate 75, ProxyObject 76",
    "proxy": 76,
    "callable": [[37, 4], [98, 2]],
    "promise": 89, "typedArrays": [51, ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"]], "typedArraysNote": "JSType of the typed-array cells, in JSC order from Int8ArrayType (m3-magicbytes: a Uint8Array and a Buffer are 52)"
