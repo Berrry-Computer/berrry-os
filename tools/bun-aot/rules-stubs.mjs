@@ -71,7 +71,7 @@ function readsSiteTable(R, t) {
 }
 
 // the operand registers of stubs these rules raise (a caller may pass its own argument straight through)
-const OPERANDS = [[/^StringEquals(Value|Nullable)$/, ['x11', 'x12']], [/^UnaryOperation(\.|$)/, ['x0']], [/^BinaryOperation(\.|$)/, ['x0', 'x1']], [/^GetByValAtKnownIndex\./, ['x0']], [/^ValueIsTruthy\(x\d+\)$/, null], [/^ToBoolean\(x\d+\)$/, null], [/^ToBoolean$/, ['x0']], [/^ValueIsTruthy$/, ['x0']], [/^Equal\./, ['x0', 'x1']], [/^DistinctStringsAreEqual(\.|$)/, ['x11', 'x12']],
+const OPERANDS = [[/^StringEquals(Value|Nullable)$/, ['x11', 'x12']], [/^UnaryOperation(\.|$)/, ['x0']], [/^BinaryOperation(\.|$)/, ['x0', 'x1']], [/^GetByValAtKnownIndex\./, ['x0']], [/^ValueIsTruthy\(x\d+\)$/, null], [/^ToBoolean\(x\d+\)$/, null], [/^ToBoolean$/, ['x0']], [/^ValueIsTruthy$/, ['x0']], [/^Equal\./, ['x0', 'x1']], [/^(Distinct)?StringsAreEqual(\.|$)/, ['x11', 'x12']],
   [/^GetByVal(Cached)?(Cells)?KeepingRegisters(\.|$)/, ['x0', 'x1']], [/^GetByVal(Cached)?(Cells)?$/, ['x0', 'x1']], [/^ReadLengthAtSite(\.|$)/, ['x2']], [/^ArrayPush(\.|$)/, ['x1', 'x2']], [/^BoxNumber\.DoubleToX10$/, ['d0']], [/^DoubleToString(\.|$)/, ['d0']], [/^PutById(AtSite)?(\.(Strict|Sloppy|Define))?(\.n\d+)?$/, ['x0', 'x1', 'x9']]];
 const ENTRY_READS = /^((Value|String)Equals(LiteralOfLength|Characters)(\.|$)|ReadTruthAtSite)/;   // v5: the bare family name (2.1.339 f1669)
 
@@ -507,8 +507,9 @@ export function stubRule(R, name, c) {
     if (m[2]) return flags(e);
     set('x0', 'w', `(${e} ? 1 : 0)`); return true;
   }
-  // two string cells (x11, x12) that are not the same cell -> w0 = 0/1
-  if (/^DistinctStringsAreEqual(\.|$)/.test(name)) {
+  // two string cells (x11, x12) that are not the same cell -> w0 = 0/1; StringsAreEqual: the same, the cells
+  // compared first (2.1.339 f1738)
+  if (/^(Distinct)?StringsAreEqual(\.|$)/.test(name)) {
     const a = val('x11'), b = val('x12');
     if (a === null || b === null) { fail('stub:DistinctStringsAreEqual-args'); return true; }
     set('x0', 'w', `(${a} === ${b} ? 1 : 0)`); return true;
