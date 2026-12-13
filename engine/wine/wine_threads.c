@@ -839,7 +839,10 @@ uint32_t wine_thr_create_thread(struct w2c_host *h, uint32_t start, uint32_t par
     w2c_wa_set_cpu_mmx(nwa, w2c_wa_get_cpu_mmx(cw));
     w2c_wa_set_smc_same_block(nwa, w2c_wa_get_smc_same_block(cw));
     w2c_wa_set_winver(nwa, w2c_wa_get_winver(cw));
-    w2c_wa_set_x87_island_predecode(nwa, w2c_wa_get_x87_island_predecode(cw));
+    /* (x87_island_predecode: gone upstream, dcfefe9a1 deleted the x87 folds) */
+    w2c_wa_set_delphi_fold(nwa, w2c_wa_get_delphi_fold(cw));
+    w2c_wa_set_gm_fold(nwa, w2c_wa_get_gm_fold(cw));
+    w2c_wa_set_uop_evict(nwa, w2c_wa_get_uop_evict(cw));
     w2c_wa_set_uop(nwa, w2c_wa_get_uop(cw));
 
     pthread_mutex_lock(&W.lock);

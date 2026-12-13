@@ -15,6 +15,9 @@
 //   bootMs  guest time the first frame may use (host renders: show the
 //           program up, not its first instruction)
 //   stats   show fps / frame ms in the tray and log them every 2 s
+//   benchBlocks  the first frame runs until the guest has executed this many
+//           blocks instead of for bootMs (fixed work for the wasm2c / V8
+//           benchmark, docs/berrry-wine.md), then logs '[wine] bench ...'
 //
 // The shell is drawn here, not by the guest: teal desktop, icons, a taskbar
 // (Start, Start menu, the running program, keyboard and right-click toggles,
@@ -1195,8 +1198,10 @@ function runGuest(env) {
     else if (Date.now() < (guest.longSliceUntil || 0)) budget = 24;
   }
   if (ink) budget = 250;
+  var benchBlocks = 0;
   if (!guest.booted) {
     budget = (env.params && +env.params.bootMs) || 300;
+    benchBlocks = (env.params && +env.params.benchBlocks) || 0;
     guest.booted = true;
   }
   var t0 = Date.now(), prof = guest.prof;
@@ -1204,8 +1209,11 @@ function runGuest(env) {
   try {
     // On the first frame keep going through idle parks (timers, Sleep)
     // until the budget is used; afterwards a park ends the slice.
-    do { guest.run(Math.max(1, budget - (Date.now() - t0))); }
-    while (budget > 100 && Date.now() - t0 < budget && !guest.exited && !guest.fatal);
+    do { guest.run(benchBlocks ? 50 : Math.max(1, budget - (Date.now() - t0))); }
+    while ((benchBlocks ? guest.stats.blocks < benchBlocks : budget > 100 && Date.now() - t0 < budget) &&
+           !guest.exited && !guest.fatal);
+    if (benchBlocks) env.log('[wine] bench blocks=' + guest.stats.blocks + ' wall-ms=' + (Date.now() - t0) +
+      ' guest-run-ms=' + guest.stats.ms + ' runs=' + guest.stats.runs);
   } catch (e) {
     guestErr = String(e && e.message || e);
     env.log('[wine] guest fault: ' + guestErr);

@@ -597,6 +597,8 @@ function create(o) {
     voice_open: function (rate, ch, bits) { return open(rate >>> 0, ch >>> 0, bits >>> 0); },
     voice_write_stream: function (id, ptr, len) { writeStream(id >>> 0, ptr >>> 0, len >>> 0); return 0; },
     voice_play_ring: function (id, ptr, len, off, loop) { playRing(id >>> 0, ptr >>> 0, len >>> 0, off >>> 0, loop | 0); return 0; },
+    // Upstream's Unlock report (Dec 2026): the loop==2 refresh; the written range is not needed.
+    voice_refresh_ring: function (id, ptr, len) { playRing(id >>> 0, ptr >>> 0, len >>> 0, 0, 2); return 0; },
     voice_stop: function (id) { var v = voices[id >>> 0]; if (v) stopVoice(v); return 0; },
     voice_close: function (id) {
       var v = voices[id >>> 0];

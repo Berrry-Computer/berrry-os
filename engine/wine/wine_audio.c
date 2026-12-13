@@ -1033,6 +1033,13 @@ uint32_t wine_audio_voice_play_ring(struct w2c_host *h, uint32_t id, uint32_t pt
                 start_out(); play_ring(vfind(id), ptr, len, off, (int)loop); });
     return 0;
 }
+/* Upstream (wine-assembly Dec 2026) reports an Unlock as its own import with
+ * the written range; the mixer reads the ring from guest memory, so it is the
+ * loop==2 refresh of voice_play_ring and the range is not needed. */
+uint32_t wine_audio_voice_refresh_ring(struct w2c_host *h, uint32_t id, uint32_t ptr, uint32_t len, uint32_t off, uint32_t bytes) {
+    (void)off; (void)bytes;
+    return wine_audio_voice_play_ring(h, id, ptr, len, 0, 2);
+}
 uint32_t wine_audio_voice_stop(struct w2c_host *h, uint32_t id) {
     (void)h;
     LOCKED(0, { Voice *v = vfind(id); if (v) stop_voice(v, o); });
