@@ -1,0 +1,60 @@
+BigInt.asUintN(bits, x) with x negative returned x when bits was at least
+the width of x (64 for a short BigInt, len * 64 otherwise): it is 2^bits + x.
+With bits below the width, a mask that left the top bit set gave a negative
+result; the result now gets one more zero limb. Upstream QuickJS has the fix.
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -56848,6 +56848,33 @@
+     a = JS_ToBigInt(ctx, argv[1]);
+     if (JS_IsException(a))
+         return JS_EXCEPTION;
++    if (!asIntN && bits != 0 &&
++        (JS_VALUE_GET_TAG(a) == JS_TAG_SHORT_BIG_INT ? JS_VALUE_GET_SHORT_BIG_INT(a) < 0 :
++         js_bigint_sign(JS_VALUE_GET_PTR(a))) &&
++        bits >= (JS_VALUE_GET_TAG(a) == JS_TAG_SHORT_BIG_INT ? JS_SHORT_BIG_INT_BITS :
++                 (uint64_t)((JSBigInt *)JS_VALUE_GET_PTR(a))->len * JS_LIMB_BITS)) {
++        /* a negative x with bits at least its width: 2^bits + x (the paths
++           below would return x itself) */
++        JSBigIntBuf buf1, buf2;
++        JSBigInt *t, *r, *p;
++        if (bits >= (uint64_t)JS_BIGINT_MAX_SIZE * JS_LIMB_BITS - 1) {
++            JS_FreeValue(ctx, a);
++            return JS_ThrowRangeError(ctx, "BigInt is too large to allocate");
++        }
++        t = js_bigint_shl(ctx, js_bigint_set_si(&buf1, 1), bits);
++        if (!t) {
++            JS_FreeValue(ctx, a);
++            return JS_EXCEPTION;
++        }
++        p = JS_VALUE_GET_TAG(a) == JS_TAG_SHORT_BIG_INT ? js_bigint_set_short(&buf2, a) : JS_VALUE_GET_PTR(a);
++        r = js_bigint_add(ctx, t, p, 0);
++        js_free(ctx, t);
++        JS_FreeValue(ctx, a);
++        if (!r)
++            return JS_EXCEPTION;
++        r = js_bigint_normalize(ctx, r);
++        return JS_CompactBigInt(ctx, r);
++    }
+     if (bits == 0) {
+         JS_FreeValue(ctx, a);
+         res = __JS_NewShortBigInt(ctx, 0);
+@@ -56875,12 +56902,16 @@
+             int len, shift, i;
+             js_limb_t v;
+             len = (bits + JS_LIMB_BITS - 1) / JS_LIMB_BITS;
+-            r = js_bigint_new(ctx, len);
++            /* asUintN: one more limb, 0, so a top bit set by the mask is
++               not read as the sign */
++            r = js_bigint_new(ctx, len + !asIntN);
+             if (!r) {
+                 JS_FreeValue(ctx, a);
+                 return JS_EXCEPTION;
+             }
+-            r->len = len;
++            r->len = len + !asIntN;
++            if (!asIntN)
++                r->tab[len] = 0;
+             for(i = 0; i < len - 1; i++)
+                 r->tab[i] = p->tab[i];
+             shift = (-bits) & (JS_LIMB_BITS - 1);
