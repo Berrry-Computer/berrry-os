@@ -17,7 +17,8 @@
  *   <out>.seq     u32 events: fid = entry, 0x80000000|fid = ret, capped
  *   <out>.info    base, totals (total_insns = every guest instruction, all code)
  *
- * Args: codesize=0x...,starts=FILE,out=PREFIX[,seqcap=N]
+ * Args: codesize=0x...,starts=FILE,out=PREFIX[,seqcap=N][,execmin=N]
+ *       execmin=N: the first executable mmap of at least N bytes is the code (2.1.339: 0x8000000)
  * Build: gcc -O2 -shared -fPIC $(pkg-config --cflags glib-2.0) -o
  *        libaotcalltrace.so aotcalltrace.c
  * Run:   qemu-aarch64 -plugin ./libaotcalltrace.so,codesize=...,starts=...,out=...
@@ -34,7 +35,7 @@
 
 QEMU_PLUGIN_EXPORT int qemu_plugin_version = QEMU_PLUGIN_VERSION;
 
-static uint64_t codesize, base;
+static uint64_t codesize, base, execmin;
 static uint32_t *starts; static size_t nstarts;
 static char outp[512];
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
@@ -159,7 +160,8 @@ static void sys_in(qemu_plugin_id_t id, unsigned int vcpu, int64_t num, uint64_t
 static void sys_ret(qemu_plugin_id_t id, unsigned int vcpu, int64_t num, int64_t ret)
 {
     unsigned c = vcpu & 255;
-    if (base || sc_a2[c] != codesize || !(sc_a3[c] & 4)) return;
+    /* execmin=: Bun 1.4.6 maps the code page-rounded and read-only, then remaps a shorter executable prefix */
+    if (base || !(sc_a3[c] & 4) || (execmin ? sc_a2[c] < execmin : sc_a2[c] != codesize)) return;
     if (num == 222 && ret > 0) base = (uint64_t)ret;            /* mmap */
     else if (num == 226 && ret == 0) base = sc_a1[c];          /* mprotect */
 }
@@ -210,6 +212,7 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_
         if (!strncmp(argv[i], "codesize=", 9)) codesize = strtoull(argv[i] + 9, 0, 0);
         else if (!strncmp(argv[i], "starts=", 7)) sf = argv[i] + 7;
         else if (!strncmp(argv[i], "out=", 4)) snprintf(outp, sizeof outp, "%s", argv[i] + 4);
+        else if (!strncmp(argv[i], "execmin=", 8)) execmin = strtoull(argv[i] + 8, 0, 0);
         else if (!strncmp(argv[i], "seqcap=", 7)) seqcap = strtoull(argv[i] + 7, 0, 0);
     }
     if (!codesize || !sf || !outp[0]) { fprintf(stderr, "aotcalltrace: need codesize=,starts=,out=\n"); return -1; }
