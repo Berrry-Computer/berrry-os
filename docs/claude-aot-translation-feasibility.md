@@ -1513,6 +1513,80 @@ Next:
 - Calls whose arguments are a stack-allocated vector (`x1 = sp + n`, 40 of the 172 remaining `call:symbolic-arg` sites on the reach); no call with only double arguments was found among them.
 - The fixpoint is now the whole cost: an instruction-level transfer cache, or worker threads per function (the reach order is breadth-first, so a batch of queued functions is independent).
 
+### 7.z15 Round 17: for-in, dead edges after a fallback, slim closures, module exports (measured)
+
+**`claude --help`.** Eleven raise / run tries. The stops, in order:
+
+| try | functions on the reach | raised whole | stop |
+| --- | --- | --- | --- |
+| j3 | 48,083 | 30,583 | f144 (from f142): `mem:heap-load`, an `Object.getPrototypeOf` read through the Structure |
+| j4 | 35,704 | 23,097 | `generic call of closure 495`: a this-guard entry that is the closure's entry |
+| j5 | 50,264 | 32,093 | f144: `CallDirectFunction.WithFrame` (`Object.entries`, inlined) |
+| j6 | 50,704 | 33,149 | f1669 (a filter callback of module body f1666): `ValueEqualsCharacters` arguments |
+| j7 | 51,629 | 33,888 | f1599: a proxy handler closure made in f144 with no captures |
+| j10 | 34,915 | 23,389 | f1600 (from f1599): `mem:pair-heap`, a scope cell's first slot |
+| j11 | 35,060 | 23,543 | f4: `await import()` of module 664, then a property of its namespace |
+
+j3 to j7 ran out of the 300 s budget. From j10 on, the reach closes by itself in about 80 s and then goes through two more passes. It has fewer functions because a block ends at a stub that falls back (below).
+
+What changed, by stop:
+- **`for (k in obj)`** (the round-16 stop, f142 → f21). `GetPropertyEnumerator` and `EnumeratorNext` are raised as `$forIn(o)` and `$enumNext(en, o, i)`. The test of the enumerator cache's structure (an object with a compiled layout, JSType 97, flags word at +8) is decided. New corpus program `m17-forin`.
+- **Calls with more than 8 arguments.** The caller's outgoing stack words go into `G.$sa` (direct calls and host wrappers). `CallValueWithCount` and `CallWithArray` are raised. On the fixed reach, `call:symbolic-arg` drops from 44 to 23. New corpus program `m17-manyargs`.
+- **Strings.** `StringIncludes` (the v5 inline signature), `FindText8`, `StringFindLiteral8` and `StringIndexOfLiteral` are raised. A v5 `ValueEqualsCharacters` / `StringEqualsLiteralOfLength` with the bare family name reads its arguments at entry. New corpus program `m17-strincludes`.
+- **Prototypes.** A structure id or'd with the structure heap base keeps its object, and the word at +0x38 is `Object.getPrototypeOf(obj)`. `Object.create`'s per-prototype cache and its inline allocators read as empty, so the slow path runs. `ObjectCreate`'s null arm is raised. The setPrototypeOf transition cache and `SetLiteralPrototype` give `Object.setPrototypeOf`. New corpus program `m17-protoof`.
+- **Closures.** A closure-table word is one function object per closure. A this-guard is the closure's entry, and a function that ends in a conditional branch falls into the next one. v5's bare `NewSlimClosure` stores its captures from word 2 of the cell. It is raised as `$closure(n, [captures])`, and a v5 closure entry reads them through x10 (`x10.$c[i]`).
+- **Direct functions.** `CallDirectFunction.WithFrame` names a builtin by index (w9). The descriptor's new `directFunctions` table maps it to a fast form: 1544 is `Object.entries`, which returns the entries flattened.
+- **Descriptors and copies.** v5 `CopyDataProperties` (spread) is raised as `$copyData`. `DefineOwnProperty` takes a flags word, and its bits give `Object.defineProperty`'s descriptor fields: 1 value, 2/4 writable, 8/16 enumerable, 32/64 configurable, 128 get, 256 set. Also raised: `ToPropertyKey`, `InById.In` and `InByValCached`, and the collection JSTypes (Map 90, Set 91, WeakMap 92, WeakSet 93, as `instanceof`). A method word of 0 reads as the builtin's own method. A symbol made by `Symbol(..)` is keyed by its identifier, so a key cell and a by-name read of the same symbol meet. New corpus programs `m17-clone` and `m17-defprop`.
+- **Dead edges after a fallback.** A stub rule that falls back throws at run time. So the block ends there: no successor gets facts that the fallback made up, and nothing after it is emitted. Before this change, f1599's store lost its `$alloc(61027)` shape through an unknown inline stub that fell into a barrier block. It also shortens the fixpoint: f3486 now raises in 0.8 s instead of 71.5 s, and f24455 in 0.9 s instead of 26.9 s.
+- **A scope cell's word 1** is its first slot (a pair store of two captured variables in f1600), not a butterfly.
+- **QuickJS limits.** Past 60,000 locals, statics move one scope out (QuickJS allows 65,535). A function over `RAISE_MAX_INS` (100,000) instructions is not raised.
+
+**The stop now: module namespaces.** f4 awaits `import()` of chunk module 664 and reads one of its exports by name from the namespace. In 2.1.339 a code-split chunk is read by name. In the canary corpus programs, compiled code reads the module's statics directly. The export table is decoded, from the canary's `JSC::AOT::ModuleTable::exports`, `Modules::readExport` and `ProgramStatics::readVariable`:
+- Each module record has a u24 at +24, an index into range 74. The rows run to the next record's index.
+- A row is 8 bytes: u32 identifier | kind << 24, then u32 SlotData.
+- Kinds: 0 a local binding, 1 a namespace, 2 a re-export (an index into a (module, name) table), 3 a field.
+- The top byte of the SlotData is the slot representation. In the canary, 0x12 is a closure: the low 24 bits are its FunctionID. Otherwise the low 24 bits are a statics offset.
+
+2.1.339 has 11,650 rows: 9,093 are 0x12 closures and 2,555 are statics. 3,914 rows name an identifier the image text decodes; the rest are past the identifier table. Module 664 has one row, a closure, 0x45f96 (286,614). Two things are not worked out yet:
+- How that FunctionID maps to code. It is past the 168,125 ClosureWords entries and the 286,500 functions; the canary resolves it through a per-unit table in `ClosureTable::closure`.
+- The statics offset base. Calibration against the raised code's statics is ambiguous: 0x2ba970 and 0x2ba978 hit 1,127 and 1,124 of the 2,555 rows.
+
+The raised `import()` now resolves to a namespace object (null prototype, one getter per export row, `Symbol.toStringTag` "Module"). A closure row the raiser can place becomes `$closure(n)`, and the reach follows it. Any other row falls back when read and names the export.
+
+**Raiser speed.** Deterministic `--help` reach (`--reach --reach-max 12135`, warm summary cache), run back to back on an otherwise quiet M-series Mac (load 1.6 to 2.4):
+
+| | wall / user CPU |
+| --- | --- |
+| round-16 tools (`perf/base-tools`) | 53.8 s / 62.8 s |
+| round 17 | 35.0 s / 42.8 s |
+| round 17, again | 35.0 s / 42.6 s; output byte-identical (`cmp`) |
+| 300 s budget raise, round 17 | 286.4 s / 297.1 s: the reach closes at 35,060 functions (80 s), then passes 2 and 3 take about 100 s each |
+| cold summaries (whole image) | 123.7 s / 154.9 s (round 16: 106.0 s / 128.9 s under load 8 to 17) |
+
+The two reach runs raise different functions, so their outputs are not comparable byte for byte (round 17: 8,203 of 12,135 raised whole, round 16: 7,989). Speed changes:
+- `meet` returns its first input when nothing changed.
+- The heap meet runs only on new facts.
+- Dead edges after a fallback, which is most of the round-17 gain on the long functions.
+
+A meet-only A/B earlier in the round (54.3 s vs 66.5 s, load 2.8) gave byte-identical output. The cold summary cache built twice differs in 3 functions (f4139, f4518, f5623): summaries are computed in an order that depends on what is cached.
+
+| | round 16 | round 17 |
+| --- | --- | --- |
+| functions on the `--help` reach | 27,659 (300 s budget) | 35,060 (closed, 286 s) |
+| raised whole | 18,157 | 23,543 |
+| `stub:inline` | 3,562 | 2,908 |
+| `call:symbolic-arg` | 172 | 87 |
+| `--help` stop | f142 → f21 (for-in) | f4: namespace of module 664 |
+| fixed reach (12,135 functions), wall | 71.1 s (load 8 to 17) | 35.0 s (load 2) |
+
+Corpus: **67/67** (45 ladder, speed and program entries plus 22 heap and stub entries; node, qjs where it applies, claude-qjs). Six new programs: `m17-forin`, `m17-manyargs`, `m17-strincludes`, `m17-protoof`, `m17-clone` and `m17-defprop`. `m17-clone` does not exercise WeakMap `get`/`has`: Bun inlines their hashing and that is not raised yet. Sample raisability (`--sample 500 --stats --per-fn --map`, statistics only): **365/573 = 63.7%** (round 16: 355/573 = 62.0%).
+
+Next:
+- Module namespaces: the FunctionID → closure mapping of a 0x12 export row (`ClosureTable::closure`'s per-unit table) and the statics base of a local row. Then kind-2 re-exports. This is the `--help` stop.
+- The reach's later passes re-raise every function to carry facts that later functions supplied. Re-raising only the functions that read a fact that changed would save about 200 s of a 286 s raise.
+- WeakMap/WeakSet inlined hashing (`get`/`has`).
+- Then `-p` (a real API round trip through `runtime/bunhost.js`) and the interactive TUI under a pty.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).

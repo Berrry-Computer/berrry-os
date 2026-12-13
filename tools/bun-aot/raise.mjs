@@ -3920,6 +3920,7 @@ export class Raiser {
       const u = F.x1 && F.x1.k === 'c' ? Number(F.x1.v) : null, mods = this.modulePrograms();
       if (!mods && u !== null) return set('x0', 'v', '$importModule(-1)');
       if (u === null || !mods || u >= mods.n || !mods.prog(u).length) return fail('stub:ImportModule-unit');
+      (this.nsUsed || (this.nsUsed = new Set())).add(u);
       return set('x0', 'v', `$importModule(${u})`);
     }
     // a builtin cell seen from a module (operationAOTModuleBuiltinCell -> Modules::builtinCell(BuiltinID x10,
@@ -4228,6 +4229,31 @@ export class Raiser {
     return out;
   }
 
+  /** a module's exports (descriptor programTables.moduleRecords.exports: range `index` of 8-byte rows, the record's
+   *  u24 at `at` = its first row, the next record's = the end). A row: u32 identifier | kind << 24 (0 a local
+   *  binding, 1 a namespace, 2 a re-export, 3 a field), u32 SlotData (top byte the slot representation, 0x12 = a
+   *  closure: low 24 bits its ClosureWords number; else a statics offset). Read from the canary's
+   *  JSC::AOT::ModuleTable::exports / Modules::readExport / ProgramStatics::readVariable. -> [{name, kind, slot}] */
+  moduleExports(m) {
+    const mr = this.desc.programTables && this.desc.programTables.moduleRecords, ex = mr && mr.exports;
+    const R = ex && programTable(this.img, mr.index), E = ex && programTable(this.img, ex.index);
+    if (!R || !E || m + 1 >= R.n) return null;
+    const img = this.img, n24 = (o) => img.data[o] | img.data[o + 1] << 8 | img.data[o + 2] << 16;
+    const s = n24(R.at + mr.size * m + ex.at), e = n24(R.at + mr.size * (m + 1) + ex.at), out = [];
+    for (let j = s; j < e && j < E.n; j++) { const a = img.u32(E.at + 8 * j), b = img.u32(E.at + 8 * j + 4);
+      out.push({ name: this.keyOfIdentifier(a & 0xffffff), kind: (a >>> 24) & 7, rep: b >>> 24, slot: b & 0xffffff }); }
+    return out;
+  }
+  /** the closures a module's namespace hands out (ClosureWords numbers) */
+  namespaceClosures(m) { return (this.moduleExports(m) || []).filter((x) => x.kind === 0 && x.rep === 0x12 && this.closureEntry.has(x.slot)).map((x) => x.slot); }
+  /** a module's namespace as runtime rows [name, getter]: a closure export is its closure; anything else (a
+   *  statics binding, a re-export) is not modelled yet and falls back when read */
+  namespaceRows(m) {
+    const ex = this.moduleExports(m); if (!ex) return null;
+    // [name, () => value]: made once, on the first read
+    return `[${ex.filter((x) => x.name !== null).map((x) => `[${x.name}, () => ${x.kind === 0 && x.rep === 0x12 && this.closureEntry.has(x.slot) ? `$closure(${x.slot})` : `$fb(${JSON.stringify(`namespace export ${x.name} of module ${m} (kind ${x.kind}, slot ${x.rep.toString(16)}:${x.slot.toString(16)})`)})`}]`).join(', ')}]`;
+  }
+
   /** the program's main module: the runtime starts the module of the standalone graph's entry record, which is
    *  named after the outfile (/$bunfs/root/<out>) while every other entry point keeps its source path. So the main
    *  module is the entry-point module whose path is no graph record; with no graph, the entry point that is also
@@ -4283,7 +4309,7 @@ export class Raiser {
       walk(n); return out; };
     // a module started by import() runs only when that code runs: its bodies are raised after every function the
     // eager references reach (lazyRefsOf), so a --budget raise spends its time on the path that runs first
-    const lazyRefsOf = (src) => [...src.matchAll(/\$importModule\((\d+)\)/g)].flatMap((m) => modFns(+m[1]));
+    const lazyRefsOf = (src) => [...src.matchAll(/\$importModule\((\d+)\)/g)].flatMap((m) => modFns(+m[1]).concat(this.namespaceClosures(+m[1]).map((k) => this.closureEntry.get(k))));
     const refsOf = (src) => [...src.matchAll(/\$startModule\((\d+)\);/g)].flatMap((m) => modFns(+m[1])).concat([...src.matchAll(/\bf(\d+)\(\)/g)].map((m) => +m[1])).concat([...src.matchAll(/\$closureT?\((\d+)[,)]/g)].map((m) => this.closureEntry.get(+m[1])).filter((g) => g !== undefined))
       // a class's constructor and members ($MT: installed by $newClass)
       .concat([...src.matchAll(/\$newClass\((\d+),/g)].flatMap((m) => { const ci = this.classInfo(+m[1]); if (!ci) return [];
@@ -4546,7 +4572,12 @@ ${this.heap.prelude()}  const G = {};
       case 9: $modState.set(a, 3); return;
       case 8: return;
       default: $fb("module program op " + op); } };
-  const $importModule = (n) => Promise.resolve().then(() => { if (n >= 0) $startModule(n); return $opaque("namespace of module " + n); });
+  // import(): the module's namespace (null prototype, getters in export order; a row's value is made when read)
+  const $NS = { ${this.nsUsed ? [...this.nsUsed].map((m) => [m, this.namespaceRows(m)]).filter(([, r]) => r !== null).map(([m, r]) => `${m}: () => ${r}`).join(', ') : ''} }, $nsMade = new Map();
+  const $namespace = (n) => { if ($nsMade.has(n)) return $nsMade.get(n); const rows = $NS[n]; if (!rows) return $opaque("namespace of module " + n);
+    const ns = Object.create(null); for (const [k, make] of rows()) { let v, made = false; Object.defineProperty(ns, k, { get: () => (made ? v : ((v = make()), (made = true), v)), enumerable: true }); }
+    Object.defineProperty(ns, Symbol.toStringTag, { value: "Module" }); $nsMade.set(n, ns); return Object.preventExtensions(ns); };
+  const $importModule = (n) => Promise.resolve().then(() => { if (n >= 0) $startModule(n); return $namespace(n); });
   const $raisedFns = new WeakSet(), $raisedFn = (f) => $raisedFns.has(f);
   const $settlers = new WeakMap();
   const $appendElements = (t, s) => { for (let i = 0, n = s.length; i < n; i++) t.push(s[i]); };
