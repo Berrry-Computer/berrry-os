@@ -1587,6 +1587,77 @@ Next:
 - WeakMap/WeakSet inlined hashing (`get`/`has`).
 - Then `-p` (a real API round trip through `runtime/bunhost.js`) and the interactive TUI under a pty.
 
+### 7.z16 Round 18: export rows, incremental passes, string switches, layout methods (measured)
+
+**`claude --help`.** Nineteen raise / run tries. The stops, in order (reach = functions on the `--help` reach, whole = raised with no fallback; all tries use the 300 s budget):
+
+| try | reach | raised whole | stop |
+| --- | --- | --- | --- |
+| j1 | 20,642 | 13,636 | f18: v5 `BoxNumber` with the bare family name |
+| j2, j3 | 20,802 | 13,794 | f4: an unnamed builtin-method entry (receiver checks, then the named form) |
+| j4 | 22,140 | 14,816 | f4: another unnamed builtin-method entry |
+| j5, j6 | 23,543 | 15,775 | f4: `branch:untyped-condition` at a string `switch` (fixed by the switch tables and by keeping the flags of a block with one predecessor) |
+| j7 | 23,593 | 15,825 | f57987: a by-name read used only as a truth test |
+| j8 | 28,457 | 19,763 | f54931: an array-includes fast path that answers 0 and leaves the call to the caller |
+| j9 | 28,458 | 19,849 | f34: an entry that unboxes a number argument before the function proper |
+| j10 | 28,463 | 19,854 | f34: `StringEqualsValue` |
+| j11 | 28,976 | 20,362 | runs; the program rejects its own arguments and exits 1 (f54932 returns a found index for a missing one) |
+| j12 | 28,976 | 20,362 | f17: `mem:heap-store`, a method field of an object literal (representation 0x12) |
+| j13 | 28,988 | 20,372 | f4: `mem:heap-load`, a flag byte of an object f17 returns in x2 |
+| j14 | 29,273 | 20,569 | f4: v5 `CallOperation` with the bare name (a string method with no arguments) |
+| j15 | 29,469 | 20,715 | f2 (from f4): `cmp:untyped`, a string compared by its atom's address |
+| j16 | 29,488 | 20,812 | f4: `import()` of a chunk that has export rows and no module program |
+| j17 | 29,553 | 20,870 | f4: that chunk's exported static was never filled (`.has` of undefined, inside a try) |
+| j18 | 55,127 functions | 38,816 | a raiser bug: a new method shadowed a map of the same name, 957 functions failed to raise |
+| j19 | 39,974 | 27,974 | f28351 (a closure f4 calls), its catch path: see below |
+
+From j14 on the reach no longer closes inside the budget: the first pass takes about 278 s, the incremental second pass 26 s (16,857 of 64,380 functions), the third under 1 s (1,229), and 5 functions are still queued at 300 s. j19's reach is larger than j17's mainly because the programless chunk's namespace now hands out its closures and its static's writer.
+
+What changed, by stop:
+- **Module export rows.** A row's identifier is a StringID (identifier, string word or coded text). The FunctionID base is the ProgramTables header word at +0x38 (274,680 in 2.1.339): FunctionID − base is the ClosureWords number (the canary's `ClosureTable::closure`). The statics base is computed, not fitted: the statics end `staticsBelow` (0x10c000) below x26, plus the statics size word rounded up to 64 KiB (0x1b0000), so 0x2bc000. A local row's slot is x26 − (0x2bc000 − slot), the same name the raised writers use. Coded texts (shared-prefix blocks, a prefix code per byte class) decode. New corpus program `m18-nsdyn`.
+- **Incremental passes.** A reach raise records the cross-function facts each body read: return facts, static shapes and captured cell shapes. Passes 2 and later raise again only the bodies whose facts changed. On the `--help` reach: 14,371, then 961, then 5 of 55,373 functions; the raise went from 401 s to 206 s with the same statistics (`RAISE_FULL_PASSES=1` keeps the old passes).
+- **v5 entries with bare names.** `BoxNumber` bodies are told apart by code (`BoxNumber.Integer`). An unnamed entry for one builtin method (receiver class checks, a jump to the named form, a slow path by identifier or by `CallValue` with x10) is named `CallMethodOfBuiltinClass[ByValue].FORM.nN`. So are a bare `CallOperation` that checks for a string and jumps to the string method (`.n0#identifier`), a bare `CallBoxedBuiltin` / `CallMethodOfBuiltinClassByValue` whose fast path is `mov x1, x8; b FORM` (the argument count from the `cmp xN, x27` int32 tests), and an unnamed promise entry whose generic path is the by-identifier call (`.catch(fn)`; the arguments are the registers its fast path tests for a cell).
+- **Strings.** `ValueSwitchCase` decodes the image's hashed case table: u8 default, u8 mask, u16 bucket offsets, then `u8 length, u8 case, bytes` entries ending at length 0; it is raised as `$swc(cases, v, default)`. Eight characters read at once are a BigInt word compared whole (`$chars8`), so a 24-character case label is exact. `StringEqualsValue` and `StringEqualsNullable` read x11 and x12. A string's TypeInfo byte tested against the atom bits (0x90) reads 0: the code then compares characters instead of the atom's address, which is `[x26 + 0x1a80]` + 24 × identifier (the StringHeaders records). New corpus programs `m18-switch` and `m18-findflag`.
+- **Truth reads and fast paths that answer 0.** A v5 by-name read whose fast path ends in `tst w0, #1; ret` leaves the truth in the flags (`ReadTruth...`). A builtin-method fast path ending `mov x0, #0; ret` hands the call back to the caller.
+- **Number-argument entries.** `cmp xR, x27; b.hs I; tst xR, #-2^49; b.eq H; add xR, xR, x27; fmov dN, xR; b G; I: scvtf dN, wR` before a function that takes an unboxed double: the call becomes "not a number: the generic entry H, else dN = v and the function at G".
+- **Constants.** A `BinaryOperation` thunk that sets x1 to a constant keeps the kind of its shared body (`BinaryOperation.Kind.C<hex>`). A boxed int32 meeting other values at an untyped merge is its number (a boxed −1 is 0xfffe0000ffffffff, not −562,945,658,454,017): this was j11's wrong index.
+- **Layout methods (representation 0x12).** A method in an object literal's layout is a u32 at the field (0 when made) and, 4 bytes on, the scope cell it closes over, compressed. The layout's operand words after its FieldData give the closure: the word before `2 << 24 | scope slot` is the closure number. The two stores become `obj.name = $closure(n, [scope])`.
+- **Returned registers.** A function's returns also report the object shapes of the other registers it returns (f17 returns objects in x1 to x3 as well as x0), met over its returns, so a caller reads their fields.
+- **Imports.** `import()` of a module with no program loads the host's module when its record path is a host or `node:` module. A chunk with export rows and no program (130 records with flags 6) resolves to its namespace without running anything. A static exported that way whose only writer is a function nothing calls directly (found by scanning the code for `sub xT, x26, #hi, lsl #12; str xV, [xT, #lo]`) is filled by calling that writer on the first read.
+
+**The stop now: chunk dependencies.** f4 calls a closure (f28351) that reads a state object through f4594; f4594 reads a static that module 471's body (f2519) fills. Module 471 is a dependency of other modules' programs; the working guess (not yet checked by instrumenting the run) is that nothing on this path started it, because the programless chunk f4 imports (module 4676) starts no dependencies in raised code. f28351's catch path then reads its state from an undefined local (the value f4594 should have returned), and that error reaches f4's handler; the first exception inside f28351's try is not yet known. Next is to find where a programless chunk's dependencies are recorded (its record's other words, or the shared program at index 0: begin, two dependencies, one body, done).
+
+**Raiser speed.** Deterministic `--help` reach (`--reach --reach-max 12135`, warm summary cache), back to back, load 1.4 to 1.9:
+
+| | wall / user CPU |
+| --- | --- |
+| round 17 | 35.0 s / 42.8 s (8,203 of 12,135 raised whole) |
+| round 18 | 37.5 s / 46.3 s (8,547 raised whole) |
+| round 18, again | 37.1 s / 46.3 s; output byte-identical (`cmp`) |
+| 300 s budget raise, round 18 (j19) | 382 s: pass 1 278.6 s, pass 2 25.8 s, pass 3 under 1 s, then the budget pass over 3,783 functions 77.7 s |
+
+Each try (raise, then the run under claude-qjs) took 3:38 to 6:53 wall. The run itself takes 8 to 10 s, most of it loading 110 MB of compiled bytecode.
+
+| | round 17 | round 18 |
+| --- | --- | --- |
+| functions on the `--help` reach | 35,060 (closed, 286 s) | 39,974 (300 s budget, 5 queued) |
+| raised whole | 23,543 | 27,974 |
+| `stub:inline` on the reach | 2,908 | 3,105 |
+| `call:symbolic-arg` on the reach | 87 | 145 |
+| functions raised (whole run) | | 64,976, 46,382 whole |
+| `--help` stop | f4: namespace of module 664 | f28351 from f4: a chunk dependency not started |
+
+The reach grew by 4,914 functions, so the absolute fallback counts grew with it: `stub:inline` is 7.8% of the reach (round 17: 8.3%), `call:symbolic-arg` 0.36% (0.25%).
+
+Corpus: **70/70** (48 ladder, speed and program entries plus 22 heap and stub entries; node, qjs where it applies, claude-qjs). Three new programs: `m18-nsdyn`, `m18-switch` and `m18-findflag`. Sample raisability (`--sample 500 --stats --per-fn --map`, statistics only): **385/573 = 67.2%** (round 17: 365/573 = 63.7%).
+
+Next:
+- Chunk dependencies: what a programless chunk's import starts (module 471 here). This is the `--help` stop.
+- The first reach pass (278 s) now uses almost the whole budget; raise the budget for `--help` or make pass 1 cheaper, so the reach closes again.
+- `call:symbolic-arg` (145 on the reach), WeakMap/WeakSet inlined hashing (`get`/`has`), and the cold summary cache's order dependence (f4139, f4518, f5623) are unchanged from round 17.
+- The number-argument entry's generic branch does not copy its results back (f35's summary has no x0 definition); rare, not fixed.
+- Then `-p` (a real API round trip through `runtime/bunhost.js`) and the interactive TUI under a pty.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
