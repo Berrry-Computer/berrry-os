@@ -1170,6 +1170,83 @@ void berrry_key(const char *key, const char *text) {
     NSString *k = [NSString stringWithUTF8String:key ?: ""], *t = [NSString stringWithUTF8String:text ?: ""];
     js_post(^{ publish(key_impl(k.UTF8String, t.UTF8String) || 1); });
 }
+
+#if BERRRY_MAC
+/* env.desktopInput() (capability desktopInput, the Mac only): what a mouse and
+ * a keyboard say that the tap model cannot -- a key's release and auto-repeat,
+ * the modifier keys, the pointer moving with no button down, the right and
+ * middle buttons. BerrryMacView.m queues events from main; a widget that wants
+ * them (wine@full: a game holds a key, aims with the mouse) drains the queue
+ * from its render. Nothing is queued unless a widget polled within the last
+ * second, so other widgets cost nothing; the taps (berrry_key, berrry_touch)
+ * are sent as before. */
+typedef struct {
+    int type;            /* 0 key, 1 move, 2 button */
+    int down, repeat, button, mods, x, y;
+    char code[24], key[24], text[16];
+} DeskEvent;
+#define DESK_MAX 512
+static DeskEvent desk_q[DESK_MAX];
+static int desk_n;
+static pthread_mutex_t desk_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic double desk_polled;   /* desk_now() of the last drain */
+static double desk_now(void) { return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9; }
+
+static void desk_push(const DeskEvent *e) {
+    if (desk_now() - atomic_load(&desk_polled) > 1.0) return;
+    pthread_mutex_lock(&desk_mu);
+    if (e->type == 1 && desk_n && desk_q[desk_n - 1].type == 1) desk_q[desk_n - 1] = *e;   /* moves coalesce */
+    else if (desk_n < DESK_MAX) desk_q[desk_n++] = *e;
+    pthread_mutex_unlock(&desk_mu);
+    js_post(^{ publish(1); });
+}
+void berrry_mac_desk_key(int down, int repeat, int mods, const char *code, const char *key, const char *text) {
+    DeskEvent e = {0};
+    e.type = 0; e.down = down; e.repeat = repeat; e.mods = mods;
+    snprintf(e.code, sizeof e.code, "%s", code ?: "");
+    snprintf(e.key, sizeof e.key, "%s", key ?: "");
+    snprintf(e.text, sizeof e.text, "%s", text ?: "");
+    desk_push(&e);
+}
+void berrry_mac_desk_pointer(int type, int button, int down, int x, int y, int mods) {
+    DeskEvent e = {0};
+    e.type = type; e.button = button; e.down = down; e.x = x; e.y = y; e.mods = mods;
+    desk_push(&e);
+}
+static JSValue js_desktop_input(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    atomic_store(&desk_polled, desk_now());
+    DeskEvent q[DESK_MAX];
+    pthread_mutex_lock(&desk_mu);
+    int n = desk_n;
+    memcpy(q, desk_q, (size_t)n * sizeof q[0]);
+    desk_n = 0;
+    pthread_mutex_unlock(&desk_mu);
+    JSValue out = JS_NewArray(ctx);
+    for (int i = 0; i < n; i++) {
+        DeskEvent *e = &q[i];
+        JSValue o = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, o, "type", JS_NewString(ctx, e->type == 0 ? "key" : e->type == 1 ? "move" : "button"));
+        if (e->type == 0) {
+            JS_SetPropertyStr(ctx, o, "code", JS_NewString(ctx, e->code));
+            JS_SetPropertyStr(ctx, o, "key", JS_NewString(ctx, e->key));
+            JS_SetPropertyStr(ctx, o, "text", JS_NewString(ctx, e->text));
+            JS_SetPropertyStr(ctx, o, "repeat", JS_NewBool(ctx, e->repeat));
+        } else {
+            JS_SetPropertyStr(ctx, o, "x", JS_NewInt32(ctx, e->x));
+            JS_SetPropertyStr(ctx, o, "y", JS_NewInt32(ctx, e->y));
+            if (e->type == 2) JS_SetPropertyStr(ctx, o, "button", JS_NewInt32(ctx, e->button));
+        }
+        if (e->type != 1) JS_SetPropertyStr(ctx, o, "down", JS_NewBool(ctx, e->down));
+        JS_SetPropertyStr(ctx, o, "shift", JS_NewBool(ctx, (e->mods & 1) != 0));
+        JS_SetPropertyStr(ctx, o, "ctrl", JS_NewBool(ctx, (e->mods & 2) != 0));
+        JS_SetPropertyStr(ctx, o, "alt", JS_NewBool(ctx, (e->mods & 4) != 0));
+        JS_SetPropertyStr(ctx, o, "meta", JS_NewBool(ctx, (e->mods & 8) != 0));
+        JS_SetPropertyUint32(ctx, out, (uint32_t)i, o);
+    }
+    return out;
+}
+#endif
 void berrry_save(void (^done)(void)) {
     void (^finish)(void) = [done copy];
     js_post(^{
@@ -1492,6 +1569,7 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
         native_method(ctx, apps, "list", @"apps.list");
         native_method(ctx, apps, "open", @"apps.open");
         JS_SetPropertyStr(ctx, env, "apps", apps);
+        JS_SetPropertyStr(ctx, env, "desktopInput", JS_NewCFunction(ctx, js_desktop_input, "desktopInput", 0));
         // Agent support (hosts/mac/MacAgents.m): the login-shell probe's
         // CLIs, Codex threads, this window's project. lib/_agents.js and
         // lib/_projects.js are the only callers.
@@ -1519,6 +1597,7 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
         JS_SetPropertyStr(ctx, caps, "appLaunch", JS_TRUE);
         JS_SetPropertyStr(ctx, caps, "pty", JS_TRUE);
         JS_SetPropertyStr(ctx, caps, "terminal", JS_TRUE);
+        JS_SetPropertyStr(ctx, caps, "desktopInput", JS_TRUE);   // env.desktopInput (keys up, hover, buttons)
         JS_FreeValue(ctx, caps);
         return;
     }

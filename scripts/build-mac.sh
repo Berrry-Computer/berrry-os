@@ -50,11 +50,27 @@ if [[ "${BERRRY_ANGLE:-1}" != 0 && -f "$ANGLE/$ARCH/libGLESv2.dylib" && -f "$ANG
 else
   echo "build-mac: no ANGLE in build/angle (scripts/build-angle.sh): env.layers.gl off" >&2
 fi
+# Wine (BERRRY_WINE=1, docs/berrry-wine.md): the wasm2c guest as a static
+# library (tools/wine/build-wine-mac.sh), force-loaded so its strong
+# berrry_wine_install replaces Runtime.m's weak no-op. Its GPU stream executor
+# runs on ANGLE's GL worker (LayerGLAngle.m) when ANGLE is built, else on the
+# CPU (gps_soft.c; -framework OpenGL only resolves gps_gles.c's symbols).
+# MacPCM.m is the native PCM sink for its mixer (BERRRY_MUTE=1 keeps it shut).
+WINE_SRC=() WINE_LINK=()
+if [[ "${BERRRY_WINE:-0}" == 1 ]]; then
+  glinc=()
+  if (( ${#GL_SRC[@]} )); then glinc=("$ANGLE/include"); fi
+  wine_lib=$(bash tools/wine/build-wine-mac.sh "$ARCH" ${glinc[@]+"${glinc[@]}"})
+  WINE_SRC=(hosts/mac/MacPCM.m)
+  WINE_LINK=(-Wl,-force_load,"$wine_lib" -framework AVFoundation)
+  if (( ! ${#GL_SRC[@]} )); then WINE_LINK+=(-framework OpenGL); fi
+fi
 xcrun clang "${CFLAGS[@]}" \
   hosts/mac/MacMain.m hosts/mac/BerrryMacView.m hosts/mac/MacServices.m hosts/mac/MacDriver.m hosts/mac/AppleHostStubs.m hosts/mac/MacAgents.m \
-  hosts/ios/Runtime.m hosts/ios/RescueHost.m hosts/ios/LayerPresenter.m hosts/pty_posix.c ${GL_SRC[@]+"${GL_SRC[@]}"} "$engine" \
+  hosts/ios/Runtime.m hosts/ios/RescueHost.m hosts/ios/LayerPresenter.m hosts/pty_posix.c ${GL_SRC[@]+"${GL_SRC[@]}"} \
+  ${WINE_SRC[@]+"${WINE_SRC[@]}"} "$engine" \
   -framework AppKit -framework QuartzCore -framework CoreVideo -framework IOKit -framework IOSurface -framework Foundation -lsqlite3 \
-  ${GL_LINK[@]+"${GL_LINK[@]}"} -o "$APP/Contents/MacOS/Berrry"
+  ${GL_LINK[@]+"${GL_LINK[@]}"} ${WINE_LINK[@]+"${WINE_LINK[@]}"} -o "$APP/Contents/MacOS/Berrry"
 rm -rf "$APP/Contents/Frameworks"
 if (( ${#GL_SRC[@]} )); then
   mkdir -p "$APP/Contents/Frameworks"

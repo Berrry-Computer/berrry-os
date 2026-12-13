@@ -17,7 +17,43 @@
 @property(nonatomic) CFTimeInterval lastTick;
 @property(nonatomic, strong) BerrryLayerPresenter *layerPresenter;
 @property(nonatomic) unsigned shownSerial;
+@property(nonatomic) NSEventModifierFlags deskFlags;
 @end
+
+/* env.desktopInput (hosts/ios/Runtime.m): key releases, modifiers, hover and
+ * the other buttons, next to the taps the engine already gets. */
+void berrry_mac_desk_key(int down, int repeat, int mods, const char *code, const char *key, const char *text);
+void berrry_mac_desk_pointer(int type, int button, int down, int x, int y, int mods);
+static int desk_mods(NSEventModifierFlags f) {
+    return ((f & NSEventModifierFlagShift) ? 1 : 0) | ((f & NSEventModifierFlagControl) ? 2 : 0) |
+           ((f & NSEventModifierFlagOption) ? 4 : 0) | ((f & NSEventModifierFlagCommand) ? 8 : 0);
+}
+/* A Mac virtual key code as a DOM KeyboardEvent.code (the US layout's
+ * physical key), the vocabulary the web host and lib/_wine.js speak. */
+static const char *dom_code(unsigned short k) {
+    static const char *letters[] = {
+        [0] = "KeyA", [11] = "KeyB", [8] = "KeyC", [2] = "KeyD", [14] = "KeyE", [3] = "KeyF", [5] = "KeyG",
+        [4] = "KeyH", [34] = "KeyI", [38] = "KeyJ", [40] = "KeyK", [37] = "KeyL", [46] = "KeyM", [45] = "KeyN",
+        [31] = "KeyO", [35] = "KeyP", [12] = "KeyQ", [15] = "KeyR", [1] = "KeyS", [17] = "KeyT", [32] = "KeyU",
+        [9] = "KeyV", [13] = "KeyW", [7] = "KeyX", [16] = "KeyY", [6] = "KeyZ",
+        [29] = "Digit0", [18] = "Digit1", [19] = "Digit2", [20] = "Digit3", [21] = "Digit4", [23] = "Digit5",
+        [22] = "Digit6", [26] = "Digit7", [28] = "Digit8", [25] = "Digit9",
+        [36] = "Enter", [48] = "Tab", [49] = "Space", [51] = "Backspace", [53] = "Escape", [117] = "Delete",
+        [123] = "ArrowLeft", [124] = "ArrowRight", [125] = "ArrowDown", [126] = "ArrowUp",
+        [115] = "Home", [119] = "End", [116] = "PageUp", [121] = "PageDown", [114] = "Insert",
+        [122] = "F1", [120] = "F2", [99] = "F3", [118] = "F4", [96] = "F5", [97] = "F6", [98] = "F7",
+        [100] = "F8", [101] = "F9", [109] = "F10", [103] = "F11", [111] = "F12",
+        [27] = "Minus", [24] = "Equal", [33] = "BracketLeft", [30] = "BracketRight", [42] = "Backslash",
+        [41] = "Semicolon", [39] = "Quote", [50] = "Backquote", [43] = "Comma", [47] = "Period", [44] = "Slash",
+        [82] = "Numpad0", [83] = "Numpad1", [84] = "Numpad2", [85] = "Numpad3", [86] = "Numpad4",
+        [87] = "Numpad5", [88] = "Numpad6", [89] = "Numpad7", [91] = "Numpad8", [92] = "Numpad9",
+        [65] = "NumpadDecimal", [67] = "NumpadMultiply", [69] = "NumpadAdd", [75] = "NumpadDivide",
+        [78] = "NumpadSubtract", [76] = "NumpadEnter",
+        [56] = "ShiftLeft", [60] = "ShiftRight", [59] = "ControlLeft", [62] = "ControlRight",
+        [58] = "AltLeft", [61] = "AltRight", [55] = "MetaLeft", [54] = "MetaRight", [57] = "CapsLock",
+    };
+    return k < sizeof letters / sizeof letters[0] && letters[k] ? letters[k] : "";
+}
 
 /* BerrryHost.background: THEME.bg through the paper palette (paper on this
  * LCD), shown before the first frame and while a resize stretches the last
@@ -223,6 +259,26 @@ void berrry_mac_background(uint32_t abgr) {
     self.mouseDown = phase <= 1;
     berrry_touch(phase, x, y);
 }
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea *area in self.trackingAreas) [self removeTrackingArea:area];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingMouseMoved | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect owner:self userInfo:nil]];
+}
+/* Hover and the right/middle buttons go to env.desktopInput only. */
+- (void)deskPointer:(NSEvent *)event type:(int)type button:(int)button down:(int)down {
+    if (!self.ready) return;
+    int x, y;
+    [self pixelPoint:event x:&x y:&y];
+    berrry_mac_desk_pointer(type, button, down, x, y, desk_mods(event.modifierFlags));
+}
+- (void)mouseMoved:(NSEvent *)event { [self deskPointer:event type:1 button:0 down:0]; }
+- (void)rightMouseDown:(NSEvent *)event { [self deskPointer:event type:2 button:2 down:1]; }
+- (void)rightMouseUp:(NSEvent *)event { [self deskPointer:event type:2 button:2 down:0]; }
+- (void)rightMouseDragged:(NSEvent *)event { [self deskPointer:event type:1 button:0 down:0]; }
+- (void)otherMouseDown:(NSEvent *)event { [self deskPointer:event type:2 button:3 down:1]; }
+- (void)otherMouseUp:(NSEvent *)event { [self deskPointer:event type:2 button:3 down:0]; }
+- (void)otherMouseDragged:(NSEvent *)event { [self deskPointer:event type:1 button:0 down:0]; }
 - (void)mouseDown:(NSEvent *)event {
     [self.window makeFirstResponder:self];
     if (self.dragging) [self endScrollDrag:YES];
@@ -339,10 +395,41 @@ static NSString *special_key(NSEvent *event) {
         default: return nil;
     }
 }
+- (void)deskKey:(NSEvent *)event down:(int)down {
+    NSString *special = special_key(event);
+    NSString *key = special ?: event.charactersIgnoringModifiers ?: @"";
+    NSString *text = special ? @"" : event.characters ?: @"";
+    if (text.length && [text characterAtIndex:0] < 0x20) text = @"";
+    berrry_mac_desk_key(down, down && event.isARepeat, desk_mods(event.modifierFlags), dom_code(event.keyCode),
+                        key.UTF8String, text.UTF8String);
+}
+- (void)keyUp:(NSEvent *)event {
+    if (!self.ready) return;
+    if (event.modifierFlags & NSEventModifierFlagCommand) { [super keyUp:event]; return; }
+    [self deskKey:event down:0];
+}
+/* Shift, Control, Option alone: a modifier key's down or up. */
+- (void)flagsChanged:(NSEvent *)event {
+    [super flagsChanged:event];
+    if (!self.ready) return;
+    NSEventModifierFlags now = event.modifierFlags, was = self.deskFlags;
+    self.deskFlags = now;
+    NSEventModifierFlags bit = 0;
+    switch (event.keyCode) {
+        case 56: case 60: bit = NSEventModifierFlagShift; break;
+        case 59: case 62: bit = NSEventModifierFlagControl; break;
+        case 58: case 61: bit = NSEventModifierFlagOption; break;
+        case 55: case 54: bit = NSEventModifierFlagCommand; break;
+        default: return;
+    }
+    if ((now & bit) == (was & bit)) return;
+    berrry_mac_desk_key((now & bit) != 0, 0, desk_mods(now), dom_code(event.keyCode), "", "");
+}
 - (void)keyDown:(NSEvent *)event {
     if (!self.ready) return;
     // Command shortcuts belong to the menu bar, never to JS.
     if (event.modifierFlags & NSEventModifierFlagCommand) { [super keyDown:event]; return; }
+    [self deskKey:event down:1];
     NSString *special = special_key(event);
     if (special) { berrry_key(special.UTF8String, ""); return; }
     NSString *text = event.characters;

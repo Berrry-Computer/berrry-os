@@ -358,6 +358,6 @@ function spot(guest, cfg, v, padUp, onGame) {
 module.exports = {
   cfgOf: cfgOf, pick: pick, tick: tick, observe: observe, input: input, draw: draw, reset: reset,
   spot: spot, drawAt: function (ctx, cur, x, y, u) { Cursors.draw(ctx, cur, x, y, u); },
-  holding: holding, guestHidden: guestHidden, _state: M,
+  holding: holding, guestHidden: guestHidden, _state: M, toGuest: toGuest, moveBy: moveBy,
   TAP_SLOP: TAP_SLOP, DRAG_TAP_MS: DRAG_TAP_MS, LONG_PRESS_MS: LONG_PRESS_MS, TWO_TAP_MS: TWO_TAP_MS,
 };

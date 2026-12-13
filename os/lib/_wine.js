@@ -246,6 +246,21 @@ function create(opts) {
     has_dom: function () { return 0; },
     yield: function () {},
     cs_pump: function () { return 0; },
+    // LeaveCriticalSection asks whether a cooperative waiter names this
+    // section, so the releasing slice can end (wine-assembly
+    // thread-manager.js criticalSectionReleased). Guest threads here run on
+    // their own host threads (engine/wine/wine_threads.c), or there are none:
+    // no slice to end, which is the web's answer for its worker backend and
+    // its single-thread host too.
+    cs_released: function () { return 0; },
+    // GetMessageExtraInfo: the extraInfo of the input event being delivered.
+    // Only SendInput-style injection carries one on the web; this host's
+    // events come from the screen, which never sets it.
+    check_input_extra_info: function () { return 0; },
+    // ClipCursor's barrier: the web flushes queued cursor warps to the
+    // renderer before the guest reads the point. This host delivers pointer
+    // events into the guest synchronously, so nothing is queued.
+    publish_clip_cursor: function () {},
     get_ticks: function () { return guestNow(); },
     real_time_ms: function () { return guestNow(); },
     // The process pointer key (EncodePointer). The web uses the CSPRNG;
@@ -629,6 +644,29 @@ function create(opts) {
     fs_logical_drive_mask: function () { return 4; }, // C:
     fs_file_api_ansi: function () { return 1; },
     fs_drive_type: function () { return 3; },          // DRIVE_FIXED
+    // GetDiskFreeSpace(Ex)'s root check (wine-assembly lib/host-imports.js):
+    // 0 when the path names a mounted drive's root (or, for the Ex form, an
+    // existing directory on it), else ERROR_PATH_NOT_FOUND. The guest passes a
+    // GUEST address; NULL means the current drive. Only C: is mounted.
+    fs_disk_path_error: function (rootGA, wide, directory) {
+      var raw = '';
+      if (rootGA) {
+        mem(); var u8 = self.u8;
+        for (var i = 0; i < 32768; i++) {
+          var at = rootGA + i * (wide ? 2 : 1), c = u8[g2w(at)] | (wide ? u8[g2w(at + 1)] << 8 : 0);
+          if (!c) break;
+          raw += String.fromCharCode(c);
+        }
+      } else raw = 'C:\\';
+      if (!raw || /[<>"|?*]/.test(raw)) return 3;
+      var path = raw.replace(/\//g, '\\');
+      if (path.slice(0, 2) === '\\\\' || path.slice(2).indexOf(':') >= 0 ||
+          (path.indexOf(':') >= 0 && !/^[a-z]:/i.test(path))) return 3;
+      if (!directory && !/^(?:[a-z]:)?\\$/i.test(path)) return 3;
+      var abs = fullPath(path).toUpperCase();
+      if (abs.charAt(0) !== 'C' || abs.charAt(1) !== ':') return 3;
+      return isDir(abs) ? 0 : 3;
+    },
     // Get{Private,}Profile{String,Int,Section}: answered from the .ini file
     // the guest sees (wine-assembly lib/storage.js). Was every read's default,
     // so Winamp never saw the winamp.ini it ships with and opened its first-run
