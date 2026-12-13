@@ -1728,6 +1728,74 @@ Next:
 - The tries stop at one new decoding each, about 3 minutes a try. A raise that keeps the previous try's output for every function whose code and facts did not change would cut the 172 s raise to the changed functions.
 - Then `-p` (a real API round trip through `runtime/bunhost.js`) and the interactive TUI under a pty.
 
+### 7.z18 Round 20: per-raise facts, field shapes, builtin entries, clone and slice idioms (measured)
+
+**`claude --help`.** Twenty-eight raise / run tries (j1 to j29; j27 was killed during the raise and not counted); `--help` does not print yet. Every try uses `BUDGET=120` with `--reach-hot` and the merged profile, as round 19's j7 to j27. Columns: functions raised in the try, raised whole, reach (breadth-first from the entry) and its whole count, module bodies started before the stop, the stop.
+
+| try | functions | whole | reach / whole | modules | stop |
+| --- | --- | --- | --- | --- | --- |
+| j1 | 46,476 | 33,480 | 17,583 / 12,997 | 118 | f125: `$heapGet(x, 16)` (round 19's `Map` stop passed; the next inlined read) |
+| j2 | 46,715 | 33,650 | 17,621 / 13,025 | 123 | f125: `DoubleToString` operand |
+| j3 | 44,320 | 31,965 | 16,423 / 12,213 | 123 | f125: three-part `ConcatenateInteger` |
+| j4 | 48,061 | 34,601 | 18,324 / 13,499 | 123 | f125: `GetByVal` operands |
+| j5 | 42,696 | 30,880 | 15,577 / 11,653 | 123 | f125: `branch:untyped-condition` |
+| j6 | 48,109 | 34,695 | 18,326 / 13,522 | 123 | f125: copy-on-write storage through a register move |
+| j7 | 47,275 | 34,380 | 18,037 / 13,439 | 123 | f1607: a `NewSlimClosureInFrame` closure with no captures |
+| j8, j9 | 45,588 to 47,203 | 33,152 to 34,330 | about 17,700 / 13,200 | 124 | f1638: `mem:heap-load`, a lazily made singleton's static met with a store that had no shape |
+| j10, j11 | 45,601 to 47,069 | 33,162 to 34,239 | about 17,700 / 13,200 | 10 | f49: regression, a function's own static contribution dropped before it read it back |
+| j12 | 47,145 | 34,295 | 18,043 / 13,442 | 124 | f1638: `stub:inline`, a v5 argument thunk ending in `b PutKnownField` |
+| j13 | 45,524 | 33,140 | 17,292 / 12,921 | 124 | f1638: `mem:heap-store`, a callee's return met with an older raise of it |
+| j14, j16 | 45,792 to 46,970 | 33,351 to 34,225 | about 17,800 / 13,300 | 124 | f1639: `mem:heap-load`, the shape of an object read out of a compressed field |
+| j15 | | | | 18 | regression: a field-fact insertion broke a load / store chain |
+| j17 | 46,725 | 34,063 | 17,999 / 13,429 | 124 | f1642: `ReadAtSite` operands (the stub's entry `mov x2, x0`) |
+| j18 | 42,588 | 31,296 | 15,255 / 11,586 | 124 | f1635: `Object.fromEntries` called with the array as `this` |
+| j19, j20 | 46,895 to 47,025 | 34,440 to 34,527 | about 18,035 / 13,530 | 126 | f1727: v5 `DidCreateFieldOfSlot#N`, then a boolean byte field tested for 0 |
+| j21 | 45,783 | 33,590 | 17,465 / 13,116 | 131 | f1740: `mem:heap-store`, a value of unknown kind compressed for a 32-bit slot |
+| j22 | 46,009 | 33,792 | 17,617 / 13,238 | 131 | f1738: `StringsAreEqual` |
+| j23 | 47,573 | 34,954 | 18,122 / 13,610 | 131 | f1752: `cmp:untyped`, an inlined `literal.includes(v)` |
+| j24 | 46,378 | 34,221 | 17,882 / 13,526 | 131 | f1736: bare `CallMethodOfBuiltinClassByValue` |
+| j25 | 40,163 | 29,613 | 13,868 / 10,560 | 131 | f1737: `tail-jump` into an unnamed by-value builtin entry |
+| j26 | 46,829 | 34,632 | 18,128 / 13,711 | 157 | f1810: `ArraySlice` called directly |
+| j28 | 39,784 | 29,396 | 13,775 / 10,517 | 160 | f1822: `alu:operand-not-int`, an inlined `{...src}` copy loop |
+| j29 | 36,662 | 27,214 | 11,665 / 9,003 | 161 | f22: `cmp:untyped`, a lazily made value read from a captured holder |
+
+**Try time.** A try takes 182 to 196 s (the raise about 180 s, the run 5.6 to 7.5 s); a try that rebuilds the summary cache (j18, j25, after a summary rule changed) takes 343 to 353 s. To check one fix without a whole try, a one-function raise (`--reach-hot` of that function, `--reach-max 1`, `RAISE_MAX_PASSES=1` for the dirty passes) takes 30 to 60 s. The reach falls from j25 on while the run gets further: the profile now holds 1,837 hot functions (1,742 at j20), and the budget pass raises more of them again, so less of the 120 s goes to the breadth-first rest.
+
+What changed:
+- **Facts replaced per raise.** A static slot's fact is now kept per function that stores to it, and a re-raised function's stores replace its old contribution instead of being met with it; the same for return facts and the new field facts. The old contribution stays visible while the function is being raised, because a lazily made singleton is read back by the function that stores it (dropping it first was the j10 / j11 regression).
+- **Field facts.** A store of a shaped value into a known field of a known shape records that shape (`'F' + shape + ':' + offset`), and a load of that field takes it back, also through 32-bit compressed slots (`lsr #3` copies the shape, a `csel` keeps a shape both sides share).
+- **Budget pass order.** The functions whose facts changed and that are on the profile come first, then the changed ones, then the profiled ones, then the rest; after the fresh functions, up to 4 rounds raise again the profiled functions whose facts changed (within a tenth of the budget). Filtering to changed functions only, instead of ordering, lost f49 (modules 10).
+- **v5 argument thunks.** A thunk that loads its arguments (`mov x1, x10`, `mov x17, #-k; ldr x1, [x29, x17]`) and then branches to a named stub entry is named by that entry; `bodyOf` skips those loads; the moves at a stub's entry (`mov x2, x0`) count as reads of the moved-from registers.
+- **Host builtins.** Static `Object` functions (`fromEntries`, `groupBy`) are Bodies: arguments from x0, no `this`.
+- **Fields and slots.** v5 names the per-slot `DidCreateFieldOfSlot` thunks `#N`. A boolean byte field (rep 13) is never the not-made 0 byte, so `cbz` / `cbnz` on it fold. A value of unknown kind compressed for a 32-bit slot (`lsr x2, x, #3; cmp x, #10; csel x, x2, x, hi`) is the value.
+- **Stubs.** `StringsAreEqual` (a cell compare, then `DistinctStringsAreEqual`); `ArrayIndexOfValue` / `ArrayIndexOfString.*` (x1 array, x2 value, -2 = undecided for NaN and undefined, then `includes`); `ArraySlice.*` called directly (x1 array, raw 64-bit start and end in x2 / x3, 0 = not done here); `NewArrayOfList.*` (`[...list]`, 0 = not an array, then the iterable append); `RegExpTest.LiteralRecorded` (x1 the RegExp, x2 the string); `CallMethodById.nN` drops a trailing register that holds a non-value word (the count comes with the identifier's shared thunk, not the call site).
+- **Builtin method entries.** A bare `CallMethodOfBuiltinClassByValue` with no single fast form (an inlined `concat`) is `x10.call(x8, ...)` with the count of the `CallValue` its receiver test branches to. An unnamed entry `cbz x10, NAMED + 4` in front of a by-name `CallMethodOfBuiltinClass.FORM.nN#N` is the by-value form of that method.
+- **Guards with no JS meaning.** An array's storage pointer compared with a literal's shared copy-on-write storage (a static + 16: the guard of an inlined `literal.includes(v)`) is taken as different, so the generic search runs. An inlined `{...src}` that copies the field slots in a loop (`mov xI, #0x10; ...; ldur / stur pairs; cmp xI, #END; b.lo`) is replaced by a jump to its checks' slow path, which copies through `CopyAllDataProperties` (`cloneIdioms`).
+
+**The stop now: a lazily made value in a captured holder.** f22 is a closure over two captures: a holder cell and an initializer. It reads the word at holder + 8; at most 10 (undefined) means not made yet, and then it allocates two cells, stores one at holder + 8 and calls the initializer; otherwise it checks the made object's structure and returns its word at + 0x18. The raiser takes holder + 8 as an object's storage pointer (`bf`), so the compare with 10 is untyped. Next: find where the holder is allocated (two `AllocateCell` sizes in the module body f1825 hands to f22) and model the holder as a JS object with one slot, as the field facts do for laid-out fields.
+
+**Statistics.** Reach is the breadth-first reach from the entry, as in 7.z17; under `--reach-hot` it shrinks as the profile grows, so j26 (the last try before the profile passed 1,800 functions) is the comparable figure.
+
+| | round 19 (j27) | round 20 (j26) | round 20 (j29) |
+| --- | --- | --- | --- |
+| functions raised | 50,901 | 46,829 | 36,662 |
+| raised whole | 36,686 | 34,632 | 27,214 |
+| reach / whole | 19,349 / 14,199 | 18,128 / 13,711 | 11,665 / 9,003 |
+| `stub:inline` on the reach | 1,378 (7.1%) | 1,178 (6.5%) | 722 (6.2%) |
+| `call:symbolic-arg` on the reach | 68 (0.35%) | 18 (0.10%) | 13 (0.11%) |
+| modules started before the stop | 118 | 157 | 161 |
+| raise | 172 s | about 180 s | about 185 s |
+| try | 2.8 to 3.1 min | 3.1 min | 3.3 min |
+| `--help` stop | f98: inlined `Map` iteration | f1810: `ArraySlice` | f22: lazily made value in a holder |
+
+Corpus: **89/89** (66 ladder, speed and program entries plus 23 heap and stub entries; node, qjs where it applies, claude-qjs). Eleven new programs: `m20-mapiter`, `m20-concat`, `m20-getbyval`, `m20-protodef`, `m20-envprobe`, `m20-fromentries`, `m20-boolfields`, `m20-litincludes`, `m20-replaceall`, `m20-slicelast`, `m20-spreadclone`. The canary does not emit every new form: it makes `NewSlimClosure.Plain` where the binary makes `NewSlimClosureInFrame`, compares strings through `StringEqualsValue` (no `StringsAreEqual`), unrolls a small object's spread field by field (`m20-spreadclone` uses a 40-field object to get the loop), and does not compress unknown values into 32-bit slots; those rules are checked on the binary's functions only. Sample raisability (`--sample 500 --stats --per-fn --map`, statistics only, 291 s): **403/573 = 70.3%** (round 19: 389/573 = 67.9%).
+
+Next:
+- The lazily made holder value (the `--help` stop).
+- The budget: with 1,837 profiled functions and the re-raise rounds, the breadth-first rest gets less of the 120 s each try. Keeping the previous try's output for every function whose code and facts did not change would cut the raise to the changed functions.
+- `call:symbolic-arg` (13 on the j29 reach) and WeakMap / WeakSet inlined hashing: not worked on this round.
+- Then `-p` (a real API round trip through `runtime/bunhost.js`) and the interactive TUI under a pty.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
