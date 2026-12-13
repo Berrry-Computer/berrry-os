@@ -1688,6 +1688,9 @@ export class Raiser {
             if (m === 'csel' && !w && o[1].t === 'reg' && o[2].t === 'reg') {
               const fv = (op) => { const r = rk(op), sf = F[r]; return sf && sf.k === 'rt' && sf.t === 'v' ? { e: usedLocal(r), f: sf } : sf && sf.k === 'c' ? (() => { const j = jsConst(sf.v, this.desc); return j === null ? null : { e: j, f: null }; })() : null; };
               const A = fv(o[1]), Bv = fv(o[2]);
+              // the compressed or the immediate reading of one value (c3pick above): that value, compressed
+              const A0 = F[rk(o[1])];
+              if (A0 && A0.k === 'rt' && A0.cptr && A0.lsrOf === rk(o[2])) { const sa = { ...A0 }; setRt(d, 'v', usedLocal(rk(o[1]))); F[d].cptr = true; if (sa.shape !== undefined) F[d].shape = sa.shape; continue; }
               if (A && Bv && (A.f || Bv.f)) {
                 const both = A.f && Bv.f && A.f.isStr && Bv.f.isStr;
                 const e = cond === true ? A.e : cond === false ? Bv.e : `(${cond}) ? ${A.e} : ${Bv.e}`;
@@ -1846,8 +1849,11 @@ export class Raiser {
               fail('alu:mul-high'); F[d] = RT('?'); continue;
             }
             // a cell pointer compressed to 32 bits (>> 3) for a rep-2 field, and back (<< 3): the same JS value
-            if (b && b.t === 'imm' && Number(b.v) === 3 && F[rk(a)] && F[rk(a)].k === 'rt' && ((m === 'lsr' && !w && F[rk(a)].t === 'v') || (m === 'lsl' && F[rk(a)].cptr))) {
-              const sa = F[rk(a)]; setRt(d, 'v', usedLocal(rk(a))); if (m === 'lsr') F[d].cptr = true; if (sa.shape !== undefined) F[d].shape = sa.shape; continue;
+            // A value of unknown kind compressed for a rep-3 slot (`lsr x2, x19, #3; cmp x19, #0xa; csel x19, x2,
+            // x19, hi`: a cell's pointer >> 3, an immediate as it is; 2.1.339 f1740) is a JS value too
+            const c3pick = (q) => { const i1 = c.ins[k + 1], i2 = c.ins[k + 2]; return i1 && i2 && i1.mnemonic === 'cmp' && rk(i1.ops[0]) === q && i1.ops[1].t === 'imm' && Number(i1.ops[1].v) === 10 && i2.mnemonic === 'csel' && rk(i2.ops[1]) === d && rk(i2.ops[2]) === q && i2.cc === 'hi'; };
+            if (b && b.t === 'imm' && Number(b.v) === 3 && F[rk(a)] && F[rk(a)].k === 'rt' && ((m === 'lsr' && !w && (F[rk(a)].t === 'v' || (F[rk(a)].t === '?' && c3pick(rk(a))))) || (m === 'lsl' && F[rk(a)].cptr))) {
+              const sa = F[rk(a)]; setRt(d, 'v', usedLocal(rk(a))); if (m === 'lsr') { F[d].cptr = true; F[d].lsrOf = rk(a); } if (sa.shape !== undefined) F[d].shape = sa.shape; continue;
             }
             const ea = this.intExpr(a, F, usedLocal, w || m === 'sxtw'), eb = b ? this.intExpr(b, F, usedLocal, w) : null;
             const ec = o[3] ? this.intExpr(o[3], F, usedLocal, w) : null;
