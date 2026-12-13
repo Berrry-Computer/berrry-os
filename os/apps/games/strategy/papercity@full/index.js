@@ -15,7 +15,8 @@
 //
 // Night: on a GL host with a VSYNC panel (LCD Android, iPad, Mac, web) the
 // header gets a Night button that shows the same city in 3D at night
-// (_night.js): orbit, zoom and tap to inspect; editing stays on the 2D map
+// (_night.js): orbit, zoom and tap to inspect, or Follow a car or walker
+// with a chase camera; editing stays on the 2D map
 // (picking a tool goes back to it). E-ink and hosts without app GL never
 // see the button.
 
@@ -1282,7 +1283,7 @@ function drawNight(ctx, env, s, a) {
   }
   ctx.setColor('#0B1020'); ctx.fillRect(L.mapX, L.mapY, L.mapW, L.mapH);
   if (!Night.render(env, s, L, mapRect(), pick)) return false;
-  if (s.inspect) {
+  if (s.inspect && !Night.followed(s)) {
     var lines = inspectLines(s, a, s.inspect.c, s.inspect.r);
     var lh = FONT.body + 8, w = L.mapW - GAP * 2, h = PAD + FONT.title + GAP + (lines.length - 1) * lh + PAD;
     var y = L.mapY + L.mapH - GAP - h;
@@ -1303,6 +1304,37 @@ function drawNight(ctx, env, s, a) {
   return true;
 }
 
+// The Follow / Next / Orbit buttons over the top of the 3D view (a painted
+// card; the zones go on after the map's so they win).
+var _followTex = 0;
+function drawNightButtons(ctx, env, s) {
+  var f = Night.followed(s), h = 64, y = L.mapY + GAP;
+  var btns = f ? [{ id: 'nnext', label: 'Next' }, { id: 'norbit', label: 'Orbit' }] : [{ id: 'nfollow', label: 'Follow' }];
+  ctx.setFont(FONT.body, 'bold');
+  var bw = 0;
+  for (var i = 0; i < btns.length; i++) bw = Math.max(bw, ctx.measureText(btns[i].label).width + PAD * 2);
+  bw = Math.max(bw, 120);
+  var title = f ? (f.k === 2 ? 'Walker' : 'Car') : '';
+  var tw = title ? ctx.measureText(title).width + PAD * 2 : 0;
+  var w = tw + btns.length * bw, x = L.mapX + L.mapW - GAP - w;
+  _followTex = env.layers.paint(w, h, function (c2) {
+    c2.setColor('#FFFFFF'); c2.fillRect(0, 0, w, h);
+    c2.setColor('#000000'); c2.setLineWidth(3); c2.strokeRect(0, 0, w, h);
+    c2.setFont(FONT.body, 'bold');
+    if (title) c2.fillText(title, PAD, (h - FONT.body) / 2);
+    for (var j = 0; j < btns.length; j++) {
+      var bx = tw + j * bw;
+      if (j || title) c2.fillRect(bx, 0, 3, h);
+      c2.fillText(btns[j].label, bx + (bw - c2.measureText(btns[j].label).width) / 2, (h - FONT.body) / 2);
+    }
+    c2.setLineWidth(1);
+  }, _followTex) || 0;
+  if (!_followTex) return;
+  env.layers.card('pc_follow', { cx: x + w / 2, cy: y + h / 2, w: w, h: h, z: 2, radius: 0, fill: '#FFFFFF', border: '#000000' });
+  env.layers.useTexture('pc_follow', _followTex);
+  for (var k = 0; k < btns.length; k++) env.hitZone(x + tw + k * bw, y, bw, h, btns[k].id);
+}
+
 // ── Widget ──────────────────────────────────────────────────────────────
 var _pan = null, _gesture = -1;
 
@@ -1312,10 +1344,12 @@ function render(ctx, env, s) {
   var a = analyze(s);
   ctx.clear('#FFFFFF');
   drawTop(ctx, env, s, a);
-  if (s.overview) drawOverview(ctx, env, s);
+  if (s.overview) { if (Night.available(env)) Night.idle(env); drawOverview(ctx, env, s); }
   else if (nightOn(env, s) && !s.menu && drawNight(ctx, env, s, a)) {
     env.hitZone(L.mapX, L.mapY, L.mapW, L.mapH, 'map');
+    drawNightButtons(ctx, env, s);
   } else {
+    if (Night.available(env)) Night.idle(env);
     drawMap(ctx, env, s, a);
     env.hitZone(L.mapX, L.mapY, L.mapW, L.mapH, 'map');
     if (s.inspect && !s.menu) drawInspector(ctx, env, s, a);
@@ -1328,7 +1362,7 @@ function render(ctx, env, s) {
 }
 
 function selectTool(s, t) {
-  s.tool = t; s.menu = null; s.overview = false; s.night = false;
+  s.tool = t; s.menu = null; s.overview = false; s.night = false; s.follow = null;
   if (t !== TOOL_LOOK) s.inspect = null;
   s.msg = t === TOOL_LOOK ? 'Look: drag to move around, tap a cell for details.'
         : t === TOOL_ROAD ? 'Road: drag a path. Lots within 2 cells of a road can grow.'
@@ -1352,11 +1386,17 @@ function handle(env, s, ev) {
   if (inp.key === 'Escape' || hit === 'back_btn') {
     if (_drag) { _drag = null; return claimed(); }
     if (s.menu || s.inspect || s.overview) { s.menu = null; s.inspect = null; s.overview = false; return claimed(); }
+    if (s.night && s.follow) { s.follow = null; s.msg = ''; return claimed(); }
     if (s.night) { s.night = false; return claimed(); }
     return true;
   }
+  if (hit === 'nfollow' || hit === 'nnext') {
+    if (Night.followNext(s)) s.msg = 'Following a ' + (s.follow.k === 2 ? 'walker' : 'car') + ': tap or swipe for another, Back for the orbit view.';
+    return true;
+  }
+  if (hit === 'norbit') { s.follow = null; s.msg = ''; return true; }
   if (hit === 'night') {
-    s.night = !s.night; s.menu = null; s.overview = false; s.inspect = null;
+    s.night = !s.night; s.menu = null; s.overview = false; s.inspect = null; s.follow = null;
     s.msg = s.night ? 'Night: drag to turn, pinch to zoom, double-tap to reset, tap a building for details.' : '';
     return true;
   }
@@ -1469,5 +1509,5 @@ module.exports = {
     render(ctx, env, s);
   },
 
-  destroy: function (env) { env.cancelTimers(); }
+  destroy: function (env) { env.cancelTimers(); if (Night.available(env)) Night.idle(env); }
 };

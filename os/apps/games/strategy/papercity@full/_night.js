@@ -18,10 +18,20 @@
 // rewrites the chunk buffers with gl.updateBuffer (resources are never
 // freed, so geometry reuses its buffers).
 //
+//   agents   cars and walkers on closed loops (block road rings, sidewalks,
+//            park paths): bodies placed by their vertex shader, headlights
+//            and tail lights as glow quads
+//
 // Input (handled by the game while s.night is on): one-finger drag orbits,
-// pinch zooms, double tap resets the camera, a tap picks the cell under the
-// finger (a ray marched through the cell heights) for the inspector.
-// Keys: arrows orbit / tilt, +/- zoom, 0 resets, t skips ahead three hours.
+// pinch zooms, double tap resets the camera, a tap picks the building or
+// cell under the finger (_mat4.ray against the building boxes) for the
+// inspector. Keys: arrows orbit / tilt, +/- zoom, 0 resets, t skips ahead
+// three hours.
+//
+// Follow: a chase camera behind and above one car or walker. Every agent's
+// place is a pure function of the time slot (agentAt), computed the same
+// way by the shaders (FOLLOW chunk) and by JS, so the follow camera is built
+// inside the repeating batch: no JS per frame while it rides along.
 
 var M = require('_mat4');
 
@@ -34,9 +44,14 @@ var _heights = null;   // per cell: the top of what stands there
 var _aabbs = [];       // picking: [x0, y0, z0, x1, y1, z1, c, r] per solid box
 var _cam = null;       // last camera {vp, ivp, eye, rect}
 var _orbit = null;     // live drag/pinch start
+var _agents = [];      // {k: 1 car | 2 walker, R: loop rect, m: [speed, phase, y, k]}
+var _live = false;     // our batch is the repeating one
+var _t0 = 0;           // Date.now() when it started (time slot ~ 0)
+var FOV = Math.PI * 0.3;
 var CHUNKS = 4, CHUNK_ROWS = 8, MAX_V = 65000;
 var STRIDE = 11;       // pos3 normal3 colour3 win2 (floats)
 var GSTRIDE = 16;      // centre3 corner2 move4 param4 colour3
+var ASTRIDE = 17;      // agents: local pos3 normal3 colour3 loop4 motion4
 
 function setup(tables) { G = tables; }
 
@@ -65,13 +80,159 @@ function camera(s, L, rect) {
   var c = camState(s, L);
   var cp = Math.cos(c.pitch);
   var eye = [c.tx + c.dist * cp * Math.sin(c.yaw), c.dist * Math.sin(c.pitch), c.tz + c.dist * cp * Math.cos(c.yaw)];
-  var proj = M.perspective(Math.PI * 0.3, rect.w / rect.h, 0.25, 400);
+  var proj = M.perspective(FOV, rect.w / rect.h, 0.25, 400);
   var view = M.lookAt(eye, [c.tx, 0, c.tz], [0, 1, 0]);
   var vp = M.multiply(proj, view);
   // Billboard axes: the view's right and up rows
   var right = [view[0], view[4], view[8]], up = [view[1], view[5], view[9]];
-  return { vp: vp, ivp: M.invert(vp), eye: eye, right: right, up: up, rect: rect };
+  return { vp: vp, ivp: M.invert(vp), eye: eye, right: right, up: up, rect: rect, proj: proj };
 }
+
+// ── Agents ──────────────────────────────────────────────────────────────
+// An agent runs round the rectangle R = [x0, z0, x1, z1] (a thin one for a
+// straight road: its cars U-turn at the ends). s = phase + speed * t is how
+// far along the perimeter it is; the place is the midpoint of the points d
+// before and after (a rounded corner) and the heading their difference.
+// FOLLOW in the shaders is the same arithmetic.
+function loopP(R, s) {
+  var w = R[2] - R[0], h = R[3] - R[1], P = Math.max(2 * (w + h), 0.001);
+  s = s - P * Math.floor(s / P);
+  if (s < w) return [R[0] + s, R[1]];
+  s -= w; if (s < h) return [R[2], R[1] + s];
+  s -= h; if (s < w) return [R[2] - s, R[3]];
+  s -= w; return [R[0], R[3] - s];
+}
+function agentAt(a, t, d) {
+  var m = a.m, s = m[1] + m[0] * t, p = loopP(a.R, s - d), q = loopP(a.R, s + d);
+  var dx = q[0] - p[0], dz = q[1] - p[1], l = Math.sqrt(dx * dx + dz * dz);
+  if (l > 1e-5) { dx /= l; dz /= l; } else { dx = 1; dz = 0; }
+  if (m[0] < 0) { dx = -dx; dz = -dz; }
+  return { x: (p[0] + q[0]) / 2, z: (p[1] + q[1]) / 2, dx: dx, dz: dz };
+}
+// The engine's time slot as JS sees it (seconds since our batch started)
+function nowT(s) { return (_t0 ? (Date.now() - _t0) / 1000 : 0) + (+s.nskew || 0); }
+
+// Cars on every block's road ring (both directions, one lane each), walkers
+// on the sidewalks inside the ring and round park cells.
+function findAgents(s, pop, isRoad) {
+  var COLS = G.COLS, ROWS = G.ROWS, K = s.kind, out = [], cars = 0, peds = 0;
+  var dens = Math.max(0.25, Math.min(0.8, pop / 2500));
+  var blocks = [];
+  for (var r = 0; r < ROWS; r++) for (var c = 0; c < COLS; c++) {
+    if (!isRoad(c, r) || !isRoad(c + 1, r) || !isRoad(c, r + 1)) continue;
+    var best = null;
+    for (var w = 1; w <= 12 && isRoad(c + w, r); w++) {
+      if (w < 2) continue;
+      for (var h = 2; h <= 12 && isRoad(c, r + h - 1); h++) {
+        if (best && w + h >= best[2] + best[3]) break;
+        if (!isRoad(c, r + h)) break;
+        var ok = true, k;
+        for (k = 0; k <= h && ok; k++) ok = isRoad(c + w, r + k);
+        for (k = 0; k <= w && ok; k++) ok = isRoad(c + k, r + h);
+        if (ok) { best = [c, r, w, h]; break; }
+      }
+    }
+    if (best) blocks.push(best);
+  }
+  // Too few blocks: the long straight roads, as thin loops
+  if (blocks.length < 4) {
+    for (var dir = 0; dir < 2; dir++) for (var a0 = 0; a0 < (dir ? COLS : ROWS); a0++) {
+      var run = 0;
+      for (var b0 = 0; b0 <= (dir ? ROWS : COLS); b0++) {
+        var on = dir ? isRoad(a0, b0) : isRoad(b0, a0);
+        if (on) { run++; continue; }
+        if (run >= 5) blocks.push(dir ? [a0, b0 - run, 0, run - 1] : [b0 - run, a0, run - 1, 0]);
+        run = 0;
+      }
+    }
+  }
+  for (var i = 0; i < blocks.length; i++) {
+    var B = blocks[i], hv = G.hash(B[0] * 5 + 1, B[1] * 3 + 2) >>> 0;
+    var x0 = B[0] + 0.5, z0 = B[1] + 0.5, x1 = B[0] + B[2] + 0.5, z1 = B[1] + B[3] + 0.5;
+    var P = 2 * (B[2] + B[3]), n = Math.max(1, Math.round(P * dens * 0.22));
+    for (var j = 0; j < n && cars < 64; j++, cars++) {
+      // Drive on the right: clockwise (speed > 0) on the inner lane,
+      // anticlockwise on the outer; a thin loop runs anticlockwise only
+      var thin = !B[2] || !B[3], fwd = thin ? 0 : (j + hv) & 1, L2 = fwd ? -0.14 : 0.14;
+      var R = [x0 - L2, z0 - L2, x1 + L2, z1 + L2];
+      var sp = (0.75 + ((hv >> (j % 8)) & 7) / 28) * (fwd ? 1 : -1);
+      out.push({ k: 1, R: R, m: [sp, (j + ((hv >> 4) & 15) / 16) * P / n, 0, 1] });
+    }
+    if (B[2] >= 2 && B[3] >= 2 && peds < 40) {
+      // the kerb of the road ring, just outside the block (clear of the cars' lanes)
+      var SR = [B[0] + 0.95, B[1] + 0.95, B[0] + B[2] + 0.05, B[1] + B[3] + 0.05];
+      var np = 1 + (hv & 1);
+      for (var q = 0; q < np && peds < 40; q++, peds++)
+        out.push({ k: 2, R: SR, m: [(0.16 + ((hv >> (q + 3)) & 3) * 0.02) * ((hv >> (q + 6)) & 1 ? 1 : -1), (q * 0.5 + ((hv >> 9) & 7) / 8) * (2 * (SR[2] - SR[0] + SR[3] - SR[1])), 0, 2] });
+    }
+  }
+  for (var pi = 0; pi < K.length && peds < 48; pi++) {
+    if (K[pi] !== G.K_PARK) continue;
+    var pc = pi % COLS, pr = Math.floor(pi / COLS), ph = G.hash(pc, pr) >>> 0;
+    if (ph & 3) continue;
+    peds++;
+    out.push({ k: 2, R: [pc + 0.16, pr + 0.2, pc + 0.84, pr + 0.82], m: [(ph & 8) ? 0.14 : -0.14, (ph >> 5) & 3, 0, 2] });
+  }
+  return out;
+}
+
+var CAR_COLS = [hex('#C0392B'), hex('#2E6DB4'), hex('#E8E4DA'), hex('#3A3D42'), hex('#D9A23A'), hex('#4F7F5A')];
+var PED_COLS = [hex('#D9534F'), hex('#5B8DEF'), hex('#F0C24B'), hex('#7CC47F'), hex('#E8E4DA'), hex('#B07CD8')];
+// Bodies: local +x is forward, +z the left side; the vertex shader turns
+// and places them. -> {v, i, n}
+function agentGeometry(agents) {
+  var v = [], idx = [], n = 0;
+  for (var a = 0; a < agents.length && n < MAX_V - 64; a++) {
+    var A = agents[a], Q = new Mesh(), hv = G.hash(a * 7 + 3, a * 11 + 5) >>> 0;
+    if (A.k === 1) {
+      var body = CAR_COLS[hv % CAR_COLS.length];
+      Q.box(-0.09, -0.045, 0.09, 0.045, 0.012, 0.05, body, body, W0);
+      Q.box(-0.05, -0.038, 0.035, 0.038, 0.05, 0.085, hex('#20262E'), shade(body, 0.9), W0);
+    } else {
+      Q.box(-0.012, -0.018, 0.012, 0.018, 0, 0.056, PED_COLS[hv % PED_COLS.length], PED_COLS[hv % PED_COLS.length], W0);
+      Q.box(-0.011, -0.011, 0.011, 0.011, 0.058, 0.08, hex('#E0B48C'), hex('#4A3426'), W0);
+    }
+    for (var k = 0; k < Q.n; k++) {
+      var o = k * STRIDE;
+      v.push(Q.v[o], Q.v[o + 1], Q.v[o + 2], Q.v[o + 3], Q.v[o + 4], Q.v[o + 5], Q.v[o + 6], Q.v[o + 7], Q.v[o + 8],
+             A.R[0], A.R[1], A.R[2], A.R[3], A.m[0], A.m[1], A.m[2], A.m[3]);
+    }
+    for (var t = 0; t < Q.i.length; t++) idx.push(Q.i[t] + n);
+    n += Q.n;
+  }
+  return { v: v, i: idx, n: n };
+}
+
+// The chase camera for agent a at time t (JS twin of camSetup's follow
+// branch). -> a camera like camera() returns
+function followCam(a, t, rect) {
+  var ped = a.k === 2, p = agentAt(a, t, 0.12), h = agentAt(a, t, ped ? 0.25 : 0.5);
+  var back = ped ? 0.26 : 0.5, up = ped ? 0.09 : 0.16, ahead = ped ? 0.45 : 0.9;
+  var tgt = [p.x, a.m[2] + 0.07, p.z];
+  var eye = [tgt[0] - h.dx * back, tgt[1] + up, tgt[2] - h.dz * back];
+  var look = [tgt[0] + h.dx * ahead, tgt[1], tgt[2] + h.dz * ahead];
+  var proj = M.perspective(FOV, rect.w / rect.h, 0.03, 160);
+  var view = M.lookAt(eye, look, [0, 1, 0]), vp = M.multiply(proj, view);
+  return { vp: vp, ivp: M.invert(vp), eye: eye, right: [view[0], view[4], view[8]], up: [view[1], view[5], view[9]],
+           rect: rect, proj: proj };
+}
+function followed(s) {
+  var f = s.follow;
+  return f && f.R && f.m ? f : null;
+}
+// Ride along with another random agent (not the current one). -> bool
+function followNext(s) {
+  if (!_agents.length) return false;
+  var cur = followed(s), tries = 0, a;
+  // A shuffled walk through the agents (deterministic per city, so a
+  // replayed timeline follows the same one)
+  do { s.fseq = ((s.fseq | 0) + 1) & 0xffff; a = _agents[(G.hash(s.fseq * 7 + 1, (s.seed | 0) & 1023) >>> 0) % _agents.length]; }
+  while (cur && _agents.length > 1 && a.R.join() === cur.R.join() && a.m.join() === cur.m.join() && ++tries < 8);
+  s.follow = { k: a.k, R: a.R.slice(), m: a.m.slice() };
+  s.inspect = null;
+  return true;
+}
+function followStop(s) { s.follow = null; }
 
 // ── Geometry ────────────────────────────────────────────────────────────
 function hex(h) {
@@ -259,7 +420,23 @@ function buildGeometry(s) {
     }
   }
   _heights = heights;
-  return { ground: ground, chunks: chunks, glow: glow, gq: gq };
+  // Agents: car head and tail lights ride their loops in the glow shader
+  var agents = findAgents(s, pop, isRoad);
+  for (var ai = 0; ai < agents.length; ai++) {
+    var A = agents[ai];
+    if (A.k !== 1) continue;
+    for (var li = 0; li < 4; li++) {
+      if (gq * 4 + 4 > MAX_V) break;
+      var head = li < 2, side = (li & 1) ? 0.03 : -0.03, col2 = head ? HEAD : TAIL;
+      for (var kk = 0; kk < 4; kk++) {
+        var cr2 = [[-1, -1], [1, -1], [1, 1], [-1, 1]][kk];
+        glow.push(head ? 0.092 : -0.092, 0.035, side, cr2[0], cr2[1], A.R[0], A.R[1], A.R[2], A.R[3],
+                  head ? 0.05 : 0.035, 6, A.m[0], A.m[1], col2[0], col2[1], col2[2]);
+      }
+      gq++;
+    }
+  }
+  return { ground: ground, chunks: chunks, glow: glow, gq: gq, agents: agents };
 }
 
 function tree(Q, x, z, sc, v) {
@@ -416,13 +593,37 @@ var CLOCK =
   ' return mix(mix(vec3(0.74,0.84,0.93),vec3(0.06,0.07,0.15),n),vec3(0.98,0.55,0.32),dusk*0.65); }\n' +
   'float h21(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }\n';
 var MOON = 'vec3(-0.55,0.085,-0.7)';
+// The camera, in every vertex shader: the orbit camera from uniforms, or
+// (u_fm.w > 0) the chase camera behind agent u_fl/u_fm at this instant.
+// camSetup() fills g_eye and the basis; camVP() is the view-projection.
+var FOLLOW =
+  'uniform mat4 u_vp;\nuniform mat4 u_proj;\nuniform vec3 u_eye;\nuniform vec3 u_right;\nuniform vec3 u_up;\n' +
+  'uniform vec4 u_fl;\nuniform vec4 u_fm;\n' +
+  'vec2 loopP(vec4 R,float s){ float w=R.z-R.x; float h=R.w-R.y; float P=max(2.0*(w+h),0.001);\n' +
+  ' s=mod(s,P); if(s<w) return vec2(R.x+s,R.y); s-=w; if(s<h) return vec2(R.z,R.y+s);\n' +
+  ' s-=h; if(s<w) return vec2(R.z-s,R.w); s-=w; return vec2(R.x,R.w-s); }\n' +
+  'void agent(vec4 R,vec4 m,float d,out vec2 p,out vec2 dir){ float s=m.y+m.x*T();\n' +
+  ' vec2 a=loopP(R,s-d); vec2 b=loopP(R,s+d); p=(a+b)*0.5; vec2 q=b-a;\n' +
+  ' dir=length(q)>1e-5?normalize(q):vec2(1.0,0.0); if(m.x<0.0) dir=-dir; }\n' +
+  'vec3 g_eye; vec3 g_f; vec3 g_s; vec3 g_u;\n' +
+  'void camSetup(){\n' +
+  ' if(u_fm.w<0.5){ g_eye=u_eye; g_s=u_right; g_u=u_up; g_f=cross(g_u,g_s); return; }\n' +
+  ' float ped=step(1.5,u_fm.w); vec2 p; vec2 d; vec2 hp; vec2 h;\n' +
+  ' agent(u_fl,u_fm,0.12,p,d); agent(u_fl,u_fm,mix(0.5,0.25,ped),hp,h);\n' +
+  ' vec3 tgt=vec3(p.x,u_fm.z+mix(0.07,0.07,ped),p.y); vec3 h3=vec3(h.x,0.0,h.y);\n' +
+  ' g_eye=tgt-h3*mix(0.5,0.26,ped)+vec3(0.0,mix(0.16,0.09,ped),0.0);\n' +
+  ' g_f=normalize(tgt+h3*mix(0.9,0.45,ped)-g_eye); g_s=normalize(cross(g_f,vec3(0.0,1.0,0.0))); g_u=cross(g_s,g_f); }\n' +
+  'mat4 camVP(){ if(u_fm.w<0.5) return u_vp;\n' +
+  ' return u_proj*mat4(g_s.x,g_u.x,-g_f.x,0.0, g_s.y,g_u.y,-g_f.y,0.0, g_s.z,g_u.z,-g_f.z,0.0,\n' +
+  '  -dot(g_s,g_eye),-dot(g_u,g_eye),dot(g_f,g_eye),1.0); }\n';
 
-var VS_SKY = 'attribute vec2 a_xy;\nvarying vec2 v_ndc;\n' +
-  'void main(){ v_ndc=a_xy; gl_Position=vec4(a_xy,0.9999,1.0); }\n';
+var VS_SKY = CLOCK + FOLLOW + 'attribute vec2 a_xy;\nvarying vec3 v_dir;\n' +
+  'void main(){ camSetup(); v_dir=g_f+g_s*(a_xy.x/u_proj[0][0])+g_u*(a_xy.y/u_proj[1][1]);\n' +
+  ' gl_Position=vec4(a_xy,0.9999,1.0); }\n';
 var FS_SKY = PREC + CLOCK +
-  'varying vec2 v_ndc;\nuniform mat4 u_ivp;\nuniform vec3 u_eye;\n' +
+  'varying vec3 v_dir;\n' +
   'void main(){\n' +
-  ' vec4 p=u_ivp*vec4(v_ndc,1.0,1.0); vec3 d=normalize(p.xyz/p.w-u_eye);\n' +
+  ' vec3 d=normalize(v_dir);\n' +
   ' float n=nightK(); vec3 sd=sunDir(); vec3 hor=horizonCol(n);\n' +
   ' vec3 zen=mix(vec3(0.24,0.46,0.80),vec3(0.006,0.01,0.04),n);\n' +
   ' float y=max(d.y,0.0); vec3 col=mix(hor,zen,pow(y,0.5));\n' +
@@ -439,12 +640,21 @@ var FS_SKY = PREC + CLOCK +
   ' gl_FragColor=vec4(col,1.0);\n' +
   '}\n';
 
-var VS_MESH = 'attribute vec3 a_pos;\nattribute vec3 a_nrm;\nattribute vec3 a_col;\nattribute vec2 a_win;\n' +
-  'uniform mat4 u_vp;\nvarying vec3 v_pos;\nvarying vec3 v_nrm;\nvarying vec3 v_col;\nvarying vec2 v_win;\n' +
-  'void main(){ v_pos=a_pos; v_nrm=a_nrm; v_col=a_col; v_win=a_win; gl_Position=u_vp*vec4(a_pos,1.0); }\n';
+var VS_MESH = CLOCK + FOLLOW + 'attribute vec3 a_pos;\nattribute vec3 a_nrm;\nattribute vec3 a_col;\nattribute vec2 a_win;\n' +
+  'varying vec3 v_pos;\nvarying vec3 v_nrm;\nvarying vec3 v_col;\nvarying vec2 v_win;\nvarying vec3 v_eye;\n' +
+  'void main(){ camSetup(); v_pos=a_pos; v_nrm=a_nrm; v_col=a_col; v_win=a_win; v_eye=g_eye;\n' +
+  ' gl_Position=camVP()*vec4(a_pos,1.0); }\n';
+// Agent bodies: local model turned to the heading and set on the loop
+var VS_AGENT = CLOCK + FOLLOW + 'attribute vec3 a_pos;\nattribute vec3 a_nrm;\nattribute vec3 a_col;\n' +
+  'attribute vec4 a_loop;\nattribute vec4 a_mot;\n' +
+  'varying vec3 v_pos;\nvarying vec3 v_nrm;\nvarying vec3 v_col;\nvarying vec2 v_win;\nvarying vec3 v_eye;\n' +
+  'void main(){ camSetup(); vec2 p; vec2 d; agent(a_loop,a_mot,0.12,p,d); vec2 q=vec2(-d.y,d.x);\n' +
+  ' vec3 w=vec3(p.x+d.x*a_pos.x+q.x*a_pos.z,a_mot.z+a_pos.y,p.y+d.y*a_pos.x+q.y*a_pos.z);\n' +
+  ' v_pos=w; v_nrm=vec3(d.x*a_nrm.x+q.x*a_nrm.z,a_nrm.y,d.y*a_nrm.x+q.y*a_nrm.z); v_col=a_col;\n' +
+  ' v_win=vec2(34.0,0.0); v_eye=g_eye; gl_Position=camVP()*vec4(w,1.0); }\n';
 var FS_MESH = PREC + CLOCK +
   'varying vec3 v_pos;\nvarying vec3 v_nrm;\nvarying vec3 v_col;\nvarying vec2 v_win;\n' +
-  'uniform vec4 u_pick;\nuniform vec3 u_eye;\n' +
+  'uniform vec4 u_pick;\nvarying vec3 v_eye;\n' +
   'void main(){\n' +
   ' float n=nightK(); float sh=sunH(); vec3 N=normalize(v_nrm); vec3 sd=sunDir();\n' +
   ' float sunUp=smoothstep(-0.05,0.25,sh);\n' +
@@ -482,7 +692,7 @@ var FS_MESH = PREC + CLOCK +
   ' if(k>30.5&&k<31.5){\n' +
   '  vec2 p=v_pos.xz*3.0; float tt=T();\n' +
   '  vec3 wn=normalize(vec3(0.045*sin(p.x*2.1+tt*1.3)+0.025*sin(p.y*3.7-tt),1.0,0.045*cos(p.y*2.3+tt*1.1)));\n' +
-  '  vec3 V=normalize(u_eye-v_pos); vec3 R=reflect(-V,wn);\n' +
+  '  vec3 V=normalize(v_eye-v_pos); vec3 R=reflect(-V,wn);\n' +
   '  float sp=pow(max(dot(R,normalize(' + MOON + ')),0.0),300.0)*n*0.55;\n' +
   '  float ss=pow(max(dot(R,sd),0.0),160.0)*sunUp*0.8;\n' +
   '  col=mix(col,horizonCol(n)*0.65,0.35)+vec3(0.85,0.9,1.0)*sp+sunC*ss;\n' +
@@ -492,6 +702,7 @@ var FS_MESH = PREC + CLOCK +
   '  col=mix(col,vec3(0.92)*(light+0.1),m);\n' +
   ' }\n' +
   ' if(k>32.5&&k<33.5){ col*=0.9+0.12*step(fract(v_pos.x*4.0),0.5); col+=v_col*0.7*n; }\n' +
+  ' if(k>33.5&&k<34.5) col+=v_col*0.28*n;\n' +
   ' if(u_pick.w>0.5){\n' +
   '  vec2 d=v_pos.xz-u_pick.xy;\n' +
   '  if(d.x>=-0.001&&d.y>=-0.001&&d.x<=u_pick.z+0.001&&d.y<=u_pick.z+0.001){\n' +
@@ -500,23 +711,24 @@ var FS_MESH = PREC + CLOCK +
   '   col=mix(col,vec3(1.0,0.8,0.2),0.18+0.12*pulse+0.6*step(e,0.035)*step(v_pos.y,0.12));\n' +
   '  }\n' +
   ' }\n' +
-  ' float dist=length(u_eye-v_pos);\n' +
+  ' float dist=length(v_eye-v_pos);\n' +
   ' col=mix(col,horizonCol(n),smoothstep(30.0,150.0,dist));\n' +
   ' gl_FragColor=vec4(col,1.0);\n' +
   '}\n';
 
-var VS_GLOW = CLOCK.replace('float h21', 'float h21_unused') +
+var VS_GLOW = CLOCK.replace('float h21', 'float h21_unused') + FOLLOW +
   'attribute vec3 a_ctr;\nattribute vec2 a_crn;\nattribute vec4 a_mov;\nattribute vec4 a_prm;\nattribute vec3 a_col;\n' +
-  'uniform mat4 u_vp;\nuniform vec3 u_right;\nuniform vec3 u_up;\n' +
   'varying vec2 v_uv;\nvarying vec3 v_c;\nvarying float v_ty;\n' +
-  'void main(){\n' +
+  'void main(){ camSetup();\n' +
   ' float n=nightK(); float ty=a_prm.y; vec3 p=a_ctr; float I=n;\n' +
   ' if(ty>0.5&&ty<1.5){ p.xz+=a_mov.xy*(fract(T()*a_mov.z+a_mov.w)-0.5); I=0.1+0.9*n; }\n' +
   ' else if(ty>1.5&&ty<2.5){ I=(0.3+0.7*n)*step(0.72,fract(T()*0.7+a_mov.w)); }\n' +
-  ' else if(ty>4.5){ I=n*(0.3+1.1*pow(fract(a_mov.w-T()*0.45),10.0)); }\n' +
-  ' vec3 off=ty<0.5?vec3(a_crn.x,0.0,a_crn.y)*a_prm.x:(u_right*a_crn.x+u_up*a_crn.y)*a_prm.x;\n' +
+  ' else if(ty>4.5&&ty<5.5){ I=n*(0.3+1.1*pow(fract(a_mov.w-T()*0.45),10.0)); }\n' +
+  ' else if(ty>5.5){ vec2 ap; vec2 ad; agent(a_mov,vec4(a_prm.z,a_prm.w,0.0,1.0),0.12,ap,ad); vec2 aq=vec2(-ad.y,ad.x);\n' +
+  '  p=vec3(ap.x+ad.x*a_ctr.x+aq.x*a_ctr.z,a_ctr.y,ap.y+ad.y*a_ctr.x+aq.y*a_ctr.z); I=0.12+0.88*n; }\n' +
+  ' vec3 off=ty<0.5?vec3(a_crn.x,0.0,a_crn.y)*a_prm.x:(g_s*a_crn.x+g_u*a_crn.y)*a_prm.x;\n' +
   ' v_uv=a_crn; v_c=a_col*I; v_ty=ty;\n' +
-  ' gl_Position=I<0.002?vec4(2.0,2.0,2.0,1.0):u_vp*vec4(p+off,1.0);\n' +
+  ' gl_Position=I<0.002?vec4(2.0,2.0,2.0,1.0):camVP()*vec4(p+off,1.0);\n' +
   '}\n';
 var FS_GLOW = 'precision mediump float;\nvarying vec2 v_uv;\nvarying vec3 v_c;\nvarying float v_ty;\n' +
   'void main(){ float d=length(v_uv); if(d>1.0) discard; float g=1.0-d;\n' +
@@ -531,19 +743,24 @@ function resources(env, sw, sh) {
     r.sky = gl.createProgram(VS_SKY, FS_SKY);
     r.mesh = gl.createProgram(VS_MESH, FS_MESH);
     r.glow = gl.createProgram(VS_GLOW, FS_GLOW);
-    if (!r.sky || !r.mesh || !r.glow) return null;
+    r.agent = gl.createProgram(VS_AGENT, FS_MESH);
+    if (!r.sky || !r.mesh || !r.glow || !r.agent) return null;
+    // The camera uniforms, per program
+    r.cu = {};
+    [['sky', r.sky], ['mesh', r.mesh], ['glow', r.glow], ['agent', r.agent]].forEach(function (pp) {
+      var u = {}; ['u_vp', 'u_proj', 'u_eye', 'u_right', 'u_up', 'u_fl', 'u_fm', 'u_time', 'u_skew', 'u_pick'].forEach(function (nm) {
+        u[nm] = gl.uniform(pp[1], nm);
+      });
+      r.cu[pp[0]] = u;
+    });
+    r.xPos = gl.attrib(r.agent, 'a_pos'); r.xNrm = gl.attrib(r.agent, 'a_nrm'); r.xCol = gl.attrib(r.agent, 'a_col');
+    r.xLoop = gl.attrib(r.agent, 'a_loop'); r.xMot = gl.attrib(r.agent, 'a_mot');
     r.quad = gl.createBuffer(new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]));
     r.sXY = gl.attrib(r.sky, 'a_xy');
-    r.sIvp = gl.uniform(r.sky, 'u_ivp'); r.sEye = gl.uniform(r.sky, 'u_eye');
-    r.sTime = gl.uniform(r.sky, 'u_time'); r.sSkew = gl.uniform(r.sky, 'u_skew');
     r.aPos = gl.attrib(r.mesh, 'a_pos'); r.aNrm = gl.attrib(r.mesh, 'a_nrm');
     r.aCol = gl.attrib(r.mesh, 'a_col'); r.aWin = gl.attrib(r.mesh, 'a_win');
-    r.mVp = gl.uniform(r.mesh, 'u_vp'); r.mEye = gl.uniform(r.mesh, 'u_eye'); r.mPick = gl.uniform(r.mesh, 'u_pick');
-    r.mTime = gl.uniform(r.mesh, 'u_time'); r.mSkew = gl.uniform(r.mesh, 'u_skew');
     r.gCtr = gl.attrib(r.glow, 'a_ctr'); r.gCrn = gl.attrib(r.glow, 'a_crn'); r.gMov = gl.attrib(r.glow, 'a_mov');
     r.gPrm = gl.attrib(r.glow, 'a_prm'); r.gCol = gl.attrib(r.glow, 'a_col');
-    r.gVp = gl.uniform(r.glow, 'u_vp'); r.gRight = gl.uniform(r.glow, 'u_right'); r.gUp = gl.uniform(r.glow, 'u_up');
-    r.gTime = gl.uniform(r.glow, 'u_time'); r.gSkew = gl.uniform(r.glow, 'u_skew');
     _r = r; _geoSig = ''; _batchSig = ''; _surfaces = {};
   }
   var key = sw + 'x' + sh;
@@ -586,8 +803,21 @@ function syncGeometry(env, s) {
   for (var q = 0; q < geo.gq; q++) { var b = q * 4; gi.push(b, b + 1, b + 2, b, b + 2, b + 3); }
   _r.glowSlot = _r.glowSlot || {};
   upload(gl, _r.glowSlot, geo.glow, gi);
+  var ag = agentGeometry(geo.agents);
+  _r.agentSlot = _r.agentSlot || {};
+  var av = ag.v.length ? new Float32Array(ag.v) : new Float32Array(ASTRIDE);
+  var ai = ag.i.length ? new Uint16Array(ag.i) : new Uint16Array([0, 0, 0]);
+  if (!_r.agentSlot.vbo) { _r.agentSlot.vbo = gl.createBuffer(av); _r.agentSlot.ibo = gl.createIndexBuffer(ai); }
+  else { gl.updateBuffer(_r.agentSlot.vbo, av); gl.updateBuffer(_r.agentSlot.ibo, ai); }
+  _r.agentSlot.count = ag.i.length;
+  _agents = geo.agents;
+  // A followed agent whose loop is gone: ride with another
+  var f = followed(s);
+  if (f && !_agents.some(function (a) { return a.R.join() === f.R.join(); })) { if (!followNext(s)) followStop(s); }
   _geoSig = sig;
-  _r.stats = { verts: geo.ground.n + geo.chunks.reduce(function (a, m) { return a + m.n; }, 0), lights: geo.gq };
+  _r.stats = { verts: geo.ground.n + geo.chunks.reduce(function (a, m) { return a + m.n; }, 0) + ag.n, lights: geo.gq,
+                cars: _agents.filter(function (a) { return a.k === 1; }).length,
+                walkers: _agents.filter(function (a) { return a.k === 2; }).length };
   return true;
 }
 
@@ -603,24 +833,36 @@ function render(env, s, L, rect, pick) {
                                 z: 1, radius: 0, fill: '#0B1020', border: '#0B1020' });
   if (!env.layers.useTexture('pc_night', r.surf.texture)) { _r = null; return false; }
   var changed = syncGeometry(env, s);
+  var f = followed(s);
   var cam = camera(s, L, rect);
-  _cam = cam;
   var skew = +s.nskew || 0;
-  var pk = pick ? [pick.c, pick.r, pick.size || 1, 1] : [0, 0, 0, 0];
-  var sig = [r.surf.surface, _geoSig, cam.vp.map(function (x) { return x.toFixed(4); }).join(','), skew, pk.join(',')].join('|');
-  if (!changed && sig === _batchSig) return true;
+  // Picking and the JS side see the chase camera at this instant; the
+  // shaders compute it on their own every frame
+  _cam = f ? followCam(f, nowT(s), rect) : cam;
+  var pk = pick && !f ? [pick.c, pick.r, pick.size || 1, 1] : [0, 0, 0, 0];
+  var fl = f ? f.R : [0, 0, 0, 0], fm = f ? [f.m[0], f.m[1], f.m[2], f.k] : [0, 0, 0, 0];
+  var proj = f ? M.perspective(FOV, rect.w / rect.h, 0.03, 160) : cam.proj;
+  var sig = [r.surf.surface, _geoSig, f ? 'F' + fl.join(',') + fm.join(',') + rect.w + 'x' + rect.h
+                                       : cam.vp.map(function (x) { return x.toFixed(4); }).join(','), skew, pk.join(',')].join('|');
+  if (!changed && sig === _batchSig && _live) return true;
   var b = layerGL(env);
   if (!b || !b.has3d) return false;
   var TRI = b.modes.TRIANGLES;
+  // A fresh start resets the time slot, so JS knows where everyone is
+  if (!_live) { b.repeat(false); _t0 = Date.now(); _live = true; }
   b.repeat(true);
+  function camU(u) {
+    b.mat4(u.u_vp, cam.vp).mat4(u.u_proj, proj).uniform(u.u_eye, cam.eye).uniform(u.u_right, cam.right)
+     .uniform(u.u_up, cam.up).uniform(u.u_fl, fl).uniform(u.u_fm, fm).uniformTime(u.u_time).uniform(u.u_skew, skew);
+    return b;
+  }
   b.target(r.surf.surface).clear(0, 0, 0, 1)
     .depth(false).cull(false).blend(false)
-    .use(r.sky).attrib(r.sXY, r.quad, 2, 2, 0)
-    .mat4(r.sIvp, cam.ivp).uniform(r.sEye, cam.eye).uniformTime(r.sTime).uniform(r.sSkew, skew)
-    .draw(b.modes.TRIANGLE_STRIP, 0, 4)
+    .use(r.sky).attrib(r.sXY, r.quad, 2, 2, 0);
+  camU(r.cu.sky).draw(b.modes.TRIANGLE_STRIP, 0, 4)
     .depth(true).cull(true)
-    .use(r.mesh).mat4(r.mVp, cam.vp).uniform(r.mEye, cam.eye).uniform(r.mPick, pk)
-    .uniformTime(r.mTime).uniform(r.mSkew, skew);
+    .use(r.mesh).uniform(r.cu.mesh.u_pick, pk);
+  camU(r.cu.mesh);
   var meshes = [r.ground].concat(r.chunks);
   for (var m = 0; m < meshes.length; m++) {
     var sl = meshes[m];
@@ -629,11 +871,18 @@ function render(env, s, L, rect, pick) {
      .attrib(r.aCol, sl.vbo, 3, STRIDE, 6).attrib(r.aWin, sl.vbo, 2, STRIDE, 9)
      .index(sl.ibo).drawElements(TRI, 0, sl.count);
   }
+  var as = r.agentSlot;
+  if (as && as.count) {
+    b.use(r.agent).uniform(r.cu.agent.u_pick, [0, 0, 0, 0]);
+    camU(r.cu.agent).attrib(r.xPos, as.vbo, 3, ASTRIDE, 0).attrib(r.xNrm, as.vbo, 3, ASTRIDE, 3)
+     .attrib(r.xCol, as.vbo, 3, ASTRIDE, 6).attrib(r.xLoop, as.vbo, 4, ASTRIDE, 9).attrib(r.xMot, as.vbo, 4, ASTRIDE, 13)
+     .index(as.ibo).drawElements(TRI, 0, as.count);
+  }
   var gs = r.glowSlot;
   if (gs && gs.count) {
     b.depth(true, true).cull(false).blend('additive')
-     .use(r.glow).mat4(r.gVp, cam.vp).uniform(r.gRight, cam.right).uniform(r.gUp, cam.up)
-     .uniformTime(r.gTime).uniform(r.gSkew, skew)
+     .use(r.glow);
+    camU(r.cu.glow)
      .attrib(r.gCtr, gs.vbo, 3, GSTRIDE, 0).attrib(r.gCrn, gs.vbo, 2, GSTRIDE, 3)
      .attrib(r.gMov, gs.vbo, 4, GSTRIDE, 5).attrib(r.gPrm, gs.vbo, 4, GSTRIDE, 9)
      .attrib(r.gCol, gs.vbo, 3, GSTRIDE, 13)
@@ -645,6 +894,20 @@ function render(env, s, L, rect, pick) {
 }
 
 function stats() { return _r && _r.stats; }
+
+// The night view is not on screen: stop the repeating batch (it would keep
+// drawing a hidden surface every vsync).
+function idle(env) {
+  if (!_live) return;
+  var b = layerGL(env);
+  if (b) b.repeat(false);
+  _live = false; _batchSig = ''; _t0 = 0; _orbit = null;
+}
+// Where every agent is now: [{k, x, z, dx, dz}] (follow, tests, tools)
+function agentsNow(s) {
+  var t = nowT(s);
+  return _agents.map(function (a) { var p = agentAt(a, t, 0.12); p.k = a.k; return p; });
+}
 
 // ── Input ───────────────────────────────────────────────────────────────
 // The cell under window point (x, y), marching the ray through the cells'
@@ -694,6 +957,7 @@ function groundAt(x, y) {
 // with s.inspect set, or null when it is not ours.
 function input(env, ev, s, L, rect) {
   var inp = env.input, c = camState(s, L);
+  if (followed(s)) return followInput(env, ev, s, rect);
   var tg = tapGesture(env, ev);
   if (tg && tg.kind === 'doubletap' && inRect(rect, tg.x, tg.y)) { s.ncam = defaultCam(s, L); s.inspect = null; return true; }
   if (ev.kind === 'pinch' && ev.pinch) {
@@ -732,6 +996,23 @@ function input(env, ev, s, L, rect) {
   if (t === 't' || t === 'T') { s.nskew = ((+s.nskew || 0) + 12) % 96; return true; }
   return null;
 }
+// While following: a tap or a sideways swipe on the view rides with
+// another agent, arrows too; Back (the game) or Orbit leaves.
+function followInput(env, ev, s, rect) {
+  var inp = env.input, d = inp.drag;
+  if (d && (ev.kind === 'drag' || ev.kind === 'dragend') && inRect(rect, d.startX, d.startY)) {
+    if ((ev.kind === 'dragend' || d.ended) && Math.abs(d.x - d.startX) > 60) { followNext(s); return true; }
+    return false;
+  }
+  if (ev.kind === 'pinch') return false;
+  if (inp.hit === 'map') { followNext(s); return true; }
+  if (inp.key === 'ArrowLeft' || inp.key === 'ArrowRight' || inp.text === 'n') { followNext(s); return true; }
+  var t = inp.text || '';
+  if (t === 't' || t === 'T') { s.nskew = ((+s.nskew || 0) + 12) % 96; return true; }
+  return null;
+}
 function inRect(R, x, y) { return x >= R.x && y >= R.y && x < R.x + R.w && y < R.y + R.h; }
 
-module.exports = { setup: setup, available: available, render: render, input: input, stats: stats, pickAt: pickAt, groundAt: groundAt };
+module.exports = { setup: setup, available: available, render: render, input: input, stats: stats, pickAt: pickAt,
+                   groundAt: groundAt, idle: idle, followNext: followNext, followStop: followStop, followed: followed,
+                   agentsNow: agentsNow, agentAt: agentAt };
