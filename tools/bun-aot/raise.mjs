@@ -447,6 +447,37 @@ export class Raiser {
     return g >= 0 && this.hostFns.has(g) && t < this.img.functionEnd(g) ? g : -1;
   }
 
+  /** shared body address -> family, from the map's named jump-only thunks (moves, then `b BODY`) */
+  bodyFamilies() {
+    if (this._bodyFam) return this._bodyFam;
+    const M = (this._bodyFam = new Map());
+    for (const [a, e] of this.map.targets) {
+      for (let x = a, n = 0; n < 4; n++, x += 4) {
+        if (this.img.codeFile + x + 4 > this.img.data.length) break;
+        const i = decode(this.img.word(x), x);
+        if (i.mnemonic === 'b' && i.sem && i.sem.br && typeof i.sem.br.target === 'number') { const T = i.sem.br.target; if (!this.map.target(T)) { const f = e.name.replace(/(\.n\d+|#\w*)$/, ''), c = M.get(T) || new Map(); c.set(f, (c.get(f) || 0) + 1); M.set(T, c); } break; }
+        if (!(i.mnemonic === 'mov' || i.mnemonic === 'movz' || i.mnemonic === 'movk' || (i.mnemonic === 'ldr' && i.ops[1] && i.ops[1].t === 'mem') || i.mnemonic === 'ldur')) break;
+      }
+    }
+    // the family most of a body's thunks carry (v5 maps also name some by a neighbour: 388 PutById.Strict and
+    // 29 PutByIdAtSite.Strict.n1 into one PutById body), when it is at least 3 in 4
+    for (const [T, c] of M) { const tot = [...c.values()].reduce((x, y) => x + y, 0), [f, n] = [...c].sort((x, y) => y[1] - x[1])[0]; M.set(T, n * 4 >= tot * 3 ? f : null); }
+    return M;
+  }
+  boundedBodyFamily(t) {
+    let T = null;
+    for (let x = t, n = 0; n < 6; n++, x += 4) {
+      if (this.img.codeFile + x + 4 > this.img.data.length) return null;
+      const i = decode(this.img.word(x), x);
+      if (i.mnemonic === 'b' && i.sem && i.sem.br && typeof i.sem.br.target === 'number') { T = i.sem.br.target; break; }
+      if (!(i.mnemonic === 'mov' || i.mnemonic === 'movz' || i.mnemonic === 'movk')) return null;
+    }
+    if (T === null || this.map.target(T)) return null;
+    const i0 = decode(this.img.word(T), T), i1 = decode(this.img.word(T + 4), T + 4), i2 = decode(this.img.word(T + 8), T + 8);
+    if (!(i0.mnemonic === 'mov' && rk(i0.ops[0]) === 'x16' && i1.mnemonic === 'cmp' && rk(i1.ops[0]) === 'x9' && rk(i1.ops[1]) === 'x16' && /^b\.(ls|lo)$/.test(i2.mnemonic) && i2.sem && i2.sem.br)) return null;
+    const f = this.bodyFamilies().get(i2.sem.br.target);
+    return f || null;
+  }
   stubName(t) {
     if (t < 0 || t + 4 > this.img.codeSize) return 'inline@' + t.toString(16);   // a branch out of the code (data / another image)
     // a lead-in of register moves that falls into a named shared entry (ArrayLiteral.n3 entered 4 bytes
@@ -463,6 +494,10 @@ export class Raiser {
         if (mt) return stubKind(this.img, a + 4).family;
       }
     }
+    // a jump-only thunk into an unnamed body that hands identifiers up to a bound to a named family's shared
+    // body (`mov w16, #0xfffe; cmp w9, w16; b.ls BODY`): that family (2.1.339 f1872, PutById through a second
+    // body for large identifier numbers)
+    if (this.map && !this.map.target(t)) { const fam = this.boundedBodyFamily(t); if (fam) return fam; }
     const wide = this.wideSiteThunk(t);
     if (wide) return wide;
     const k = stubKind(this.img, t);
