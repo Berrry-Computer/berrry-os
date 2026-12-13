@@ -2409,6 +2409,9 @@ export class Raiser {
       if (sf && sf.k === 'c') return (sf.v === 0n) === (m === 'cbz');
       // a 32-bit slot read (rep 2/3): 0 is the empty word (a field not defined yet), never in a raised object
       if (sf && sf.k === 'rt' && sf.cptr && isW(i.ops[0])) return m === 'cbnz';
+      // a boolean byte field (rep 13): 0 is the byte before the field was made (false 6, true 7, undefined 10,
+      // null 2 after), never in a raised object (2.1.339 f1727 checks each before publishing the object)
+      if (sf && sf.k === 'rt' && sf.boolByte) return m === 'cbnz';
       if (sf && sf.k === 'rt' && sf.orZero) return `${usedLocal(r)} ${m === 'cbz' ? '===' : '!=='} 0`;   // a name or 0 (EnumeratorNext)
       if (sf && sf.k === 'rt' && sf.t === 'v' && isW(i.ops[0])) return `(${usedLocal(r)} | 0) ${m === 'cbz' ? '===' : '!=='} 0`;   // the int32 payload of a value the code proved int32
       if (sf && (sf.k === 'csite' || sf.k === 'ctw')) return m === 'cbnz';   // a site constant's cache word: already made
@@ -3183,7 +3186,7 @@ export class Raiser {
     const f = this.fieldAt(off, base.shape);
     if (!f || f === 'internal' || f.rep !== (this.desc.programTables || {}).layoutReps?.boolByte) return false;
     const acc = /^[A-Za-z_$][\w$]*$/.test(f.name) ? `${usedLocal(br)}.${f.name}` : `${usedLocal(br)}[${JSON.stringify(f.name)}]`;
-    if (isLoad) { setRt(r, 'v', acc); return true; }
+    if (isLoad) { setRt(r, 'v', acc); F[r].boolByte = true; return true; }
     const sf = F[r];
     let e = null;
     if (sf && sf.k === 'c' && (sf.v & 0xffn) === 6n) e = 'false';
@@ -4559,7 +4562,7 @@ export class Raiser {
     if (/^NewEmptyArray(AtSite)?(\.|$)/.test(name)) return set('x0', 'v', '[]');
     // the first store into a laid-out field whose slot still holds the never-stored marker: the engine is told the
     // field now exists (a watchpoint); no JS effect, the store follows
-    if (/^DidCreateFieldOfSlot(#\d+)?$/.test(name)) return;
+    if (/^DidCreateFieldOfSlot(#(\d+|N))?$/.test(name)) return;   // v5 maps name the per-slot thunks `#N`
     // an empty object the code fills with computed keys (`var o = {}; o["k" + i] = i`): a plain object
     if (/^NewDictionary(\.|$)/.test(name)) return set('x0', 'v', '{}');
     // a computed key a + b used as a property name (`o["k" + i]`): x1 + x2, as JS adds them
