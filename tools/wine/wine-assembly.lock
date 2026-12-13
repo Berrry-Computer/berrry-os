@@ -1,7 +1,10 @@
 WINE_SITE_VERSION=701 # build-info: 05dcbecfa+ 2026-11-14 02:19 (site data: compat, registry seed, catalog)
 # Guest wasm: newer than any deployed site (newest site v701 = 05dcbecfa).
-# Built locally from wine-assembly b4470851b in build/wa-b4470851b
-# (git clone + tools/build.sh); file:// until a berrry.app version >= b4470851b
-# exists -- then point the URL there and keep the sha if it matches.
-WINE_WASM_URL=file://${ROOT}/build/wa-b4470851b/build/wine-assembly.compat.wasm
-WINE_WASM_SHA256=fe3e7ddc63d8704d2203020b897d44547cec016701353f13bedd8c85dca9e9ff
+# Built from wine-assembly WINE_ASSEMBLY_REV (origin/main 2026-12-13) by
+# tools/wine/build-guest-wasm.sh (clone into build/wa-<rev> + its
+# tools/build.sh; build-wine.sh runs it when the file is missing). file://
+# until a berrry.app version >= e8e4bd206 exists -- then point the URL
+# there and keep the sha if it matches.
+WINE_ASSEMBLY_REV=e8e4bd206
+WINE_WASM_URL=file://${ROOT}/build/wa-e8e4bd206/build/wine-assembly.compat.wasm
+WINE_WASM_SHA256=beb035954d16ac7b3bc54896d0c3c859ab2999acf6d5c88cba9bcccc0c564673

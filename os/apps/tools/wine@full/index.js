@@ -15,6 +15,9 @@
 //   bootMs  guest time the first frame may use (host renders: show the
 //           program up, not its first instruction)
 //   stats   show fps / frame ms in the tray and log them every 2 s
+//   benchBlocks  the first frame runs until the guest has executed this many
+//           blocks instead of for bootMs (fixed work for the wasm2c / V8
+//           benchmark, docs/berrry-wine.md), then logs '[wine] bench ...'
 //
 // The shell is drawn here, not by the guest: teal desktop, icons, a taskbar
 // (Start, Start menu, the running program, keyboard and right-click toggles,
@@ -592,6 +595,70 @@ function sendKey(k) {
   if (vk) { guest.key(vk, true, ch, alt); guest.key(vk, false, 0, alt); return true; }
   if (ch) { guest.typeChar(ch); return true; }
   return false;
+}
+
+// ---- desktop input (env.desktopInput: the Mac's keyboard and mouse) ---------
+// A host with a real keyboard and mouse (capability desktopInput) reports
+// what taps cannot: a key's release (a game holds an arrow), the modifier
+// keys, auto-repeat, the pointer moving with no button down, the right
+// button. While a program runs, its keys come only from here (onInput
+// swallows the tap copies, so Escape reaches the program instead of
+// closing it: the Back button closes it). Codes are DOM KeyboardEvent.code.
+var CODE_VK = {
+  Enter: 0x0D, NumpadEnter: 0x0D, Tab: 0x09, Space: 0x20, Backspace: 0x08, Escape: 0x1B, Delete: 0x2E, Insert: 0x2D,
+  ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28, Home: 0x24, End: 0x23, PageUp: 0x21, PageDown: 0x22,
+  ShiftLeft: 0x10, ShiftRight: 0x10, ControlLeft: 0x11, ControlRight: 0x11, AltLeft: 0x12, AltRight: 0x12, CapsLock: 0x14,
+  Minus: 0xBD, Equal: 0xBB, BracketLeft: 0xDB, BracketRight: 0xDD, Backslash: 0xDC, Semicolon: 0xBA, Quote: 0xDE,
+  Backquote: 0xC0, Comma: 0xBC, Period: 0xBE, Slash: 0xBF,
+  NumpadMultiply: 0x6A, NumpadAdd: 0x6B, NumpadSubtract: 0x6D, NumpadDecimal: 0x6E, NumpadDivide: 0x6F,
+};
+function codeVk(code) {
+  if (CODE_VK[code]) return CODE_VK[code];
+  var m = /^Key([A-Z])$/.exec(code) || /^Digit([0-9])$/.exec(code);
+  if (m) return m[1].charCodeAt(0);
+  if ((m = /^Numpad([0-9])$/.exec(code))) return 0x60 + +m[1];
+  if ((m = /^F([0-9]+)$/.exec(code)) && +m[1] >= 1 && +m[1] <= 12) return 0x6F + +m[1];
+  return 0;
+}
+function deskOn(env) { return !!(env.desktopInput && hostSupports(env, 'desktopInput')); }
+function deskPump(env) {
+  if (!deskOn(env)) return;
+  var evs = env.desktopInput();   // drained every frame: the host queues only while polled
+  if (!guest || ui.dialog || !evs.length) return;
+  var v = guest.view, cfg = mouseCfg(env);
+  for (var i = 0; i < evs.length; i++) {
+    var e = evs[i];
+    if (e.type === 'key') {
+      if (e.meta) continue;   // Command shortcuts are the Mac's (menu bar)
+      var vk = codeVk(e.code) || VK[e.key] || 0;
+      var ch = e.down && e.text && e.text.length === 1 ? e.text.charCodeAt(0) : 0;
+      // As sendKey: Enter types CR, Backspace no WM_CHAR; Tab, Space and
+      // Escape type their own code, Ctrl+letter its control character (the
+      // host drops control characters from text).
+      if (e.down && (vk === 0x0D || vk === 0x09 || vk === 0x20 || vk === 0x1B)) ch = vk;
+      if (e.down && e.ctrl && vk >= 0x41 && vk <= 0x5A) ch = vk - 0x40;
+      if (vk === 0x08) ch = 0;
+      if (vk) guest.key(vk, e.down, ch, !!e.alt && !ch);
+      else if (ch) guest.typeChar(ch);
+      continue;
+    }
+    if (!v || Mouse.holding()) continue;   // a left-button drag is the touch path's
+    var inView = e.x >= v.x && e.y >= v.y && e.x < v.x + v.w && e.y < v.y + v.h;
+    if (e.type === 'move') {
+      var last = ui.deskLast;
+      ui.deskLast = { x: e.x, y: e.y };
+      if (Mouse.pick(guest, cfg, v) === 'trackpad') {
+        if (last) Mouse.moveBy(guest, cfg, v, e.x - last.x, e.y - last.y);
+      } else if (inView) {
+        var p = Mouse.toGuest(v, e.x, e.y);
+        guest.pointerMove(p.x, p.y);
+      }
+    } else if (e.type === 'button' && (e.button === 2 || !e.down)) {
+      if (e.down && !inView) continue;
+      var q = Mouse.pick(guest, cfg, v) === 'trackpad' ? { x: guest.mouseX | 0, y: guest.mouseY | 0 } : Mouse.toGuest(v, e.x, e.y);
+      if (e.down) guest.pointerDown(q.x, q.y, 2); else guest.pointerUp(q.x, q.y, 2);
+    }
+  }
 }
 
 // ---- pointer --------------------------------------------------------------
@@ -1195,8 +1262,10 @@ function runGuest(env) {
     else if (Date.now() < (guest.longSliceUntil || 0)) budget = 24;
   }
   if (ink) budget = 250;
+  var benchBlocks = 0;
   if (!guest.booted) {
     budget = (env.params && +env.params.bootMs) || 300;
+    benchBlocks = (env.params && +env.params.benchBlocks) || 0;
     guest.booted = true;
   }
   var t0 = Date.now(), prof = guest.prof;
@@ -1204,8 +1273,11 @@ function runGuest(env) {
   try {
     // On the first frame keep going through idle parks (timers, Sleep)
     // until the budget is used; afterwards a park ends the slice.
-    do { guest.run(Math.max(1, budget - (Date.now() - t0))); }
-    while (budget > 100 && Date.now() - t0 < budget && !guest.exited && !guest.fatal);
+    do { guest.run(benchBlocks ? 50 : Math.max(1, budget - (Date.now() - t0))); }
+    while ((benchBlocks ? guest.stats.blocks < benchBlocks : budget > 100 && Date.now() - t0 < budget) &&
+           !guest.exited && !guest.fatal);
+    if (benchBlocks) env.log('[wine] bench blocks=' + guest.stats.blocks + ' wall-ms=' + (Date.now() - t0) +
+      ' guest-run-ms=' + guest.stats.ms + ' runs=' + guest.stats.runs);
   } catch (e) {
     guestErr = String(e && e.message || e);
     env.log('[wine] guest fault: ' + guestErr);
@@ -1347,6 +1419,9 @@ module.exports = {
       var input = env.input || {};
       var hit = input.hit || input.held || '';   // held: a long press (taskbar menu, right click)
       var kind = ev.kind || input.kind;
+      // A real keyboard (env.desktopInput) types into the program through
+      // deskPump: the tap copy of the key is not the program's, nor Back.
+      if (guest && !s.dialog && deskOn(env) && (kind === 'key' || hit.indexOf('kbd:') === 0)) return claimed();
       var isBackEv = input.key === 'Escape' || input.key === 'Back' || hit === 'back_btn' ||
         hit === '_nav_back' || hit === 'kbd:escape' || hit === 'kbd:back';
       if (isBackEv && kind !== 'cancel' && kind !== 'press') {
@@ -1489,6 +1564,7 @@ function step(env) {
     Pad.tick(guest, padSpec() || Pad.DEFAULT, band, band ? padFingers(env, band) : null);
     observeMouse(env);
     Mouse.tick(guest, mouseCfg(env), guest.view, padFinger(env), env.scale || 1);
+    deskPump(env);
     mark(F, JsProf.PH.TICK, 1);
     runGuest(env);
     mark(F, JsProf.PH.WIN, 0);

@@ -63,7 +63,11 @@ built. M4 (Developer ID) and M5 onward are design. Written 2026-11-29.
     `maps`, `openUrl`, `share`, `appList`, `appLaunch`, `pty`, `terminal`,
     clipboard, and `appGl` since M5. Still no `audio`, `camera`, `gps`, `webview`.
   - **Test driver:** `BERRRY_MAC_DRIVE=<file>` (`hosts/mac/MacDriver.m`)
-    plays click/drag/type/key/scroll/pinch/resize/open and takes
+    plays click/drag/type/key/scroll/pinch/resize/fullscreen/open, `keydown`/`keyup`/
+    `keyhold NAME MS` (letters, digits, Space, arrows, F1-F12), `move X Y`
+    (hover), `rclick X Y`, and `source PATH` (splices in a file's lines,
+    waiting up to 30 s for it: look at a shot, then decide the next input),
+    and takes
     `layershot`s: the view's layer tree rendered in process (sublayers put
     in z order first, since `renderInContext` ignores `zPosition`). A shell
     without the Screen Recording grant gets no window pixels from
@@ -416,9 +420,42 @@ the closure uses `env.layers.gl`. Until M5, `appGl` is false and both demo
 apps draw their non-GL fallback. Orrery checks `hostSupports(env, 'appGl')`
 and Synthwave's `glLive()` does too **[verified]**.
 
-**Wine.** `BERRRY_WINE=1` links the wasm2c guest (AOT C, no JIT), and its GPU
-executor already runs on Mac CGL. It is technically possible but not part of
-this plan.
+**Wine.** `BERRRY_WINE=1 bash scripts/build-mac.sh` links the wasm2c guest
+(AOT C, no JIT) into Berrry.app: `tools/wine/build-wine-mac.sh` builds
+`build/wine/mac-arm64[-angle]/libberrry_wine.a` (guard pages, not bounds
+checks: the Mac has no competing SIGSEGV handler), force-loaded so its
+`berrry_wine_install` replaces Runtime.m's weak no-op. Guest threads are
+`wine_threads.c` pthreads; sound goes through `hosts/mac/MacPCM.m` (the iOS
+native PCM sink without AVAudioSession, an AVAudioSourceNode on an
+AVAudioEngine; `BERRRY_MUTE=1` keeps it closed); Glide/OpenGL/D3D programs
+draw through the GPU stream on ANGLE's worker (the app's own EGL context).
+Without a GL context (`BERRRY_APP_GL=0`, or no ANGLE) the CPU executor
+`gps_soft` runs the same stream, now the default wherever GL is missing
+(`gps_service.c`). The Windows tile opens the wine desktop; Back quits the
+running program.
+
+The keyboard and mouse reach a program whole through `env.desktopInput()`
+(capability `desktopInput`, the Mac only, `Runtime.m`): BerrryMacView queues
+key down/up with auto-repeat and DOM `code`, modifier keys alone, pointer
+moves with no button, and right/middle buttons, which the tap model
+(`berrry_key`, `berrry_touch`) cannot say. Nothing is queued unless a widget
+drained within the last second. `wine@full` drains it each render
+(`deskPump`): keys become WM_KEYDOWN/UP/CHAR (Escape goes to the program;
+the Back button still quits), hover becomes WM_MOUSEMOVE, the right button
+WM_RBUTTON*. The left button keeps the touch path (drags, Mouse.js).
+Verified with the driver: SkiFree held Down accelerates, F3 pauses, the
+mouse steers; Solitaire card drags to the foundations; Notepad types; DONUT,
+BOIDS and FLIP3DTL animate (ANGLE, and FLIP3DTL on `gps_soft`); DX-Ball's
+paddle follows hover; StarCraft Demo boots to the mission briefing.
+
+A program holding a display mode larger than the guest screen it booted
+with (Blobby Volley's 800x600 on a portrait window's 640x772) is shown
+whole: while the mode is held, `_wine.js` `screenExtent()` is the larger
+of the two, so its window is not clamped to the boot screen. Verified at
+600x800, 1000x640, 700x700, after a live resize and in macOS full screen
+(driver `fullscreen`), letterboxed and centred; clicks land on the menu
+items ("English Please", "Start Game"). Minesweeper is in colour again
+(the profile-read fix, docs/berrry-wine.md item 8).
 
 ---
 

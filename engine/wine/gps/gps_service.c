@@ -25,6 +25,7 @@ typedef struct Device {
     uint64_t mem_bytes;
     GpsExec* exec;
     void* bk;                     /* mode 3: the inline backend (exec owns it) */
+    const GpsInlineBackend* soft; /* mode 1 with no GL context: the CPU backend */
     uint32_t skipped_seen;
     int backend_tried;
     int queued;
@@ -50,6 +51,7 @@ static GpsServiceStats g_st;
 #define MAX_INLINE 4
 static const GpsInlineBackend* g_inline[MAX_INLINE] = { &gps_soft_backend };
 static const GpsInlineBackend* g_backend;   /* mode 3 */
+static int g_gl_made;                       /* a GL executor existed (unbind is safe) */
 
 void gps_service_add_backend(const GpsInlineBackend* b) {
     pthread_mutex_lock(&g_mu);
@@ -68,7 +70,11 @@ static void pick_mode(void) {
     if (e && !strcmp(e, "0")) g_mode = 0;
     else if (e && !strcmp(e, "null")) g_mode = 2;
     else if (g_backend) g_mode = 3;
-    else g_mode = g_post ? 1 : 0;
+    else if (g_post && gps_gles_available()) g_mode = 1;
+    /* No GL (the Kindle, a Mac app without ANGLE): the CPU executor, so a
+     * D3D/Glide/GL program draws instead of failing its device open. */
+    else if (g_inline[0]) { g_backend = g_inline[0]; g_mode = 3; }
+    else g_mode = 0;
 }
 
 int gps_service_available(void) {
@@ -271,10 +277,24 @@ static void drain_job(void* arg) {
         if (g_mode == 1) {
             GpsGles* gl = gps_gles_new();
             if (gl) {
+                g_gl_made = 1;
                 gps_gles_on_present(gl, on_present, NULL);
                 d->exec = gps_exec_new(&gps_gles_ops, gl);
                 pthread_mutex_lock(&g_mu);
                 snprintf(g_st.backend, sizeof g_st.backend, "gles: %s", gps_gles_renderer(gl));
+                pthread_mutex_unlock(&g_mu);
+            } else if (g_inline[0]) {
+                /* The worker has no GL context (a host whose GL did not come
+                 * up): run the CPU executor on the same worker. */
+                const GpsInlineBackend* be = g_inline[0];
+                void* bk = be->create(on_present, NULL);
+                if (bk) {
+                    d->exec = gps_exec_new(be->ops, bk);
+                    if (d->exec) { d->bk = bk; d->soft = be; }
+                    else if (be->ops->destroy) be->ops->destroy(bk);
+                }
+                pthread_mutex_lock(&g_mu);
+                snprintf(g_st.backend, sizeof g_st.backend, "%s (no GL context)", be->name);
                 pthread_mutex_unlock(&g_mu);
             }
         } else if (g_mode == 3) {
@@ -291,14 +311,15 @@ static void drain_job(void* arg) {
     if (d->exec) {
         uint64_t t0 = now_us();
         int n = gps_exec_drain(d->exec, mem, mem_bytes, rings, nr);
-        if (g_mode == 1) gps_gles_unbind(NULL);
+        if (g_mode == 1 && !d->soft) gps_gles_unbind(NULL);
         uint64_t dt = now_us() - t0;
         pthread_mutex_lock(&g_mu);
         g_st.busy_us += dt;
         note_stats(d, n);
-        if (d->bk && g_backend && g_backend->status) {
+        const GpsInlineBackend* be = d->soft ? d->soft : g_backend;
+        if (d->bk && be && be->status) {
             uint32_t sk = 0;
-            g_backend->status(d->bk, &sk, g_st.info, sizeof g_st.info);
+            be->status(d->bk, &sk, g_st.info, sizeof g_st.info);
             g_st.skipped += sk - d->skipped_seen;
             d->skipped_seen = sk;
         }
@@ -306,8 +327,9 @@ static void drain_job(void* arg) {
         if (closing) {
             gps_exec_free(d->exec);
             d->exec = NULL;
+            if (g_mode == 1 && !d->soft) gps_gles_unbind(NULL);
             d->bk = NULL;
-            if (g_mode == 1) gps_gles_unbind(NULL);
+            d->soft = NULL;
         }
     }
     pthread_mutex_lock(&g_mu);
@@ -399,7 +421,7 @@ static void reset_job(void* arg) {
         Device* d = &g_dev[i];
         if (d->exec) { gps_exec_free(d->exec); d->exec = NULL; }
     }
-    if (g_mode == 1) gps_gles_unbind(NULL);
+    if (g_mode == 1 && g_gl_made) gps_gles_unbind(NULL);
     pthread_mutex_lock(&g_mu);
     for (int i = 0; i < MAX_DEVICES; i++) memset(&g_dev[i], 0, sizeof(Device));
     g_st.devices = 0;

@@ -246,6 +246,21 @@ function create(opts) {
     has_dom: function () { return 0; },
     yield: function () {},
     cs_pump: function () { return 0; },
+    // LeaveCriticalSection asks whether a cooperative waiter names this
+    // section, so the releasing slice can end (wine-assembly
+    // thread-manager.js criticalSectionReleased). Guest threads here run on
+    // their own host threads (engine/wine/wine_threads.c), or there are none:
+    // no slice to end, which is the web's answer for its worker backend and
+    // its single-thread host too.
+    cs_released: function () { return 0; },
+    // GetMessageExtraInfo: the extraInfo of the input event being delivered.
+    // Only SendInput-style injection carries one on the web; this host's
+    // events come from the screen, which never sets it.
+    check_input_extra_info: function () { return 0; },
+    // ClipCursor's barrier: the web flushes queued cursor warps to the
+    // renderer before the guest reads the point. This host delivers pointer
+    // events into the guest synchronously, so nothing is queued.
+    publish_clip_cursor: function () {},
     get_ticks: function () { return guestNow(); },
     real_time_ms: function () { return guestNow(); },
     // The process pointer key (EncodePointer). The web uses the CSPRNG;
@@ -629,38 +644,98 @@ function create(opts) {
     fs_logical_drive_mask: function () { return 4; }, // C:
     fs_file_api_ansi: function () { return 1; },
     fs_drive_type: function () { return 3; },          // DRIVE_FIXED
+    // GetDiskFreeSpace(Ex)'s root check (wine-assembly lib/host-imports.js):
+    // 0 when the path names a mounted drive's root (or, for the Ex form, an
+    // existing directory on it), else ERROR_PATH_NOT_FOUND. The guest passes a
+    // GUEST address; NULL means the current drive. Only C: is mounted.
+    fs_disk_path_error: function (rootGA, wide, directory) {
+      var raw = '';
+      if (rootGA) {
+        mem(); var u8 = self.u8;
+        for (var i = 0; i < 32768; i++) {
+          var at = rootGA + i * (wide ? 2 : 1), c = u8[g2w(at)] | (wide ? u8[g2w(at + 1)] << 8 : 0);
+          if (!c) break;
+          raw += String.fromCharCode(c);
+        }
+      } else raw = 'C:\\';
+      if (!raw || /[<>"|?*]/.test(raw)) return 3;
+      var path = raw.replace(/\//g, '\\');
+      if (path.slice(0, 2) === '\\\\' || path.slice(2).indexOf(':') >= 0 ||
+          (path.indexOf(':') >= 0 && !/^[a-z]:/i.test(path))) return 3;
+      if (!directory && !/^(?:[a-z]:)?\\$/i.test(path)) return 3;
+      var abs = fullPath(path).toUpperCase();
+      if (abs.charAt(0) !== 'C' || abs.charAt(1) !== ':') return 3;
+      return isDir(abs) ? 0 : 3;
+    },
     // Get{Private,}Profile{String,Int,Section}: answered from the .ini file
-    // the guest sees (wine-assembly lib/storage.js). Was every read's default,
-    // so Winamp never saw the winamp.ini it ships with and opened its first-run
-    // "User information" dialog over the player. kind 0 string (a NULL app or
-    // key lists the section or key names), 1 int, 2 section lines.
+    // the guest sees (wine-assembly lib/storage.js ini_read_result). Was every
+    // read's default, so Winamp never saw the winamp.ini it ships with and
+    // opened its first-run "User information" dialog over the player.
+    // kind 0 string (a NULL app or key lists the section or key names),
+    // 1 int, 2 section lines: app/key/default/file are wasm addresses.
+    // Kinds 3 string, 4 int, 5 section, 6 string (a struct's staged copy)
+    // pass guest addresses instead; 7 string and 8 int are the default
+    // profile (win.ini): guest app/key/default, the file name a wasm
+    // address. A guest that sent 4 to a host knowing only 1 got 0 back for
+    // every GetPrivateProfileInt: Minesweeper read Color=0 and drew its
+    // black-and-white bitmaps.
     ini_read_result: function (kind, appWA, keyWA, def, bufGA, size, fileWA, wide, resultWA) {
-      var ini = iniResolve(readWide(fileWA, wide)), result = 0;
-      var app = appWA ? readWide(appWA, wide) : null, sec = app === null ? null : ini[iniName(ini, app)];
-      if (kind === 1) {
-        var k = sec && iniName(sec, readWide(keyWA, wide)), v = k ? parseInt(iniUnquote(sec[k]), 10) : NaN;
+      var g = kind >= 3, rd = g ? readGuestText : readWide;
+      var ini = iniResolve(kind === 7 || kind === 8 ? readWide(fileWA, wide) : rd(fileWA, wide)), result = 0;
+      var app = appWA ? rd(appWA, wide) : null, sec = app === null ? null : ini[iniName(ini, app)];
+      if (kind === 1 || kind === 4 || kind === 8) {
+        var k = sec && iniName(sec, keyWA ? rd(keyWA, wide) : ''), v = k ? parseInt(iniUnquote(sec[k]), 10) : NaN;
         result = isNaN(v) ? def | 0 : v;
-      } else if (kind === 2) {
+      } else if (kind === 2 || kind === 5) {
         result = writeMulti(bufGA, sec ? Object.keys(sec).map(function (k) { return k + '=' + sec[k]; }) : [], size, wide);
+      } else if (kind !== 0 && kind !== 3 && kind !== 6 && kind !== 7) {
+        throw new Error('ini_read_result: unknown kind ' + kind);
       } else if (app === null) {
         result = writeMulti(bufGA, Object.keys(ini), size, wide);
       } else if (!keyWA) {
         result = writeMulti(bufGA, sec ? Object.keys(sec) : [], size, wide);
       } else {
-        var key = sec && iniName(sec, readWide(keyWA, wide));
-        result = writeText(bufGA, key ? iniUnquote(sec[key]) : def ? readWide(def, wide) : '', size, wide);
+        var key = sec && iniName(sec, rd(keyWA, wide));
+        result = writeText(bufGA, key ? iniUnquote(sec[key]) : def ? rd(def, wide) : '', size, wide);
       }
       self.dv.setInt32(resultWA >>> 0, result, true);
       return 0;
     },
+    // The older single-purpose reads (wasm addresses, the buffer a guest
+    // address): the ICM codec lookup and Win16 driver names still call
+    // ini_get_string directly.
+    ini_get_string: function (appWA, keyWA, defWA, bufGA, size, fileWA, wide) {
+      var ini = iniResolve(readWide(fileWA, wide));
+      if (!appWA) return writeMulti(bufGA, Object.keys(ini), size, wide);
+      var sec = ini[iniName(ini, readWide(appWA, wide))];
+      if (!keyWA) return writeMulti(bufGA, sec ? Object.keys(sec) : [], size, wide);
+      var key = sec && iniName(sec, readWide(keyWA, wide));
+      return writeText(bufGA, key ? iniUnquote(sec[key]) : defWA ? readWide(defWA, wide) : '', size, wide);
+    },
+    ini_get_int: function (appWA, keyWA, def, fileWA, wide) {
+      var ini = iniResolve(readWide(fileWA, wide)), sec = ini[iniName(ini, readWide(appWA, wide))];
+      var k = sec && iniName(sec, readWide(keyWA, wide)), v = k ? parseInt(iniUnquote(sec[k]), 10) : NaN;
+      return isNaN(v) ? def | 0 : v;
+    },
+    ini_get_section: function (appWA, bufGA, size, fileWA, wide) {
+      var ini = iniResolve(readWide(fileWA, wide)), sec = ini[iniName(ini, readWide(appWA, wide))];
+      return writeMulti(bufGA, sec ? Object.keys(sec).map(function (k) { return k + '=' + sec[k]; }) : [], size, wide);
+    },
+    // Readiness for a profile read: every file this host serves is already
+    // in memory (the VFS has no pending reads), so it is always ready.
+    ini_prepare_read: function () { return 0; },
     // WritePrivateProfileString: TRUE/FALSE. A NULL key drops the section, a
     // NULL value the key. The file is rewritten in the session's overlay.
-    ini_write_string: function (appWA, keyWA, valueWA, fileWA, wide) {
-      var file = readWide(fileWA, wide), app = readWide(appWA, wide), ini = iniResolve(file);
+    // `wide` bit 0 = UTF-16; 2 = every string a guest address
+    // (WritePrivateProfileString{A,W}); 4 = WriteProfileString: guest
+    // app/key/value, the win.ini name a wasm address; neither = all wasm.
+    ini_write_string: function (appWA, keyWA, valueWA, fileWA, mode) {
+      var wide = mode & 1, rd = mode & 6 ? readGuestText : readWide;
+      var file = mode & 4 ? readWide(fileWA, wide) : rd(fileWA, wide), app = rd(appWA, wide), ini = iniResolve(file);
       var name = iniName(ini, app);
       if (!keyWA) return iniWriteSection(file, app, null) === 0 ? 1 : 0;
-      var sec = name ? ini[name] : {}, key = iniName(sec, readWide(keyWA, wide)) || readWide(keyWA, wide);
-      if (!valueWA) delete sec[key]; else sec[key] = readWide(valueWA, wide);
+      var sec = name ? ini[name] : {}, key = iniName(sec, rd(keyWA, wide)) || rd(keyWA, wide);
+      if (!valueWA) delete sec[key]; else sec[key] = rd(valueWA, wide);
       return iniWriteSection(file, app, Object.keys(sec).map(function (k) { return k + '=' + sec[k]; })) === 0 ? 1 : 0;
     },
     // WritePrivateProfileSection: a Win32 error code (the guest owns the BOOL).
@@ -782,6 +857,19 @@ function create(opts) {
   // and loses one pair of quotes only when read as a value (Moorhuhn 3 writes
   // Version="1").
   function readWide(wa, wide) { return wa ? guestPath(wa, wide) : ''; }
+  // A string at a guest address, read byte by byte through the guest's own
+  // mapping (wine-assembly storage.js iniReadGuestString: 260 code units, a
+  // WCHAR may straddle two mappings).
+  function readGuestText(ga, wide) {
+    if (!ga) return '';
+    var e = self.exports, s = '', cw = wide ? 2 : 1;
+    for (var i = 0; i < 260; i++) {
+      var a = (ga + i * cw) >>> 0, c = e.guest_read8(a) | (wide ? e.guest_read8((a + 1) >>> 0) << 8 : 0);
+      if (!c) break;
+      s += String.fromCharCode(c);
+    }
+    return s;
+  }
   function iniPath(name) { return /[\\\/:]/.test(name) ? fullPath(name) : 'C:\\WINDOWS\\' + name; }
   function iniBytes(name) {
     var f = lookupFile(iniPath(name)) || (/[\\\/:]/.test(name) ? null : lookupFile(name));
@@ -1539,8 +1627,11 @@ function create(opts) {
     try { return composeFrame(); } finally { self.composing = false; }
   };
   function composeFrame() {
-    var W = self.screenW, H = self.screenH;
-    if (!frameObj) frameObj = { width: W, height: H, data: new Uint8Array(W * H * 4), format: 'rgba' };
+    var ext = screenExtent(), W = ext.w, H = ext.h;
+    if (!frameObj || frameObj.width !== W || frameObj.height !== H) {
+      frameObj = { width: W, height: H, data: new Uint8Array(W * H * 4), format: 'rgba' };
+      self.dirty = true;
+    }
     if (G) {
       var gser = G.gpsSerial();
       if (gser !== self.gpsSerial) { self.gpsSerial = gser; self.dirty = true; }
@@ -1643,7 +1734,7 @@ function create(opts) {
     try { return buildLayers(lopts || {}); } finally { self.composing = false; }
   };
   function buildLayers(lopts) {
-    var W = self.screenW, H = self.screenH, e = self.exports;
+    var ext = screenExtent(), W = ext.w, H = ext.h, e = self.exports;
     var blit = opts.blit || blitSurfaceJS, changed = false;
     var list = [];
     for (var k in self.windows) {
@@ -1817,7 +1908,7 @@ function create(opts) {
   // Lets a host fit a 250 px Minesweeper to its widget instead of a 640x480
   // desktop.
   self.focusRect = function () {
-    var W = self.screenW, H = self.screenH, full = { x: 0, y: 0, w: W, h: H };
+    var ext = screenExtent(), W = ext.w, H = ext.h, full = { x: 0, y: 0, w: W, h: H };
     var x0 = W, y0 = H, x1 = 0, y1 = 0, n = 0;
     for (var k in self.windows) {
       var w = self.windows[k];
@@ -1874,6 +1965,20 @@ function create(opts) {
     var w = e.get_display_mode_w() | 0, h = e.get_display_mode_h() | 0;
     return w > 0 && h > 0 ? { w: w, h: h } : null;
   }
+  // What the guest's screen is while a program holds a display mode: the
+  // mode where it is larger than the screen the guest booted with. A phone
+  // or a portrait window boots a 640x772 desktop, and Blobby Volley's
+  // 800x600 mode window was clamped to 640x600 there: its right fifth never
+  // reached the screen (the guest itself already answers GetSystemMetrics
+  // and the desktop rect with the mode). The mode counts when it was taken
+  // with ChangeDisplaySettings(CDS_FULLSCREEN) or by a DirectDraw exclusive
+  // owner (SetDisplayMode leaves get_display_fullscreen 0). -> {w, h}
+  function screenExtent() {
+    var W = self.screenW, H = self.screenH, e = self.exports;
+    var dm = displayMode() || (e && e.get_dx_exclusive_hwnd && e.get_dx_exclusive_hwnd() ? modeSize() : null);
+    return dm ? { w: Math.max(W, dm.w), h: Math.max(H, dm.h) } : { w: W, h: H };
+  }
+  self.screenExtent = screenExtent;
   function displayMode() {
     var e = self.exports;
     if (!e || !e.get_display_fullscreen || !e.get_display_fullscreen()) return null;
@@ -1918,7 +2023,7 @@ function create(opts) {
   // visible top-level windows bottom to top, then the open dropdown, each
   // clamped to the screen. {x, y, w, h, hwnd, title, dd, caption}.
   self.visibleRects = function () {
-    var W = self.screenW, H = self.screenH, out = [];
+    var ext = screenExtent(), W = ext.w, H = ext.h, out = [];
     function push(r) {
       var x0 = Math.max(0, r.x), y0 = Math.max(0, r.y);
       var x1 = Math.min(W, r.x + r.w), y1 = Math.min(H, r.y + r.h);
