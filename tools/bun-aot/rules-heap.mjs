@@ -129,6 +129,23 @@ export class HeapRules {
     this.byOff.set(off, r);
     return r;
   }
+  /** the layouts with a boolean byte field (rep boolByte) at offset off: {by: {shape: name}} or null */
+  boolFieldsAt(off) {
+    if (this.off('heap-bool')) return null;
+    this.byOffB ||= new Map();
+    if (this.byOffB.has(off)) return this.byOffB.get(off);
+    const T = this.desc.programTables || {}, lays = programTable(this.R.img, T.layoutsIndex), B = T.layoutReps?.boolByte;
+    const by = {}; let n = 0;
+    for (let sh = 0; lays && sh < lays.n; sh++) { const fs = this.R.layoutFields(sh), f = fs && fs.get(off); if (f && f.rep === B) { by[sh] = f.name; n++; } }
+    const r = n ? { t: 'v', by } : null;
+    this.byOffB.set(off, r);
+    return r;
+  }
+  /** the run-time property reference of that boolean field: `obj[$heapName(obj, "b" + off)]` */
+  boolRef(obj, off) {
+    this.usedOffs.add('b' + off); this.hit('heap:bool');
+    return `${obj}[$heapName(${obj}, "b${off}")]`;
+  }
   /** a tail jump a few instructions into another function, past its argument moves (a method's entry
    *  `mov x2, x1; mov x1, x0; mov x0, x8` puts this and the arguments in place; the jump enters
    *  with them already there): {g, moves: [[src, dst]]}, the callee and the moves to undo so the
@@ -197,7 +214,7 @@ export class HeapRules {
   prelude() {
     if (!this.usedOffs.size) return '';
     const tab = {};
-    for (const off of [...this.usedOffs].sort((a, b) => a - b)) tab[off] = this.fieldsAt(off).by;
+    for (const off of [...this.usedOffs].sort((a, b) => String(a).localeCompare(String(b)))) tab[off] = typeof off === 'string' ? this.boolFieldsAt(+off.slice(1)).by : this.fieldsAt(off).by;
     // every field name of each candidate layout, to recognise an object the host made by its keys
     const lay = {};
     for (const by of Object.values(tab)) for (const sh of Object.keys(by)) if (!(sh in lay)) { const fs = this.R.layoutFields(+sh); lay[sh] = fs ? [...new Set([...fs.values()].map((f) => f.name))] : []; }

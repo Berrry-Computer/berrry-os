@@ -3370,9 +3370,14 @@ export class Raiser {
   boolField(isLoad, r, br, F, off, setRt, st, usedLocal) {
     const base = F[br];
     if (!base || base.k !== 'rt' || (base.t !== 'v' && base.t !== '?') || base.coll || off < 16) return false;
-    const f = this.fieldAt(off, base.shape);
-    if (!f || f === 'internal' || f.rep !== (this.desc.programTables || {}).layoutReps?.boolByte) return false;
-    const acc = /^[A-Za-z_$][\w$]*$/.test(f.name) ? `${usedLocal(br)}.${f.name}` : `${usedLocal(br)}[${JSON.stringify(f.name)}]`;
+    let f = this.fieldAt(off, base.shape), acc;
+    // an object of a layout not known here: the boolean byte field some layouts have at that offset, named at
+    // run time by the object's own shape (as $heapGet for value words; 2.1.339 f136, a run-once holder's flag)
+    if ((!f || f === 'internal') && base.shape === undefined && this.heap.boolFieldsAt(off)) acc = this.heap.boolRef(usedLocal(br), off);
+    else {
+      if (!f || f === 'internal' || f.rep !== (this.desc.programTables || {}).layoutReps?.boolByte) return false;
+      acc = /^[A-Za-z_$][\w$]*$/.test(f.name) ? `${usedLocal(br)}.${f.name}` : `${usedLocal(br)}[${JSON.stringify(f.name)}]`;
+    }
     if (isLoad) { setRt(r, 'v', acc); F[r].boolByte = true; return true; }
     const sf = F[r];
     let e = null;
