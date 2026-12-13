@@ -4,6 +4,9 @@ var _monsters = null;
 var _items = null;
 var _seed = 0;
 var _mapLevel = -1;
+var _layoutVersion = 0;
+var _features = null;
+var _theme = null;
 var _fov = null;
 var _explored = null;
 var _msgTimer = 0;
@@ -77,6 +80,38 @@ var MONSTER_TYPES = [
   { glyph: 'D', name: 'dragon',  hp: 35, atk: 14, def: 5,  xp: 30, gold: 15 }
 ];
 
+var SKIRMISHER = { glyph: 's', name: 'skeleton', hp: 7, atk: 3, def: 1, xp: 4, gold: 2, range: 4 };
+var HEXER = { glyph: 'h', name: 'hexer', hp: 13, atk: 5, def: 1, xp: 8, gold: 4, range: 4 };
+var THEMES = [
+  { name: 'Guardpost', details: [['=', 'Weapon rack'], ['^', 'Brazier'], ['&', 'Supply crates']] },
+  { name: 'Flooded Vault', details: [['~', 'Shallow water'], ['%', 'Waterlogged barrels'], ['*', 'Salt crystals']] },
+  { name: 'Catacombs', details: [[':', 'Scattered bones'], ['^', 'Votive candles'], ['&', 'Stone sarcophagus']] },
+  { name: 'Fungal Grotto', details: [['*', 'Glowcaps'], ['~', 'Underground pool'], ['%', 'Mineral deposit']] }
+];
+
+function furnishRooms(rooms, level, playerSeed) {
+  _theme = THEMES[(playerSeed + level - 1) % THEMES.length];
+  _features = new Array(_map.length);
+  for (var i = 0; i < rooms.length; i++) {
+    var room = rooms[i];
+    var feature = _theme.details[i % _theme.details.length];
+    // Add a landmark near the center and scatter matching details at the edge.
+    var centerC = room.x + Math.floor(room.w / 2);
+    var centerR = room.y + Math.floor(room.h / 2);
+    for (var offset of [-1, 1]) {
+      var c = centerC + offset;
+      if (mapGet(c, centerR) === T_FLOOR && !itemAt(c, centerR)) {
+        _features[mapIdx(c, centerR)] = feature;
+        break;
+      }
+    }
+    var col = i % 2 === 0 ? room.x : room.x + room.w - 1;
+    for (var row = room.y + 1; row < room.y + room.h - 1; row++) {
+      if (mapGet(col, row) === T_FLOOR) _features[mapIdx(col, row)] = feature;
+    }
+  }
+}
+
 var ITEM_TYPES = [
   { glyph: '!', name: 'potion',  kind: 'potion',  val: 15 },
   { glyph: '/', name: 'sword',   kind: 'sword',   val: 3  },
@@ -84,7 +119,7 @@ var ITEM_TYPES = [
   { glyph: '$', name: 'gold',    kind: 'gold',    val: 0  }
 ];
 
-function generateDungeon(level, playerSeed) {
+function generateDungeon(level, playerSeed, layoutVersion) {
   _seed = playerSeed + level * 997;
   _map = new Array(DCOLS * DROWS);
   for (var i = 0; i < _map.length; i++) _map[i] = T_WALL;
@@ -128,6 +163,17 @@ function generateDungeon(level, playerSeed) {
     carveCorridor(cx1, cy1, cx2, cy2);
   }
 
+  // Add alternate routes between rooms two links apart in the chain.
+  if (layoutVersion) {
+    for (var i = 2; i < rooms.length; i += 2) {
+      var from = rooms[i];
+      var to = rooms[i - 2];
+      var x1 = from.x + Math.floor(from.w / 2), y1 = from.y + Math.floor(from.h / 2);
+      var x2 = to.x + Math.floor(to.w / 2), y2 = to.y + Math.floor(to.h / 2);
+      carveCorridor(x2, y2, x1, y1);
+    }
+  }
+
   // Place doors on room entrances (some)
   for (var ri = 0; ri < rooms.length; ri++) {
     var room = rooms[ri];
@@ -161,6 +207,8 @@ function generateDungeon(level, playerSeed) {
       if (mapGet(mc, mr) === T_FLOOR && !monsterAt(mc, mr)) {
         var typeIdx = Math.min(rngInt(0, Math.floor(level/2)), MONSTER_TYPES.length-1);
         var mt = MONSTER_TYPES[typeIdx];
+        if (layoutVersion && m % 4 === 1) mt = level < 3 ? SKIRMISHER : HEXER;
+        if (layoutVersion && level === 1 && m % 4 === 3) mt = MONSTER_TYPES[1];
         var scale = 1 + level * 0.15;
         _monsters.push({
           c: mc, r: mr, alive: true,
@@ -168,6 +216,7 @@ function generateDungeon(level, playerSeed) {
           hp: Math.round(mt.hp * scale),
           maxHp: Math.round(mt.hp * scale),
           atk: Math.round(mt.atk * scale),
+          range: mt.range || 1,
           def: Math.round(mt.def * scale),
           xp: mt.xp,
           gold: rngInt(mt.gold, mt.gold * 2)
@@ -203,6 +252,8 @@ function generateDungeon(level, playerSeed) {
     }
   }
 
+  furnishRooms(rooms, level, playerSeed);
+
   // Return player start (center of first room)
   return {
     pc: rooms[0].x + Math.floor(rooms[0].w/2),
@@ -210,31 +261,44 @@ function generateDungeon(level, playerSeed) {
   };
 }
 
-// ---- FOV (simple radius) ----
+function canSee(c, r, tc, tr) {
+  var dc = tc - c, dr = tr - r;
+  var steps = Math.max(Math.abs(dc), Math.abs(dr));
+  var prevC = c, prevR = r;
+  for (var step = 1; step <= steps; step++) {
+    var nextC = Math.round(c + dc * step / steps);
+    var nextR = Math.round(r + dr * step / steps);
+    if (nextC !== prevC && nextR !== prevR &&
+        mapGet(nextC, prevR) === T_WALL && mapGet(prevC, nextR) === T_WALL) return false;
+    if (step < steps && mapGet(nextC, nextR) === T_WALL) return false;
+    prevC = nextC;
+    prevR = nextR;
+  }
+  return true;
+}
+
+// ---- FOV ----
 function updateFov(pc, pr) {
   var radius = 5;
-  for (var i = 0; i < _fov.length; i++) _fov[i] = false;
+  _fov.fill(false);
   for (var dr = -radius; dr <= radius; dr++) {
     for (var dc = -radius; dc <= radius; dc++) {
-      if (dc*dc + dr*dr > radius*radius) continue;
+      if (dc * dc + dr * dr > radius * radius) continue;
       var tc = pc + dc, tr = pr + dr;
       if (tc < 0 || tc >= DCOLS || tr < 0 || tr >= DROWS) continue;
-      // Cast ray
-      var steps = Math.max(Math.abs(dc), Math.abs(dr));
-      if (steps === 0) { _fov[mapIdx(tc,tr)] = true; _explored[mapIdx(tc,tr)] = true; continue; }
-      var visible = true;
-      for (var s = 1; s < steps; s++) {
-        var rc = Math.round(pc + dc * s / steps);
-        var rr = Math.round(pr + dr * s / steps);
-        if (mapGet(rc, rr) === T_WALL) { visible = false; break; }
+      if (canSee(pc, pr, tc, tr)) {
+        _fov[mapIdx(tc, tr)] = true;
+        _explored[mapIdx(tc, tr)] = true;
       }
-      if (visible) { _fov[mapIdx(tc,tr)] = true; _explored[mapIdx(tc,tr)] = true; }
     }
   }
 }
 
 // ---- Monster AI ----
 function moveMonsters(state) {
+  var hits = 0;
+  var damage = 0;
+  var lastHit = '';
   for (var i = 0; i < _monsters.length; i++) {
     var mon = _monsters[i];
     if (!mon.alive) continue;
@@ -245,20 +309,21 @@ function moveMonsters(state) {
     var dist = Math.abs(dc) + Math.abs(dr);
     if (dist > 8) continue; // too far to chase
 
-    if (dist === 1 || (Math.abs(dc) === 1 && Math.abs(dr) === 1 && dist === 2)) {
-      // Attack player if adjacent (including diagonal)
-      if (Math.abs(dc) <= 1 && Math.abs(dr) <= 1 && dist <= 2) {
-        var dmg = Math.max(0, mon.atk - state.def + rngInt(-1,1));
-        if (rngInt(0,9) === 0) dmg = 0; // dodge
+    var adjacent = Math.max(Math.abs(dc), Math.abs(dr)) === 1;
+    var ranged = !adjacent && mon.range > 1 && dist <= mon.range;
+    if ((adjacent || ranged) && canSee(state.pc, state.pr, mon.c, mon.r)) {
+      if (rngInt(0, 19) !== 0) {
+        // Armor reduces a fraction of the blow, so stacked shields never
+        // make a surviving enemy harmless.
+        var power = mon.atk + (adjacent ? 1 : 0);
+        var dmg = Math.max(1, Math.round(power * 10 / (10 + state.def) + rngInt(-1, 1)));
         state.hp -= dmg;
-        if (dmg > 0) {
-          state.msg = mon.name + ' hits you for ' + dmg + '!';
-        } else {
-          state.msg = 'You dodge ' + mon.name + '!';
-        }
-        _msgTimer = 60;
-        continue;
+        damage += dmg;
+        hits++;
+        lastHit = mon.name + (ranged ? ' shoots you for ' : ' hits you for ') + dmg + '!';
+        if (state.hp <= 0) break;
       }
+      continue;
     }
 
     // Move toward player
@@ -277,6 +342,10 @@ function moveMonsters(state) {
       mon.c = moves[0].c;
       mon.r = moves[0].r;
     }
+  }
+  if (hits) {
+    state.msg = hits === 1 ? lastHit : hits + ' enemies hit you for ' + damage + '!';
+    _msgTimer = 60;
   }
 }
 
@@ -387,6 +456,7 @@ function unpackBools(str, len) {
 function saveFloor(s) {
   s.floor = {
     level: _mapLevel,
+    layoutVersion: _layoutVersion,
     monsters: _monsters,
     items: _items,
     explored: packBools(_explored)
@@ -427,9 +497,9 @@ function attemptMove(s, dc, dr) {
     if (it) {
       it.taken = true;
       if (it.kind === 'potion') {
-        var heal = it.val;
+        var heal = Math.min(it.val, s.maxHp - s.hp);
         s.hp = Math.min(s.maxHp, s.hp + heal);
-        s.msg = 'You drink a potion. +' + heal + ' HP!';
+        s.msg = heal ? 'You drink a potion. +' + heal + ' HP!' : 'You drink a potion at full health.';
       } else if (it.kind === 'sword') {
         s.atk += it.val;
         s.msg = 'You grab a sword. ATK +' + it.val + '!';
@@ -443,6 +513,12 @@ function attemptMove(s, dc, dr) {
       _msgTimer = 60;
     }
 
+    var feature = _features[mapIdx(nc, nr)];
+    if (!it && feature) {
+      s.msg = feature[1];
+      _msgTimer = 60;
+    }
+
     // Stairs
     if (tile === T_STAIR) {
       s.dungeon++;
@@ -450,6 +526,7 @@ function attemptMove(s, dc, dr) {
       s.msg = 'You descend to level ' + s.dungeon + '...';
       _msgTimer = 90;
       _map = null; // force regen
+      return;
     }
 
     updateFov(s.pc, s.pr);
@@ -490,7 +567,7 @@ module.exports = {
       score: 0,
       dead: false,
       newgame: true,       // trigger generation on first render
-      seed: Math.floor(rngNext() * 100000 + 12345),
+      seed: Math.floor(Math.random() * 100000 + 12345),
       msg: 'Welcome to the dungeon!',
       turns: 0,
       won: false,
@@ -576,8 +653,10 @@ module.exports = {
     // --- Load/regen map if needed ---
     if (_map === null || _mapLevel !== s.dungeon) {
       _mapLevel = s.dungeon;
-      var start = generateDungeon(s.dungeon, s.seed);
-      if (s.floor && s.floor.level === s.dungeon && s.floor.monsters) {
+      var saved = s.floor && s.floor.level === s.dungeon && s.floor.monsters ? s.floor : null;
+      _layoutVersion = saved ? (saved.layoutVersion || 0) : 1;
+      var start = generateDungeon(s.dungeon, s.seed, _layoutVersion);
+      if (saved) {
         // Returning to an in-progress floor: overlay saved mutable state and
         // keep the persisted player position (don't teleport to the entrance).
         _monsters = s.floor.monsters;
@@ -657,7 +736,7 @@ module.exports = {
     var barH = Math.max(16, Math.round(FONT.small * 1.15));
     var statusH = GAP * 3 + barH + FONT.small;
     var msgH = FONT.small + GAP + RULE;
-    var hdr = ui.header(env, 'Rogue \u00b7 Floor ' + s.dungeon);
+    var hdr = ui.header(env, 'Floor ' + s.dungeon + ' \u00b7 ' + _theme.name);
     var headerH = uiHeaderHeight(env);
     var mapAreaH = H - headerH - msgH - statusH;
     // Inside the page margins like every other screen (the frame used to run
@@ -668,7 +747,7 @@ module.exports = {
     var lay = layoutMap(env, PAD, mapAreaW, mapAreaH, headerH, s.pc, s.pr);
 
     var mapDeps = [W, H, headerH, mapAreaH, _cellW, _camC, _camR, _viewCols, _viewRows, _mapOffX, _mapOffY,
-                   s.seed, _mapLevel, s.pc, s.pr, packBools(_fov), packBools(_explored),
+                   s.seed, _mapLevel, _layoutVersion, s.pc, s.pr, packBools(_fov), packBools(_explored),
                    JSON.stringify(_monsters), JSON.stringify(_items)];
     // Text coordinates are floored in the cards below: the frame truncated
     // fractional ones, a layer texture (drawn under a transform) rounds them.
@@ -702,8 +781,10 @@ module.exports = {
           var inFov = _fov[idx];
           var tile = _map[idx];
           var ch = ' ';
+          if (c === s.pc && r === s.pr) continue;
+          if ((inFov && monsterAt(c, r)) || itemAt(c, r)) continue;
           if (tile === T_WALL)  ch = '#';
-          else if (tile === T_FLOOR) ch = '.';
+          else if (tile === T_FLOOR) ch = _features[idx] ? _features[idx][0] : '.';
           else if (tile === T_DOOR)  ch = '+';
           else if (tile === T_STAIR) ch = '>';
           glyph(c, r, ch, inFov ? lay.fov : lay.dim, inFov ? fovAdv : dimAdv);
@@ -717,7 +798,8 @@ module.exports = {
         if (it.taken) continue;
         var idx = mapIdx(it.c, it.r);
         if (!_fov[idx] && !_explored[idx]) continue;
-        if (!inView(it.c, it.r)) continue;
+        if (!inView(it.c, it.r) || (it.c === s.pc && it.r === s.pr)) continue;
+        if (_fov[idx] && monsterAt(it.c, it.r)) continue;
         var iv = _fov[idx];
         glyph(it.c, it.r, it.glyph, iv ? lay.fov : lay.dim, iv ? fovAdv : dimAdv);
       }
@@ -748,7 +830,9 @@ module.exports = {
     });
 
     var msgY = headerH + mapAreaH;
-    var msgText = (_msgTimer > 0 && s.msg) ? s.msg : (env.system && env.system.hardwareKeyboard === false ? 'Tap a tile to move' : 'Tap a tile or use WASD to move');
+    var feature = _features[mapIdx(s.pc, s.pr)];
+    var hint = env.system && env.system.hardwareKeyboard === false ? 'Tap a tile to move' : 'Tap a tile or use WASD to move';
+    var msgText = (_msgTimer > 0 && s.msg) ? s.msg : (feature ? feature[1] : hint);
     var msg = rogueCard('msg', 0, msgY, W, msgH, [W, msgY, msgH, msgText], function(ctx) {
       // Message bar — current message centered, falls back to a tap hint
       ctx.setColor('#000000');
@@ -814,6 +898,7 @@ module.exports = {
     _map = null;
     _monsters = null;
     _items = null;
+    _features = null;
     _fov = null;
     _explored = null;
     _mapLevel = -1;
