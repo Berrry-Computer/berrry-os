@@ -559,6 +559,7 @@
    "16": "vm",
    "40": "stackLimit",
    "48": "stackLimitOfBigFrames",
+   "64": "functionStructure",
    "80": "closureTable",
    "88": "singleCharacterStrings",
    "128": "barrierThreshold"
@@ -603,7 +604,7 @@
    "regexp": 74, "date": 75, "regexpNote": "JSType.h: ModuleNamespaceObject, ShadowRealm, RegExpObject 74, JSDate 75, ProxyObject 76",
    "proxy": 76,
    "callable": [[37, 4], [98, 2]],
-   "promise": 89, "typedArrays": [51, ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"]], "typedArraysNote": "JSType of the typed-array cells, in JSC order from Int8ArrayType (m3-magicbytes: a Uint8Array and a Buffer are 52)"
+   "promise": 89, "layoutObject": 97, "layoutObjectNote": "JSType of an object with a compiled layout (its words: u32 flags at 8, shape at 12); tested before the enumerator cache of a for-in (2.1.339 f21, m17-forin): an object raised code laid out ($shape nonzero)", "typedArrays": [51, ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"]], "typedArraysNote": "JSType of the typed-array cells, in JSC order from Int8ArrayType (m3-magicbytes: a Uint8Array and a Buffer are 52)"
   },
   "note": "JSCell byte 5 = JSType",
   "layoutFlagsWord": 8, "layoutFlagsWordNote": "u32 at byte 8 of an object with a compiled layout: a field store's in-place fast path takes the slow path (PutById) when bit 29 is set; read as 0 for objects raised code laid out (p9-taskrunner Task.code)", "typeInfoFlagsByte": 15,
@@ -672,6 +673,15 @@
    "internal:validators": null
   },
   "names": {}
+ },
+ "construct": {
+  "protoCacheStatic": 9376,
+  "note": "a base class constructor's instance prototype: a static table of prototypes indexed by allocation number (protoCacheStatic, [x26 + 0x24a0][n]); a miss (0) calls CallOperationPreservingRegisters ->GetConstructPrototype with new.target (result in x10), then AllocateInstance.n2 takes the prototype in x2. Raised code reads every entry as a miss. v6 canary 0x24a0 (m17-forin)"
+ },
+ "enumerator": {
+  "cacheStatic": 9184, "emptyStatic": 13088,
+  "words": { "8": "names", "16": "structure", "20": "indexedLength", "24": "structureStart", "28": "fastEnd", "32": "end", "36": "inlineCapacity", "44": "flagsWord", "48": "flagsMask", "52": "structureEnd" },
+  "note": "an inlined for (k in o): a static table of enumerators cached by (structure id, layout flags word) hashed to 256 rows of 16 bytes (cacheStatic; raised code never hits it, so the code calls GetPropertyEnumerator), the empty enumerator for null / undefined (emptyStatic), and the enumerator cell words the loop reads (byte offset -> meaning, read from the loop: names = property name vector, end = count of names, structureEnd = names valid while the structure matches). Raised code reads every word as 0 except end (the name count), so the loop takes EnumeratorNext for each name and the generic get for each value. v5 0x25e8 / 0x3528 (2.1.339 f21), v6 canary 0x23e0 / 0x3320 (m17-forin)"
  },
  "vm": {
   "note": "VM words read through the instance vm field: [[x26+0x10]+off]",

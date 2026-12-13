@@ -235,6 +235,10 @@ const INLINE_SIGS = [
   // DeleteByIdCached.Strict. The identifier's row in the id table, else a probe of the hashed id table, then a
   // structure-transition cache; the hit clears the slot (checked below) so a get with the same probe is not taken
   ['DeleteByIdCached.Strict', ['tst x0,x28', 'b.ne ', 'add x10,x1,x1', 'ldr x16,', 'add x10,x16,x10', 'ldur w17,', 'cbnz w17', 'ldr x10,', 'ldur w16,', 'ldur x10,', 'and w16,w16,w1', 'lsl w16,w16,#1'], 'clearsSlotReturnsOne'],
+  // v5 only: `s.includes(t)` (x8 = receiver, x0 = argument; x0 = JS boolean): both strings (JSType 2), 8-bit,
+  // the argument at least 2 long and at most 32 shorter: a scan for its first two bytes, `mov w0, #6` (false) when
+  // none matches, else the full search; the other cases go to the generic call (2.1.339 f146)
+  ['StringIncludes', ['tst x8,x28', 'b.ne ', 'ldurb w17,', 'cmp w17,#2', 'b.ne ', 'tst x0,x28', 'b.ne ', 'ldurb w17,', 'cmp w17,#2', 'b.ne ', 'ldur x1,', 'ldur x2,', 'tbnz w1,#0', 'tbnz w2,#0', 'ldur w3,', 'ldur w9,', 'cmp w3,#2', 'b.lo ', 'cmp w3,w9', 'b.hi ']],
   ['PutById', ['tst x0,x28', 'b.ne ', 'ldursw x11,', 'tst w11,w11', 'b.pl ', 'orr x11,x11,#8388608', 'ldr x12,', 'ldr w11,', 'add w11,w11,w9', 'ldr x13,', 'mov x17,#1', 'add x17,x17,x11', 'ldrb w17,', 'tbz w17,#7']],
 ];
 const numText = (x) => (Object.is(x, -0) ? '-0' : Number.isNaN(x) ? 'NaN' : x === Infinity ? 'Infinity' : x === -Infinity ? '-Infinity' : String(x));
@@ -797,11 +801,40 @@ export class Raiser {
         // a stub call may read any argument register (its rule decides which)
         if (i.mnemonic === 'bl' && !this.startSet.has(i.sem.br.target)) for (let k = 0; k < 11; k++) { reads.add('x' + k); if (k < 8) reads.add('d' + k); }
       }
-      // flow-insensitive approximation in block order with per-block must-def; good enough for the
-      // straight-line call sequences the compiler emits
-      const seen = new Set();
+      // a register is read before it is written when some path from the entry reaches the read with no write:
+      // the registers written on every path into a block (forward must-def over the CFG; a block with no
+      // predecessor, a landing pad, starts from the entry block's writes)
+      const hostAt = (i, k, B) => { const br = i.sem.br; return br && (br.kind === 'call' || (i.mnemonic === 'b' && k === B.e && B.tail !== undefined)) && this.hostFnAt(br.target) >= 0; };
+      const bdefs = c.blocks.map((B) => {
+        const w = new Set();
+        for (let k = B.s; k <= B.e; k++) {
+          const i = c.ins[k], br = i.sem.br;
+          if (hostAt(i, k, B)) { w.add('x0'); continue; }
+          if (br && br.kind === 'call' && this.startSet.has(br.target)) continue;
+          if (br && br.kind === 'call' && !this.startSet.has(br.target) && this.heap.tailEntry(br.target)) continue;
+          if (i.mnemonic === 'b' && k === B.e && B.tail !== undefined && (this.startSet.has(B.tail) || this.heap.tailEntry(B.tail))) continue;
+          for (const r of i.sem.writes) { const g = r.startsWith('v') ? 'd' + r.slice(1) : r; if (/^[xd]\d+$/.test(g)) w.add(g); }
+        }
+        return w;
+      });
+      const preds = c.blocks.map(() => []);
+      c.blocks.forEach((B) => { for (const t of B.succ) if (preds[t]) preds[t].push(B.b); });
+      const outs = c.blocks.map(() => null), ins = c.blocks.map(() => null);
+      for (let changed = true, it = 0; changed && it < 100; it++) {
+        changed = false;
+        for (const B of c.blocks) {
+          let inn;
+          if (B.b === 0) inn = new Set();
+          else if (!preds[B.b].length) inn = outs[0] ? new Set(outs[0]) : null;
+          else { for (const p of preds[B.b]) { if (!outs[p]) continue; if (!inn) inn = new Set(outs[p]); else for (const r of inn) if (!outs[p].has(r)) inn.delete(r); } }
+          if (!inn) continue;
+          const out = new Set(inn); for (const r of bdefs[B.b]) out.add(r);
+          if (!outs[B.b] || outs[B.b].size !== out.size) { outs[B.b] = out; ins[B.b] = inn; changed = true; }
+          else ins[B.b] = inn;
+        }
+      }
       for (const B of c.blocks) {
-        const local = new Set(seen);
+        const local = new Set(ins[B.b] || outs[0] || []);
         for (let k = B.s; k <= B.e; k++) {
           const i = c.ins[k];
           const br = i.sem.br;
@@ -824,7 +857,6 @@ export class Raiser {
           // defined, but not killed for the use set (a void stub leaves the caller's x0)
           if (stubArgs && br && br.kind === 'call' && !this.startSet.has(br.target)) def.add('x0');
         }
-        if (B.b === 0) for (const r of local) seen.add(r);
       }
       // coroutine bodies (they await or settle an async result) are raised as async functions
       const async = c.ins.some((i) => i.mnemonic === 'bl' && !this.startSet.has(i.sem.br.target) && /^(AwaitBySavingFrame|ReturnAsyncResult)/.test(this.stubName(i.sem.br.target)));
@@ -880,25 +912,30 @@ export class Raiser {
     // a method's own body (direct calls: x0 = this) knows the layout of its receiver
     const fr = this.rec(f);
     if (!gen && fr && fr.role === 0 && init.x0 && this.methodShapes().has(`${fr.unit}:${fr.id}`)) { const msh = this.methodShapes().get(`${fr.unit}:${fr.id}`); init.x0 = { k: 'rt', t: 'v', shape: msh }; if (this.privateLayout(msh)) init.x0.priv = true; }
+    if (init.x0 && !init.x0.shape) { const esh = this.entryShape(f); if (esh !== null) { init.x0 = { k: 'rt', t: 'v', shape: esh }; if (this.privateLayout(esh)) init.x0.priv = true; } }
     init[ncm] = { k: 'c', v: (BigInt(this.desc.jsvalue.numberTag) | 2n) & M64 };
     if (ENV.RAISE_NTC !== "0") init[this.desc.registers.numberTag] = { k: "c", v: BigInt(this.desc.jsvalue.numberTag) & M64 };
     entryFacts[0] = init;
     const meet = (A, B) => {
       if (!A) return { ...B };
       const R = {};
-      const keys = Object.keys(A);
+      let cand = null;   // keys whose merged fact is new: the only ones the heap rules' meet can add to
+      const keys = Object.keys(A), nA = keys.length;
       for (const k of Object.keys(B)) if (!Object.prototype.hasOwnProperty.call(A, k)) keys.push(k);
       for (const k of keys) {
         const a = A[k], b = B[k];
         if (a && b && same(a, b)) R[k] = a;
         else if ((a && a.k !== 'rt' && a.k !== 'c') || (b && b.k !== 'rt' && b.k !== 'c')) R[k] = { k: 'conflict' };
-        else { R[k] = RT((a && a.k === 'rt' ? a.t : null) || (b && b.k === 'rt' ? b.t : null) || '?'); if (a && b && a.coll && b.coll) R[k].coll = true; if (a && b && a.big && b.big) R[k].big = true; if (a && b && a.str && b.str) R[k].str = true; if (a && b && a.ta && b.ta) R[k].ta = true;
+        else { if (a && a.shapeOf) (cand || (cand = [])).push(k); R[k] = RT((a && a.k === 'rt' ? a.t : null) || (b && b.k === 'rt' ? b.t : null) || '?'); if (a && b && a.coll && b.coll) R[k].coll = true; if (a && b && a.big && b.big) R[k].big = true; if (a && b && a.str && b.str) R[k].str = true; if (a && b && a.ta && b.ta) R[k].ta = true;
           // one object of either path's shape (a merge after a shape guard): the union of the shapes
           else if (a && b && a.k === 'rt' && b.k === 'rt' && a.t === b.t && a.shape != null && b.shape != null) { const u = [...new Set([a.shape, b.shape].flat())]; R[k].shape = u.length === 1 ? u[0] : u; }
           else if (ENV.RAISE_MEETDBG && k === ENV.RAISE_MEETDBG) console.error('  meet', k, JSON.stringify([a, b], (q, v) => typeof v === 'bigint' ? v.toString(16) : v)); }
       }
-      this.heap.meet(A, B, R);
-      return R;
+      if (cand) this.heap.meet(A, B, R, cand);
+      // nothing changed: hand back A itself, so the caller's same(result, A) is one identity test
+      if (keys.length > nA) return R;
+      for (const k of keys) if (R[k] !== A[k] && !same(R[k], A[k])) return R;
+      return A;
     };
     // emission is done during the final pass; earlier passes only propagate facts
     const run = (B, facts, emitting) => {
@@ -941,6 +978,7 @@ export class Raiser {
               if (m === 'ldp' && tad && bb && bb.k === 'rt' && bb.ta && (mem.disp || 0) === tad.vector && tad.length === tad.vector + 8 && !isW(o[0]) && !isW(o[1]) && !i.writeback) {
                 const ob = usedLocal(rk(mem.base)); setRt(rk(o[0]), 'tav', ob); setRt(rk(o[1]), 'w', `${ob}.length`); continue;
               } }
+            if (m === 'ldp' && F[rk(mem.base)] && F[rk(mem.base)].k === 'rt' && F[rk(mem.base)].t === 'en' && isW(o[0]) && this.desc.enumerator && [0, 4].every((q) => { const wd = this.desc.enumerator.words[(mem.disp || 0) + q]; return wd && wd !== 'end' && wd !== 'names'; })) { F[rk(o[0])] = { k: 'c', v: 0n }; F[rk(o[1])] = { k: 'c', v: 0n }; continue; }
             if (this.fieldAccess(m === 'ldp', [rk(o[0]), rk(o[1])], [isW(o[0]), isW(o[1])], rk(mem.base), F, mem.disp || 0, isW(o[0]) ? 4 : 8, setRt, st, usedLocal, i.writeback)) continue;
             if (this.heap.memPair({ m, o, F, i, mem, setRt, st, usedLocal })) continue;
             fail('mem:pair-heap'); if (ENV.RAISE_DEBUG && emitting) console.error('  pair base', rk(mem.base), JSON.stringify(F[rk(mem.base)])); continue;
@@ -999,6 +1037,21 @@ export class Raiser {
             // a map's storage plus a found entry's offset: the entry's value word is map.get(key)
             if (base && base.k === 'rt' && base.t === 'mv' && m.startsWith('ld') && (m === 'ldur' || m === 'ldr') && !isW(o[0]) && !mem.index) { setRt(d, 'v', usedLocal(br)); continue; }
             if (base && base.k === 'st' && m.startsWith('ldurh') || base && base.k === 'st' && m === 'ldrh') { F[d] = { k: 'icw' }; continue; }
+            // the words of an enumerator raised code made ($forIn): 0, except the name count (descriptor enumerator)
+            if (base && base.k === 'rt' && base.t === 'en' && m.startsWith('ld') && !mem.index && this.desc.enumerator) {
+              const wd = this.desc.enumerator.words[mem.disp || 0];
+              if (wd === 'end' && isW(o[0])) { setRt(d, 'w', `${usedLocal(br)}.n`); continue; }
+              if (wd === 'names') { F[d] = { k: 'opaque', why: 'enumerator:names' }; continue; }
+              if (wd) { F[d] = { k: 'c', v: 0n }; continue; }
+            }
+            // an object's layout flags word hashed with its structure id (the enumerator cache's row): a structure word
+            if (base && base.k === 'rt' && base.t === 'v' && (m === 'ldur' || m === 'ldr') && isW(o[0]) && !mem.index && (mem.disp || 0) === this.desc.cell.layoutFlagsWord && typeof base.shape !== 'number' && c.ins[k + 1]) {
+              const nx = c.ins[k + 1], sids = nx.mnemonic === 'add' && nx.ops[2] && nx.ops[2].t === 'reg' ? [nx.ops[1], nx.ops[2]].map(rk) : [];
+              if (sids.includes(d) && sids.some((q) => q !== d && F[q] && F[q].k === 'sid' && F[q].of === br)) { F[d] = { k: 'sid', of: br }; continue; }
+              // its indexing mode masked out (`and wN, w, #0x7ffffff`, for-in's indexed-names fast path): a structure
+              // word, the compare goes toward the generic path
+              if (nx.mnemonic === 'and' && rk(nx.ops[1]) === d && nx.ops[2] && nx.ops[2].t === 'imm' && BigInt(nx.ops[2].v) === 0x7ffffffn) { F[d] = { k: 'structw' }; continue; }
+            }
             // a cell's structure id (u32 at 0) is only compared with an inline cache's: see compare()
             if (base && base.k === 'rt' && base.t === 'v' && (m === 'ldur' || m === 'ldr') && isW(o[0]) && !mem.index && (mem.disp || 0) === 0) { F[d] = { k: 'sid', of: br }; continue; }
             // a per-class prototype cache (a table a static word points at): empty in raised code, so the code
@@ -1044,6 +1097,9 @@ export class Raiser {
                   if (m === 'str') { const sf = F[d]; const e = sf && sf.k === 'c' ? this.constAs(sf.v, d.startsWith('d') ? 'f' : 'v', d) : sf && sf.k === 'rt' ? usedLocal(d) : null; if (e !== null) { st(`${usedLocal(br)}[${ie.e}] = ${e};`); continue; } }
                 }
               }
+              // the per-site constructed-prototype cache (construct.protoCacheStatic): raised code never hits it, so the
+              // code asks GetConstructPrototype for new.target's prototype (the same value)
+              if (m === 'ldr' && base && base.k === 'rt' && this.desc.construct && base.staticOff === this.desc.construct.protoCacheStatic) { F[d] = { k: 'c', v: 0n }; continue; }
               // an unmodelled table read: no code, an opaque fact; whatever consumes it reports the fallback
               // (the usual consumer is an engine word of a new cell, which is dropped)
               if (m.startsWith('ld') && d !== 'zr') { F[d] = { k: 'opaque', why: 'mem:indexed' }; continue; }
@@ -1072,6 +1128,9 @@ export class Raiser {
               if (isLoad && base.k === 'st' && !isW(o[0]) && !d.startsWith('d') && sv && sv[off] !== undefined && !F['@' + slot]) { setRt(d, 'v', JSON.stringify(sv[off])); if (typeof sv[off] === 'string') F[d].isStr = true; continue; }
               // the module state bytes (descriptor programTables.modules.statesStatic): a byte load at a ModuleID is the raised
               // runtime's $modState of that module (3 = evaluated)
+              const EN = this.desc.enumerator;
+              if (isLoad && base.k === 'st' && EN && !isW(o[0]) && m !== 'ldp' && off === EN.cacheStatic) { F[d] = { k: 'structw' }; continue; }
+              if (isLoad && base.k === 'st' && EN && !isW(o[0]) && m !== 'ldp' && off === EN.emptyStatic) { setRt(d, 'en', '$forIn(null)'); continue; }
               if (isLoad && base.k === 'st' && this.desc.programTables?.modules && off === this.desc.programTables.modules.statesStatic && !isW(o[0])) { F[d] = RT('modst'); continue; }
               if (isLoad) {
                 const sf = F['@' + slot];
@@ -1284,6 +1343,7 @@ export class Raiser {
             if (m === 'csel' && !w && o[1].t === 'reg' && o[2].t === 'reg' && F[rk(o[1])] && F[rk(o[1])].k === 'sp' && F[rk(o[2])] && F[rk(o[2])].k === 'sp') { F[d] = { k: 'opaque', why: 'frame-buffer choice' }; continue; }
             const ie = (op) => this.intExpr(op, F, usedLocal, w);
             let e;
+            if ((m === 'cset' || m === 'csetm') && typeof cond === 'boolean') { F[d] = { k: 'c', v: !cond ? 0n : m === 'cset' ? 1n : w ? 0xffffffffn : M64 }; continue; }
             if (m === 'cset' || m === 'csetm') e = `(${cond}) ? ${m === 'cset' ? 1 : -1} : 0`;
             else {
               let A = ie(o[1]), Bo = ['cinc', 'cinv', 'cneg'].includes(m) ? A : ie(o[2]);
@@ -1358,6 +1418,16 @@ export class Raiser {
           if (m === 'and' && o[2].t === 'imm' && BigInt(o[2].v) === 1n && F[rk(o[1])] && F[rk(o[1])].k === 'rt' && F[rk(o[1])].t === 'bf') { F[rk(o[1])] = { ...F[rk(o[1])], str: true }; F[d] = { k: 'c', v: 0n }; continue; }
           if (m === 'and' && !isW(o[0]) && o[2].t === 'reg' && !o[2].shift && [rk(o[1]), rk(o[2])].every((r) => F[r] && F[r].k === 'rt' && F[r].t === 'v')) { F[d] = { k: 'both', a: rk(o[1]), b: rk(o[2]) }; continue; }
           if (m === 'and' && !isW(o[0]) && o[2].t === 'imm' && BigInt.asUintN(64, BigInt(o[2].v)) === 0xfffffffffffffff7n && F[rk(o[1])] && F[rk(o[1])].k === 'rt' && (F[rk(o[1])].t === 'v' || F[rk(o[1])].t === '?')) { F[d] = { k: 'nullish', of: rk(o[1]) }; continue; }
+          // the enumerator cache's row: a hash of the structure id and flags word, added to the cache table (descriptor
+          // enumerator.cacheStatic): structure words (never a hit in raised code)
+          if (['add', 'and', 'eor', 'orr', 'lsr', 'lsl'].includes(m) && d !== 'zr') {
+            const ks = [o[1], o[2]].filter((q) => q && q.t === 'reg').map((q) => F[rk(q)] && F[rk(q)].k);
+            if (ks.includes('structw') || (m === 'add' && ks.length === 2 && ks.every((q) => q === 'sid'))) { F[d] = { k: 'structw' }; continue; }
+            // flags word (0 for a laid-out object of known shape) + (structure id >> 4)
+            if (m === 'add' && ks.length === 2 && ks[1] === 'sid' && o[2].amt && (ks[0] === 'sid' || ks[0] === 'c')) { F[d] = { k: 'structw' }; continue; }
+            // structure id + a key cell's address (a put-by-value cache keyed by (structure, key)): a hash
+            if (m === 'add' && isW(o[0]) && ks.length === 2 && ks.includes('sid') && [o[1], o[2]].some((q) => q.t === 'reg' && F[rk(q)] && F[rk(q)].k === 'rt' && F[rk(q)].t === 'v')) { F[d] = { k: 'structw' }; continue; }
+          }
           if (this.heap.alu({ m, o, F, d, i, setRt, st, usedLocal, fail, emitting })) continue;
           // a 32-bit unsigned bit field of an int (the high surrogate of a code point: ubfx w1, w1, #10, #10)
           if (m === 'ubfx' && isW(o[0]) && o[2].t === 'imm' && o[3] && o[3].t === 'imm') {
@@ -1515,12 +1585,18 @@ export class Raiser {
             if (this.heap.tailEntry(t)) { this.heap.tailCall(t, F, st, usedLocal); this.callFunction(this.heap.tailEntry(t).g, F, st, usedLocal, fail); continue; }   // past the callee's argument moves
             this.curOperand = k === B.e ? B.operand : undefined;
             this.stubFlags = null; this.curCallAt = i.addr;
+            // a register-preserving operation's thunk moves feed its trampoline, not the caller: the caller's
+            // registers survive the call, so the moved-to registers read the source through an alias and get
+            // their facts back after the stub
+            const sn = this.stubName(t), keep = /^CallOperationPreservingRegisters/.test(sn || '') ? new Map() : null;
             for (const [to, from] of this.thunkMoves(t)) {
+              if (keep && !keep.has(to)) keep.set(to, F[to]);
               if (typeof from === 'bigint') { F[to] = { k: 'c', v: from }; continue; }
               const sf = F[from];
-              F[to] = sf; if (sf && sf.k === 'rt') { F[to] = { ...sf }; if (emitting) { usedLocal(to); st(`${to} = ${usedLocal(from)};`); } }
+              F[to] = sf; if (sf && sf.k === 'rt') { F[to] = keep ? { ...sf, alias: sf.alias || from } : { ...sf }; if (emitting && !keep) { usedLocal(to); st(`${to} = ${usedLocal(from)};`); } }
             }
-            this.callStub(this.stubName(t), F, st, usedLocal, fail, emitting, t);
+            this.callStub(sn, F, st, usedLocal, fail, emitting, t);
+            if (keep) for (const [r, f] of keep) if (r !== 'x10') { if (f === undefined) delete F[r]; else F[r] = f; }
             if (this.stubFlags) flags = this.stubFlags;
             continue;
           }
@@ -1629,8 +1705,10 @@ export class Raiser {
     }
     // a function that returns a JS value on some path returns JS values on all: a constant x0 there is a
     // JSValue (2 null, 6 false, 7 true, 10 undefined), not a raw word (2.1.339 cli: `return null` beside a string)
-    let retIsValue = false;
+    // (and an entry the host calls, a generic or closure entry, returns one by contract: `() => null` is `mov x0, #2`)
+    let retIsValue = gen;
     for (const B of c.blocks) {
+      if (retIsValue) break;
       if (!entryFacts[B.b] || c.ins[B.e].mnemonic !== 'ret') continue;
       const { F } = runFix(B);
       if (F.x0 && F.x0.k === 'rt' && F.x0.t === 'v') { retIsValue = true; break; }
@@ -1691,8 +1769,11 @@ export class Raiser {
       else if (!B.succ.length && !['ret', 'udf', 'brk'].includes(c.ins[B.e].mnemonic)) fall('end:' + c.ins[B.e].mnemonic, B.b);
     }
     // assemble
-    const decl = [...locals].filter((r) => !S.use.has(r));
-    const head = [...S.use].map((r) => `let ${r} = G.${r};`).join(' ');
+    const decl = [...locals].filter((r) => !S.use.has(r) && !(/^s\d+$/.test(r) && +r.slice(1) % 8 === 0 && +r.slice(1) < 8 * this.incomingArgs(f)));
+    // arguments past the eighth: the caller's outgoing words [sp + 8k] are this function's incoming slots s<8k>
+    // (`ldp x8, x9, [x29, #0x10]` after the frame link), passed through G.$sa
+    const nArgIn = this.incomingArgs(f), inSlots = [...locals].filter((r) => /^s\d+$/.test(r) && +r.slice(1) % 8 === 0 && +r.slice(1) < 8 * nArgIn);
+    const head = [...S.use].map((r) => `let ${r} = G.${r};`).concat(inSlots.map((r) => `let ${r} = G.$sa[${+r.slice(1) / 8}];`)).join(' ');
     let body = '';
     c.blocks.forEach((B) => { if (entryFacts[B.b]) body += `      case ${B.b}: ${H ? `pc = ${B.b}; ` : ''}${this.opts.count ? `$C.n += ${B.e - B.s + 1}; ` : ''}${out[B.b].join(' ')}\n`; });
     let src = null;
@@ -1786,6 +1867,11 @@ export class Raiser {
   compare(m, o, F, usedLocal) {
     const ra = rk(o[0]), fa = F[ra];
     if ((fa && fa.k === 'structw') || (o[1] && o[1].t === 'reg' && F[rk(o[1])] && F[rk(o[1])].k === 'structw')) return { kind: 'structw' };
+    // a function's structure id against the instance's ordinary-function structure (an inlined
+    // f.bind(...) allocating the bound function itself): not taken as equal, the code's generic bind runs
+    if (m === 'cmp' && fa && o[1] && o[1].t === 'reg' && F[rk(o[1])] && ((fa.k === 'sid' && F[rk(o[1])].k === 'ifld' && F[rk(o[1])].name === 'functionStructure') || (fa.k === 'ifld' && fa.name === 'functionStructure' && F[rk(o[1])].k === 'sid'))) return { kind: 'const', eq: false };
+    // a value against a word of a cache keyed by (structure, key) (a put-by-value row): never equal
+    if (m === 'cmp' && fa && fa.k === 'rt' && o[1] && o[1].t === 'reg' && F[rk(o[1])] && F[rk(o[1])].k === 'icw') return { kind: 'const', eq: false };
     const tags = { undefined: 0xa, false: 6, numberTag: this.desc.jsvalue.numberTag }, regs = this.desc.registers;
     if (m === 'tst' && fa && fa.k === 'rt' && fa.mapOf && o[1].t === 'imm') return { kind: 'const', eq: false };
     // two BigInt digit magnitudes (an inlined BigInt compare): unsigned 64-bit, as BigInts
@@ -1899,6 +1985,7 @@ export class Raiser {
       if (sf && sf.k === 'c') return (sf.v === 0n) === (m === 'cbz');
       // a 32-bit slot read (rep 2/3): 0 is the empty word (a field not defined yet), never in a raised object
       if (sf && sf.k === 'rt' && sf.cptr && isW(i.ops[0])) return m === 'cbnz';
+      if (sf && sf.k === 'rt' && sf.orZero) return `${usedLocal(r)} ${m === 'cbz' ? '===' : '!=='} 0`;   // a name or 0 (EnumeratorNext)
       if (sf && sf.k === 'rt' && sf.t === 'v' && isW(i.ops[0])) return `(${usedLocal(r)} | 0) ${m === 'cbz' ? '===' : '!=='} 0`;   // the int32 payload of a value the code proved int32
       if (sf && (sf.k === 'csite' || sf.k === 'ctw')) return m === 'cbnz';   // a site constant's cache word: already made
       if (sf && sf.k === 'rt' && (sf.t === 'v' || sf.t === 'bf')) return m === 'cbnz';
@@ -1972,6 +2059,8 @@ export class Raiser {
       // a RegExp / Date object (the result check after an inlined new RegExp): a host one of that class
       for (const [k, C] of [['regexp', 'RegExp'], ['date', 'Date']])
         if (ty[k] !== undefined && flags.c === ty[k] && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? `${t} instanceof ${C}` : `!(${t} instanceof ${C})`;
+      // an object with a compiled layout: one raised code laid out
+      if (ty.layoutObject !== undefined && flags.c === ty.layoutObject && (cc === 'eq' || cc === 'ne')) return `$shape(${t}) ${cc === 'eq' ? '!==' : '==='} 0`;
       if (ty.array !== undefined && flags.c === ty.array && (cc === 'eq' || cc === 'ne')) return cc === 'eq' ? `Array.isArray(${t})` : `!Array.isArray(${t})`;
       // one typed-array JSType: a host typed array of that kind (a Buffer is a Uint8Array)
       if (ty.typedArrays && flags.c >= ty.typedArrays[0] && flags.c < ty.typedArrays[0] + ty.typedArrays[1].length && (cc === 'eq' || cc === 'ne')) {
@@ -2002,6 +2091,9 @@ export class Raiser {
         const sa = BigInt.asIntN(bits, a.c), sb = BigInt.asIntN(bits, b.c), ua = BigInt.asUintN(bits, a.c), ub = BigInt.asUintN(bits, b.c);
         return { eq: sa === sb, ne: sa !== sb, lt: sa < sb, ge: sa >= sb, gt: sa > sb, le: sa <= sb, lo: ua < ub, cc: ua < ub, hs: ua >= ub, cs: ua >= ub, hi: ua > ub, ls: ua <= ub }[cc] ?? null;
       }
+      // unsigned against 0: never below, always at or above
+      if (b.c !== undefined && BigInt.asUintN(bits, b.c) === 0n && (cc === 'lo' || cc === 'cc' || cc === 'hs' || cc === 'cs')) return cc === 'hs' || cc === 'cs';
+      if (a.c !== undefined && BigInt.asUintN(bits, a.c) === 0n && (cc === 'hi' || cc === 'ls')) return cc === 'ls';
       const A = a.e, B = b.e;
       const ua = w ? `(${A} >>> 0)` : A, ub = w ? `(${B} >>> 0)` : B;   // 64-bit numbers: non-negative assumed for unsigned
       return { eq: `${A} === ${B}`, ne: `${A} !== ${B}`, lt: `${A} < ${B}`, ge: `${A} >= ${B}`, gt: `${A} > ${B}`, le: `${A} <= ${B}`,
@@ -2011,9 +2103,39 @@ export class Raiser {
     return null;
   }
 
+  /** how many words past the eighth argument function g reads from its caller's outgoing area: loads from
+   *  [x29, #16 + 8k] after the standard frame link (`stp x29, x30, [sp, #-16]!; mov x29, sp`) */
+  incomingArgs(g) {
+    (this.inArgs ||= new Map());
+    if (this.inArgs.has(g)) return this.inArgs.get(g);
+    let n = 0;
+    const s0 = this.starts[g], e = this.img.functionEnd(g);
+    let linked = false;
+    for (let a = s0; a < e && a < s0 + 4 * 4096; a += 4) {
+      const i = decode(this.img.word(a), a), o = i.ops || [];
+      if (i.mnemonic === 'mov' && o[0] && rk(o[0]) === 'x29' && o[1] && rk(o[1]) === 'sp') { linked = true; continue; }
+      if (!linked || !/^ld/.test(i.mnemonic)) continue;
+      const mem = o.find((q) => q && q.t === 'mem');
+      if (!mem || rk(mem.base) !== 'x29' || mem.index || (mem.disp || 0) < 16 || i.writeback) continue;
+      n = Math.max(n, ((mem.disp - 16) >> 3) + (i.mnemonic === 'ldp' ? 2 : 1));
+    }
+    this.inArgs.set(g, n);
+    return n;
+  }
+
   callFunction(g, F, st, usedLocal, fail) {
     const C = this.summ.get(g);
     const sets = [];
+    // stack-passed arguments: the outgoing words [sp], [sp + 8], .. the callee reads as its incoming slots
+    const nIn = this.incomingArgs(g);
+    if (nIn) {
+      const sp = F.sp, vals = [];
+      for (let k = 0; k < nIn; k++) {
+        const slot = sp && sp.k === 'sp' ? spSlot(sp.off + 8 * k) : null, fe = slot && F['@' + slot];
+        vals.push(fe && fe.k === 'c' ? this.constAs(fe.v, '?', slot) : fe && fe.k === 'rt' ? usedLocal(slot) : null);
+      }
+      if (vals.includes(null)) fail('call:stack-args'); else sets.push(`G.$sa = [${vals.join(', ')}];`);
+    }
     for (const r of C.use) {
       const fe = F[r];
       if (fe && fe.k === 'c') sets.push(`G.${r} = ${r.startsWith('d') ? numText(f64bits(fe.v)) : this.constAs(fe.v, '?', r)};`);
@@ -2283,6 +2405,33 @@ export class Raiser {
 
   /** FunctionID of a class method -> shape of the class's instances (Instance layouts: ClassData
    *  before the LayoutData, MethodData[] after the fields and field operands) */
+  /** a function the map starts in the middle of another one, entered only by that one's jump after a shape test
+   *  of x0 (`ldur w1, [x0, #12]; orr w1, w1, #0x800000; cmn w1, #s; b.eq START`: a constructor's field stores
+   *  past its receiver check): x0's shape there, else null */
+  entryShape(f) {
+    (this.entryShapeMap ||= new Map());
+    if (this.entryShapeMap.has(f)) return this.entryShapeMap.get(f);
+    let r = null;
+    const S = this.img.starts(), t = S[f], w0 = this.desc.jsvalue.shapeWordOffset;
+    if (f > 0 && w0 !== undefined) {
+      const dec = (a) => decode(this.img.word(a), a);
+      let shapes = [];
+      for (let a = S[f - 1]; a < t; a += 4) {
+        const i = dec(a);
+        if (!(i.sem && i.sem.br && i.sem.br.target === t)) continue;
+        const p = [dec(a - 12), dec(a - 8), dec(a - 4)];
+        const ok = i.mnemonic === 'b.eq' && p[0].mnemonic === 'ldur' && rk(p[0].ops[1].base) === 'x0' && p[0].ops[1].disp === w0 && isW(p[0].ops[0])
+          && p[1].mnemonic === 'orr' && p[1].ops[2].t === 'imm' && BigInt(p[1].ops[2].v) === 0x800000n && p[2].mnemonic === 'cmn' && p[2].ops[1].t === 'imm'
+          && rk(p[1].ops[0]) === rk(p[0].ops[0]) && rk(p[2].ops[0]) === rk(p[0].ops[0]);
+        if (!ok) { shapes = null; break; }
+        shapes.push(Number(p[2].ops[1].v));
+      }
+      if (shapes && shapes.length && shapes.every((x) => x === shapes[0])) r = shapes[0];
+    }
+    this.entryShapeMap.set(f, r);
+    return r;
+  }
+
   methodShapes() {
     if (this.methodShapeMap) return this.methodShapeMap;
     const M = this.methodShapeMap = new Map(), found = [], T = this.desc.programTables || {}, lays = programTable(this.img, T.layoutsIndex), img = this.img;
@@ -2737,6 +2886,14 @@ export class Raiser {
   closureId(n) {
     const me = this.rec(this.curFn), unit = me ? me.unit : null;
     if (unit === null || !this.map) return n;
+    // ClosureWords entry n: its entry's code offset / 4 (a ParameterGuard, an AllocatingConstructEntry or a Body
+    // each get their own number: m17-forin, Base = 1 and 2), the image-wide numbering both NewSlimClosure's x9
+    // and ClosureOfTable's x1 use
+    const cw = this.img.sections.ClosureWords;
+    if (ENV.RAISE_CLOSURE_WORDS !== '0' && cw && n > 0 && 8 * n + 8 <= cw[1]) {
+      const o = this.img.u32(this.img.off + cw[0] + 8 * n) * 4, g = this.startSet.has(o) ? this.startSet.get(o) : this.img.functionAt(o), r = g >= 0 ? this.rec(g) : null;
+      if (r && r.unit === unit && this.closureTable(unit).includes(r.id)) return r.id;
+    }
     const t = this.closureTable(unit);
     return t[n - 1] !== undefined ? t[n - 1] : n;
   }
@@ -2830,6 +2987,17 @@ export class Raiser {
     return F;
   }
 
+  /** n call arguments (x0..x7, then the outgoing stack slots), each null when unknown */
+  argList(n, F, F0, usedLocal) {
+    const out = [];
+    for (let k = 0; k < n; k++) {
+      let fe, nm;
+      if (k < 8) { nm = 'x' + k; fe = F[nm]; if (fe && fe.k === 'rt' && fe.alias) nm = fe.alias; }
+      else { const sp = F0.sp; if (!sp || sp.k !== 'sp') { out.push(null); continue; } nm = spSlot(sp.off + 8 * (k - 8)); fe = F0['@' + nm]; }
+      out.push(fe && fe.k === 'c' ? this.constAs(fe.v, 'v', nm) : fe && fe.k === 'rt' ? usedLocal(nm) : null);
+    }
+    return out;
+  }
   callStub(name, F0, st, usedLocal, fail, emitting, target) {
     name = refineStub(this, name, target);   // rules-stubs.mjs: family / body names -> the variant, from the code
     const fam = name.replace(/->.*$/, '');
@@ -2839,9 +3007,25 @@ export class Raiser {
     let m;
     // ---- a property read through an access site (name from x9's site), the object in x2 after the thunk
     if ((m = /^CallValue(Cell)?(WithoutThis)?(?:Lending)?(?:\.\w+?)*\.n(\d+)$/.exec(name))) {
-      const callee = val('x10'), thisv = m[2] ? 'undefined' : val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[3]).map(val);
+      const callee = val('x10'), thisv = m[2] ? 'undefined' : val('x8'), args = this.argList(+m[3], F, F0, usedLocal);
       if (callee === null || thisv === null || args.includes(null)) return fail('stub:CallValue-args');
       return set('x0', 'v', `${callee}.call(${[thisv, ...args].join(', ')})`);
+    }
+    // ---- a call with a counted argument list (more than 8 arguments, or a count the name does not carry): x10 callee,
+    // x8 this, x9 = the count, the first 8 in x0..x7, the rest in the caller's outgoing area [sp], [sp + 8], ...
+    if (/^CallValue(Cell)?WithCount(\.Ordinary)?$/.test(name)) {
+      const n = F.x9 && F.x9.k === 'c' ? Number(F.x9.v & 0xffffffffn) : null;
+      if (n === null || n > 64) return fail('stub:CallValueWithCount-count');
+      const args = this.argList(n, F, F0, usedLocal);
+      const callee = val('x10'), thisv = val('x8');
+      if (callee === null || thisv === null || args.includes(null)) return fail('stub:CallValueWithCount-args');
+      return set('x0', 'v', `${callee}.call(${[thisv, ...args].join(', ')})`);
+    }
+    // ---- a call with its arguments in an array (Reflect.apply, f(...a), f.apply): x10 callee, x8 this, x0 the array
+    if (/^CallWithArray(\.Ordinary)?$/.test(name)) {
+      const callee = val('x10'), thisv = val('x8'), arr = val('x0');
+      if (callee === null || thisv === null || arr === null) return fail('stub:CallWithArray-args');
+      return set('x0', 'v', `Reflect.apply(${callee}, ${thisv}, ${arr})`);
     }
     // ---- a callable value resolved once for a loop of calls (Array.from(s, fn) inlined): x10 = the value; x11 =
     // the code to `blr` (x10 = callee, x8 = this, w9 = argument count, arguments x0..), other registers kept.
@@ -2876,7 +3060,7 @@ export class Raiser {
     // a host InternalFunction (Proxy, Boolean, Number, Object, ...): callee x10, this / new.target x8, arguments
     // x0.. (AOTStubsCallHost.cpp generateCallInternalFunction: the CallValue convention)
     if ((m = /^CallInternalFunction\.(Call|Construct)\.n(\d+)$/.exec(name))) {
-      const callee = val('x10'), thisv = val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[2]).map(val);
+      const callee = val('x10'), thisv = val('x8'), args = this.argList(+m[2], F, F0, usedLocal);
       if (callee === null || thisv === null || args.includes(null)) return fail('stub:CallInternalFunction-args');
       return set('x0', 'v', m[1] === 'Call' ? `${callee}.call(${[thisv, ...args].join(', ')})` : `$construct(${callee}, [${args.join(', ')}], ${thisv})`);
     }
@@ -3057,8 +3241,7 @@ export class Raiser {
     }
     if ((m = /^CallHostFunction\w*(?:\.\w+)?\.n(\d+)$/.exec(name))) {
       const n = +m[1], callee = val('x10'), thisv = val('x8');
-      const argRegs = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, n);
-      const args = argRegs.map(val);
+      const args = this.argList(n, F, F0, usedLocal);
       if (callee === null || thisv === null || args.includes(null)) return fail('stub:CallHost-args');
       return set('x0', 'v', `${callee}.call(${thisv}${args.map((a) => ', ' + a).join('')})`);
     }
@@ -3154,6 +3337,19 @@ export class Raiser {
       if (emitting) st(`${a}.push(...${it});`);
       return;
     }
+    // FindText8 (canary): the search under an inlined includes / indexOf: x0 = the text's characters (the
+    // string, as the raiser models a string's data), x1 its length, x2 / x3 the pattern's; w0 = index or -1
+    if (/^FindText(8|16)?$/.test(name)) { const t = val('x0'), tl = val('x1'), q = val('x2'), ql = val('x3'); if ([t, tl, q, ql].includes(null)) return fail('stub:FindText-args'); return set('x0', 'w', `String(${t}).slice(0, ${tl}).indexOf(String(${q}).slice(0, ${ql}))`); }
+    // a search for a literal pattern (a string number): StringFindLiteral8(x1 = the characters, x2 = their
+    // length, x3 = the literal, w4 = from) and StringIndexOfLiteral(x1 = the string, x2 = the literal, w3 = from);
+    // w0 = index or -1 (canary: `s.includes("-")` with a constant needle)
+    if ((m = /->String(FindLiteral8|IndexOfLiteral)$/.exec(name))) {
+      const f8 = m[1] === 'FindLiteral8', idR = f8 ? 'x3' : 'x2', fe = F[idR], ls = fe && fe.k === 'c' && this.text ? this.text.string(Number(fe.v)) : null, lit = ls === null || ls === undefined ? null : JSON.stringify(ls);
+      const t = val('x1'), tl = f8 ? val('x2') : '', from = val(f8 ? 'x4' : 'x3');
+      if (lit === null || t === null || tl === null || from === null) return fail('stub:StringFindLiteral-args');
+      return set('x0', 'w', `String(${t})${f8 ? `.slice(0, ${tl})` : ''}.indexOf(${lit}, ${from})`);
+    }
+    if (name === 'StringIncludes') { const r = val('x8'), q = val('x0'); if (r === null || q === null) return fail('stub:StringIncludes-args'); return set('x0', 'v', `${r}.includes(${q})`); }
     if ((m = /^(Map|Set|WeakMap|WeakSet)(Set|Get|Has|Add|Delete)\.\w+$/.exec(name))) {
       const r = val('x8'), k = val('x0'), v = m[2] === 'Set' ? val('x1') : '';
       if (r === null || k === null || v === null) return fail('stub:' + m[1] + m[2] + '-args');
@@ -3245,7 +3441,7 @@ export class Raiser {
     // ---- a method called by name: the per-site thunk loads the identifier into w9; receiver x8, arguments x0..
     // a method call by a site's name: this = x8, arguments x0..
     if ((m = /^CallMethodAtSite\w*\.\w*Under(?:Any)?Name\w*\.n(\d+)$/.exec(name))) {   // AnyName: the same site name, no column fast path
-      const nm = this.siteName(F.x9 && F.x9.k === 'c' ? F.x9.v : null), thisv = val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[1]).map(val);
+      const nm = this.siteName(F.x9 && F.x9.k === 'c' ? F.x9.v : null), thisv = val('x8'), args = this.argList(+m[1], F, F0, usedLocal);
       if (nm === null || thisv === null || args.includes(null)) return fail('stub:CallMethodAtSite-args');
       return set('x0', 'v', `${thisv}[${JSON.stringify(nm)}](${args.join(', ')})`);
     }
@@ -3262,7 +3458,7 @@ export class Raiser {
       const k = /\.n(\d+)/.exec(name), cnt = k ? +k[1] : st0 ? st0.count : null;
       const nm = this.siteName(F.x9 && F.x9.k === 'c' ? F.x9.v : null), thisv = val('x8');
       if (cnt === null || cnt > 6) return fail('stub:CallMethodOfBuiltinClassAtSite-count');
-      const args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, cnt).map(val);
+      const args = this.argList(cnt, F, F0, usedLocal);
       if (nm === null || thisv === null || args.includes(null)) return fail('stub:CallMethodOfBuiltinClassAtSite-args');
       return set('x0', 'v', `${thisv}[${JSON.stringify(nm)}](${args.join(', ')})`);
     }
@@ -3276,14 +3472,14 @@ export class Raiser {
     // x.toString() at a call site (x8 = the receiver, no arguments)
     if (name === 'CallToStringAtSite') { const t = val('x8'); if (t === null) return fail('stub:CallToStringAtSite-args'); return set('x0', 'v', `${t}.toString()`); }
     if ((m = /^CallMethodById\.n(\d+)$/.exec(name))) {
-      const nm = this.ident(this.thunkImm(target)), thisv = val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[1]).map(val);
+      const nm = this.ident(this.thunkImm(target)), thisv = val('x8'), args = this.argList(+m[1], F, F0, usedLocal);
       if (nm === null || thisv === null || args.includes(null)) return fail('stub:CallMethodById-args');
       return set('x0', 'v', `${thisv}[${JSON.stringify(nm)}](${args.join(', ')})`);
     }
     // ---- a class instance (a base constructor's this): x0 = the prototype from new.target, x9 = allocation
     // number; x11 = a word the code tests before storing hole markers into fields (0: none to store)
     if (/^AllocateInstance(\.|$)/.test(name)) {
-      const n = F.x9 && F.x9.k === 'c' ? Number(F.x9.v) : null, proto = val('x0');
+      const pr = /\.n(\d+)$/.exec(name), n = F.x9 && F.x9.k === 'c' ? Number(F.x9.v) : null, nt = val('x1'), proto = val(pr ? `x${pr[1]}` : 'x0') ?? (pr && nt !== null ? `$ctorProto(${nt})` : null);   // .nK: the prototype in xK (a load from the per-site prototype cache: new.target's, x1)
       if (n === null || this.allocationShape(n) === null || proto === null) return fail('stub:AllocateInstance-args');
       const sh = this.allocationShape(n);
       (this.allocShapes ||= new Set()).add(sh);
@@ -3298,7 +3494,7 @@ export class Raiser {
       if (o === null || !fs) return fail('stub:AreHeldFieldsFilled-args');
       return set('x10', 'v', `(${JSON.stringify([...new Set([...fs.values()].map((f) => f.name))])}.every((k) => Object.prototype.hasOwnProperty.call(${o}, k)) ? 1 : 0)`);
     }
-    if (/->GetConstructPrototype$/.test(name)) { const nt = val('x1'); if (nt === null) return fail('stub:GetConstructPrototype-args'); return set('x0', 'v', `$ctorProto(${nt})`); }
+    if (/->GetConstructPrototype$/.test(name)) { const nt = val('x1'); if (nt === null) return fail('stub:GetConstructPrototype-args'); return set(/^CallOperationPreservingRegisters/.test(name) ? 'x10' : 'x0', 'v', `$ctorProto(${nt})`); }   // register-preserving: the result in x10, x0.. kept
     // ---- a new cell of an allocation (x9 = allocation number): its fields are stored next, by name.
     // AllocateCellFromTemplate.* is the same stub for a larger cell (2.1.339 0x7dac6bc: the same allocation
     // table at [x26 + 0x25a8], header words from the row, body zeroed; an object literal with accessors)
@@ -3329,6 +3525,18 @@ export class Raiser {
     if (/^AppendElements(\.|$)/.test(name)) { const t = val('x1'), sv = val('x2'); if (t === null || sv === null) return fail('stub:AppendElements-args');
       if (emitting) st(`$appendElements(${t}, ${sv});`); return; }
     if ((m = /^CallOperation\.(?:Slot|\w+)->New(Set)FromIterable$|^CallOperation\.(?:Slot|\w+)->New(Map)FromEntries$/.exec(name))) { const it = val('x1'); if (it === null) return fail('stub:NewCollection-args'); return set('x0', 'v', `new ${m[1] || m[2]}(${it})`); }
+    // for (k in o): GetPropertyEnumerator(x1 = o) -> the enumerator; EnumeratorNext(x1 = enumerator, x2 = o, x3 = index)
+    // -> x0 = the next name still there (0 at the end), x1 = its index. Raised enumerators read as 0 every word the
+    // inlined loop tests except the name count (descriptor enumerator), so the loop takes these two calls
+    if (/^CallOperation\.\w+->GetPropertyEnumerator$/.test(name)) { const o = val('x1'); if (o === null) return fail('stub:GetPropertyEnumerator-args'); return set('x0', 'en', `$forIn(${o})`); }
+    if (/^CallOperation\.\w+->EnumeratorNext$/.test(name)) {
+      const en = F.x1 && F.x1.k === 'rt' && F.x1.t === 'en' ? val('x1') : null, o = val('x2'), ix = this.intExpr({ t: 'reg', k: 'x', i: 3 }, F, usedLocal, false);
+      if (en === null || o === null || !ix) return fail('stub:EnumeratorNext-args');
+      set('x0', 'v', `$enumNext(${en}, ${o}, ${ix.e})`); F0.x0.orZero = true;
+      return set('x1', 'i', '$enumAt');
+    }
+    // Object.defineProperty(x1, x2, x3) the compiler proved the callee of (the export helper's `__defProp`)
+    if (/^CallOperation\.\w+->ObjectDefineProperty$/.test(name)) { const o = val('x1'), k2 = val('x2'), d2 = val('x3'); if (o === null || k2 === null || d2 === null) return fail('stub:ObjectDefineProperty-args'); return set('x0', 'v', `Object.defineProperty(${o}, ${k2}, ${d2})`); }
     if ((m = /^CallOperation\.(?:Slot|\w+)->Object(Values|Entries)$/.exec(name))) { const o = val('x1'); if (o === null) return fail('stub:ObjectValues-args'); return set('x0', 'v', `Object.${m[1].toLowerCase()}(${o})`); }
     // `{...o}` (v5's CopyObjectFrontEnd: x1 = the source; w2, w3, x4 = 0 when nothing is left out): a new plain
     // object with o's own enumerable properties
@@ -3456,13 +3664,13 @@ export class Raiser {
     if (/->StopUnlessNativeResult/.test(name)) return;
     // ---- a method of a builtin class called by name (#N = identifier): receiver x8, arguments x0..
     if ((m = /^CallMethodOf(?:Proven)?BuiltinClass\.(\w+)\.n(\d+)#(\d+)$/.exec(name))) {
-      const nm = this.ident(+m[3]), thisv = val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[2]).map(val);
+      const nm = this.ident(+m[3]), thisv = val('x8'), args = this.argList(+m[2], F, F0, usedLocal);
       if (nm === null || thisv === null || args.includes(null)) return fail('stub:CallMethodOfBuiltinClass-args');
       return set('x0', 'v', `${thisv}[${JSON.stringify(nm)}](${args.join(', ')})`);
     }
     // ---- a call the compiler proved goes to one builtin (form = which one): receiver x8, arguments x0..
     if ((m = /^CallBoxedBuiltin\.(\w+)\.n(\d+)$/.exec(name))) {
-      const b = boxedBuiltin(m[1]), thisv = val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[2]).map(val);
+      const b = boxedBuiltin(m[1]), thisv = val('x8'), args = this.argList(+m[2], F, F0, usedLocal);
       if (!b || thisv === null || args.includes(null)) return fail('stub:CallBoxedBuiltin-' + m[1]);
       return set('x0', 'v', b.getter ? `${thisv}.${b.getter}` : `$B(${JSON.stringify(b.path)}).call(${[thisv, ...args].join(', ')})`);
     }
@@ -3616,6 +3824,13 @@ export class Raiser {
     if (/->StringOfAnyValue$/.test(name)) { const v = val('x1'); if (v === null) return fail('stub:StringOfAnyValue-args'); return set('x0', 'v', `String(${v})`); }
     if (/->CharToString$/.test(name)) { const v = val('x1'); if (v === null) return fail('stub:CharToString-args'); return set('x0', 'v', `String.fromCharCode(${v})`); }
     if (/^NewEmptyArray(AtSite)?(\.|$)/.test(name)) return set('x0', 'v', '[]');
+    // the first store into a laid-out field whose slot still holds the never-stored marker: the engine is told the
+    // field now exists (a watchpoint); no JS effect, the store follows
+    if (/^DidCreateFieldOfSlot(#\d+)?$/.test(name)) return;
+    // an empty object the code fills with computed keys (`var o = {}; o["k" + i] = i`): a plain object
+    if (/^NewDictionary(\.|$)/.test(name)) return set('x0', 'v', '{}');
+    // a computed key a + b used as a property name (`o["k" + i]`): x1 + x2, as JS adds them
+    if (/^ConcatenateKeyOfPair(\.|$)/.test(name)) { const a = val('x1'), b = val('x2'); if (a === null || b === null) return fail('stub:ConcatenateKeyOfPair-args'); return set('x0', 'v', `(${a} + ${b})`); }
     if (name === 'ThrowUnlessCallable') { const v = val('x10'); if (v === null) return fail('stub:ThrowUnlessCallable-args'); if (emitting) st(`if (typeof ${v} !== "function") throw new TypeError("not a function");`); return; }
     // FindCharacter8/16: characters x0 (the local holds the string), char w2, from w3 -> index or -1
     if (/^FindCharacter(8|16)$/.test(name)) {
@@ -3644,21 +3859,21 @@ export class Raiser {
     }
     // the method ReadMethodAtSiteUnlessReceiverFindsIt left in x10 (0 = the builtin's own) called on x8 with x0..
     if ((m = /^CallMethodOfAnyReceiverThatMayBeUnread\.(\w+)\.n(\d+)$/.exec(name))) {
-      const nm = this.builtinMethodName(m[1]), thisv = val('x8'), fn = val('x10'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[2]).map(val);
+      const nm = this.builtinMethodName(m[1]), thisv = val('x8'), fn = val('x10'), args = this.argList(+m[2], F, F0, usedLocal);
       if (!nm || thisv === null || fn === null || args.includes(null)) return fail('stub:CallMethodOfAnyReceiverThatMayBeUnread-args');
       return set('x0', 'v', `(${fn} === 0 ? ${thisv}[${JSON.stringify(nm)}](${args.join(', ')}) : ${fn}.call(${[thisv, ...args].join(', ')}))`);
     }
     // a method value the code read (x10, maybe not the builtin: user code can replace Function.prototype.bind)
     // called on x8 with x0.. in tail position (the caller's frame is gone; the generic tail-stub path returns x0)
     if ((m = /^CallMethodThatMayBeUnread(?:InTailPosition)?\.(\w+)\.n(\d+)$/.exec(name))) {
-      const thisv = val('x8'), fn = val('x10'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[2]).map(val);
+      const thisv = val('x8'), fn = val('x10'), args = this.argList(+m[2], F, F0, usedLocal);
       if (thisv === null || fn === null || args.includes(null)) return fail('stub:CallMethodThatMayBeUnread-args');
       return set('x0', 'v', `${fn}.call(${[thisv, ...args].join(', ')})`);
     }
     // a builtin class's method: this = x8 (ByValue: the method value in x10), arguments x0..
     // (a trailing #N: the thunk family whose call site sets w9; the form already names the method)
     if ((m = /^CallMethodOf(?:Proven)?BuiltinClass(?:AtSite)?(ByValue|WithSharedPattern)?\.(\w+)\.n(\d+)(?:#N)?$/.exec(name))) {
-      const nm = this.builtinMethodName(m[2]), thisv = val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[3]).map(val);
+      const nm = this.builtinMethodName(m[2]), thisv = val('x8'), args = this.argList(+m[3], F, F0, usedLocal);
       if (!nm || thisv === null || args.includes(null)) return fail('stub:CallMethodOfBuiltinClass-args');
       if (m[1] === 'ByValue') { const fn = val('x10'); if (fn === null) return fail('stub:CallMethodOfBuiltinClass-args'); return set('x0', 'v', `${fn}.call(${[thisv, ...args].join(', ')})`); }
       return set('x0', 'v', `${thisv}[${JSON.stringify(nm)}](${args.join(', ')})`);
@@ -3666,7 +3881,7 @@ export class Raiser {
     // a builtin constructor's own function (Promise.resolve()): the constructor in x8, arguments x0..
     // (2.1.339 f75: x8 = the global Promise)
     if ((m = /^CallFunctionOfBuiltinAtSite\.(\w+)\.n(\d+)$/.exec(name))) {
-      const nm = this.builtinMethodName(m[1]), thisv = val('x8'), args = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'].slice(0, +m[2]).map(val);
+      const nm = this.builtinMethodName(m[1]), thisv = val('x8'), args = this.argList(+m[2], F, F0, usedLocal);
       if (!nm || thisv === null || args.includes(null)) return fail('stub:CallFunctionOfBuiltinAtSite-args');
       return set('x0', 'v', `${thisv}[${JSON.stringify(nm)}](${args.join(', ')})`);
     }
@@ -4069,7 +4284,7 @@ ${this.heap.prelude()}  const G = {};
   const $newClass = (cls, proto, parent, pproto) => { const t = $MT[cls] || [-1, []];
     const c = function (...a) { if (new.target === undefined) throw new TypeError("Class constructor cannot be invoked without 'new'");
       const e = $CL[t[0]]; if (!e) $fb("constructor of class " + cls);
-      G.x10 = c; G.x8 = undefined; G.x9 = a.length + 1; G.x0 = new.target; for (let i = 0; i < 7; i++) G["x" + (i + 1)] = a[i]; e(); return G.x0; };
+      G.x10 = c; G.x8 = undefined; G.x9 = a.length + 1; G.x0 = new.target; for (let i = 0; i < 7; i++) G["x" + (i + 1)] = a[i]; G.$sa = a.slice(7); e(); return G.x0; };
     Object.defineProperty(c, "prototype", { value: proto, writable: false }); Object.defineProperty(proto, "constructor", { value: c, writable: true, configurable: true });
     $classProto[cls] = proto; $protoCls.set(proto, cls);
     if (typeof parent === "function" || parent === null) { if (parent !== null) Object.setPrototypeOf(c, parent); Object.setPrototypeOf(proto, parent === null ? null : parent.prototype); }
@@ -4105,6 +4320,11 @@ ${this.heap.prelude()}  const G = {};
   const $isCell = (v) => (typeof v === "object" ? v !== null : typeof v === "string" || typeof v === "function" || typeof v === "symbol" || typeof v === "bigint");
   const $isObject = (v) => (typeof v === "object" ? v !== null : typeof v === "function");
   const $chars = (s, at, n) => { let v = 0; for (let k = n - 1; k >= 0; k--) v = v * 256 + (s.charCodeAt(at + k) || 0); return v; };
+  // for (k in o) (GetPropertyEnumerator / EnumeratorNext): the names when the loop starts; a name deleted before
+  // its turn is skipped. $enumAt = the index of the name EnumeratorNext returned (its second result)
+  const $forIn = (o) => { const names = []; if (o != null) for (const k in o) names.push(k); return { names, n: names.length }; };
+  let $enumAt = 0;
+  const $enumNext = (en, o, i) => { const O = Object(o); for (; i < en.n; i++) if (en.names[i] in O) { $enumAt = i; return en.names[i]; } $enumAt = i; return 0; };
   const $isImm = (v) => v === undefined || v === null || v === true || v === false;
   const $isInt32 = (v) => typeof v === "number" && (v | 0) === v && !Object.is(v, -0);
   const $toInt32 = (x) => (x !== x ? 0 : x >= 2147483647 ? 2147483647 : x <= -2147483648 ? -2147483648 : Math.trunc(x));
@@ -4113,7 +4333,7 @@ ${this.heap.prelude()}  const G = {};
   const $CL = { ${closures} };
   const $MF = { ${this.startModule !== undefined ? [...new Set([...entries, ...(this.modulesUsed ? [...this.modulesUsed].flatMap((m) => this.modulePrograms().prog(m).filter(([op]) => op === 2).map(([, a]) => a)) : [])])].filter((g) => srcOf.has(g)).map((g) => `${g}: f${g}`).join(', ') : ''} };
   const $closure = (n, caps) => { const e = $CL[n]; if (!e) return function () { $fb("generic call of closure " + n); };
-    const fn = function (...a) { G.x10 = fn; G.x8 = this; G.x9 = a.length; for (let i = 0; i < 8; i++) G["x" + i] = a[i]; e(); return G.x0; }; fn.$c = caps; $raisedFns.add(fn); return fn; };
+    const fn = function (...a) { G.x10 = fn; G.x8 = this; G.x9 = a.length; for (let i = 0; i < 8; i++) G["x" + i] = a[i]; G.$sa = a.slice(8); e(); return G.x0; }; fn.$c = caps; $raisedFns.add(fn); return fn; };
   // module programs (v5): op 4 begin, 1 dependency, 2 call the body, 9 done, 5 mark done, 3 begin-if-needed, 8 return
   const $MODS = ${JSON.stringify(this.modulesUsed ? Object.fromEntries([...this.modulesUsed].map((m) => [m, this.modulePrograms().prog(m)])) : {})}, $modState = new Map();
   const $startModule = (n) => { if (($modState.get(n) || 0) > 2) return; const p = $MODS[n]; if (!p) $fb("module " + n + " not raised");

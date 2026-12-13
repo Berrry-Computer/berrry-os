@@ -146,6 +146,21 @@ export class HeapRules {
       if (moves.some((m) => m[0] === 'cap') && (!moves.every((m) => m[0] === 'cap') || dsts.includes('x10'))) break;
       r = { g, moves };
     }
+    // the same entry reached by a jump: the function's start is its argument moves then `b t` (a constructor
+    // function's generic entry `mov x0, x8; b body`, the body further down past a shape test)
+    if (!r && !this.off('tail-entry')) {
+      const g = R.img.functionAt(t);
+      if (g !== undefined && g >= 0 && R.img.starts()[g] !== t) {
+        const s0 = R.img.starts()[g], moves = [];
+        for (let a = s0; a < s0 + 4 * 9; a += 4) {
+          const i = decode(R.img.word(a), a);
+          if (i.mnemonic === 'b' && i.sem && i.sem.br && i.sem.br.target === t) { if (moves.length && R.startSet.get(s0) === g) r = { g, moves }; break; }
+          if (i.mnemonic !== 'mov' || i.ops[0].t !== 'reg' || i.ops[1].t !== 'reg' || isW(i.ops[0]) || isW(i.ops[1])) break;
+          moves.push([rk(i.ops[1]), rk(i.ops[0])]);
+        }
+        if (r) { const dsts = r.moves.map((m) => m[1]); if (new Set(dsts).size !== dsts.length || r.moves.some(([src], j) => dsts.slice(0, j).includes(src))) r = null; }
+      }
+    }
     this.tails.set(t, r);
     return r;
   }
@@ -201,8 +216,8 @@ export class HeapRules {
   }
   /** after raise.mjs's meet: a shape word stays one when both paths load it from the same register
    *  (its object's fact is the merged one, so a later shape test still refines it) */
-  meet(A, B, R) {
-    for (const k of Object.keys(R)) {
+  meet(A, B, R, keys = Object.keys(R)) {
+    for (const k of keys) {
       const a = A[k], b = B[k], r = R[k];
       if (!a || !b || r.k !== 'rt' || r.shapeOf || !a.shapeOf || a.shapeOf !== b.shapeOf || a.shapeOf === k || (a.bias || 0n) !== (b.bias || 0n)) continue;
       const o = R[a.shapeOf];

@@ -1,0 +1,9 @@
+"--help" 111000100
+"--version" 100000100
+"a-b-c-d-e" 100000100
+"the quick b 010110110
+"x" 000000100
+"" 000000100
+--help -p true
+true true false true
+true true 2 3

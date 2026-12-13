@@ -1,0 +1,9 @@
+a,b,c | a,b,c | a,b,c | a,b,c
+own,inherited,also 6
+0,1,2,z
+0,1,2 0,1   
+p,r,s p,r,s,t
+149 780
+A 7 null alpha,beta,gamma
+7
+o.x=1;o.y.z=2
