@@ -1,0 +1,6 @@
+p!debug:q:1,2 p!error:q:e p!q p!K p!8
+p!zp!
+debug false true true undefined undefined
+name false undefined true function function
+plain false true true undefined undefined
+kind false true function

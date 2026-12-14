@@ -62,6 +62,14 @@ export class HeapRules {
       F[r1] = { k: 'c', v: 0x7fffffffn };
       return this.hit('heap:bf-length-pair');
     }
+    // two elements read through a butterfly (`ldp x3, x4, [bf, #0x30]`, a captured array of known length read by
+    // constant index): obj[6], obj[7] (2.1.339 f1894)
+    if (m === 'ldp' && bb && bb.k === 'rt' && bb.t === 'bf' && !bb.str && (mem.disp || 0) >= 0 && (mem.disp || 0) % 8 === 0 && !isW(o[0]) && !isW(o[1]) && !this.off('bf-load-pair')) {
+      const r0 = rk(o[0]), r1 = rk(o[1]), obj = usedLocal(rk(mem.base)), k0 = (mem.disp || 0) / 8;
+      if (r0 === rk(mem.base) || r0 === r1) return false;
+      setRt(r0, r0.startsWith('d') ? 'f' : 'v', `${obj}[${k0}]`); setRt(r1, r1.startsWith('d') ? 'f' : 'v', `${obj}[${k0 + 1}]`);
+      return this.hit('heap:bf-load-pair');
+    }
     // two elements stored through a butterfly (`stp x2, x3, [bf, #16]`, an array the caller fills): obj[2], obj[3]
     if (m === 'stp' && bb && bb.k === 'rt' && bb.t === 'bf' && !bb.str && (mem.disp || 0) >= 0 && (mem.disp || 0) % 8 === 0 && !isW(o[0]) && !isW(o[1]) && !this.off('bf-store-pair')) {
       const es = [rk(o[0]), rk(o[1])].map((r) => { const sf = F[r]; return r === 'zr' || r.startsWith('d') ? null : sf && sf.k === 'c' ? this.R.constAs(sf.v, 'v', r) : sf && sf.k === 'rt' ? usedLocal(r) : null; });
@@ -120,6 +128,23 @@ export class HeapRules {
     const r = by && n ? { t, by } : null;
     this.byOff.set(off, r);
     return r;
+  }
+  /** the layouts with a boolean byte field (rep boolByte) at offset off: {by: {shape: name}} or null */
+  boolFieldsAt(off) {
+    if (this.off('heap-bool')) return null;
+    this.byOffB ||= new Map();
+    if (this.byOffB.has(off)) return this.byOffB.get(off);
+    const T = this.desc.programTables || {}, lays = programTable(this.R.img, T.layoutsIndex), B = T.layoutReps?.boolByte;
+    const by = {}; let n = 0;
+    for (let sh = 0; lays && sh < lays.n; sh++) { const fs = this.R.layoutFields(sh), f = fs && fs.get(off); if (f && f.rep === B) { by[sh] = f.name; n++; } }
+    const r = n ? { t: 'v', by } : null;
+    this.byOffB.set(off, r);
+    return r;
+  }
+  /** the run-time property reference of that boolean field: `obj[$heapName(obj, "b" + off)]` */
+  boolRef(obj, off) {
+    this.usedOffs.add('b' + off); this.hit('heap:bool');
+    return `${obj}[$heapName(${obj}, "b${off}")]`;
   }
   /** a tail jump a few instructions into another function, past its argument moves (a method's entry
    *  `mov x2, x1; mov x1, x0; mov x0, x8` puts this and the arguments in place; the jump enters
@@ -189,7 +214,7 @@ export class HeapRules {
   prelude() {
     if (!this.usedOffs.size) return '';
     const tab = {};
-    for (const off of [...this.usedOffs].sort((a, b) => a - b)) tab[off] = this.fieldsAt(off).by;
+    for (const off of [...this.usedOffs].sort((a, b) => String(a).localeCompare(String(b)))) tab[off] = typeof off === 'string' ? this.boolFieldsAt(+off.slice(1)).by : this.fieldsAt(off).by;
     // every field name of each candidate layout, to recognise an object the host made by its keys
     const lay = {};
     for (const by of Object.values(tab)) for (const sh of Object.keys(by)) if (!(sh in lay)) { const fs = this.R.layoutFields(+sh); lay[sh] = fs ? [...new Set([...fs.values()].map((f) => f.name))] : []; }
@@ -204,7 +229,8 @@ export class HeapRules {
         const top = Math.max(...sc.map((x) => x[1])); c = [...new Set(sc.filter((x) => x[1] === top).map((x) => x[0]))]; }
       if (c.length === 1) n = c[0]; }
     if (n === undefined) $fb("heap word " + off + " of an object with no field there"); return n; };
-  const $heapGet = (o, off) => o[$heapName(o, off)];
+  // a closure's captures are words 2.. of its cell (an inlined call of a known closure reads them: 2.1.339's lazy module holders)
+  const $heapGet = (o, off) => (typeof o === "function" && o.$c !== undefined && off >= 16 ? o.$c[(off - 16) >> 3] : o[$heapName(o, off)]);
   const $heapSet = (o, off, v) => { o[$heapName(o, off)] = v; };
 `;
   }

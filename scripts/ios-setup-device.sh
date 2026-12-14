@@ -42,6 +42,11 @@ if [[ "${BERRRY_WINE:-1}" == 1 ]]; then
   wine_args=("BERRRY_WINE_LDFLAGS=-force_load $(bash tools/wine/build-wine-ios.sh iphoneos | tail -1)")
 fi
 
+# Same signing rule as build-ios.sh: without BERRRY_APP_GROUP=1 the targets
+# sign with no entitlements file (the team profile has no app group).
+group_args=()
+[[ "${BERRRY_APP_GROUP:-0}" == 1 ]] || group_args=("CODE_SIGN_ENTITLEMENTS=")
+
 provision() {
   local out="build/ios-setup-$UDID-provision.log"
   rm -rf "build/ios-setup-$UDID.xcresult"
@@ -51,7 +56,7 @@ provision() {
   env "${test_env[@]}" \
     xcodebuild test -project hosts/ios/Berrry.xcodeproj -scheme BerrryNative -configuration Debug \
       -sdk iphoneos -derivedDataPath build/ios -destination "id=$UDID" -allowProvisioningUpdates \
-      ${wine_args[@]+"${wine_args[@]}"} CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD)" \
+      ${wine_args[@]+"${wine_args[@]}"} ${group_args[@]+"${group_args[@]}"} CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD)" \
       -only-testing:BerrryNativeTests/Lg2CommandTests/testProvisionWorkdirRepo \
       -resultBundlePath "build/ios-setup-$UDID.xcresult" > "$out" 2>&1
   local status=$?
