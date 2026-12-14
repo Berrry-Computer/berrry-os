@@ -3169,6 +3169,10 @@ static int runner_main(int argc, char **argv) {
              * continues from env.timeout) has to finish before the capture. */
             int frame = http_pump(ctx, &r) > 0;
             if (next_timer > 0 && monotonic_ms() >= next_timer) frame = 1;
+            /* PTY output repaints too, as on a device: a terminal schedules
+             * follow-up work (the sign-in link settle) from the frame that
+             * shows the output, not from one at the end of the window. */
+            if (drain_terminal_output(&r) > 0) frame = 1;
             if (frame) {
                 set_env_input(ctx, env_obj, NULL, 0, 0, 0);
                 if (render_frame(ctx, &r, mod, ctx_obj, env_obj) != 0) {

@@ -203,7 +203,13 @@ static void pty_android_write_shell_files(const char* prefix, const char* home,
     write_file(path, text, 0755);
 
     /* The client half of the OSC 9;9 open-url this terminal parses: no
-       policy in it, and gh/claude login need it with no checkout at all. */
+       policy in it, and gh/claude login need it with no checkout at all.
+       Same script as agents/shell/open-url. The sequence goes to the
+       terminal, not stdout: the program that runs an opener usually
+       captures or discards its stdout (Claude Code's execFile, codex's
+       webbrowser crate, node's `open`), so an OSC written there was lost.
+       /dev/tty when the opener has a controlling terminal, else the pty
+       the shell started on (BERRRY_TTY, set in pty_android_exec_shell). */
     static const char* const open_names[] = { "open", "xdg-open", "termux-open-url", NULL };
     static const char browser_launcher[] =
         "#!/system/bin/sh\n"
@@ -212,7 +218,11 @@ static void pty_android_write_shell_files(const char* prefix, const char* home,
         "  echo \"usage: $0 <url>\" >&2\n"
         "  exit 1\n"
         "fi\n"
-        "printf '\\033]9;9;open-url=%s\\a' \"$url\"\n";
+        "seq=$(printf '\\033]9;9;open-url=%s\\a' \"$url\")\n"
+        "for t in /dev/tty \"$BERRRY_TTY\"; do\n"
+        "  [ -n \"$t\" ] && { printf '%s' \"$seq\" > \"$t\"; } 2>/dev/null && exit 0\n"
+        "done\n"
+        "printf '%s' \"$seq\"\n";
     for (int i = 0; open_names[i]; i++) {
         snprintf(path, sizeof(path), "%s/bin/%s", prefix, open_names[i]);
         write_file(path, browser_launcher, 0755);
@@ -237,6 +247,11 @@ void pty_android_exec_shell(const char* shell) {
     /* Child process */
     setenv("TERM", "xterm-256color", 1);
     setenv("COLORTERM", "truecolor", 1);
+    /* The pty this shell runs on (forkpty made it stdin): the open-url
+     * launchers write their OSC there when a detached opener has no
+     * /dev/tty. */
+    const char* tty = ttyname(STDIN_FILENO);
+    if (tty) setenv("BERRRY_TTY", tty, 1);
     pty_android_userland_env(set_env_now, NULL);
     const char* prefix = PTY_PREFIX;
     const char* home_buf = vibe_home();

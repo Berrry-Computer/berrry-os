@@ -74,5 +74,24 @@ if [ -f "$_berrry_agents/codex/codex-proxy.js" ] && \
   disown 2>/dev/null || true
 fi
 
+# Browser openers ($BROWSER: Claude Code, codex, gh, git web--browse ...) go
+# through agents/shell/open-url, which asks the terminal to offer the URL
+# (Open / Dismiss banner) by writing to the tty, not to the stdout the opener
+# captures. Without BROWSER Claude Code opens nothing on Android at all (no
+# DISPLAY), and the native xdg-open of an older APK writes to stdout. The
+# script is copied to $PREFIX/bin because /sdcard is mounted noexec.
+# BERRRY_TTY: the pty, for an opener started detached (no /dev/tty); newer
+# APKs set it natively.
+if [ -t 0 ] && [ -z "$BERRRY_TTY" ]; then
+  BERRRY_TTY=$(tty 2>/dev/null) && export BERRRY_TTY || unset BERRRY_TTY
+fi
+if [ -f "$_berrry_agents/shell/open-url" ]; then
+  if [ "$(cat "$_berrry_agents/shell/open-url")" != "$(cat "$PREFIX/bin/berrry-open-url" 2>/dev/null)" ]; then
+    cat "$_berrry_agents/shell/open-url" > "$PREFIX/bin/berrry-open-url" 2>/dev/null &&
+      chmod 755 "$PREFIX/bin/berrry-open-url" 2>/dev/null
+  fi
+  [ -x "$PREFIX/bin/berrry-open-url" ] && export BROWSER="$PREFIX/bin/berrry-open-url"
+fi
+
 mkdir -p $PREFIX/tmp
 unset _berrry_agents

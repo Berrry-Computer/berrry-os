@@ -1,0 +1,24 @@
+#!/system/bin/sh
+# open-url URL: ask Berrry OS Terminal to offer URL (OSC 9;9;open-url=).
+# The terminal shows it in an Open / Dismiss banner; nothing opens without
+# the user's tap. agents/shell/bashrc.sh installs this as
+# $PREFIX/bin/berrry-open-url and points $BROWSER at it; the native
+# xdg-open / open / termux-open-url stubs (hosts/android/jni/pty_android.c)
+# do the same thing.
+#
+# The request goes to the terminal itself, not to stdout: whoever runs a
+# browser opener usually captures or discards its stdout (Claude Code runs
+# $BROWSER through execFile, codex's webbrowser crate and node's `open` send
+# it to /dev/null), and an escape sequence written there never reaches the
+# screen. /dev/tty is the controlling terminal; a detached opener (setsid)
+# has none, so BERRRY_TTY names the shell's pty. stdout is the last resort.
+url="$1"
+if [ -z "$url" ]; then
+  echo "usage: $0 <url>" >&2
+  exit 1
+fi
+seq=$(printf '\033]9;9;open-url=%s\a' "$url")
+for t in /dev/tty "$BERRRY_TTY"; do
+  [ -n "$t" ] && { printf '%s' "$seq" > "$t"; } 2>/dev/null && exit 0
+done
+printf '%s' "$seq"

@@ -2980,12 +2980,11 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
     then "Paste code here if prompted >". The terminal's canonical line mode
     feeds the pasted `code#state` to its readline. The redirect is
     `platform.claude.com/oauth/code/callback`, which shows the code to copy.
-  - Nothing is opened automatically: there is no `BROWSER` and no `DISPLAY`,
-    and `lib/_intents.js` keeps handoff a user choice on iOS. The terminal
-    widget instead shows an "Open link" header action (or overflow-menu item)
-    for the last auth URL it saw on screen. A tap opens it through
-    `env.openUrl`. On Android the URL is still opened without a tap, as
-    before.
+  - Nothing is opened automatically: there is no `BROWSER` and no `DISPLAY`
+    (and no `xdg-open` command on iOS). The terminal widget spots the auth
+    URL on screen and shows it in an Open / Dismiss banner under the header;
+    any http(s) link in the output can also be tapped into that banner. Only
+    the tap on Open hands it to `env.openUrl` (every host, Android too).
   - Credentials go to `$HOME/.claude/.credentials.json` (mode 0600), or to
     `$CLAUDE_CONFIG_DIR`. `claude -p` reads them and refreshes them through
     `fetch`.

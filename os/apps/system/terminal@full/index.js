@@ -79,19 +79,33 @@ function ctrlCharForKeyCode(keyCode) {
     }
 }
 
+// Every http(s) URL on the screen, a link wrapped over several rows joined
+// back into one. Returns the URLs in screen order; urls.cut[i] is true when
+// URL i runs off a row with no continuation (maybe cut short), urls.spans[i]
+// lists the cells it covers: [{row, c0, c1}] (c1 exclusive), one per row.
 function findUrls(screen) {
     if (!screen) return [];
     var full = '';
+    var at = [];            // per UTF-16 unit of full: row * 65536 + col, or -1
     var pendingUrl = false;
     var urlIndent = 0;
+    function append(text, row, col) {
+        // Hosts emit one Unicode scalar per cell: count columns by code point.
+        var chars = Array.from(text);
+        for (var i = 0; i < chars.length; i++) {
+            full += chars[i];
+            for (var u = 0; u < chars[i].length; u++) at.push(row * 65536 + col + i);
+        }
+    }
     for (var r = 0; r < screen.rows; r++) {
         var line = screen.lines[r] || '';
         var trimmed = line.replace(/\s+$/, '');
 
         if (pendingUrl) {
-            full += trimmed.replace(/^\s+/, '');
+            var lead = /^\s*/.exec(trimmed)[0].length;
+            append(trimmed.slice(lead), r, lead);
         } else {
-            full += trimmed;
+            append(trimmed, r, 0);
         }
 
         // If a URL-like token reaches the row end, treat the next row as a wrap
@@ -105,7 +119,7 @@ function findUrls(screen) {
         // terminal wrap of the same indented line continues at column 0.
         var endsWithUrlRun = /https?:\/\/\S*$/.test(trimmed);
         if (!pendingUrl && endsWithUrlRun) urlIndent = /^ */.exec(trimmed)[0].length;
-        var rowWrapped = trimmed.length >= screen.cols - 1;
+        var rowWrapped = Array.from(trimmed).length >= screen.cols - 1;
         var next = (screen.lines[r + 1] || '').replace(/\s+$/, '');
         var contRe = urlIndent > 0 ? new RegExp('^(?: {' + urlIndent + '})?\\S+$') : /^\S+$/;
         var inUrl = !!trimmed && (pendingUrl || endsWithUrlRun) && rowWrapped;
@@ -117,17 +131,90 @@ function findUrls(screen) {
         // ends a URL_REGEX match) so callers never auto-open a partial link.
         if (!pendingUrl) {
             full += inUrl ? '\x01' : ' ';
+            at.push(-1);
         }
     }
     var urls = [];
     urls.cut = [];
+    urls.spans = [];
     var match;
     URL_REGEX.lastIndex = 0;
     while ((match = URL_REGEX.exec(full)) !== null) {
         urls.push(match[0]);
         urls.cut.push(full.charAt(match.index + match[0].length) === '\x01');
+        var spans = [], cur = null;
+        for (var k = match.index; k < match.index + match[0].length; k++) {
+            var p = at[k];
+            if (p < 0) continue;
+            var row = Math.floor(p / 65536), col = p % 65536;
+            if (cur && cur.row === row && col <= cur.c1) { if (col + 1 > cur.c1) cur.c1 = col + 1; continue; }
+            cur = { row: row, c0: col, c1: col + 1 };
+            spans.push(cur);
+        }
+        urls.spans.push(spans);
     }
     return urls;
+}
+
+// Tappable links: every http(s) URL on the screen is a hit zone over its
+// cells (each row of a wrapped one), underlined. A tap does not open it: it
+// puts the URL in the same Open / Dismiss banner as a URL the program sent.
+// Built in termUrls from the screen the frame draws; rows an inline widget
+// covers get none. The id is the URL's first cell, so it is stable while the
+// text stays put (a retained row card keeps its zones until its deps change).
+var TERM_LINK_PREFIX = 'term_link:';
+var TERM_LINK_MAX = 48;      // zone budget (128 a frame, shared with the chrome)
+var _termLinks = null;       // {tab, rows: {row: [{c0, c1, id}]}, urls: {id: url}}
+
+function isTermLinkHit(hit) {
+    return typeof hit === 'string' && hit.indexOf(TERM_LINK_PREFIX) === 0;
+}
+
+function termLinksOf(urls, screen, tab) {
+    var out = { tab: tab, rows: {}, urls: {} };
+    var covered = {};
+    var places = inlineW.scanWidgets(screen && screen.lines ? screen.lines : []);
+    for (var pi = 0; pi < places.length; pi++) {
+        var p = places[pi], n = p.modal ? (p.rows || 3) : p.rows;
+        for (var cr = p.row; cr < p.row + n; cr++) covered[cr] = true;
+    }
+    var count = 0;
+    for (var i = 0; i < urls.length && count < TERM_LINK_MAX; i++) {
+        var spans = urls.spans && urls.spans[i];
+        if (!spans || !spans.length) continue;
+        var skip = false;
+        for (var j = 0; j < spans.length; j++) if (covered[spans[j].row]) skip = true;
+        if (skip) continue;
+        var id = TERM_LINK_PREFIX + spans[0].row + ':' + spans[0].c0;
+        // Prose punctuation after a link ("see https://x.org/a.") is not part
+        // of it: drop it from the URL and its last cells (URLs are ASCII).
+        var url = urls[i].replace(/[.,;:!?]+$/, '');
+        var drop = urls[i].length - url.length;
+        out.urls[id] = url;
+        for (j = 0; j < spans.length && count < TERM_LINK_MAX; j++, count++) {
+            var sp = spans[j];
+            var c1 = j === spans.length - 1 ? sp.c1 - drop : sp.c1;
+            if (c1 > sp.c0) (out.rows[sp.row] = out.rows[sp.row] || []).push({ c0: sp.c0, c1: c1, id: id });
+        }
+    }
+    return out;
+}
+
+// The links on one screen row of `tab` ([] when none).
+function termRowLinks(tab, row) {
+    return (_termLinks && _termLinks.tab === tab && _termLinks.rows[row]) || null;
+}
+
+// Underline each link on a row and register its zones (row-local cells).
+function drawRowLinks(ctx, env, links, x, ly, cellW, cellH) {
+    if (!links) return;
+    var t = Math.max(1, Math.round(cellH / 10));
+    for (var i = 0; i < links.length; i++) {
+        var l = links[i];
+        var lx = x + l.c0 * cellW, lw = (l.c1 - l.c0) * cellW;
+        ctx.fillRect(lx, ly + cellH - t, lw, t);
+        env.hitZone(lx, ly, lw, cellH, l.id);
+    }
 }
 
 // Inline widgets (widget-in-Claude): scan the screen for a lone
@@ -790,6 +877,7 @@ function drawTermLines(ctx, env, x, y, w, h, tabId, screen, frame) {
         var isCursorRow = !selected && screen.cursorVisible && screen.cursorRow === r && !screen.scrolled;
         drawTermRow(ctx, screen.lines[r], screen.attrs[r], x, y + r * cellH, cols, cellW, cellH,
                     selected, isCursorRow ? screen.cursorCol : -1);
+        if (!selected) drawRowLinks(ctx, env, termRowLinks(tabId, r), x, y + r * cellH, cellW, cellH);
     }
 }
 
@@ -959,7 +1047,7 @@ function sbInput(env, s, frame, tab, ev) {
     if (g && g.gid !== gid) { sbDiscard(env); g = null; }
     var dx = (drag.x || 0) - (drag.startX || 0), dy = (drag.y || 0) - (drag.startY || 0);
     if (!g) {
-        if (input.pressed || s.menuOpen || terminalSelection(env, tab)) return undefined;
+        if ((input.pressed && !isTermLinkHit(input.pressed)) || s.menuOpen || terminalSelection(env, tab)) return undefined;
         if (drag.startY < R.y || drag.startY >= R.y + R.h) return undefined;
         g = _sb = { gid: gid, tab: tab, dy: dy, horizontal: Math.abs(dx) > Math.abs(dy),
                     layered: false, pending: false, built: false };
@@ -2007,6 +2095,13 @@ function handleTerminalInput(env, frame, ev) {
         s.linkUrl = null;
         return true;
     }
+    // A tapped link in the output: offered in the banner, never opened here.
+    if (isTermLinkHit(hit) && ev && ev.kind === 'tap') {
+        var tapped = _termLinks && _termLinks.urls[hit];
+        s.menuOpen = false;
+        if (tapped) s.linkUrl = tapped;
+        return true;
+    }
     if (hit === 'info_btn') {
         s.showInfo = true;
         s.menuOpen = false;
@@ -2179,6 +2274,7 @@ function termUrls(env, s, tab, screen) {
         // Nowhere to hand it (Kindle): drain the request, offer nothing.
         if (env.termConsumeOpenUrl) env.termConsumeOpenUrl(tab);
         s.linkUrl = null;
+        _termLinks = null;
         return;
     }
     var pendingOpenUrl = env.termConsumeOpenUrl ? env.termConsumeOpenUrl(tab) : null;
@@ -2200,6 +2296,7 @@ function termUrls(env, s, tab, screen) {
     // that copy is exact.
     var URL_SETTLE_MS = 800;
     var urls = findUrls(screen);
+    _termLinks = termLinksOf(urls, screen, tab);
     if (urls.length > 0) {
         var lastUrl = urls[urls.length - 1];
         var isAuth = lastUrl.indexOf('/oauth') >= 0 || lastUrl.indexOf('/login') >= 0 ||
@@ -2246,19 +2343,22 @@ var TERM_VIEW = 'root/term/view';
 var TERM_BODY = 'root/term/body';
 var _bodyDy = 0, _bodyRest = null;
 
-function termRowNode(key, y, W, line, attrs, cursorCol, selected, R) {
+function termRowNode(key, y, W, line, attrs, cursorCol, selected, R, links) {
     var text = line || '';
     var inverse = false;
     if (attrs && !selected) for (var c = 0; c < R.cols && !inverse; c++) inverse = !!(attrs[c] & ATTR_INVERSE);
     if (cursorCol < 0 && !inverse && !(selected && text.length) && !/\S/.test(text)) return null;
+    if (selected) links = null;
     return ui.canvas({
-        key: key, parent: TERM_BODY, x: 0, y: y, w: W, h: R.cellH,
-        deps: [text, attrs ? Array.prototype.join.call(attrs, ',') : '', cursorCol, selected, R.cols, R.cellW, R.cellH],
+        key: key, parent: TERM_BODY, x: 0, y: y, w: W, h: R.cellH, zones: !!links,
+        deps: [text, attrs ? Array.prototype.join.call(attrs, ',') : '', cursorCol, selected, R.cols, R.cellW, R.cellH,
+               links ? JSON.stringify(links) : ''],
         transition: _UI_CUT,
-        draw: function (c) {
+        draw: function (c, env) {
             c.setFont(TERM_FONT, 'mono');
             c.setColor(THEME.ink);
             drawTermRow(c, text, attrs, GAP, 0, R.cols, R.cellW, R.cellH, selected, cursorCol);
+            drawRowLinks(c, env, links, GAP, 0, R.cellW, R.cellH);
         }
     }).enter({ opacity: 1, scale: 1 });
 }
@@ -2339,7 +2439,8 @@ function termTree(env, t) {
             if (covered[r]) continue;
             var isCursorRow = !selected && shot.cursorVisible && shot.cursorRow === r && !shot.scrolled;
             bodyNodes.push(termRowNode('r' + r, r * cellH, W, shot.lines[r], shot.attrs[r],
-                                       isCursorRow ? shot.cursorCol : -1, selected, _termRect));
+                                       isCursorRow ? shot.cursorCol : -1, selected, _termRect,
+                                       shot === screen ? termRowLinks(tab, r) : null));
         }
         if (g && g.built) {
             var i;
