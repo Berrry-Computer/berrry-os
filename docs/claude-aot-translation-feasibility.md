@@ -1915,6 +1915,73 @@ Next:
 - Keep-going stops not yet worked on: `NewTemplateObject`, `CallMethodOfProvenTable`, `StringFindSeparators8`, `StringReplaceAllString`.
 - Then `-p` (needs an API credential) and the interactive TUI.
 
+### 7.z21 Round 23: the frame-reloading operation thunk, counted calls, table methods (measured)
+
+**Why.** Round 22 stopped strict runs at f2059, a bare `CallOperation` thunk. This round fixes that thunk family, then works down the keep-going stop list of t5 (round 22) one function at a time.
+
+**Method.** The same as round 22 (7.z20): keep-going stop list, the executed-path table from the real binary's qemu `--help` trace, one-function raises (`--reach-hot F --reach-max 1`) per rule, then a full try. New this round: the executed-path table is split by whether the raised program enters the function at all.
+
+**Most executed-path sites are in code the raised run never enters.** The real run's first 174 entered functions (by trace rank) are Bun's internal Node modules (validators, fs, path, events). In the raised program those modules are host modules (`$mod`), so their functions never run there. Of t5's 1,406 sites in 223 functions, **117 sites in 48 functions** are in functions both runs enter. By reason: `mem:heap-load` 17, `mem:pair-heap` 15, `branch:untyped-condition` 11, `alu:operand-not-int` 8, `ClosureOfTable` 6, `NewTemplateObject` 6, `mem:heap-store` 6, `MakeClosureOfField` 4, `cmp:untyped` 4, `CallOperation` 3, others 1 to 2 each. The rest of the table still ranks reasons, but these 117 sites are the ones on the raised run's path. The largest `alu:operand-not-int` group in the full table is a lazy `require` pattern in those internal modules: `RequireModule` of a unit without exports is opaque, and the nullish test on it fails. That pattern is not on the raised path.
+
+**Order of the stops.** In run order, the keep-going stops of t5 give the order of the strict stops:
+1. the bare `CallOperation` thunk
+2. `RegExpTest.ObjectRecorded`
+3. a pair load of the last-match indices
+4. `CallCellWithCount.Ordinary`
+5. `NewTemplateObject`
+6. `CallMethodOfProvenTable`
+7. `StringOfCodeUnits` with its packed argument
+8. stores of compressed pointers into a fresh cell
+9. `NewArrayWithLengthAtSite`
+
+What changed:
+- **Frame-reloading operation thunks** (`bunops.mjs slotOfThunk`). The map's bare `CallOperation` entries do this: `ldur x3, [x29, #-8]; ldur x4, [x29, #-16]; b <mov w9, #slot*8>`. They reload operands from the caller's frame and then jump into the slot thunk. The slot gives the operation; for f2059 that is `NewClass`, and x1 is the class request, not an operation number. `thunkFacts` already models the reloads, so the existing `NewClass` rule applies. This fixes f2059 and the second site of the same form.
+- **Counted calls of a cell.** `CallCellWithCount` (x8 = callee, x9 = count, arguments on the stack, as `CallValueWithCount`) now takes up to 1,024 arguments (64 before). f2064 passes 79. Test: `m23-calls` (a 79-argument call through a function value).
+- **`RegExpTest.ObjectRecorded`.** This is `re.test(s)` with the RegExp in a variable (x1 = RegExp, x2 = string), the same rule as `.LiteralRecorded`. `m23-calls` checks `re.test` through a parameter.
+- **`CallMethodOfProvenTable`** (`rules-stubs.mjs refineStub`). The receiver (x8) is proven a Map or Set. The stub's fast path jumps to a named builtin body (`MapHas.AnyValue`), and its slow path sets `mov w9, #identifier` before the generic call. The fast-path body gives the method, and arguments are by arity (`get` / `has` / `delete` / `add` 1, `set` 2). The name is refined to `CallMethodOfBuiltinClass.<Form>.nN#id`, which existing rules raise as `m.has(k)`.
+- **64-bit `orr` of integers and `StringOfCodeUnits`.** A word packed from 16-bit code units (`orr x1, x2, x1, lsl #32`) is computed exactly below 2^53, with a BigInt fallback above (`$or64`). `StringOfCodeUnits` (x1 = packed units, w2 = how many, at most 3) is `$codeUnits(w, n)`.
+
+Checked on the binary only (the public canary emits other forms): the frame-reloading thunk, `RegExpTest.ObjectRecorded` (the canary emits `CallMethodOfBuiltinClass.RegExpTest`), `CallMethodOfProvenTable`, `StringOfCodeUnits`. A `class extends` variant of `m23-calls` was dropped: the canary compiles its heritage check differently.
+
+Not fixed:
+- **`NewTemplateObject`** (x10 = a descriptor offset, x11 = a unit number, x13 = the per-site cache static). Its descriptor table was not found. The template's cooked and raw strings are string constants, but no table in the image holds their numbers or StringIDs as u8 / u16 / u24 / u32 runs or data words. The canary site passes only x10 and x13.
+- The last-match pair load (the ovector after `RegExpMatchLiteral`, read for `Substring`).
+- Compressed-pointer stores into a fresh `AllocateCell` (their values come from direct calls whose return facts are not values).
+- `NewArrayWithLengthAtSite.Int32`.
+
+**Tries.** The load average was 50 to 155 this round, from other jobs on the machine. t1 (`BUDGET=300`) stopped at the budget after raising 2,802 of 3,008 functions. That raise does not cover the hot list, so its strict stop (`unraised f55391`, 30 module bodies) and stop list (2) are not comparable and are not counted. t2 (`BUDGET=1800`, all of this round's rules) was stopped during its raise when the round ended. No full try measures this round's rules: every rule was checked by a one-function raise.
+
+| try / check | rules | result |
+| --- | --- | --- |
+| t1 (`BUDGET=300`, load 50 to 75) | thunk, counted calls, `RegExpTest.ObjectRecorded` | budget hit after 2,802 / 3,008 functions; not comparable |
+| one-function f2059 | frame-reloading thunk | 0 fallbacks (`$newClass(...)`) |
+| one-function f2064 | `CallCellWithCount` | the call raised; 2 fallbacks left (`NewTemplateObject`, a heap store) |
+| one-function f2422 | `RegExpTest.ObjectRecorded` | the stub raised; 5 other fallbacks left in the function |
+| one-function f2559 | `CallMethodOfProvenTable` | 0 fallbacks |
+| one-function f2099 | 64-bit `orr`, `StringOfCodeUnits` | 0 fallbacks |
+| t2 (`BUDGET=1800`, load 110 to 155) | all of the above | stopped during the raise; not measured |
+
+**Statistics.**
+
+| | round 22 (t5) | round 23 |
+| --- | --- | --- |
+| `--help` stop | f2059: bare `CallOperation` | not measured (f2059 and the next 3 strict stops in t5's run order raise in one-function checks; the 5th, `NewTemplateObject`, is open) |
+| module bodies entered, strict (of 1,046) | 204 | not measured |
+| stop list (distinct reasons) | 54 | not measured |
+| executed-path sites / functions | 1,406 / 223 | not measured |
+| the same, in functions both runs enter | 117 / 48 | not measured |
+| sample raisability (`--sample 500`) | 416/573 = 72.6% | not measured |
+| corpus | 75/75 | 76/76 (+ `m23-calls`) |
+| try | 21 to 37 min at load 11 to 26 | not measured (load 50 to 155) |
+
+Next:
+- `NewTemplateObject`: find the descriptor table, probably by building canary programs that differ only in one template string.
+- The last-match indices after `RegExpMatchLiteral`.
+- Return facts of direct calls, so that the compressed-pointer stores can be raised.
+- `NewArrayWithLengthAtSite`.
+- Then the 117 both-runs sites by reason. Rank by the both-runs split, not by the full table.
+- Then `-p` (needs an API credential) and the interactive TUI.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
@@ -1937,3 +2004,4 @@ Next:
   12. Profile-guided tries (7.z17): run the raised program with `BUNAOT_PROFILE=FILE` (the functions it entered, `cN` for an unraised closure it called) and `BUNAOT_TRACE=1` (each exception a raised catch takes, each module start; stderr), merge the profiles, then raise with `--reach-hot FILE --budget 120`. `RAISE_SPLIT_AT=N` and `RAISE_FN_SCOPE=N` lower the statics-scope and `$O` thresholds (QuickJS's 65,535 locals) to test them on a small program. The profile names the binary's functions: keep it in a scratch directory.
   13. Module yardstick (7.z19): trace the real binary under qemu-user with `aotcalltrace.c` and `execmin=N` (the first executable mapping of at least N bytes is the code), then `node modcount.mjs BIN ENTRIES [OUT]` counts the module bodies entered; the same script takes a raised run's `BUNAOT_PROFILE` file. Both outputs name the binary's functions: keep them in a scratch directory.
   14. Keep-going tries and the executed-path table (7.z20): add `--sites FILE` to step 9 (writes FILE, FILE.reach, FILE.host); run the raised program with `AOT_KEEP_GOING=1 AOT_KG_OUT=KG.json [AOT_KG_MAX=N]` for the stop list (measuring only; raise with `RAISE_KG=0` for a raise without the wrapper); then `node fbsites.mjs BIN FILE TRACE_PREFIX --out TABLE.tsv` with the step-13 trace of the real binary on the same arguments. All three outputs name the binary's functions: keep them in a scratch directory.
+  15. Both-runs split (7.z21): `node fbsites.mjs BIN FILE TRACE_PREFIX --ran KG.kprof` keeps only the sites in functions the raised run entered (KG.kprof = the keep-going run's profile). One-function check of a rule: step 9 with `--reach-hot F --reach-max 1 --no-records --sites ONE.sites`.
