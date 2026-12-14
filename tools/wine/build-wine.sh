@@ -119,10 +119,13 @@ if [ -z "$WASM" ]; then
 fi
 [ -f "$WASM" ] || { echo "[wine] no $WASM" >&2; exit 1; }
 # The GPU stream executor (engine/wine/gps/) is compiled against the wire
-# format of the guest it runs: a re-pin must regenerate gps_layout.h.
+# format of the guest it runs, and lib/_wine.js writes guest regions whose
+# bases the guest's compiler allocates: a re-pin must regenerate both
+# gps_layout.h and os/lib/_wine_regions.js.
 ( . "$ROOT/tools/wine/wine-assembly.lock"
-  grep -q "GPS_LAYOUT_WASM_SHA256 \"$WINE_WASM_SHA256\"" "$ROOT/engine/wine/gps/gps_layout.h" ) ||
-  { echo "[wine] engine/wine/gps/gps_layout.h is stale for the pinned guest: node tools/wine/gen-gps-header.js" >&2; exit 1; }
+  grep -q "GPS_LAYOUT_WASM_SHA256 \"$WINE_WASM_SHA256\"" "$ROOT/engine/wine/gps/gps_layout.h" &&
+  grep -q "$WINE_WASM_SHA256" "$ROOT/os/lib/_wine_regions.js" ) ||
+  { echo "[wine] gps_layout.h / os/lib/_wine_regions.js are stale for the pinned guest: node tools/wine/gen-gps-header.js" >&2; exit 1; }
 # Which guest wa.c came from: a switch to another (older) file must rebuild
 # even though its mtime is not newer.
 WASM_SHA="$(sha256 "$WASM")"

@@ -383,6 +383,54 @@ shell_extract_icon_resource, show_find_dialog, socket_event,
 wave_error_text, wave_in_{open,close,start,stop,reset,add_buffer}.
 `tools/wine/stub-census.js` lists them.
 
+#### Pin 3fdef0cc2 (2026-12-13, branch `wine-pin-bump-20261213`)
+
+Moved from e8e4bd206 to wine-assembly origin/main 3fdef0cc2 (process-wide
+WH_KEYBOARD hooks db32b6ae2, per-app uopGate §51, §52 CHKF, §54 msvcr70
+qsort fold, strike rule). The guest wasm reproduced from the local clone
+(sha256 `6bd3371a...`). Binding diff: imports +`duplicate_primary_thread`,
++`uop_jit_call`, `process_spawn` gained `creationFlags` (no Berrry
+implementation: still the 0 stub); export `get_fpu_raw_tags` gone (unused
+here), 30 new (`set_uop_qsort`, `set_x87_double`, `set_uop_arena_mb`, ...).
+Stub census unchanged at 63 of 322 (both new imports defined in
+`_wine.js`: 0 / throw, the web's answers). What else moved:
+
+1. **Changed meaning, `process_ctl`:** the guest now sends ops 13-21.
+   GetExitCodeThread no longer calls `get_exit_code_thread` but
+   process_ctl 13 (valid?) and 14 (code); the old `-1` answer made every
+   GetExitCodeThread fail. 13/14 and 19 (WaitForInputIdle's ms clock) are
+   answered in C before the JS call (`gen-bind.py` `C_FIRST`,
+   `wine_thr_exit_code_query`), on any guest thread; `_wine.js` ports
+   upstream's single-process `defaultProcessCtl` for OpenProcess of self
+   (15/16 -> 0x00E6xxxx aliases), 17, 18 (WaitForInputIdle, the guest's
+   INPUT_IDLE_STATE word), 20/21 (handle flags of aliases and files) and
+   4-8 on aliases.
+2. **Hard-coded region base:** `_wine.js`'s DirectInput mouse FIFO used
+   `0x07B8F300`, stale since before e8e4bd206 (0x07B91300), so Quake 3's
+   DirectInput mouse wrote into the wrong region. Region bases now come
+   from `os/lib/_wine_regions.js`, generated with `gps_layout.h` and
+   checked by `build-wine.sh`.
+3. Inherited globals: `uop_qsort` and `uop_evict_strikes` (upstream's
+   `INHERITED_WASM_GLOBALS` with a getter) copied into new threads.
+4. The EIP-after-resume rule of db32b6ae2 (set EIP only when
+   `resume_message_wait` left it at the parked call) was already in
+   `wine_threads.c` `message_wait_resume` and `_wine.js` (80da671f).
+5. Per-app `uopGate` (deus_ex, ut2003) is not plumbed: the catalog is
+   generated from site v701, whose apps carry no such field, and neither
+   app is a desktop app. Add it in `gen-catalog.js` + `loadExe`
+   (`set_uop_hot_age` before the run, `set_uop_arena_mb` after `load_pe`)
+   if one joins the catalog.
+
+Mac QA on the pinned build (scratch/runs/pin-bump-20261213, laptop load
+22-128, so no fps is a measurement): Minesweeper colour + cells, Diablo
+menu -> class select, Quake II console, Quake 3 menu cursor follows the
+mouse, Half-Life menu, Heroes II menu, SimCity 2000 menu, Blobby full
+screen scaled, NFS II SE: holding Up drives (92 mph at 5 s); all exit 0,
+no traps. NFS fps read 10-19 for the first ~60 s of the race and 5-8 at
+the end, when the load average rose to 128; guest-ms per frame stayed
+12.6-13.3 throughout, so the 25 -> 5 drop is not reproduced as a guest
+slowdown here and stays unmeasured.
+
 Tail calls: wasm2c 1.0.37 rejects the tail-call build (`unexpected opcode
 0x12`); with `--enable-tail-call` it emits C that does not compile (21
 type errors in the `return_call` import fallbacks). wasm2c **1.0.42**
@@ -640,6 +688,8 @@ Files:
 - `engine/wine/gps/gps_layout.h`: generated (`node tools/wine/gen-gps-header.js`,
   `--check`) from the pinned guest's `lib/gpu-stream.generated.js`;
   `build-wine.sh` refuses a header whose wasm sha256 is not the pin's.
+  The same run writes `os/lib/_wine_regions.js` from the sibling
+  `lib/region-map.generated.js` (DI_MOUSE_INPUT_STATE, INPUT_IDLE_STATE).
 - `gps_exec.c/.h`: the ring (cursors, WRAP, caps before the first record,
   CAP_VALID last, merge of rings sharing a `seq_counter` by seq, arena
   ranges, 16 completion slots, error publishing) and the null executor's
@@ -2086,14 +2136,15 @@ version N's files after later deploys too; berrry-server
 `src/subdomain-handler.js`) and its sha256. `build-wine.sh` downloads it once
 into `build/wine/cache/<sha256>.wasm`, refuses a file whose sha256 differs, and
 rebuilds `wa.c` whenever the guest's sha256 changes (`build/wine/wa.c.sha256`),
-not only when it is newer. Now: wine-assembly `e8e4bd206` (2026-12-13),
-newer than any deployed site, so the lock's URL is `file://` and
+not only when it is newer. Now: wine-assembly `3fdef0cc2` (2026-12-13,
+was `e8e4bd206`; see "Pin 3fdef0cc2" above), newer than any deployed
+site, so the lock's URL is `file://` and
 `WINE_ASSEMBLY_REV` names the commit: `tools/wine/build-guest-wasm.sh`
 clones wine-assembly into `build/wa-<rev>`, runs its `tools/build.sh` and
 checks the compat wasm against the lock's sha256 (reproduced bit for bit
 on 2026-12-13); `build-wine.sh` runs it when the file is missing.
 `WINE_ASSEMBLY_REPO=/path/to/wine-assembly` clones a local checkout
-instead of GitHub. Once a berrry.app version >= e8e4bd206 is deployed, point
+instead of GitHub. Once a berrry.app version >= 3fdef0cc2 is deployed, point
 the URL there and keep the sha256 if it matches. Site data (catalog,
 compat, registry seed) stays v701 (build `05dcbecfa+`, 2026-11-14).
 To move, put another version's URL and sha256 in the lock
@@ -2109,7 +2160,11 @@ existing import, not a new one, broke Minesweeper):
 1. Guest: set `WINE_ASSEMBLY_REV` in the lock, run
    `tools/wine/build-guest-wasm.sh` (it prints the sha256 mismatch), put
    the new sha256 in the lock, and the berrry.app URL instead of `file://`
-   once a deployed version holds that commit.
+   once a deployed version holds that commit. Then
+   `node tools/wine/gen-gps-header.js` (reads `build/wa-<rev>/lib/`):
+   it rewrites `gps_layout.h` and `os/lib/_wine_regions.js` (the guest
+   region bases `_wine.js` writes; they move with every region size
+   change), and `build-wine.sh` refuses to build until both name the pin.
 2. Binding: `tools/wine/build-wine.sh` regenerates `wa.c` and
    `build/wine/wine_bind.c`. Diff `wine_import_names` and the export list
    against the old binding: every export `_wine.js` calls must still exist.
