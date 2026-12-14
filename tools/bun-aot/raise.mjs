@@ -279,7 +279,17 @@ const RT = (t) => ({ k: 'rt', t });
 // a register's fact kept in a frame slot it is spilled to: the value kind and what is known of the object
 // (its shape, a collection, a string), not the facts that name another register or a local's expression
 const meetStatic = (a, b) => a && b ? { t: 'v', shape: a.shape === b.shape ? a.shape : undefined, coll: a.coll && b.coll } : null;
-const spillFact = (f) => { if (!f) return RT('?'); const r = RT(f.t); for (const k of ['shape', 'coll', 'isStr', 'str', 'callee', 'cptr', 'ta', 'gs', 'big']) if (f[k] !== undefined) r[k] = f[k]; return r; };
+const meetReturn = (a, b) => {
+  if (!a || !b || a.t !== b.t) return null;
+  if (!a.immediate && !b.immediate && a.guardedShape === undefined && b.guardedShape === undefined) {
+    return { t: a.t, shape: a.shape === b.shape ? a.shape : undefined };
+  }
+  if (a.immediate && b.immediate) return a;
+  const shapes = [a, b].filter((f) => !f.immediate).map((f) => f.guardedShape ?? f.shape);
+  return typeof shapes[0] === 'number' && shapes.every((s) => s === shapes[0])
+    ? { t: 'v', guardedShape: shapes[0] } : null;
+};
+const spillFact = (f) => { if (!f) return RT('?'); const r = RT(f.t); for (const k of ['shape', 'coll', 'isStr', 'str', 'callee', 'cptr', 'ta', 'gs', 'big', 'optionalDouble']) if (f[k] !== undefined) r[k] = f[k]; return r; };
 const spSlot = (off) => `s${off < 0 ? 'm' + -off : off}`;
 
 /** argument registers a stub rule reads that the caller may never write itself (it passes them through) */
@@ -1357,11 +1367,21 @@ export class Raiser {
       for (const k of keys) {
         const a = A[k], b = B[k];
         if (a && b && same(a, b)) R[k] = a;
+        else if (a && b && ((a.k === 'c' && a.v === 2n && b.k === 'rt' && b.t === 'v' && typeof (b.guardedShape ?? b.shape) === 'number')
+          || (b.k === 'c' && b.v === 2n && a.k === 'rt' && a.t === 'v' && typeof (a.guardedShape ?? a.shape) === 'number'))) {
+          const object = a.k === 'rt' ? a : b;
+          R[k] = { ...RT('v'), guardedShape: object.guardedShape ?? object.shape };
+        }
+        else if (a?.k === 'rt' && b?.k === 'rt' && (a.guardedShape !== undefined || b.guardedShape !== undefined)
+          && (a.guardedShape ?? a.shape) === (b.guardedShape ?? b.shape)) {
+          R[k] = { ...RT('v'), guardedShape: a.guardedShape ?? b.guardedShape };
+        }
         // a static one path stored and the other did not: what the static holds (its load reads the statics'
         // facts), not a value of no layout (2.1.339 f1638: `x ??= makeHolder()`, then a field of x)
         else if ((!a || !b) && k.startsWith('@S')) continue;
         else if ((a && a.k !== 'rt' && a.k !== 'c') || (b && b.k !== 'rt' && b.k !== 'c')) R[k] = { k: 'conflict' };
         else { if (a && a.shapeOf) (cand || (cand = [])).push(k); R[k] = RT((a && a.k === 'rt' ? a.t : null) || (b && b.k === 'rt' ? b.t : null) || '?'); if (a && b && a.coll && b.coll) R[k].coll = true; if (a && b && a.big && b.big) R[k].big = true; if (a && b && a.str && b.str) R[k].str = true; if (a && b && a.ta && b.ta) R[k].ta = true;
+          else if ((a?.optionalDouble || b?.optionalDouble) && a?.t === b?.t) R[k].optionalDouble = true;
           // one object of either path's shape (a merge after a shape guard): the union of the shapes
           else if (a && b && a.k === 'rt' && b.k === 'rt' && a.t === b.t && a.shape != null && b.shape != null) { const u = [...new Set([a.shape, b.shape].flat())]; R[k].shape = u.length === 1 ? u[0] : u; }
           else if (ENV.RAISE_MEETDBG && k === ENV.RAISE_MEETDBG) console.error('  meet', k, JSON.stringify([a, b], (q, v) => typeof v === 'bigint' ? v.toString(16) : v)); }
@@ -1830,6 +1850,7 @@ export class Raiser {
             setRt(d, sf ? sf.t : '?', usedLocal(s));
             if (sf && sf.coll) F[d].coll = true;
             if (sf && sf.shape !== undefined) F[d].shape = sf.shape;
+            if (!isW(o[0]) && sf?.guardedShape !== undefined) F[d].guardedShape = sf.guardedShape;
             if (sf && sf.big) F[d].big = true;
             if (sf && sf.str) F[d].str = true;       // a string's impl word
             if (sf && sf.isStr) F[d].isStr = true;
@@ -1839,12 +1860,30 @@ export class Raiser {
             continue;
           }
           if (m === 'movi') { F[d] = { k: 'c', v: BigInt(o[1].v) }; continue; }
-          if (m === 'fmov' && o[0].t === 'reg' && /^[xw]$/.test(o[0].k) && rk(o[1]).startsWith('d')) { setRt(d, 'fb', usedLocal(rk(o[1]))); continue; }
+          if (m === 'fmov' && o[0].t === 'reg' && /^[xw]$/.test(o[0].k) && rk(o[1]).startsWith('d')) {
+            const source = rk(o[1]), optionalDouble = F[source]?.optionalDouble;
+            setRt(d, 'fb', usedLocal(source));
+            if (optionalDouble && !isW(o[0])) F[d].optionalDouble = true;
+            continue;
+          }
           if (m === 'fmov') {
             if (o[1].t === 'imm' || o[1].t === 'fp') { const x = Number(o[1].v); F[d] = RT('f'); if (emitting) { usedLocal(d); st(`${d} = ${numText(x)};`); } continue; }
             const s = rk(o[1]); const sf = F[s];
-            if (d.startsWith('d') && s.startsWith('d')) { if (sf && sf.k === 'c') { F[d] = sf; continue; } setRt(d, 'f', usedLocal(s)); continue; }
-            if (d.startsWith('d') && sf && sf.k === 'c') { F[d] = sf; continue; }
+            if (d.startsWith('d') && s.startsWith('d')) {
+              if (sf?.k === 'c') { F[d] = sf; continue; }
+              setRt(d, 'f', usedLocal(s));
+              if (sf?.optionalDouble) F[d].optionalDouble = true;
+              continue;
+            }
+            if (d.startsWith('d') && sf && sf.k === 'c') {
+              const empty = this.desc.programTables?.layoutReps?.doubleEmpty;
+              if (empty && sf.v === BigInt(empty)) {
+                setRt(d, 'f', 'undefined');
+                F[d].optionalDouble = true;
+              }
+              else F[d] = sf;
+              continue;
+            }
             // raw double bits (unboxed from a JSValue, or a double moved out) back into a d register
             if (d.startsWith('d') && sf && sf.k === 'rt' && (sf.t === 'fb' || sf.t === 'v')) { setRt(d, 'f', usedLocal(s)); continue; }
             fail('fp:bits-move'); F[d] = RT('?'); continue;
@@ -2237,6 +2276,17 @@ export class Raiser {
         const R = { ...F, [flags.v]: { ...F[flags.v], isStr: true } };
         term.refine = last.cc === 'eq' ? { taken: R } : { fall: R };
       }
+      if (CBR.has(m) && flags?.immediateCheck) {
+        const { reg, fact } = flags.immediateCheck;
+        const objectEdge = flags.b === 'null' ? { eq: 'fall', ne: 'taken' }[last.cc]
+          : { ls: 'fall', hi: 'taken' }[last.cc];
+        if (objectEdge && F[reg] === fact) {
+          const edge = objectEdge;
+          term.refine = { ...term.refine, [edge]: {
+            ...(term.refine?.[edge] || F), [reg]: { ...fact, shape: fact.guardedShape, guardedShape: undefined }
+          } };
+        }
+      }
       // `cmp x, #2; b.eq/b.ne` (x === null): x is null on the equal edge (isNull, read by ObjectCreate's rule)
       if ((last.cc === 'eq' || last.cc === 'ne') && CBR.has(m) && B.e > B.s && !term.refine) {
         const pv = c.ins[B.e - 1], r = pv.mnemonic === 'cmp' && !isW(pv.ops[0]) && pv.ops[1] && pv.ops[1].t === 'imm' && BigInt(pv.ops[1].v) === 2n && !immShift(pv.ops[1]) ? rk(pv.ops[0]) : null;
@@ -2361,12 +2411,14 @@ export class Raiser {
       } else if (term.ret) {
         // what this function returns in x0 (kind and object shape), for its callers: the meet over its returns
         if (!S.async) {
-          const rf = F.x0 && F.x0.k === 'rt' ? { t: F.x0.t, shape: F.x0.shape } : null, M = this.retFacts || (this.retFacts = new Map());
+          const result = F.x0, M = this.retFacts || (this.retFacts = new Map());
+          const rf = result?.k === 'rt' ? { t: result.t, shape: result.shape, guardedShape: result.guardedShape }
+            : retIsValue && result?.k === 'c' && result.v === 2n ? { t: 'v', immediate: true } : null;
           // the first return of this raise replaces what the function's previous body returned (a callee's
           // shape known only now: 2.1.339 f1638 returns a field holding f1637's object)
           const fresh = !this._retFresh || !this._retFresh.has(f); if (this._retFresh) this._retFresh.add(f);
           const prev = fresh ? undefined : M.get(f);
-          M.set(f, prev === undefined ? rf : prev && rf && prev.t === rf.t ? { t: prev.t, shape: prev.shape === rf.shape ? prev.shape : undefined } : null);
+          M.set(f, prev === undefined ? rf : meetReturn(prev, rf));
           // the object shapes other returned registers hold (2.1.339 f17 returns its option tables in x1..x3, and f4
           // reads a flag byte of one): the meet over the returns, a register only while every return agrees
           const RR = this.retRegs || (this.retRegs = new Map()), pr = fresh ? undefined : RR.get(f), cur = {};
@@ -2493,6 +2545,12 @@ export class Raiser {
   compare(m, o, F, usedLocal) {
     const ra = rk(o[0]), fa = F[ra];
     const fbE = o[1] && o[1].t === 'reg' ? F[rk(o[1])] : null;
+    // The double slot's reserved NaN word represents a missing value, distinct from an ordinary NaN.
+    if (m === 'cmp' && !isW(o[0]) && fa?.t === 'fb' && fa.optionalDouble && fbE?.k === 'c'
+        && fbE.v === BigInt(this.desc.programTables.layoutReps.doubleEmpty)) {
+      const v = usedLocal(ra);
+      return { kind: 'bool', cc: { ge: `${v} === undefined`, lt: `${v} !== undefined` } };
+    }
     // a JS value against an empty cache row's key (0, never a JS value's word): the cache misses
     if (m === 'cmp' && fa && fbE && ((fa.k === 'rt' && fa.t === 'v' && fbE.k === 'c' && fbE.emptyCache) || (fbE.k === 'rt' && fbE.t === 'v' && fa.k === 'c' && fa.emptyCache))) return { kind: 'const', eq: false };
     if ((fa && fa.k === 'structw') || (o[1] && o[1].t === 'reg' && F[rk(o[1])] && F[rk(o[1])].k === 'structw')) return { kind: 'structw' };
@@ -2556,7 +2614,14 @@ export class Raiser {
       if (m === 'tst' && rk(o[1]) === regs.notCellMask) return { kind: 'bool', ne: `!$isCell(${v})` };
       if (m === 'tst' && o[1].t === 'imm' && BigInt.asUintN(64, BigInt(o[1].v)) === BigInt(tags.numberTag)) return { kind: 'bool', ne: `typeof ${v} === "number"` };
       if (m === 'tst' && o[1].t === 'reg' && rk(o[1]) === regs.numberTag) return { kind: 'bool', ne: `typeof ${v} === "number"` };
-      if (m === 'cmp' && o[1].t === 'imm') { const j = jsConst(BigInt(o[1].v), this.desc); if (j !== null) return { kind: 'eq', a: v, b: j }; }
+      if (m === 'cmp' && o[1].t === 'imm') {
+        const j = jsConst(BigInt(o[1].v), this.desc);
+        if (j !== null) {
+          const test = { kind: 'eq', a: v, b: j };
+          if (!isW(o[0]) && (j === 'undefined' || j === 'null') && fa.guardedShape !== undefined) test.immediateCheck = { reg: ra, fact: fa };
+          return test;
+        }
+      }
       if (m === 'cmp' && rk(o[1]) === regs.numberTag) return { kind: 'bool', hs: `$isInt32(${v})` };
       // a JS value word against a constant word in a register (a number literal too wide for an immediate)
       if (m === 'cmp' && !isW(o[0]) && o[1].t === 'reg' && F[rk(o[1])] && F[rk(o[1])].k === 'c' && fa.t === 'v') { const j = jsConst(F[rk(o[1])].v, this.desc); if (j !== null) return { kind: 'eq', a: v, b: j }; }
@@ -2877,7 +2942,14 @@ export class Raiser {
     const rr = this.dep('R' + g, this.retRegs && this.retRegs.get(g));
     if (rr) for (const [r, sh] of Object.entries(rr)) if (C.def.has(r) && F[r] && F[r].k === 'rt' && (F[r].t === 'v' || F[r].t === '?')) F[r].shape = sh;
     if (C.async) { /* x0 is the promise */ }
-    else if (C.def.has('x0') && this.dep('r' + g, this.retFacts && this.retFacts.get(g))) { const rf = this.retFacts.get(g); F.x0 = RT(rf.t); if (rf.shape !== undefined) F.x0.shape = rf.shape; }
+    else if (C.def.has('x0')) {
+      const rf = this.dep('r' + g, this.retFacts?.get(g));
+      if (rf && !rf.immediate) {
+        F.x0 = RT(rf.t);
+        if (rf.shape !== undefined) F.x0.shape = rf.shape;
+        if (rf.guardedShape !== undefined) F.x0.guardedShape = rf.guardedShape;
+      }
+    }
   }
 
   /** call of a Bun JS builtin compiled into the image: the host's own builtin, x0 = this, x1..xk =
@@ -3462,7 +3534,8 @@ export class Raiser {
       }
       // a load of such a slot: undefined / null read back as their words, for the code's own tests
       const sent = isLoad && !this.heap.off('int-sentinels') && ((f.rep === 5 && ws[k] && t === 'w') || (f.rep === 8 && !ws[k] && t === 'i')) ? f.rep : undefined;
-      plan.push({ r, t, name: f.name, e, gs: !isLoad && F[r] && F[r].gs, off, sf: !isLoad ? F[r] : undefined, sent });
+      const optionalDouble = isLoad && f.rep === 10 && !!this.desc.programTables?.layoutReps?.doubleEmpty;
+      plan.push({ r, t, name: f.name, e, gs: !isLoad && F[r] && F[r].gs, off, sf: !isLoad ? F[r] : undefined, sent, optionalDouble });
     }
     const obj = usedLocal(br);
     if (plan.some((p) => p && p.priv !== undefined)) {
@@ -3483,7 +3556,7 @@ export class Raiser {
         if (isLoad && (p.t === 'cv' || p.t === 'v')) { const ff = this.dep('F' + shape + ':' + p.off, this.fieldFacts && this.fieldFacts.get(shape + ':' + p.off)); if (ff && ff.shape !== undefined) p.shape = ff.shape; }
         else if (!isLoad) this.noteField(shape + ':' + p.off, p.sf);
       }
-      if (isLoad && p.t === 'cv') { setRt(p.r, 'v', acc); F[p.r].cptr = true; if (p.c3) F[p.r].c3 = true; if (p.shape !== undefined) F[p.r].shape = p.shape; } else if (isLoad) { setRt(p.r, p.t, p.sent ? `$isent${p.sent}(${acc})` : acc); if (p.shape !== undefined) F[p.r].shape = p.shape; }
+      if (isLoad && p.t === 'cv') { setRt(p.r, 'v', acc); F[p.r].cptr = true; if (p.c3) F[p.r].c3 = true; if (p.shape !== undefined) F[p.r].shape = p.shape; } else if (isLoad) { setRt(p.r, p.t, p.sent ? `$isent${p.sent}(${acc})` : acc); if (p.shape !== undefined) F[p.r].shape = p.shape; if (p.optionalDouble) F[p.r].optionalDouble = true; }
       else if (p.gs) st(`Object.defineProperty(${obj}, ${JSON.stringify(p.name)}, { ...${p.e}, enumerable: true, configurable: true });`);
       else st(`${acc} = ${p.e};`);
     }
@@ -5154,6 +5227,12 @@ export class Raiser {
       if (!re) return fail('stub:NewRegExpLiteral-args');
       return set('x0', 'v', re);
     }
+    // The bare site form can read the property before the argument expressions run, including for a primitive receiver.
+    if (name === 'ReadMethodAtSiteUnlessReceiverFindsIt') {
+      const receiver = val('x2'), key = this.siteKey(cnum('x9'));
+      if (receiver === null || key === null) return fail('stub:ReadMethodAtSiteUnless-args');
+      return set('x0', 'v', `${receiver}[${key}]`);
+    }
     // the builtin's own method when the receiver is a string (x0 = 0: the inlined builtin path), else its property
     if ((m = /^ReadMethodAtSiteUnlessReceiverFindsIt\.(\w+)\.n0$/.exec(name))) {
       const r = val('x2'), nm = this.builtinMethodName(m[1]);
@@ -5161,7 +5240,13 @@ export class Raiser {
       const own = /^Array/.test(m[1]) ? `Array.isArray(${r})` : `typeof ${r} === "string"`;
       return set('x0', '?', `(${own} ? 0 : ${r}[${JSON.stringify(nm)}])`);
     }
-    // the method ReadMethodAtSiteUnlessReceiverFindsIt left in x10 (0 = the builtin's own) called on x8 with x0..
+    // The bare site's eager read supplies the actual method, so the call uses the by-value path.
+    if ((m = /^CallMethodOfAnyReceiverThatMayBeUnread\.ByValue\.n(\d+)$/.exec(name))) {
+      const callee = F.x10?.t === 'v' ? val('x10') : null, receiver = val('x8'), args = this.argList(+m[1], F, F0, usedLocal);
+      if (callee === null || receiver === null || args.includes(null)) return fail('stub:CallMethodOfAnyReceiverThatMayBeUnread-args');
+      return set('x0', 'v', `Reflect.apply(${callee}, ${receiver}, [${args.join(', ')}])`);
+    }
+    // the method ReadMethodAtSiteUnlessReceiverFindsIt's named form left in x10 (0 = the builtin's own)
     if ((m = /^CallMethodOfAnyReceiverThatMayBeUnread\.(\w+)\.n(\d+)$/.exec(name))) {
       const nm = this.builtinMethodName(m[1]), thisv = val('x8'), fn = val('x10'), args = this.argList(+m[2], F, F0, usedLocal);
       if (!nm || thisv === null || fn === null || args.includes(null)) return fail('stub:CallMethodOfAnyReceiverThatMayBeUnread-args');

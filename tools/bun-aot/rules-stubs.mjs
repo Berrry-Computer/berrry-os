@@ -261,6 +261,14 @@ export function refineStub(R, name, target) {
     const n = callArgc(R, target);
     return n === null ? name : `${name}.UnderNameWithColumn.n${n}`;
   }
+  if (name === 'CallMethodOfAnyReceiverThatMayBeUnread') {
+    const entry = decode(R.img.word(target), target);
+    if (entry.mnemonic !== 'cbnz' || reg(entry.ops[0]) !== 'x10') return name;
+    const call = entry.sem.br.target;
+    if (!/^CallValue(?:\.|$)/.test(R.stubName(call) || '')) return name;
+    const n = callArgc(R, call);
+    return n === null ? name : `${name}.ByValue.n${n}`;
+  }
   // a constant concatenation the map leaves bare (v5): the variant by the body. Each constant part is loaded
   // first (`add x17, x26, #k; ldr w16, [x17, xR, lsl #2]; cbz w16; add xR, x25, x16, lsl #3`), part order
   // x11, x12, x3; a body with one constant jumps into the two- or three-part joiner, which a named sibling tells
