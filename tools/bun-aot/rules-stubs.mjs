@@ -132,6 +132,9 @@ export function refineStub(R, name, target) {
     const W = bl.sem.br.target;
     if (t(0, W) === 'ldur x11,[x26,#-0x18]' && t(1, W) === 'mov w12,w9' && t(2, W).startsWith('ldr x0,[x11,x12,lsl')) return `CreateConstantAtSite.BuiltinCell(${mv[1]})`;
     if (R.inlineSig && R.inlineSig(W) === 'CreateConstant.String') return `CreateConstantAtSite.String(${mv[1]})`;
+    // W = the key-cell table's entry (`ldr x11, [x26, #keyCells]; mov w12, w9; ldr w0, [x11, x12, lsl #2]`, the map's
+    // CreateConstant.Key): a property key (2.1.339 f2231, a switch over identifiers) -> .Key
+    if (R.map && R.map.target(W) && R.map.target(W).name === 'CreateConstant.Key') return `CreateConstantAtSite.Key(${mv[1]})`;
     return name;
   }
   // v5 names the int64 -> JS number entries plain `BoxNumber`: `sxtw x9, w10; cmp x9, x10; b.ne; add x10, x27,
@@ -191,6 +194,14 @@ export function refineStub(R, name, target) {
     const i0 = decode(R.img.word(target), target), i1 = decode(R.img.word(target + 4), target + 4);
     if (format(i0).replace(/, /g, ',') !== 'tst x8,x28' || i1.mnemonic !== 'b.ne') return name;
     const g = i1.sem.br.target, m = decode(R.img.word(g), g), j = decode(R.img.word(g + 4), g + 4);
+    // the identifier from the call site (`mov x9, #identifier; bl BODY`; the body keeps it in x10 and the failed
+    // tests reach the by-name call's own frame, `stp x29, x30`): ...nN#x9, the rule reads the caller's x9 (2.1.339
+    // f2839, `s.replace(re, "")` with a fast path for a string and a RegExp)
+    if (g > target && g - target <= 0x400 && format(m).replace(/, /g, ',') === 'stp x29,x30,[sp,#-0x10]!') {
+      let n = 0, keeps = false;
+      for (let a = target + 8; a < g; a += 4) { const t = format(decode(R.img.word(a), a)).replace(/, /g, ','), q = /^tst x([0-5]),x28$/.exec(t); if (q) n = Math.max(n, +q[1] + 1); if (t === 'mov x10,x9') keeps = true; }
+      return keeps ? `CallMethodOfBuiltinClass.Inline.n${n}#x9` : name;
+    }
     if (g <= target || g - target > 0x200 || m.mnemonic !== 'mov' || reg(m.ops[0]) !== 'x9' || m.ops[1].t !== 'imm' || j.mnemonic !== 'b' || !j.sem.br) return name;
     const gt = j.sem.br.target, gw = [0, 1, 3, 5].map((k) => format(decode(R.img.word(gt + 4 * k), gt + 4 * k)).replace(/, /g, ','));
     if (gw[0] !== 'ldur x17,[x26,#0x28]' || gw[1] !== 'cmp sp,x17' || gw[2] !== 'tst x8,x28' || gw[3] !== 'ldurb w17,[x8,#0xf]') return name;
@@ -518,8 +529,9 @@ export function stubRule(R, name, c) {
     set('x0', 'w', `(${e} ? 1 : 0)`); return true;
   }
   // two string cells (x11, x12) that are not the same cell -> w0 = 0/1; StringsAreEqual: the same, the cells
-  // compared first (2.1.339 f1738)
-  if (/^(Distinct)?StringsAreEqual(\.|$)/.test(name)) {
+  // compared first (2.1.339 f1738); NullableStringsAreEqual: either may also be a non-cell word (null,
+  // undefined), equal only to the same word (2.1.339 f1994, a search of a list of strings)
+  if (/^(Distinct|Nullable)?StringsAreEqual(\.|$)/.test(name)) {
     const a = val('x11'), b = val('x12');
     if (a === null || b === null) { fail('stub:DistinctStringsAreEqual-args'); return true; }
     set('x0', 'w', `(${a} === ${b} ? 1 : 0)`); return true;
