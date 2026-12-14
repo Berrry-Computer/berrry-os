@@ -2916,6 +2916,7 @@ function create(opts) {
   // Answers that only change when JS changes them, left in C from the start.
   constSet('net_frame_peek', 0);          // no virtual LAN wire
   constSet('midi_stream_service', 0);   // no stream queued yet (onMidiBusy)
+  constSet('cs_released', 0);           // always 0 here (see imports.cs_released)
   inputConst();
   mouseConst();
   // importStats: count calls per import (the perf line prints the top ones;
