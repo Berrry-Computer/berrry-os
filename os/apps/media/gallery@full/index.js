@@ -1,4 +1,6 @@
 var chrome = require('./_chrome.js');
+var dither = require('_photo_dither');
+var gallerySettings = require('_gallery_settings');
 // The device photo library (iOS PhotoKit, Android MediaStore): lib/_photos.js. Source
 // 'library' browses it by album; 'local' is the folder scan below.
 var Photos = require('_photos');
@@ -163,15 +165,16 @@ function buildPages(geom) {
 // env.image aspect-FITS into its rect, so to COVER we scale the image up to the
 // larger of the two ratios and clip to the cell. Falls back to a plain fit if
 // dimensions are unavailable. Runs inside a thumbnail's texture (0,0 = cell).
-function drawThumb(ctx, env, path, x, y, w, h) {
+function drawThumb(ctx, env, path, x, y, w, h, mode, levels) {
   var info = env.imageInfo(path);
+  var bounds = { x: x, y: y, w: w, h: h };
   ctx.clip(x, y, w, h);
   if (info && info.width > 0 && info.height > 0) {
     var cover = Math.max(w / info.width, h / info.height);
     var dw = Math.round(info.width * cover), dh = Math.round(info.height * cover);
-    env.image(path, x + Math.floor((w - dw) / 2), y + Math.floor((h - dh) / 2), dw, dh, (!layersAnimate(env) ? { dither: 'bayer', levels: 8 } : undefined));
+    dither.draw(ctx, env, path, x + Math.floor((w - dw) / 2), y + Math.floor((h - dh) / 2), dw, dh, mode, bounds, levels);
   } else {
-    env.image(path, x, y, w, h, (!layersAnimate(env) ? { dither: 'bayer', levels: 8 } : undefined));
+    dither.draw(ctx, env, path, x, y, w, h, mode, bounds, levels);
   }
   ctx.unclip();
 }
@@ -270,9 +273,9 @@ function dayDraw(env, label) {
   };
 }
 
-function thumbDraw(env, path) {
+function thumbDraw(env, path, mode, levels) {
   return function(c, e, it) {
-    if (path) { drawThumb(c, env, path, 0, 0, it.w, it.h); return; }
+    if (path) { drawThumb(c, env, path, 0, 0, it.w, it.h, mode, levels); return; }
     c.setColor('#E0E0E0');     // a library thumbnail still being made
     c.fillRect(0, 0, it.w, it.h);
   };
@@ -308,6 +311,7 @@ function gridTree(env, G) {
       draw: albumsDraw(env, G.albums, G.W, G.albumRowH)
     }).enter({ opacity: 1, scale: 1 }));
   } else if (G.pages) {
+    var prefs = gallerySettings.read(env), mode = prefs.mode.id;
     var ents = G.pages[G.page] || [], yy = G.gridY, pressedAt = null;
     for (var e = 0; e < ents.length; e++) {
       var ent = ents[e];
@@ -324,7 +328,8 @@ function gridTree(env, G) {
         var tp = im.asset ? (Photos.thumb(env, im.asset, G.cellW) || '') : im.path;
         kids.push(U.canvas({
           key: 'photo:' + im.id, x: cx, y: yy, w: G.cellW, h: G.cellH,
-          deps: [tp, im.modified, G.cellW, G.cellH], draw: thumbDraw(env, tp)
+          deps: [tp, im.modified, G.cellW, G.cellH, mode, prefs.levels],
+          draw: thumbDraw(env, tp, mode, prefs.levels)
         }).on({ tap: 'img:' + im.id }).transition(U.FADE));
         if (pressing(env, cx, yy, G.cellW, G.cellH)) pressedAt = { x: cx, y: yy };
       }

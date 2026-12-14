@@ -37,6 +37,8 @@
 // at its end, and without env.layers the chrome tree is painted by render().
 
 var chrome = require('./_chrome.js');
+var dither = require('_photo_dither');
+var gallerySettings = require('_gallery_settings');
 
 var MAX_ZOOM = 4, DTAP_ZOOM = 2.5, DTAP_MS = 400;
 
@@ -89,14 +91,15 @@ function zoomAbout(g, z, r, f0x, f0y, fx, fy) {
   return clampZoom(g, { path: z.path, k: k, ox: cx - g.W / 2, oy: cy - g.top - g.h / 2 });
 }
 
-function drawPhoto(ctx, env, path, g, z, dx, dy) {
+function drawPhoto(ctx, env, path, g, z, dx, dy, mode, levels) {
   ctx.setColor(THEME.bg);
   ctx.fillRect(dx, dy, g.W, g.h);
+  var bounds = { x: dx, y: dy, w: g.W, h: g.h };
   if (g.iw > 0 && g.ih > 0) {
     var R = photoRect(g, z);
-    env.image(path, R.x + dx, R.y - g.top + dy, R.w, R.h, (!layersAnimate(env) ? { dither: 'bayer', levels: 8 } : undefined));
+    dither.draw(ctx, env, path, R.x + dx, R.y - g.top + dy, R.w, R.h, mode, bounds, levels);
   } else {
-    env.image(path, dx, dy, g.W, g.h, (!layersAnimate(env) ? { dither: 'bayer', levels: 8 } : undefined));
+    dither.draw(ctx, env, path, dx, dy, g.W, g.h, mode, bounds, levels);
   }
 }
 
@@ -110,7 +113,9 @@ function ensureCards(env) {
   var g = _geo, z = _z;
   if (!g || !z || !g.iw) return false;
   var L = env.layers, m = texMargin(g), tw = g.W + 2 * m, th = g.h + 2 * m;
-  var key = [z.path, z.k, z.ox, z.oy, g.W, g.h].join('|');
+  var prefs = gallerySettings.read(env);
+  var mode = prefs.mode.id;
+  var key = [z.path, z.k, z.ox, z.oy, g.W, g.h, mode, prefs.levels].join('|');
   if (!_tex || key !== _texKey) {
     // The band's own photo rect, shifted into the texture by the margin (a
     // wider band would change the cover fit). env.image targets the texture.
@@ -118,7 +123,8 @@ function ensureCards(env) {
       c.setColor(THEME.bg);
       c.fillRect(0, 0, tw, th);
       var R = photoRect(g, z);
-      env.image(z.path, R.x + m, R.y - g.top + m, R.w, R.h, (!layersAnimate(env) ? { dither: 'bayer', levels: 8 } : undefined));
+      dither.draw(c, env, z.path, R.x + m, R.y - g.top + m, R.w, R.h, mode,
+                  { x: 0, y: 0, w: tw, h: th }, prefs.levels);
     };
     var id = L.paint(tw, th, paintIt, _tex || 0);
     if (!id && _tex) id = L.paint(tw, th, paintIt, 0);   // a new engine forgot the old id
@@ -398,6 +404,7 @@ function prepare(env, scan) {
 
   var top = chrome.headerTop(env);
   var btnH = uiTouchSize(env, 50, { min: 48, max: 76 });
+  var prefs = gallerySettings.read(env);
   var botH = confirm ? uiTouchSize(env, 140, { min: 132, max: 210 }) : 0;
   var bandH = H - top - botH;
   var info = env.imageInfo(cur.path);
@@ -414,7 +421,8 @@ function prepare(env, scan) {
   if (_saved && _saved.path !== cur.path) _saved = null;
   var title = (_saved && _saved.text) || ((s.index + 1) + ' / ' + roll.length + (z.k > 1 ? '  ' + (Math.round(z.k * 10) / 10) + '×' : ''));
   return { W: W, H: H, roll: roll, index: s.index, cur: cur, confirm: confirm, z: z,
-           top: top, btnH: btnH, botH: botH, bandH: bandH, info: info, geo: geo, title: title };
+           top: top, btnH: btnH, botH: botH, bandH: bandH, info: info, geo: geo, title: title,
+           mode: prefs.mode.id, levels: prefs.levels };
 }
 
 // ---- chrome tree (declarative tier) -----------------------------------------
@@ -477,7 +485,7 @@ function viewerRender(ctx, env, scan, laid) {
   var band = { x: 0, y: top, w: W, h: bandH };
   var pageVersion = function(i) {
     var r = roll[i];
-    return r ? [r.path, W, bandH] : null;
+    return r ? [r.path, W, bandH, F.mode, F.levels] : null;
   };
   var drawPage = function(i) {
     return function() {
@@ -486,14 +494,14 @@ function viewerRender(ctx, env, scan, laid) {
       var inf = i === index ? F.info : env.imageInfo(r.path);
       var g = { W: W, top: top, h: bandH, iw: inf && inf.width > 0 ? inf.width : 0,
                 ih: inf && inf.height > 0 ? inf.height : 0 };
-      drawPhoto(ctx, env, r.path, g, { k: 1, ox: 0, oy: 0 }, 0, top);
+      drawPhoto(ctx, env, r.path, g, { k: 1, ox: 0, oy: 0 }, 0, top, F.mode, F.levels);
     };
   };
 
   if (z.k > 1) {
     // Zoomed: drawn every time (a page layer holds the 1x photo for swipes).
     ctx.clip(0, top, W, bandH);
-    drawPhoto(ctx, env, F.cur.path, geo, z, 0, top);
+    drawPhoto(ctx, env, F.cur.path, geo, z, 0, top, F.mode, F.levels);
     ctx.unclip();
   } else if (env.layer) {
     env.layer('gp:' + index, band, pageVersion(index), drawPage(index));

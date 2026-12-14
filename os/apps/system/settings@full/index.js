@@ -28,6 +28,7 @@ function linkRow(ctx, env, label, y, h, id) {
 // Installing is manual for now: the row opens the APK URL in the browser.
 var intents = require('./_intents.js');
 var AGENTS = require('_agents');
+var gallerySettings = require('_gallery_settings');
 var _updateCheckAt = 0;   // a tap on the row asked the service to check
 
 function updaterState(env) {
@@ -68,8 +69,25 @@ module.exports = {
   // Input is handled here; render() is draw-only.
   onInput(events, env) {
     return eachInputEvent(env, events, function() {
-      if (handleBack(env)) return true;
       var hit = env.input.hit;
+      if (env.scratch('galleryDitherOpen')) {
+        if (backPressed(env)) {
+          env.scratch('galleryDitherOpen', false);
+          return claimed();
+        }
+        var saved = gallerySettings.select(env, hit);
+        if (saved != null) {
+          env.scratch('galleryDitherSaveError', !saved);
+          return claimed();
+        }
+        return false;
+      }
+      if (handleBack(env)) return true;
+      if (hit === 'open_gallery_dither') {
+        env.scratch('galleryDitherOpen', true);
+        env.scratch('galleryDitherSaveError', false);
+        return claimed();
+      }
       if (hit === 'default_home' && hostSupports(env, 'androidJni')) {
         require('_android').openSettings(env, 'android.settings.HOME_SETTINGS');
         return true;
@@ -140,6 +158,7 @@ module.exports = {
 };
 
 function settingsTree(env) {
+  if (env.scratch('galleryDitherOpen')) return galleryDitherTree(env);
   var W = env.w;
   var H = env.h;
   var s = env.state;
@@ -197,6 +216,7 @@ function settingsTree(env) {
   }
 
   var blocks = items.map(settingBlock);
+  blocks.push(linkBlock('Gallery dithering', 'open_gallery_dither'));
   if (hostSupports(env, 'androidJni')) blocks.push(linkBlock('Default Home', 'default_home'));
   // Fx key + model live in the iOS keychain; the host's own sheet edits them.
   if (env.agents && env.agents.configure && provs.indexOf('fx') >= 0) blocks.push(linkBlock('Fx setup', 'agent_setup'));
@@ -288,6 +308,45 @@ function settingsTree(env) {
           }
         }
       });
+    })
+  ]);
+}
+
+function galleryDitherTree(env) {
+  var prefs = gallerySettings.read(env);
+  var showLevels = prefs.mode.id === 'hatch-floyd';
+  var saveError = !!env.scratch('galleryDitherSaveError');
+  var top = uiHeaderHeight(env);
+  var buttonH = uiTouchSize(env, 56);
+  var buttonW = Math.floor((env.w - PAD * 2 - GAP * 2) / 3);
+  return ui.zstack({ key: 'galleryDither' }, [
+    ui.header(env, 'Gallery dithering'),
+    ui.canvas({
+      key: 'choices', x: 0, y: top, w: env.w, h: env.h - top, zones: true,
+      deps: [prefs.mode.id, prefs.levels, saveError, buttonH, buttonW],
+      draw: function(ctx, e) {
+        ctx.clear(THEME.bg);
+        ctx.setColor(THEME.ink);
+        gallerySettings.modes.forEach(function(mode, i) {
+          drawButton(ctx, e, mode.label, PAD + (i % 3) * (buttonW + GAP),
+                     GAP + Math.floor(i / 3) * (buttonH + GAP), buttonW, buttonH,
+                     'dither:' + mode.id, { filled: mode.id === prefs.mode.id, size: FONT.small });
+        });
+        var y = GAP + Math.ceil(gallerySettings.modes.length / 3) * (buttonH + GAP);
+        if (showLevels) {
+          y = sectionLabel(ctx, e, 'Gray levels', y + GAP, {});
+          gallerySettings.grayLevels.forEach(function(count, i) {
+            drawButton(ctx, e, String(count), PAD + i * (buttonW + GAP), y,
+                       buttonW, buttonH, 'dither:levels:' + count, { filled: count === prefs.levels });
+          });
+          y += buttonH + GAP;
+        }
+        if (saveError) {
+          ctx.setFont(FONT.small);
+          ctx.setColor(THEME.ink);
+          ctx.fillText("Couldn't save Gallery settings", PAD, y);
+        }
+      }
     })
   ]);
 }

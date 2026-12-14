@@ -93,6 +93,8 @@ function photoSession() {
   var _rotated = null;     // rotated luma in display orientation
   var _previewLuma = null; // tone-mapped luma for e-ink preview
   var _displayLuma = null; // last accepted luma frame shown on screen
+  var _previewChroma = null;
+  var _uPlane = {}, _vPlane = {};
   var _hist = null;        // reused 256-bin histogram for preview tone mapping
   var _lastPreviewAt = 0;
   var _lastFrameGrabAt = 0;
@@ -806,7 +808,29 @@ function photoSession() {
 
   // ---- per-frame --------------------------------------------------------------
 
-  function grabFrame(env) {
+  function readChromaPlane(jni, planes, index, width, height, out) {
+    var plane = jni.callStaticSync('java/lang/reflect/Array', 'get',
+      '(Ljava/lang/Object;I)Ljava/lang/Object;', [planes, index]);
+    if (!(plane > 0)) return false;
+    var buffer;
+    try {
+      out.rowStride = jni.callSync(plane, 'getRowStride', '()I', []);
+      out.pixelStride = jni.callSync(plane, 'getPixelStride', '()I', []);
+      if (!(out.pixelStride > 0) || out.rowStride < (width - 1) * out.pixelStride + 1) return false;
+      buffer = jni.callSync(plane, 'getBuffer', '()Ljava/nio/ByteBuffer;', []);
+      if (!(buffer > 0)) return false;
+      // The final row can omit padding, including the unused byte of an
+      // interleaved UV pair. Only require bytes we actually sample.
+      var need = (height - 1) * out.rowStride + (width - 1) * out.pixelStride + 1;
+      if (!out.data || out.data.length !== need) out.data = new Uint8Array(need);
+      return jni.readBuffer(buffer, out.data) === need;
+    } finally {
+      if (buffer > 0) jni.release(buffer);
+      jni.release(plane);
+    }
+  }
+
+  function grabFrame(env, wantChroma) {
     if (_state !== 'live' || !_reader) return false;
     var now = Date.now();
     var interval = activeFrameInterval(now);
@@ -877,6 +901,18 @@ function photoSession() {
     var sw = _camW, sh = _camH;
     var rotW = _rotW;
     var front = !!(env.state && env.state.lens);
+    _previewChroma = null;
+    if (wantChroma) {
+      try {
+        var cw = Math.ceil(sw / 2), ch = Math.ceil(sh / 2);
+        if (readChromaPlane(env.jni, planes, 1, cw, ch, _uPlane) &&
+            readChromaPlane(env.jni, planes, 2, cw, ch, _vPlane)) {
+          _previewChroma = { u: _uPlane, v: _vPlane, front: front };
+        }
+      } catch (e) {
+        // A luma-only preview is still usable if the host can't read chroma.
+      }
+    }
     for (var y = 0; y < sh; y++) {
       var srcRow = y * rstride;
       var dstCol = sh - 1 - y;
@@ -1311,6 +1347,7 @@ function photoSession() {
     _aeStateKey = releaseHandle(env, _aeStateKey);
     _camW = _camH = _rowStride = _rotW = _rotH = 0;
     _stridebuf = null; _rotated = null; _previewLuma = null; _displayLuma = null; _hist = null;
+    _previewChroma = null; _uPlane = {}; _vPlane = {};
     _lastPreviewAt = 0; _lastFrameGrabAt = 0; _lastSharpness = 0; _focusScanUntil = 0; _stableFrames = 0;
     _jpegDisabled = false; _capturing = false; _pendingJpegOrientation = 90;
     _flashSeq = 'idle'; _lastAeState = -1; _flashDeadline = 0;
@@ -1343,8 +1380,8 @@ function photoSession() {
   // grabFrame refreshes _rotated in place; it returns false on ticks where no
   // NEW image is ready yet (2-buffer reader pulled at ~10Hz). The last good
   // frame stays in preview() so the screen doesn't flicker between pulls.
-  function pullFrame(env) {
-    var gotFrame = grabFrame(env);
+  function pullFrame(env, wantChroma) {
+    var gotFrame = grabFrame(env, wantChroma);
     if (gotFrame) {
       acceptPreviewFrame(!_displayLuma);
       if (!_focusScanUntil) schedulePreviewTimer(env);
@@ -1372,6 +1409,7 @@ function photoSession() {
     // frame reports the real geometry.
     frameSize: function() { return [_rotW || W, _rotH || H]; },
     preview: function() { return _displayLuma || _previewLuma || _rotated; },
+    previewChroma: function() { return _previewChroma; },
     state: function() { return _state; },        // init|no_perm|opening|configuring|live|error
     statusMsg: function() { return _statusMsg; },
     camCount: function() { return _camCount; },

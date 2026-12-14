@@ -9,6 +9,8 @@
 //   null (Kindle): drawUnavailable.
 
 var Camera = require('_camera');
+var gallerySettings = require('_gallery_settings');
+var photoDither = require('_photo_dither');
 
 var _cam = Camera.photoSession();
 var STEP_EV = _cam.STEP_EV, MAX_EV = _cam.MAX_EV;
@@ -22,6 +24,7 @@ var _lastSavedMsg = '';  // de-dupes the post-save thumbnail rescan
 var _focusAt = null;        // {x,y,until} tap-to-focus reticle
 var _savedToastUntil = 0;   // epoch ms to keep the "Saved" chip visible until
 var _frameN = 0;            // preview frames pulled; the preview card's deps
+var _hatchedPreview = null;
 
 function nativeUi(env) { return Camera.backend(env) === 'native'; }
 function camera2(env) { return Camera.backend(env) === 'camera2'; }
@@ -88,6 +91,7 @@ function destroy(env) {
   if (nativeUi(env)) return require('./_native_camera.js').destroy(env);
   if (!camera2(env)) return;
   _cam.close(env);   // allows ensureOpen to re-open on re-navigation
+  _hatchedPreview = null;
   resetUi();
 }
 
@@ -190,6 +194,9 @@ function cameraTick(env) {
   var now = Date.now();
   _cam.tick(env, now);
   var LW = env.w, LH = env.h;
+  var prefs = gallerySettings.read(env), mode = prefs.mode.id;
+  var gotFrame = _cam.pullFrame(env, mode === 'hatch');
+  if (gotFrame) _frameN++;
 
   // Full-bleed preview (cover: fill the screen, crop the overflow).
   // fb_blit_luma clips to the framebuffer, so an oversized dst rect is safe.
@@ -208,10 +215,20 @@ function cameraTick(env) {
   // pullFrame keeps the last good frame, so the preview doesn't flicker to
   // status text between pulls. A new frame bumps _frameN: the preview card's
   // only reason to repaint while live.
-  if (_cam.pullFrame(env)) _frameN++;
   var preview = _cam.preview();
+  var chroma = mode === 'hatch' && _cam.previewChroma();
+  if (chroma && preview) {
+    if (!_hatchedPreview || _hatchedPreview.length !== sw * sh) {
+      _hatchedPreview = new Uint8Array(sw * sh);
+      gotFrame = true;
+    }
+    if (gotFrame) photoDither.previewHatch(preview, sw, sh, chroma, _hatchedPreview);
+    preview = _hatchedPreview;
+  }
   var camState = _cam.state();
   var f = { live: !!(camState === 'live' && preview), camState: camState, preview: preview,
+            prefs: prefs, previewDither: mode === 'atkinson' || mode === 'none' ? mode : 'bayer',
+            previewLevels: chroma ? 8 : 16,
             sw: sw, sh: sh, rect: [draw_x, draw_y, draw_w, draw_h], frameN: _frameN,
             countdown: 0, focus: null, toast: false, flash: false };
 
@@ -247,7 +264,8 @@ function cameraTick(env) {
 function drawPreview(ctx, env, g, f) {
   ctx.setColor(THEME.bg); ctx.fillRect(0, 0, g.LW, g.LH);
   if (f.live) {
-    ctx.blitLuma(f.preview, f.sw, f.sh, f.rect[0], f.rect[1], f.rect[2], f.rect[3], { dither: 'bayer', levels: 16 });
+    ctx.blitLuma(f.preview, f.sw, f.sh, f.rect[0], f.rect[1], f.rect[2], f.rect[3],
+                 { dither: f.previewDither, levels: f.previewLevels });
     // Tap-to-focus zone: only the central band between the top and bottom
     // controls, so chip taps never get swallowed by it.
     var fzTop = g.topY + g.chipH + 8, fzBot = g.setY - 8;
@@ -258,7 +276,7 @@ function drawPreview(ctx, env, g, f) {
   }
 }
 
-function drawControls(ctx, env, g) {
+function drawControls(ctx, env, g, prefs) {
   var s = env.state, LW = g.LW, edge = g.edge, chipH = g.chipH, topY = g.topY;
   var controlGap = g.controlGap, setY = g.setY;
 
@@ -317,7 +335,9 @@ function drawControls(ctx, env, g) {
   ctx.setColor(THEME.ink); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(tx, ty, th, th); ctx.setLineWidth(1);
   if (_lastShot) {
     ctx.clip(tx + 2, ty + 2, th - 4, th - 4);
-    env.image(_lastShot, tx + 2, ty + 2, th - 4, th - 4);
+    var bounds = { x: tx + 2, y: ty + 2, w: th - 4, h: th - 4 };
+    photoDither.draw(ctx, env, _lastShot, bounds.x, bounds.y, bounds.w, bounds.h,
+                     prefs.mode.id, bounds, prefs.levels);
     ctx.unclip();
   }
   env.hitZone(tx - 3, ty - 3, th + 6, th + 6, 'open_gallery');
@@ -367,6 +387,8 @@ function drawOverlays(ctx, env, g, f) {
 // controls. On INK the frame cadence is unchanged, but the damage is.
 function cameraTree(env, f) {
   var s = env.state, g = camGeom(env), W = env.w, H = env.h;
+  var prefs = f.prefs;
+  var mode = prefs.mode.id;
   var pr = env.input.pressed || null;  // lint-render-input: allow
   function card(key, z, deps, draw) {
     return ui.canvas({
@@ -375,10 +397,11 @@ function cameraTree(env, f) {
     }).enter({ opacity: 1, scale: 1 });
   }
   return ui.zstack({ key: 'camera' }, [
-    card('preview', 10, [f.live, f.live ? f.frameN : (_cam.statusMsg() || f.camState), f.rect],
+    card('preview', 10, [f.live, f.live ? f.frameN : (_cam.statusMsg() || f.camState),
+                         f.rect, f.previewDither, f.previewLevels],
          function (ctx) { drawPreview(ctx, env, g, f); }),
-    card('controls', 20, [pr, s.lens, s.timerSec, !!s.bw, s.ev, _flashOn, _cam.camCount(), _lastShot],
-         function (ctx) { drawControls(ctx, env, g); }),
+    card('controls', 20, [pr, s.lens, s.timerSec, !!s.bw, s.ev, _flashOn, _cam.camCount(), _lastShot, mode, prefs.levels],
+         function (ctx) { drawControls(ctx, env, g, prefs); }),
     card('overlay', 30, [f.countdown, f.focus && [f.focus.x, f.focus.y], f.toast, f.flash],
          function (ctx) { drawOverlays(ctx, env, g, f); })
   ]);
