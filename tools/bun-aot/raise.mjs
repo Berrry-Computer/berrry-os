@@ -2059,6 +2059,9 @@ export class Raiser {
                 case 'and': e = (ea.c !== undefined && ea.c < 0x80000000n) || (eb.c !== undefined && eb.c < 0x80000000n) ? `(${A} & ${Bv})` : null; break;
                 case 'lsl': e = eb.c !== undefined ? `(${A} * ${2 ** Number(eb.c)})` : null; break;
                 case 'lsr': case 'asr': e = eb.c !== undefined ? `Math.floor(${A} / ${2 ** Number(eb.c)})` : null; break;
+                // a word packed from small parts (16-bit code units for StringOfCodeUnits, 2.1.339 f2099): exact
+                // below 2^53 ($or64 falls back to BigInt past it); a header word's tag byte is the cellhdr rule's
+                case 'orr': e = eb.c !== undefined && eb.c >= 1n << 53n ? null : `$or64(${A}, ${Bv})`; break;
                 default: e = null;
               }
             }
@@ -3876,9 +3879,10 @@ export class Raiser {
     }
     // ---- a call with a counted argument list (more than 8 arguments, or a count the name does not carry): x10 callee,
     // x8 this, x9 = the count, the first 8 in x0..x7, the rest in the caller's outgoing area [sp], [sp + 8], ...
-    if (/^CallValue(Cell)?WithCount(\.Ordinary)?$/.test(name)) {
+    // (CallCellWithCount: the callee known to be a cell, the same registers; 2.1.339 f2064 passes 79 arguments)
+    if (/^Call(Value(Cell)?|Cell|NotClosure)WithCount(\.Ordinary)?$/.test(name)) {
       const n = F.x9 && F.x9.k === 'c' ? Number(F.x9.v & 0xffffffffn) : null;
-      if (n === null || n > 64) return fail('stub:CallValueWithCount-count');
+      if (n === null || n > 1024) return fail('stub:CallValueWithCount-count');
       const args = this.argList(n, F, F0, usedLocal);
       const callee = val('x10'), thisv = val('x8');
       if (callee === null || thisv === null || args.includes(null)) return fail('stub:CallValueWithCount-args');
@@ -4104,8 +4108,8 @@ export class Raiser {
     // [...list] for an array (x1; x2 = slots kept free for what follows, 0 here) -> the copy, holes read as
     // undefined; 0 = not done here (not an array), the caller then appends the iterable (2.1.339 f1822)
     // re.test(s) for a regular expression literal (x1 = the RegExp, x2 = the string, x9 = its compiled matcher)
-    // -> w0 bit 0 = matched (2.1.339 f1822)
-    if (/^RegExpTest\.LiteralRecorded$/.test(name)) {
+    // -> w0 bit 0 = matched (2.1.339 f1822); ObjectRecorded: the same for a RegExp held in a variable (2.1.339 f2422)
+    if (/^RegExpTest\.(Literal|Object)Recorded$/.test(name)) {
       const re = val('x1'), sv = val('x2');
       if (re === null || sv === null) return fail('stub:RegExpTest-args');
       return set('x0', 'w', `(${re}.test(${sv}) ? 1 : 0)`);
@@ -4867,6 +4871,13 @@ export class Raiser {
     // referrer, x3 = fromCreatedRequire; void): module.children / require.cache bookkeeping, nothing a raised
     // program reads. The module itself is started by the module-state test and program call around it
     if (/->RecordRequire(WithRequirer)?$/.test(name)) return;
+    // a short string from code units packed 16 bits each into x1, w2 = how many (2.1.339 f2099: three); past
+    // three the word passes 2^53
+    if (/->StringOfCodeUnits$/.test(name)) {
+      const n = F.x2 && F.x2.k === 'c' ? Number(F.x2.v & 0xffffffffn) : null, w = val('x1');
+      if (n === null || n < 1 || n > 3 || w === null) return fail('stub:StringOfCodeUnits-args');
+      return set('x0', 'v', `$codeUnits(${w}, ${n})`);
+    }
     if (/->RequireModule$/.test(name)) {
       // (the ModuleID in the thunk, or in x10 at the call: `mov x10, #id; bl RequireModule`, 2.1.339 f4)
       const u = this.thunkImmOf(target, 'x10') ?? (F.x10 && F.x10.k === 'c' ? Number(F.x10.v) : null), src = u === null ? null : this.unitSource(u + 1), hm = this.desc.hostModules;
@@ -5801,6 +5812,8 @@ ${this.heap.prelude()}  const G = {};
   let $enumAt = 0;
   const $enumNext = (en, o, i) => { const O = Object(o); for (; i < en.n; i++) if (en.names[i] in O) { $enumAt = i; return en.names[i]; } $enumAt = i; return 0; };
   const $isImm = (v) => v === undefined || v === null || v === true || v === false;
+  const $or64 = (a, b) => (a >= 0 && b >= 0 && a < 9007199254740992 && b < 9007199254740992 ? (Math.floor(a / 4294967296) | Math.floor(b / 4294967296)) * 4294967296 + ((a | b) >>> 0) : Number(BigInt.asIntN(64, BigInt(a) | BigInt(b))));
+  const $codeUnits = (w, n) => { let s = ""; for (let k = 0; k < n; k++) s += String.fromCharCode(Math.floor(w / 2 ** (16 * k)) % 65536); return s; };
   const $isInt32 = (v) => typeof v === "number" && (v | 0) === v && !Object.is(v, -0);
   const $toInt32 = (x) => (x !== x ? 0 : x >= 2147483647 ? 2147483647 : x <= -2147483648 ? -2147483648 : Math.trunc(x));
   const $toInt64 = (x) => (x !== x ? 0 : x >= 9223372036854775807 ? 9223372036854775807 : x <= -9223372036854775808 ? -9223372036854775808 : Math.trunc(x));

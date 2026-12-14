@@ -119,6 +119,21 @@ export function refineStub(R, name, target) {
     if (a.mnemonic === 'ldur' && reg(a.ops[1].base) === 'x26' && (b.mnemonic === 'ldr' || b.mnemonic === 'ldur') && b.ops[1].t === 'mem' && reg(b.ops[1].base) === reg(a.ops[0]) && (w.mnemonic === 'mov' || w.mnemonic === 'movz') && reg(w.ops[0]) === 'x9' && w.ops[1].t === 'imm' && Number(w.ops[1].v) * 8 === b.ops[1].disp) return `BuiltinCell#${Number(w.ops[1].v)}`;
     return name;
   }
+  // a Map / Set method of a receiver proven a table (v5 `CallMethodOfProvenTable`, receiver x8, arguments x0..):
+  // checks of the receiver, `b FORM` on the fast path (a recognized body: MapHas.AnyValue), `mov w9, #identifier;
+  // b GENERIC` on the slow one -> CallMethodOfBuiltinClass.FORM.nN#identifier (2.1.339 f2559: `m.has(k)`)
+  if (name === 'CallMethodOfProvenTable' || name === 'CallMethodOfTable') {
+    let form = null, id = null;
+    for (let a = target, k = 0; k < 24 && (form === null || id === null); k++, a += 4) {
+      const i = decode(R.img.word(a), a), m = i.mnemonic;
+      if (m === 'mov' && reg(i.ops[0]) === 'x9' && i.ops[1].t === 'imm' && decode(R.img.word(a + 4), a + 4).mnemonic === 'b') { id = Number(i.ops[1].v); break; }
+      if (m === 'b' && i.sem && i.sem.br && form === null) { const g = i.sem.br.target, mt = R.map && R.map.target(g); form = (mt && mt.name) || (R.inlineSig && R.inlineSig(g)) || null; if (!form) return name; continue; }
+      if (m === 'ret' || m === 'bl' || m === 'br' || m === 'blr') return name;
+    }
+    const fam = form && form.replace(/\..*$/, ''), meth = fam && R.builtinMethodName(fam), n = { get: 1, has: 1, delete: 1, add: 1, set: 2 }[meth];
+    if (!meth || n === undefined || id === null || (R.ident(id) !== null && R.ident(id) !== meth && !R.idCheck)) return name;
+    return `CallMethodOfBuiltinClass.${fam}.n${n}#${id}`;
+  }
   // v5 names the per-register site-constant entries plain `CreateConstantAtSite` (the operand is the word after
   // the call, `udf #n`; the entry returns past it): `stp x29, x30; ...; ldur x9, [x29, #8]; ldur w9, [x9]; bl W;
   // mov xR, x0; ...`. W = `ldur x11, [x26, #-24]; mov w12, w9; ldr x0, [x11, x12, lsl #3]` (the instance's cell

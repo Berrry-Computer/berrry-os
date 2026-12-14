@@ -485,7 +485,9 @@ export function slotOfThunk(img, t) {
     const i = decode(img.word(a), a), m = i.mnemonic, br = i.sem.br;
     if ((m === 'mov' || m === 'movz') && i.ops[0].r === 'w9' && i.ops[1].t === 'imm' && Number(i.ops[1].v) % 8 === 0) slot = Number(i.ops[1].v);
     else if (br && br.kind === 'jump') { if (slot !== null) return slot >> 3; if (++j > 3) return null; a = br.target; continue; }
-    else if (!(m === 'mov' || m === 'movz' || m === 'movk')) return null;
+    // a thunk that reloads arguments from the caller's frame first (2.1.339: the map's bare `CallOperation`,
+    // `ldur x3, [x29, #-8]; ldur x4, [x29, #-0x10]; b <mov w9, #NewClass*8>`)
+    else if (!(m === 'mov' || m === 'movz' || m === 'movk' || ((m === 'ldur' || m === 'ldr') && i.ops[1] && i.ops[1].t === 'mem' && !i.ops[1].index && !i.writeback && i.ops[1].base && i.ops[1].base.r === 'x29'))) return null;
     a += 4;
   }
   return null;
