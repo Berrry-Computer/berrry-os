@@ -208,7 +208,12 @@ export function refineStub(R, name, target) {
   if (/^inline@/.test(name)) {
     const i0 = decode(R.img.word(target), target), i1 = decode(R.img.word(target + 4), target + 4);
     if (format(i0).replace(/, /g, ',') !== 'tst x8,x28' || i1.mnemonic !== 'b.ne') return name;
-    const g = i1.sem.br.target, m = decode(R.img.word(g), g), j = decode(R.img.word(g + 4), g + 4);
+    const g = i1.sem.br.target;
+    if (R.map?.target(g) && /^CallValue(\.|$)/.test(R.stubName(g) || '')) {
+      const n = callArgc(R, g);
+      if (n !== null) return `CallMethodOfBuiltinClassByValue.Any.n${n}`;
+    }
+    const m = decode(R.img.word(g), g), j = decode(R.img.word(g + 4), g + 4);
     // the identifier from the call site (`mov x9, #identifier; bl BODY`; the body keeps it in x10 and the failed
     // tests reach the by-name call's own frame, `stp x29, x30`): ...nN#x9, the rule reads the caller's x9 (2.1.339
     // f2839, `s.replace(re, "")` with a fast path for a string and a RegExp)
@@ -260,6 +265,14 @@ export function refineStub(R, name, target) {
     if (!readsSiteTable(R, target) && !readsSiteTable(R, target + 8)) return name;
     const n = callArgc(R, target);
     return n === null ? name : `${name}.UnderNameWithColumn.n${n}`;
+  }
+  if (name === 'CallMethodOfAnyReceiverThatMayBeUnread') {
+    const entry = decode(R.img.word(target), target);
+    if (entry.mnemonic !== 'cbnz' || reg(entry.ops[0]) !== 'x10') return name;
+    const call = entry.sem.br.target;
+    if (!/^CallValue(?:\.|$)/.test(R.stubName(call) || '')) return name;
+    const n = callArgc(R, call);
+    return n === null ? name : `${name}.ByValue.n${n}`;
   }
   // a constant concatenation the map leaves bare (v5): the variant by the body. Each constant part is loaded
   // first (`add x17, x26, #k; ldr w16, [x17, xR, lsl #2]; cbz w16; add xR, x25, x16, lsl #3`), part order
@@ -625,6 +638,8 @@ export function stubRule(R, name, c) {
     if (a === null || v === null) { fail('stub:ArrayPush-args'); return true; }
     set('x0', 'v', `${a}.push(${v})`); return true;
   }
+  // The host array grows on demand, so the compiler's capacity hint has no visible effect.
+  if (name === 'ReserveArrayCapacity') return true;
   // ---- a double in d0 as a JS number in x10 (an unnamed v5 blob entry, raise.mjs INLINE_SIGS)
   if (name === 'BoxNumber.DoubleToX10') {
     const d = F.d0 && F.d0.k === 'rt' ? val('d0') : null;

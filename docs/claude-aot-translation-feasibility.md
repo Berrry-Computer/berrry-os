@@ -1982,6 +1982,75 @@ Next:
 - Then the 117 both-runs sites by reason. Rank by the both-runs split, not by the full table.
 - Then `-p` (needs an API credential) and the interactive TUI.
 
+### 7.z22 Round 24 — template objects, match indices and allocations
+
+**Method.** A reach-limited raise with the merged hot profile and `BUDGET=1800` feeds both a strict and a keep-going `--help` run. The first try uses the round-23 code. The executed-path table uses the same real trace as round 22. The both-runs counts include only functions the keep-going profile also enters. The runtime runs with an empty home for these measurements.
+
+**Tries.** The unrestricted raise produced a 323 MiB script. QuickJS hit its local-variable limit before starting the program. The measured tries use `--reach-max 9000` with `RAISE_MAX_PASSES=1` to reprocess cross-function facts at the cap. The hot list includes every function entered in the round-22 strict and keep-going profiles. After t10 stopped at an unraised function, t11 placed functions from the newest profiles ahead of the original list. t12 appended the new entries to preserve the earlier analysis order. Both kept the same cap.
+
+| Try | Rules | Strict / keep-going module bodies | Strict stop | Keep-going events / distinct stops | Executed sites / functions | Both-runs sites / functions | Raise / try |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Unrestricted baseline | Round 23 | — | QuickJS local-variable limit before startup | — | — | — | 2,271 s / — |
+| Capped baseline | Round 23 | 210 / 1,002 | Multiple handlers after `ThrowAtSite.WordInRegister` | 128 / 46 | 1,263 / 212 | 96 / 39 | 198 s / 204 s |
+| t1 | Templates, match pairs, compressed stores, site allocation | 210 / 1,002 | Multiple handlers after `ThrowAtSite.WordInRegister` | 132 / 48 | 1,237 / 206 | 86 / 36 | 179 s / 184 s |
+| t2 | Null-prototype cache, closure-table loads, static cache guards | 210 / 1,002 | `ReadMethodAtSiteUnlessReceiverFindsIt` | 142 / 49 | 847 / 198 | 70 / 37 | 72 s / 75 s |
+| t3 | Eager method reads, nullable return shapes, optional doubles | 210 / 1,002 | Heap word 16 on a collection without a field at that offset | 144 / 50 | 846 / 197 | 74 / 37 | 78 s / 80 s |
+| t4 | Collection field facts and integer literal loads | 210 / 1,002 | Untyped branch at a layout guard | 142 / 49 | 843 / 197 | 71 / 37 | 67 s / 69 s |
+| t5 | Shared method scopes and layout-guard slow path | 210 / 1,002 | Untyped branch in a second layout-guard form | 140 / 47 | 830 / 193 | 61 / 34 | 69 s / 72 s |
+| t6 | Second layout-guard form and spread with computed properties | 210 / 1,002 | Multiple handlers after `String.raw` received a zero cache entry | 139 / 46 | 891 / 192 | 61 / 34 | 67 s / 70 s |
+| t7 | Longer cache initializer and array capacity hints | 210 / 1,002 | Whole-array `ArraySlice` arguments | 141 / 46 | 889 / 191 | 60 / 34 | 60 s / 63 s |
+| t8 | Whole-array slices and computed deletion | 210 / 1,002 | Unnamed guarded method call | 120 / 44 | 888 / 190 | 60 / 34 | 61 s / 64 s |
+| t9 | Unnamed guarded calls and word rotates | 210 / 1,007 | Multiple handlers after `Array.prototype.reduce` received the count as its callback | 116 / 40 | 885 / 187 | 57 / 31 | 60 s / 63 s |
+| t10 | Static object-rest exclusions and counted array reduce | 210 / 1,007 | Direct call to a function outside the reach cap | 112 / 38 | 883 / 185 | 55 / 29 | 60 s / 63 s |
+| t11 | Newest profile entries first | 105 / 1,002 | Heap load in an earlier module | 116 / 42 | 887 / 187 | 57 / 30 | 58 s / 60 s |
+| t12 | New profile entries appended to the original list | 210 / 1,007 | Multiple handlers after a function identity guard throws | 109 / 35 | 883 / 185 | 55 / 29 | 58 s / 61 s |
+
+**Rules.**
+
+- **Template objects.** `NewTemplateObject` takes a byte offset in the ProgramTables requests range. The record starts with the segment count, then gives the cooked string constant number plus one and the raw string constant number for each segment. A zero cooked word means `undefined`. The raised result has a non-enumerable, frozen `raw` array and a frozen cooked array, with one identity per site. The `m24-template` canary exercises both escaped and invalid cooked segments, site identity, and the property attributes.
+- **Last-match indices.** A literal match that feeds the VM's match vector uses the host's RegExp indices. Pair loads read the start and end of a capture, with `-1` for an unmatched capture. The v5 recording form and the public canary's `PartsWithoutObject` form share this rule. The `m24-regexp` canary checks nested captures, optional captures, and a non-match on Node and the bundled QuickJS runtime.
+- **Compressed cell stores.** A narrow store into a layout's cell-pointer field proves that its preceding right shift by three encodes a cell pointer. The raise keeps the source JS value through the store, including when its direct-call return kind is unknown. The one-function check clears six stores. The public `m24-cellfields` canary checks cells returned from helper functions and stored in a record. Its compiler inlines the helpers.
+- **Site array allocations.** `NewArrayWithLengthAtSite` uses the existing packed length rule. JavaScript creates an array with holes, and the following raised stores fill it. The `m24-arrayalloc` canary exercises the Int32 site form, holes, and an empty frozen array.
+- **Null-prototype transition cache.** The inlined `Object.setPrototypeOf(o, null)` hashes the object's structure id with the null tag. A probe of the recognized cache takes the existing slow path in the raised program. The one-function check clears four heap loads, and `m24-nullproto` checks identity, own properties, and removal of inherited properties.
+- **Closure-table loads.** A load can add a pre-scaled byte offset to the closure-table register in either operand order. The raiser recovers the closure number from the miss path as before, including the high halfword. The two targeted functions lose all six `ClosureOfTable` sites. The public `m24-closuretable` canary checks repeated reads of function objects from the same scope.
+- **Static cache guards.** A cross-function fact describes the value written into a cache. The cache can still contain zero until its first read. When a miss fills the slot from a module builtin, namespace, template object, or shared RegExp, the raise preserves the zero check. The template initializer also works when several move instructions set up its arguments. `m24-importmeta` checks requiring a host module through module metadata, and `m24-template` checks raw strings through `String.raw`.
+- **Method reads.** The bare by-name read uses the site's property key and reads the method before evaluating its arguments. The corresponding call gets its arity from the generic call entry and invokes the method with the original receiver. `m24-method-read` checks the lookup order and receiver through a getter.
+- **Nullable layouts.** A join or direct return that contains one layout and null carries the layout to a guard that excludes null. Field reads on the object edge use that layout. `m24-return-shape` exercises the null and record paths.
+- **Optional doubles.** The reserved NaN word for a missing double becomes `undefined` in raised JavaScript. Its signed comparison tests whether the slot has a value. `m24-optional-double` distinguishes missing, ordinary NaN, and numeric values.
+- **Collections in fields.** Compressed pointers preserve the collection fact through field stores and loads. The storage and live-count reads then use the host collection's size, including the empty case. `m24-collection-field` checks a collection that clears when it reaches a size limit.
+- **Integer literal loads.** The raise reads the integer from the instruction's code-relative literal pool. This clears three fallback sites in the property-cache probes of one executed function. `m24-property-cache` checks property reads across several layouts.
+- **Shared method scopes.** Layout operand triples associate several method words with one compressed scope cell. The zero stores establish deferred slots, and storing the scope creates the methods that share it. The one-function checks clear six executed pair stores. `m24-shared-method-scope` checks identity and sharing within one object alongside a separate instance.
+- **Layout-copy guards.** When either form of the layout guard protects a table of native field offsets, the raise takes the compiler's existing layout-miss path. `m24-layout-copy` checks a shallow copy across different layouts, including one with inherited properties.
+- **Copy and define.** `CopyObjectAndDefine` reads identifier slots followed by value slots in its call frame. The raised rule copies the source and creates own data properties in order. `m24-copy-define` checks the copy, computed keys, and overwritten properties.
+- **Array capacity hints.** The host array grows as elements are appended. `m24-array-capacity` checks the resulting contents and lengths under repeated pushes. The existing `m17-strincludes` canary also loses its `ReserveArrayCapacity` fallback.
+- **Whole-array slices.** The whole-array form passes the receiver without the bounded form's start and end registers. The one-function check has no remaining fallbacks. `m24-array-slice` checks copy identity, content, and the empty case.
+- **Computed deletion.** The cached by-value delete takes a value as its key and uses the same strict or sloppy deletion semantics as the by-name form. `m24-delete-value` checks that deleting a numeric index leaves array length intact and removes its content.
+- **Guarded calls by value.** An unnamed method entry that guards the receiver and branches to `CallValue` can use the arity of that fallback. The raise invokes the method value with the original receiver. `m24-string-method-call` checks matching and nonmatching arguments.
+- **Word rotates.** The raiser folds constant `ror` instructions and emits shifts with the same modulo-32 counts for runtime values. `m24-rotate` checks zero, signed, and wrapping counts.
+- **Object rest.** The static exclusion table maps one-based indices to counted identifier lists. `CopyObjectFrontEnd` skips those keys before reading the remaining own enumerable properties. `m24-object-rest` checks one and two exclusions and an own `__proto__` property.
+- **Counted reduce.** The v5 descriptor uses the counted host-call convention for `Array.prototype.reduce`. Its direct call passes the boxed count in `x1`, then the callback and optional initial value from `x2` onward. `m24-counted-reduce` checks both forms.
+
+**Statistics.**
+
+| | Round 22 (t5) | Round 24 (t12) |
+| --- | --- | --- |
+| Strict stop | Bare `CallOperation` | Multiple handlers after a function identity guard throws |
+| Module bodies entered, strict (of 1,046) | 204 | 210 |
+| Module bodies entered, keep-going | 1,002 | 1,007 |
+| Keep-going fallback events / distinct stops | 167 / 54 | 109 / 35 |
+| Executed-path sites / functions | 1,406 / 223 | 883 / 185 |
+| Both-runs sites / functions | 117 / 48 | 55 / 29 |
+| Corpus | 75/75 | 98/98 |
+| `--help` | Pending | Pending |
+
+The capped baseline's largest both-runs groups were heap loads (17), untyped branches (11), template objects (10), non-integer operands (8), pair heap operations (7), and closure-table calls (6). The template and closure-table sites were gone by t2. By t12, the remaining largest groups were heap loads (13), non-integer operands (6), untyped branches (4), and closures created from fields (4). Pair heap operations were down to one. Strict entered 57 more functions and keep-going entered 95 more than in the capped baseline.
+
+Next:
+- Trace the function identity word that the strict run checks before `ThrowAtSite.WordInRegister`. The current generic identity rule supplies a nonmatching word. This guard leads to a throw on that result.
+- Continue with the remaining both-runs heap loads, including compressed reads that have no layout fact at the load.
+- Check the sensitivity of cross-function facts to reach order and the scope limits on an unrestricted raise.
+- Then `-p` with a user-provided credential, followed by the interactive TUI.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).

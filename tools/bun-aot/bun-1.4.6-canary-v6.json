@@ -531,12 +531,13 @@
   "bigInts": { "index": 56, "tableStatic": 9088, "note": "BigInt literals (ProgramStrings::bigIntConstant, profile build): range 56 = one StringID per BigInt constant, its decimal text (ImageText string, JSBigInt::parseInt); [x26 + tableStatic] = the per-instance cache, one JSBigInt* per constant, 0 until made. Code reads `ldr xT, [x26, #tableStatic]; ldr xV, [xT, xN, lsl #3]; cbz xV, make`, make = BigIntConstant(n) (canary: CallOperationPreservingRegisters, x10 in and out; v5: TailCallOperation entry, x1 = n, x0 = the BigInt). Checked on canary m14-bigints" },
   "dataIndex": 57,
   "requestsIndex": 58,
+  "copyExclusionsIndex": 9,
   "staticDataBase": -1114112,
   "staticDataNote": "a requests word = a static slot offset from x26 - 0x110000, the word before it = the ProgramTables.data node the loader fills it from (copy-on-write array storage; checked on p7)",
   "layoutsIndex": 2,
   "allocationRowsIndex": 5,
   "scopeLayout": { "kind": 3, "countWord": 5, "firstPair": 7, "note": "LayoutData kind 3 = a scope cell (variables captured by reference, AllocateCell.Header): word 1 = cell size, word 5 = number of slots, then (name or -1, offset24 | rep8) pairs from word 7; slots from byte 8, reps as layoutReps (p9-taskrunner: `let events` an int64 slot)" },
-  "layoutReps": { "boolByte": 13, "note": "SlotData representation byte: 0/1 JSValue, 2 cell pointer >> 3 (u32), 4 int32, 8 int64, 9/10 double bits, 13 boolean as its JSValue low byte (false 6, true 7; checked on p8)" },
+  "layoutReps": { "boolByte": 13, "doubleEmpty": "0x7ffa000000000000", "note": "SlotData representation byte: 0/1 JSValue, 2 cell pointer >> 3 (u32), 4 int32, 8 int64, 9/10 double bits, 13 boolean as its JSValue low byte (false 6, true 7; checked on p8)" },
   "layoutDataSize": 32,
   "fieldAbsent": { "word": 4, "mask": 3, "value": 3, "note": "FieldData word 1 low bits: 0 a class field, 1 an optional property the layout holds, 3 an optional property of the declared type it does not hold (its slot offset is shared with a held one; the name word has bit 24 clear). p9-taskrunner: spawnSync options {encoding} with gid / env listed at the same offsets" },
   "instanceLayoutKind": 1,
@@ -574,6 +575,7 @@
   },
   "staticValuesNote": "static words the loader fills before any code runs, as JS values: x26-8 = the empty string (a recursion's `return \"\"` reads it; strings are compared with it)"
  },
+ "regexpMatch": { "vm": 16, "offset": 39120 },
  "cell": {
   "typeByte": 5,
   "typedArray": { "mode": 40, "vector": 16, "length": 24, "note": "JSArrayBufferView: byte 0x28 = mode (tst #7: nonzero = wasteful / data view / resizable or detached: the slow path), word 0x10 = vector (elements at vector + i << size), word 0x18 = length; read only after the mode byte of the same register (2.1.339 asset check, m3-magicbytes)" },

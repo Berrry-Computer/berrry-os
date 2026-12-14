@@ -53,9 +53,18 @@ export class HeapRules {
   memPair(c) {
     const { m, o, F, i, mem, setRt, st, usedLocal } = c;
     if (!['ldp', 'stp'].includes(m) || i.writeback || mem.index) return false;
+    const base = rk(mem.base), bb = F[base];
+    if (m === 'ldp' && F.$matchIndices && bb?.t === 'matchVector' && isW(o[0]) && isW(o[1]) && (mem.disp || 0) >= 0 && (mem.disp || 0) % 8 === 0) {
+      const regs = [rk(o[0]), rk(o[1])], index = (mem.disp || 0) / 8;
+      if (regs[0] === regs[1]) return false;
+      // Read the vector before an overlapping destination overwrites its register.
+      for (const j of regs[0] === base ? [1, 0] : [0, 1]) {
+        setRt(regs[j], 'w', `(${usedLocal(base)}[${index}]?.[${j}] ?? -1)`);
+      }
+      return this.hit('heap:match-vector-pair');
+    }
     // a butterfly's length and capacity words in one load (`ldp w2, w3, [bf, #-8]`, the inline push):
     // obj.length, and a capacity that is never reached (the host array grows itself)
-    const bb = F[rk(mem.base)];
     if (m === 'ldp' && bb && bb.k === 'rt' && bb.t === 'bf' && (mem.disp || 0) === -8 && isW(o[0]) && isW(o[1]) && !this.off('bf-length-pair')) {
       const r0 = rk(o[0]), r1 = rk(o[1]), obj = usedLocal(rk(mem.base));
       setRt(r0, 'w', `${obj}.length`);

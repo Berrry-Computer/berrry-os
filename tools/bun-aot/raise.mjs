@@ -279,7 +279,17 @@ const RT = (t) => ({ k: 'rt', t });
 // a register's fact kept in a frame slot it is spilled to: the value kind and what is known of the object
 // (its shape, a collection, a string), not the facts that name another register or a local's expression
 const meetStatic = (a, b) => a && b ? { t: 'v', shape: a.shape === b.shape ? a.shape : undefined, coll: a.coll && b.coll } : null;
-const spillFact = (f) => { if (!f) return RT('?'); const r = RT(f.t); for (const k of ['shape', 'coll', 'isStr', 'str', 'callee', 'cptr', 'ta', 'gs', 'big']) if (f[k] !== undefined) r[k] = f[k]; return r; };
+const meetReturn = (a, b) => {
+  if (!a || !b || a.t !== b.t) return null;
+  if (!a.immediate && !b.immediate && a.guardedShape === undefined && b.guardedShape === undefined) {
+    return { t: a.t, shape: a.shape === b.shape ? a.shape : undefined };
+  }
+  if (a.immediate && b.immediate) return a;
+  const shapes = [a, b].filter((f) => !f.immediate).map((f) => f.guardedShape ?? f.shape);
+  return typeof shapes[0] === 'number' && shapes.every((s) => s === shapes[0])
+    ? { t: 'v', guardedShape: shapes[0] } : null;
+};
+const spillFact = (f) => { if (!f) return RT('?'); const r = RT(f.t); for (const k of ['shape', 'coll', 'isStr', 'str', 'callee', 'cptr', 'ta', 'gs', 'big', 'optionalDouble']) if (f[k] !== undefined) r[k] = f[k]; return r; };
 const spSlot = (off) => `s${off < 0 ? 'm' + -off : off}`;
 
 /** argument registers a stub rule reads that the caller may never write itself (it passes them through) */
@@ -1285,7 +1295,7 @@ export class Raiser {
    *  function's previous body stored there at the end, as for statics) */
   noteField(key, sf) {
     if (sf && sf.k === 'c') return;   // an immediate (the field's undefined before it is made): says nothing of the cells there
-    const nf = sf && sf.k === 'rt' && sf.t === 'v' ? { t: 'v', shape: sf.shape } : null, N = this._fieldNew || (this._fieldNew = new Map());
+    const nf = sf && sf.k === 'rt' && sf.t === 'v' ? { t: 'v', shape: sf.shape, coll: !!sf.coll } : null, N = this._fieldNew || (this._fieldNew = new Map());
     N.set(key, N.has(key) ? meetStatic(N.get(key), nf) : nf);
   }
   refield(key) { let m; for (const v of this.fieldBy.get(key).values()) m = m === undefined ? v : meetStatic(m, v); const FF = this.fieldFacts || (this.fieldFacts = new Map()); if (m === undefined) FF.delete(key); else FF.set(key, m); }
@@ -1357,11 +1367,21 @@ export class Raiser {
       for (const k of keys) {
         const a = A[k], b = B[k];
         if (a && b && same(a, b)) R[k] = a;
+        else if (a && b && ((a.k === 'c' && a.v === 2n && b.k === 'rt' && b.t === 'v' && typeof (b.guardedShape ?? b.shape) === 'number')
+          || (b.k === 'c' && b.v === 2n && a.k === 'rt' && a.t === 'v' && typeof (a.guardedShape ?? a.shape) === 'number'))) {
+          const object = a.k === 'rt' ? a : b;
+          R[k] = { ...RT('v'), guardedShape: object.guardedShape ?? object.shape };
+        }
+        else if (a?.k === 'rt' && b?.k === 'rt' && (a.guardedShape !== undefined || b.guardedShape !== undefined)
+          && (a.guardedShape ?? a.shape) === (b.guardedShape ?? b.shape)) {
+          R[k] = { ...RT('v'), guardedShape: a.guardedShape ?? b.guardedShape };
+        }
         // a static one path stored and the other did not: what the static holds (its load reads the statics'
         // facts), not a value of no layout (2.1.339 f1638: `x ??= makeHolder()`, then a field of x)
         else if ((!a || !b) && k.startsWith('@S')) continue;
         else if ((a && a.k !== 'rt' && a.k !== 'c') || (b && b.k !== 'rt' && b.k !== 'c')) R[k] = { k: 'conflict' };
         else { if (a && a.shapeOf) (cand || (cand = [])).push(k); R[k] = RT((a && a.k === 'rt' ? a.t : null) || (b && b.k === 'rt' ? b.t : null) || '?'); if (a && b && a.coll && b.coll) R[k].coll = true; if (a && b && a.big && b.big) R[k].big = true; if (a && b && a.str && b.str) R[k].str = true; if (a && b && a.ta && b.ta) R[k].ta = true;
+          else if ((a?.optionalDouble || b?.optionalDouble) && a?.t === b?.t) R[k].optionalDouble = true;
           // one object of either path's shape (a merge after a shape guard): the union of the shapes
           else if (a && b && a.k === 'rt' && b.k === 'rt' && a.t === b.t && a.shape != null && b.shape != null) { const u = [...new Set([a.shape, b.shape].flat())]; R[k].shape = u.length === 1 ? u[0] : u; }
           else if (ENV.RAISE_MEETDBG && k === ENV.RAISE_MEETDBG) console.error('  meet', k, JSON.stringify([a, b], (q, v) => typeof v === 'bigint' ? v.toString(16) : v)); }
@@ -1392,6 +1412,7 @@ export class Raiser {
         curK = k; if (ENV.RAISE_TRACE && (emitting || ENV.RAISE_TRACE_ALL) && (c.start + 4 * k).toString(16) === ENV.RAISE_TRACE.split(":")[0]) console.error("  trace", m, ENV.RAISE_TRACE.split(":").slice(1).map((r) => r + "=" + JSON.stringify(F[r], (q, v) => typeof v === "bigint" ? v.toString(16) : v)).join(" "));
         const d = rk(o[0]);
         try {
+          if ((m === 'bl' || m === 'blr') && F.$matchIndices) delete F.$matchIndices;
           // an inlined fill of a fresh array (fillIdioms)
           if (m === '$fill') { const r = rk(o[1]), fe = F[r], a = fe && fe.k === 'c' ? this.constAs(fe.v, 'v', r) : fe && fe.k === 'rt' ? usedLocal(fe.alias || r) : null; if (a === null) { fail('fill:value'); continue; } if (emitting) st(`${usedLocal('x0')}.fill(${a});`); continue; }
           // a stack string builder's buffer start and inline literals (builderIdioms): the cursor is the string so far
@@ -1445,6 +1466,14 @@ export class Raiser {
           if ((m === 'sub' || m === 'add') && rk(o[1]) === 'x26' && o[2].t === 'imm') {
             const sh = immShift(o[2]);
             F[d] = { k: 'st', off: (m === 'sub' ? -1 : 1) * Number(o[2].v) * 2 ** sh }; continue;
+          }
+          // Integer literal loads read the code image's inline constant pool.
+          const load = i.sem.mem;
+          if (load?.literal !== undefined && !load.fp && load.literal >= 0 && load.literal + load.size <= this.img.codeSize) {
+            const at = this.img.codeFile + load.literal;
+            const word = load.size === 4 ? BigInt(this.img.u32(at)) : this.img.dv.getBigUint64(at, true);
+            if (d !== 'zr') F[d] = { k: 'c', v: m === 'ldrsw' ? BigInt.asUintN(64, BigInt.asIntN(32, word)) : word };
+            continue;
           }
           if (['ldr', 'ldur', 'str', 'stur', 'ldrb', 'ldurb', 'ldrh', 'ldurh', 'strb', 'sturb', 'strh', 'sturh'].includes(m)) {
             const mem = o[1], br = rk(mem.base), base = F[br];
@@ -1534,11 +1563,21 @@ export class Raiser {
               const n = m.endsWith('b') ? 1 : m.endsWith('h') ? 2 : isW(o[0]) ? 4 : 8, sv = usedLocal(br);
               setRt(d, 'w', `$chars(${sv}[0], ${sv}[1] + ${mem.disp || 0}, ${n})`); continue;
             }
-            if (mem.index && base && base.k === 'ifld' && base.name === 'closureTable' && m.startsWith('ld') && isW(o[0]) && F[rk(mem.index)] && F[rk(mem.index)].k === 'c') {
-              // the table index is a slot, not the closure number: in an image without records the number is the
-              // one the empty-slot path passes to ClosureOfTable (x1); 2.1.339 f101: slot 0x8ef, closure 0xaad
-              const nx = c.ins[k + 1], num = this.noRecords && nx && nx.mnemonic === 'cbz' && rk(nx.ops[0]) === d ? this.closureOfTableAt(nx.sem.br.target) : null;
-              F[d] = num !== null ? { k: 'ctw', n: num, num: true } : { k: 'ctw', n: Number(F[rk(mem.index)].v) }; continue;
+            if (mem.index && m === 'ldr' && isW(o[0])) {
+              const index = F[rk(mem.index)];
+              // In the commuted form the byte offset is already scaled and the table is the index register.
+              const tableOnBase = base?.k === 'ifld' && base.name === 'closureTable';
+              const tableOnIndex = index?.k === 'ifld' && index.name === 'closureTable';
+              const bytes = tableOnBase && index?.k === 'c' ? index.v << BigInt(mem.amt || 0)
+                : tableOnIndex && base?.k === 'c' && !mem.amt ? base.v : null;
+              if (bytes !== null && bytes >= 0n && bytes % 4n === 0n && bytes / 4n <= 0xffffffffn) {
+                // The empty-slot path passes the closure number to ClosureOfTable in x1.
+                const nx = c.ins[k + 1], num = this.noRecords && nx?.mnemonic === 'cbz' && rk(nx.ops[0]) === d ? this.closureOfTableAt(nx.sem.br.target) : null;
+                if (num !== null || tableOnBase || !this.noRecords) {
+                  F[d] = num !== null ? { k: 'ctw', n: num, num: true } : { k: 'ctw', n: Number(bytes / 4n) };
+                  continue;
+                }
+              }
             }
             // a closure's captured values (words 2.. of the callee cell; x10 at entry)
             if (base && base.k === 'rt' && base.callee && m.startsWith('ld') && (m === 'ldur' || m === 'ldr') && !isW(o[0]) && !mem.index && (mem.disp || 0) >= 16 && (mem.disp || 0) % 8 === 0) {
@@ -1549,6 +1588,17 @@ export class Raiser {
               continue;
             }
             if (mem.index && this.heap.memIndexed({ m, o, F, d, i, mem, br, base, setRt, st, usedLocal, fail, emitting, R: this })) continue;
+            // The literal match just saved a vector of capture start/end pairs.
+            const matchVector = this.desc.regexpMatch;
+            if (F.$matchIndices && matchVector && /^ldu?r$/.test(m) && !isW(o[0]) && !i.writeback) {
+              if (!mem.index && br === 'x26' && mem.disp === matchVector.vm) { F[d] = { k: 'matchVM' }; continue; }
+              if (base?.k === 'matchVM' && (mem.index
+                ? !mem.amt && F[rk(mem.index)]?.k === 'c' && Number(F[rk(mem.index)].v) === matchVector.offset
+                : mem.disp === matchVector.offset)) {
+                setRt(d, 'matchVector', usedLocal('$matchIndices'));
+                continue;
+              }
+            }
             if (mem.index) {
               // a site constant cached in a table of words (`ldr xT, [x26, #tab]; mov xI, #n; ldr wB, [xT, xI, lsl #2];
               // add xC, x25, xB, lsl #3; cbz wB, make`, make = `bl CreateConstantAtSite; udf #n`; 2.1.339 f2231, a
@@ -1808,6 +1858,7 @@ export class Raiser {
             setRt(d, sf ? sf.t : '?', usedLocal(s));
             if (sf && sf.coll) F[d].coll = true;
             if (sf && sf.shape !== undefined) F[d].shape = sf.shape;
+            if (!isW(o[0]) && sf?.guardedShape !== undefined) F[d].guardedShape = sf.guardedShape;
             if (sf && sf.big) F[d].big = true;
             if (sf && sf.str) F[d].str = true;       // a string's impl word
             if (sf && sf.isStr) F[d].isStr = true;
@@ -1817,12 +1868,30 @@ export class Raiser {
             continue;
           }
           if (m === 'movi') { F[d] = { k: 'c', v: BigInt(o[1].v) }; continue; }
-          if (m === 'fmov' && o[0].t === 'reg' && /^[xw]$/.test(o[0].k) && rk(o[1]).startsWith('d')) { setRt(d, 'fb', usedLocal(rk(o[1]))); continue; }
+          if (m === 'fmov' && o[0].t === 'reg' && /^[xw]$/.test(o[0].k) && rk(o[1]).startsWith('d')) {
+            const source = rk(o[1]), optionalDouble = F[source]?.optionalDouble;
+            setRt(d, 'fb', usedLocal(source));
+            if (optionalDouble && !isW(o[0])) F[d].optionalDouble = true;
+            continue;
+          }
           if (m === 'fmov') {
             if (o[1].t === 'imm' || o[1].t === 'fp') { const x = Number(o[1].v); F[d] = RT('f'); if (emitting) { usedLocal(d); st(`${d} = ${numText(x)};`); } continue; }
             const s = rk(o[1]); const sf = F[s];
-            if (d.startsWith('d') && s.startsWith('d')) { if (sf && sf.k === 'c') { F[d] = sf; continue; } setRt(d, 'f', usedLocal(s)); continue; }
-            if (d.startsWith('d') && sf && sf.k === 'c') { F[d] = sf; continue; }
+            if (d.startsWith('d') && s.startsWith('d')) {
+              if (sf?.k === 'c') { F[d] = sf; continue; }
+              setRt(d, 'f', usedLocal(s));
+              if (sf?.optionalDouble) F[d].optionalDouble = true;
+              continue;
+            }
+            if (d.startsWith('d') && sf && sf.k === 'c') {
+              const empty = this.desc.programTables?.layoutReps?.doubleEmpty;
+              if (empty && sf.v === BigInt(empty)) {
+                setRt(d, 'f', 'undefined');
+                F[d].optionalDouble = true;
+              }
+              else F[d] = sf;
+              continue;
+            }
             // raw double bits (unboxed from a JSValue, or a double moved out) back into a d register
             if (d.startsWith('d') && sf && sf.k === 'rt' && (sf.t === 'fb' || sf.t === 'v')) { setRt(d, 'f', usedLocal(s)); continue; }
             fail('fp:bits-move'); F[d] = RT('?'); continue;
@@ -1940,6 +2009,20 @@ export class Raiser {
           // a structure id mixed with a JS value (`eor w2, wSid, wProto; ubfx`): the row of Object.setPrototypeOf's
           // transition cache (2.1.339 f144), which raised code never fills
           if (m === 'eor' && [o[1], o[2]].every((q) => q && q.t === 'reg' && F[rk(q)]) && [o[1], o[2]].some((q) => F[rk(q)].k === 'sid') && [o[1], o[2]].some((q) => F[rk(q)].k === 'rt' && F[rk(q)].t === 'v')) { F[d] = { k: 'vhash' }; continue; }
+          // The null-prototype form hashes the structure id with the constant JSValue for null.
+          // Check the table load and row address before treating the probe as an empty-cache read.
+          if (m === 'eor' && isW(o[0]) && o[2].t === 'imm' && Number(o[2].v) === 2
+              && F[rk(o[1])]?.k === 'sid' && this.desc.structure?.prototypeTransitionCache !== undefined) {
+            const [bits, load, row] = c.ins.slice(k + 1, k + 4);
+            if (bits?.mnemonic === 'ubfx' && rk(bits.ops[1]) === d
+                && /^ldu?r$/.test(load?.mnemonic) && rk(load.ops[1].base) === 'x26'
+                && load.ops[1].disp === this.desc.structure.prototypeTransitionCache
+                && row?.mnemonic === 'add' && rk(row.ops[1]) === rk(load.ops[0])
+                && rk(row.ops[2]) === rk(bits.ops[0]) && row.ops[2].shift === 'lsl' && row.ops[2].amt === 4) {
+              F[d] = { k: 'vhash' };
+              continue;
+            }
+          }
           // ---- integer ALU
           if (m === 'sub' && o[2].t === 'imm' && !o[2].shift && F[rk(o[1])] && F[rk(o[1])].k === 'jt' && F[rk(o[1])].sub === undefined) { F[d] = { ...F[rk(o[1])], sub: Number(o[2].v) }; continue; }
           // a string's impl word & 1 (the rope bit): never a rope in raised code (same as `tbz x, #0` below). The
@@ -1968,7 +2051,7 @@ export class Raiser {
               setRt(d, 'w', `(${ea.e} >>> ${lsb}) & ${2 ** wd - 1}`); continue;
             }
           }
-          if (['add', 'sub', 'mul', 'and', 'orr', 'eor', 'lsl', 'lsr', 'asr', 'sxtw', 'neg', 'madd', 'msub', 'sdiv', 'udiv', 'mneg', 'mvn'].includes(m)) {
+          if (['add', 'sub', 'mul', 'and', 'orr', 'eor', 'lsl', 'lsr', 'asr', 'sxtw', 'neg', 'madd', 'msub', 'sdiv', 'udiv', 'mneg', 'mvn'].includes(m) || (m === 'ror' && isW(o[0]))) {
             const w = isW(o[0]);
             const a = o[1], b = o[2];
             // tag boxing/unboxing that is the identity on JS values: orr/add with the number tag register
@@ -2011,8 +2094,23 @@ export class Raiser {
             // A value of unknown kind compressed for a rep-3 slot (`lsr x2, x19, #3; cmp x19, #0xa; csel x19, x2,
             // x19, hi`: a cell's pointer >> 3, an immediate as it is; 2.1.339 f1740) is a JS value too
             const c3pick = (q) => { const i1 = c.ins[k + 1], i2 = c.ins[k + 2]; return i1 && i2 && i1.mnemonic === 'cmp' && rk(i1.ops[0]) === q && i1.ops[1].t === 'imm' && Number(i1.ops[1].v) === 10 && i2.mnemonic === 'csel' && rk(i2.ops[1]) === d && rk(i2.ops[2]) === q && i2.cc === 'hi'; };
-            if (b && b.t === 'imm' && Number(b.v) === 3 && F[rk(a)] && F[rk(a)].k === 'rt' && ((m === 'lsr' && !w && (F[rk(a)].t === 'v' || (F[rk(a)].t === '?' && c3pick(rk(a))))) || (m === 'lsl' && F[rk(a)].cptr))) {
-              const sa = F[rk(a)]; setRt(d, 'v', usedLocal(rk(a))); if (m === 'lsr') { F[d].cptr = true; F[d].lsrOf = rk(a); } if (sa.shape !== undefined) F[d].shape = sa.shape; continue;
+            // A narrow store to a known cell-pointer field proves what an untyped direct result represents.
+            const cellFieldStore = () => {
+              const next = c.ins[k + 1];
+              if (!next || !/^st(?:u?r|p)$/.test(next.mnemonic) || next.writeback || !isW(next.ops[0])) return false;
+              const paired = next.mnemonic === 'stp';
+              const slot = rk(next.ops[0]) === d ? 0 : paired && rk(next.ops[1]) === d ? 1 : -1;
+              const mem = next.ops[paired ? 2 : 1], base = F[rk(mem.base)];
+              if (slot < 0 || mem.index || rk(mem.base) === d || typeof base?.shape !== 'number') return false;
+              const offset = (mem.disp || 0) + slot * 4;
+              return this.layoutFields(base.shape)?.get(offset)?.rep === 2 || this.methodSlot(base.shape, offset) !== null;
+            };
+            if (b && b.t === 'imm' && Number(b.v) === 3 && F[rk(a)] && F[rk(a)].k === 'rt' && ((m === 'lsr' && !w && (F[rk(a)].t === 'v' || (F[rk(a)].t === '?' && (c3pick(rk(a)) || cellFieldStore())))) || (m === 'lsl' && F[rk(a)].cptr))) {
+              const sa = F[rk(a)];
+              setRt(d, 'v', usedLocal(rk(a)));
+              if (m === 'lsr') { F[d].cptr = true; F[d].lsrOf = rk(a); }
+              for (const key of ['shape', 'coll', 'isStr']) if (sa[key] !== undefined) F[d][key] = sa[key];
+              continue;
             }
             const ea = this.intExpr(a, F, usedLocal, w || m === 'sxtw'), eb = b ? this.intExpr(b, F, usedLocal, w) : null;
             const ec = o[3] ? this.intExpr(o[3], F, usedLocal, w) : null;
@@ -2041,6 +2139,7 @@ export class Raiser {
                 case 'lsl': e = `${A} << ${Bv}`; break;
                 case 'lsr': e = `(${A} >>> ${Bv}) | 0`; break;
                 case 'asr': e = `${A} >> ${Bv}`; break;
+                case 'ror': e = `(${A} >>> ${Bv}) | (${A} << -(${Bv}))`; break;
                 case 'neg': e = `-${A} | 0`; break;
                 case 'mvn': e = `~${A}`; break;
                 case 'sdiv': e = `${Bv} === 0 ? 0 : (${A} / ${Bv}) | 0`; break;
@@ -2193,6 +2292,17 @@ export class Raiser {
         const R = { ...F, [flags.v]: { ...F[flags.v], isStr: true } };
         term.refine = last.cc === 'eq' ? { taken: R } : { fall: R };
       }
+      if (CBR.has(m) && flags?.immediateCheck) {
+        const { reg, fact } = flags.immediateCheck;
+        const objectEdge = flags.b === 'null' ? { eq: 'fall', ne: 'taken' }[last.cc]
+          : { ls: 'fall', hi: 'taken' }[last.cc];
+        if (objectEdge && F[reg] === fact) {
+          const edge = objectEdge;
+          term.refine = { ...term.refine, [edge]: {
+            ...(term.refine?.[edge] || F), [reg]: { ...fact, shape: fact.guardedShape, guardedShape: undefined }
+          } };
+        }
+      }
       // `cmp x, #2; b.eq/b.ne` (x === null): x is null on the equal edge (isNull, read by ObjectCreate's rule)
       if ((last.cc === 'eq' || last.cc === 'ne') && CBR.has(m) && B.e > B.s && !term.refine) {
         const pv = c.ins[B.e - 1], r = pv.mnemonic === 'cmp' && !isW(pv.ops[0]) && pv.ops[1] && pv.ops[1].t === 'imm' && BigInt(pv.ops[1].v) === 2n && !immShift(pv.ops[1]) ? rk(pv.ops[0]) : null;
@@ -2210,7 +2320,7 @@ export class Raiser {
         // to our caller with its result in x0, the same as calling it and returning
         else if (!ENV.RAISE_NO_TAIL_STUB && /^[A-Z]/.test(this.stubName(B.tail) || '')) {
           const t = B.tail;
-          this.curOperand = undefined; this.stubFlags = null;
+          this.curOperand = undefined; this.stubFlags = null; this.curCallAt = last.addr;
           for (const [to, from] of this.thunkMoves(t)) {
             if (typeof from === 'bigint') { F[to] = { k: 'c', v: from }; continue; }
             const sf = F[from];
@@ -2317,12 +2427,14 @@ export class Raiser {
       } else if (term.ret) {
         // what this function returns in x0 (kind and object shape), for its callers: the meet over its returns
         if (!S.async) {
-          const rf = F.x0 && F.x0.k === 'rt' ? { t: F.x0.t, shape: F.x0.shape } : null, M = this.retFacts || (this.retFacts = new Map());
+          const result = F.x0, M = this.retFacts || (this.retFacts = new Map());
+          const rf = result?.k === 'rt' ? { t: result.t, shape: result.shape, guardedShape: result.guardedShape }
+            : retIsValue && result?.k === 'c' && result.v === 2n ? { t: 'v', immediate: true } : null;
           // the first return of this raise replaces what the function's previous body returned (a callee's
           // shape known only now: 2.1.339 f1638 returns a field holding f1637's object)
           const fresh = !this._retFresh || !this._retFresh.has(f); if (this._retFresh) this._retFresh.add(f);
           const prev = fresh ? undefined : M.get(f);
-          M.set(f, prev === undefined ? rf : prev && rf && prev.t === rf.t ? { t: prev.t, shape: prev.shape === rf.shape ? prev.shape : undefined } : null);
+          M.set(f, prev === undefined ? rf : meetReturn(prev, rf));
           // the object shapes other returned registers hold (2.1.339 f17 returns its option tables in x1..x3, and f4
           // reads a flag byte of one): the meet over the returns, a register only while every return agrees
           const RR = this.retRegs || (this.retRegs = new Map()), pr = fresh ? undefined : RR.get(f), cur = {};
@@ -2441,6 +2553,7 @@ export class Raiser {
       case 'add': return (a + b) & mask; case 'sub': return (a - b) & mask; case 'mul': return (a * b) & mask;
       case 'and': return a & b; case 'orr': return a | b; case 'eor': return a ^ b;
       case 'lsl': return (a << b) & mask; case 'lsr': return a >> b; case 'asr': return s(a) >> b & mask;
+      case 'ror': { const count = b & 31n; return ((a >> count) | (a << (32n - count))) & mask; }
       case 'neg': return (-a) & mask; case 'mvn': return ~a & mask; case 'sxtw': return BigInt.asIntN(32, a) & M64;
       default: return null;
     }
@@ -2449,6 +2562,12 @@ export class Raiser {
   compare(m, o, F, usedLocal) {
     const ra = rk(o[0]), fa = F[ra];
     const fbE = o[1] && o[1].t === 'reg' ? F[rk(o[1])] : null;
+    // The double slot's reserved NaN word represents a missing value, distinct from an ordinary NaN.
+    if (m === 'cmp' && !isW(o[0]) && fa?.t === 'fb' && fa.optionalDouble && fbE?.k === 'c'
+        && fbE.v === BigInt(this.desc.programTables.layoutReps.doubleEmpty)) {
+      const v = usedLocal(ra);
+      return { kind: 'bool', cc: { ge: `${v} === undefined`, lt: `${v} !== undefined` } };
+    }
     // a JS value against an empty cache row's key (0, never a JS value's word): the cache misses
     if (m === 'cmp' && fa && fbE && ((fa.k === 'rt' && fa.t === 'v' && fbE.k === 'c' && fbE.emptyCache) || (fbE.k === 'rt' && fbE.t === 'v' && fa.k === 'c' && fa.emptyCache))) return { kind: 'const', eq: false };
     if ((fa && fa.k === 'structw') || (o[1] && o[1].t === 'reg' && F[rk(o[1])] && F[rk(o[1])].k === 'structw')) return { kind: 'structw' };
@@ -2512,7 +2631,14 @@ export class Raiser {
       if (m === 'tst' && rk(o[1]) === regs.notCellMask) return { kind: 'bool', ne: `!$isCell(${v})` };
       if (m === 'tst' && o[1].t === 'imm' && BigInt.asUintN(64, BigInt(o[1].v)) === BigInt(tags.numberTag)) return { kind: 'bool', ne: `typeof ${v} === "number"` };
       if (m === 'tst' && o[1].t === 'reg' && rk(o[1]) === regs.numberTag) return { kind: 'bool', ne: `typeof ${v} === "number"` };
-      if (m === 'cmp' && o[1].t === 'imm') { const j = jsConst(BigInt(o[1].v), this.desc); if (j !== null) return { kind: 'eq', a: v, b: j }; }
+      if (m === 'cmp' && o[1].t === 'imm') {
+        const j = jsConst(BigInt(o[1].v), this.desc);
+        if (j !== null) {
+          const test = { kind: 'eq', a: v, b: j };
+          if (!isW(o[0]) && (j === 'undefined' || j === 'null') && fa.guardedShape !== undefined) test.immediateCheck = { reg: ra, fact: fa };
+          return test;
+        }
+      }
       if (m === 'cmp' && rk(o[1]) === regs.numberTag) return { kind: 'bool', hs: `$isInt32(${v})` };
       // a JS value word against a constant word in a register (a number literal too wide for an immediate)
       if (m === 'cmp' && !isW(o[0]) && o[1].t === 'reg' && F[rk(o[1])] && F[rk(o[1])].k === 'c' && fa.t === 'v') { const j = jsConst(F[rk(o[1])].v, this.desc); if (j !== null) return { kind: 'eq', a: v, b: j }; }
@@ -2601,6 +2727,11 @@ export class Raiser {
       // null 2 after), never in a raised object (2.1.339 f1727 checks each before publishing the object)
       if (sf && sf.k === 'rt' && sf.boolByte) return m === 'cbnz';
       if (sf && sf.k === 'rt' && sf.orZero) return `${usedLocal(r)} ${m === 'cbz' ? '===' : '!=='} 0`;   // a name or 0 (EnumeratorNext)
+      // A static cache can still hold the initial empty word even after its stored value acquired a JS type.
+      if (sf?.k === 'rt' && sf.t === 'v' && sf.staticSlot && !isW(i.ops[0])
+          && this.missCalls(m === 'cbz' ? i.sem.br.target : i.addr + 4, /->(?:ModuleBuiltinCell|GetModuleNamespace|NewTemplateObject|SharedRegExpLiteral)$/, 8)) {
+        return `${usedLocal(r)} ${m === 'cbz' ? '===' : '!=='} 0`;
+      }
       if (sf && sf.k === 'rt' && sf.t === 'v' && isW(i.ops[0])) return `(${usedLocal(r)} | 0) ${m === 'cbz' ? '===' : '!=='} 0`;   // the int32 payload of a value the code proved int32
       if (sf && (sf.k === 'csite' || sf.k === 'ctw')) return m === 'cbnz';   // a site constant's cache word: already made
       if (sf && sf.k === 'rt' && (sf.t === 'v' || sf.t === 'bf')) return m === 'cbnz';
@@ -2615,6 +2746,7 @@ export class Raiser {
         const fl = this.desc.cell.inlineFlags || {};
         if (bit === fl.overridesGetCallData) { const e = `typeof ${usedLocal(sf.of)} === "function"`; return m === 'tbz' ? `!(${e})` : e; }
         if (bit === fl.masqueradesAsUndefined) return m === 'tbz';
+        if (bit === 7 && m === 'tbnz' && this.hasLayoutReadFallback(i, sf.of)) return true;
         if (F[sf.of] && F[sf.of].k === 'rt' && typeof F[sf.of].shape === 'number' && !F[sf.of].isStr) return m === 'tbz';   // an object the compiled code laid out: no flag set
         if ((fl.assumedSet || []).includes(bit)) return m === 'tbnz';   // an "overrides" flag: the generic path
         return null;
@@ -2828,7 +2960,14 @@ export class Raiser {
     const rr = this.dep('R' + g, this.retRegs && this.retRegs.get(g));
     if (rr) for (const [r, sh] of Object.entries(rr)) if (C.def.has(r) && F[r] && F[r].k === 'rt' && (F[r].t === 'v' || F[r].t === '?')) F[r].shape = sh;
     if (C.async) { /* x0 is the promise */ }
-    else if (C.def.has('x0') && this.dep('r' + g, this.retFacts && this.retFacts.get(g))) { const rf = this.retFacts.get(g); F.x0 = RT(rf.t); if (rf.shape !== undefined) F.x0.shape = rf.shape; }
+    else if (C.def.has('x0')) {
+      const rf = this.dep('r' + g, this.retFacts?.get(g));
+      if (rf && !rf.immediate) {
+        F.x0 = RT(rf.t);
+        if (rf.shape !== undefined) F.x0.shape = rf.shape;
+        if (rf.guardedShape !== undefined) F.x0.guardedShape = rf.guardedShape;
+      }
+    }
   }
 
   /** call of a Bun JS builtin compiled into the image: the host's own builtin, x0 = this, x1..xk =
@@ -2935,11 +3074,30 @@ export class Raiser {
   }
 
   /** does the code at a call a stub named like re within a few instructions (moves only before it)? */
-  missCalls(a, re) {
-    for (let n = 0; n < 4; n++, a += 4) {
+  missCalls(a, re, max = 4) {
+    for (let n = 0; n < max && a >= 0 && a + 4 <= this.img.codeSize; n++, a += 4) {
       const i = decode(this.img.word(a), a);
       if (i.mnemonic === 'bl') return re.test(this.stubName(i.sem.br.target) || '');
       if (i.mnemonic !== 'mov' && i.mnemonic !== 'movz' && i.mnemonic !== 'movk') return false;
+    }
+    return false;
+  }
+
+  /** A layout guard whose fall-through indexes a field-offset table and whose miss shares the shape guards' target. */
+  hasLayoutReadFallback(branch, object) {
+    if (branch.addr < 12) return false;
+    const word = (pc) => decode(this.img.word(pc), pc), miss = branch.sem.br.target;
+    const range = word(branch.addr - 12), member = word(branch.addr - 8);
+    if (range.mnemonic !== 'b.hs' || member.mnemonic !== 'tbz' || range.sem.br.target !== miss || member.sem.br.target !== miss) return false;
+    for (let d = 4; d <= 64 && branch.addr + d + 20 <= this.img.codeSize; d += 4) {
+      const pc = branch.addr + d, page = word(pc);
+      if (page.sem.br) break;
+      if (page.mnemonic !== 'adrp') continue;
+      const base = word(pc + 4), offset = word(pc + 8), add = word(pc + 12), load = word(pc + 16);
+      if (base.mnemonic === 'add' && rk(base.ops[1]) === rk(page.ops[0]) && base.ops[2].t === 'imm'
+          && offset.mnemonic === 'ldrb' && rk(offset.ops[1].base) === rk(base.ops[0]) && offset.ops[1].index
+          && add.mnemonic === 'add' && rk(add.ops[1]) === object && rk(add.ops[2]) === rk(offset.ops[0])
+          && /^ldu?r$/.test(load.mnemonic) && rk(load.ops[1].base) === rk(add.ops[0])) return true;
     }
     return false;
   }
@@ -3037,6 +3195,8 @@ export class Raiser {
    *  -> {at: 'word' | 'scope', name, closure} for a slot of such a field, else null */
   methodSlot(shape, off) {
     if (typeof shape !== 'number') return null;
+    const parsed = this.methodLayout(shape);
+    if (parsed) return parsed.get(off) || null;
     this.methodSlotCache ||= new Map();
     const key = shape + ':' + off;
     if (this.methodSlotCache.has(key)) return this.methodSlotCache.get(key);
@@ -3051,6 +3211,36 @@ export class Raiser {
     }
     this.methodSlotCache.set(key, r);
     return r;
+  }
+  /** The operand words give one (field index, closure, compressed scope slot) row per layout method. */
+  methodLayout(shape) {
+    this.methodLayouts ||= new Map();
+    if (this.methodLayouts.has(shape)) return this.methodLayouts.get(shape);
+    const T = this.desc.programTables, img = this.img, layouts = programTable(img, T?.layoutsIndex);
+    const fields = this.layoutFields(shape);
+    let slots = null;
+    if (fields && layouts && shape < layouts.n && ![...fields.values()].some((field) => field.scope)) {
+      const section = img.section('ProgramTables');
+      const at = section.at + img.u32(layouts.at + 4 * shape);
+      const count = img.u16(at + 16), words = img.u16(at + 18);
+      const rows = at + T.layoutDataSize, operands = rows + count * 12;
+      if (words > 0 && words % 3 === 0 && operands + words * 4 <= section.at + section.size) {
+        slots = new Map();
+        for (let k = 0; k < words; k += 3) {
+          const row = operands + k * 4;
+          const index = img.u32(row), closure = img.u32(row + 4), scopeWord = img.u32(row + 8);
+          if (index >= count || closure === 0 || closure >= 0x1000000 || scopeWord >>> 24 !== 2) { slots = null; break; }
+          const offset = img.u32(rows + index * 12 + 8) & 0xffffff, scope = scopeWord & 0xffffff;
+          const field = fields.get(offset), previous = slots.get(scope);
+          if (field?.rep !== 0x12 || scope % 4 || scope < 8 || fields.has(scope) || slots.has(offset)) { slots = null; break; }
+          slots.set(offset, { at: 'word', name: field.name, closure });
+          const captures = previous?.methods || [];
+          slots.set(scope, { at: 'scope', methods: [...captures, { name: field.name, closure }] });
+        }
+      }
+    }
+    this.methodLayouts.set(shape, slots);
+    return slots;
   }
   layoutFields(shape) {
     this.layoutCache ||= new Map();
@@ -3245,6 +3435,39 @@ export class Raiser {
     if (!r || req % 4 || req / 4 >= r.n) return null;
     return this.img.u32(r.at + req);
   }
+  /** Template request: a segment count, then pairs of cooked-plus-one and raw string constant numbers. */
+  templateRequest(offset) {
+    const r = programTable(this.img, this.desc.programTables?.requestsIndex);
+    if (!this.text || !r || !Number.isSafeInteger(offset) || offset < 0 || offset % 4 || offset / 4 >= r.n) return null;
+    const at = r.at + offset, count = this.img.u32(at);
+    if (count > (r.n - offset / 4 - 1) / 2) return null;
+    const cooked = [], raw = [];
+    for (let i = 0; i < count; i++) {
+      const c = this.img.u32(at + 4 + 8 * i), s = this.img.u32(at + 8 + 8 * i);
+      if (c > this.text.nConstants || s >= this.text.nConstants) return null;
+      const cv = c ? this.text.stringConstant(c - 1) : undefined;
+      const rv = this.text.stringConstant(s);
+      if (cv === null || rv === null) return null;
+      cooked.push(cv === undefined ? 'undefined' : JSON.stringify(cv));
+      raw.push(JSON.stringify(rv));
+    }
+    return { cooked, raw };
+  }
+  /** Object rest uses a one-based index into a table of counted identifier lists. */
+  copyExclusions(index) {
+    const table = programTable(this.img, this.desc.programTables?.copyExclusionsIndex);
+    if (!table || index < 1 || index >= table.n) return null;
+    const word = (i) => this.img.u32(table.at + 4 * i);
+    const first = word(0), start = word(index - 1), end = word(index);
+    if (index >= first || start < first || end <= start || end > table.n || word(start) !== end - start - 1) return null;
+    const keys = [];
+    for (let i = start + 1; i < end; i++) {
+      const key = this.keyOfIdentifier(word(i));
+      if (key === null) return null;
+      keys.push(key);
+    }
+    return keys;
+  }
   /** a property key identifier -> a JS key expression: a string literal, or Symbol.<name> for a well-known
    *  symbol (PropertyKeyKind 3, index in bits 3..: the descriptor's wellKnownSymbols order); null if unknown */
   keyExpr(n) {
@@ -3352,7 +3575,14 @@ export class Raiser {
       // a layout method's two words (methodSlot): the word is 0 when made, the scope slot gives the closure
       const ms = !isLoad && ws[k] ? this.methodSlot(shape, off) : null;
       if (ms && ms.at === 'word' && regs[k] === 'zr') { plan.push(null); continue; }
-      if (ms && ms.at === 'scope' && F[regs[k]] && F[regs[k]].k === 'rt' && F[regs[k]].cptr) { plan.push({ r: regs[k], t: 'v', name: ms.name, e: `$closure(${this.closureId(ms.closure)}, [${usedLocal(regs[k])}])` }); continue; }
+      if (ms && F[regs[k]]?.k === 'rt' && F[regs[k]].cptr) {
+        const value = usedLocal(regs[k]);
+        if (ms.at === 'word') plan.push({ name: ms.name, e: value });
+        else for (const method of ms.methods || [ms]) plan.push({
+          name: method.name, e: `$closure(${this.closureId(method.closure)}, [${value}])`, ifMissing: !!ms.methods
+        });
+        continue;
+      }
       const f = this.fieldAt(off, shape);
       if (!f || (f === 'internal' && isLoad)) return false;
       // a cell with an empty layout filled by hand and then made a class (`stp x20, x21, [x0, #0x28]` before
@@ -3395,7 +3625,8 @@ export class Raiser {
       }
       // a load of such a slot: undefined / null read back as their words, for the code's own tests
       const sent = isLoad && !this.heap.off('int-sentinels') && ((f.rep === 5 && ws[k] && t === 'w') || (f.rep === 8 && !ws[k] && t === 'i')) ? f.rep : undefined;
-      plan.push({ r, t, name: f.name, e, gs: !isLoad && F[r] && F[r].gs, off, sf: !isLoad ? F[r] : undefined, sent });
+      const optionalDouble = isLoad && f.rep === 10 && !!this.desc.programTables?.layoutReps?.doubleEmpty;
+      plan.push({ r, t, name: f.name, e, gs: !isLoad && F[r] && F[r].gs, off, sf: !isLoad ? F[r] : undefined, sent, optionalDouble });
     }
     const obj = usedLocal(br);
     if (plan.some((p) => p && p.priv !== undefined)) {
@@ -3413,10 +3644,20 @@ export class Raiser {
       const acc = /^[A-Za-z_$][\w$]*$/.test(p.name) ? `${obj}.${p.name}` : `${obj}[${JSON.stringify(p.name)}]`;
       // what every raised store into this field of this layout stored (a lazily made object kept in a field)
       if (typeof shape === 'number' && p.off !== undefined) {
-        if (isLoad && (p.t === 'cv' || p.t === 'v')) { const ff = this.dep('F' + shape + ':' + p.off, this.fieldFacts && this.fieldFacts.get(shape + ':' + p.off)); if (ff && ff.shape !== undefined) p.shape = ff.shape; }
+        if (isLoad && (p.t === 'cv' || p.t === 'v')) {
+          const ff = this.dep('F' + shape + ':' + p.off, this.fieldFacts?.get(shape + ':' + p.off));
+          if (ff) { p.shape = ff.shape; p.coll = ff.coll; }
+        }
         else if (!isLoad) this.noteField(shape + ':' + p.off, p.sf);
       }
-      if (isLoad && p.t === 'cv') { setRt(p.r, 'v', acc); F[p.r].cptr = true; if (p.c3) F[p.r].c3 = true; if (p.shape !== undefined) F[p.r].shape = p.shape; } else if (isLoad) { setRt(p.r, p.t, p.sent ? `$isent${p.sent}(${acc})` : acc); if (p.shape !== undefined) F[p.r].shape = p.shape; }
+      if (isLoad) {
+        if (p.t === 'cv') { setRt(p.r, 'v', acc); F[p.r].cptr = true; if (p.c3) F[p.r].c3 = true; }
+        else setRt(p.r, p.t, p.sent ? `$isent${p.sent}(${acc})` : acc);
+        if (p.shape !== undefined) F[p.r].shape = p.shape;
+        if (p.coll) F[p.r].coll = true;
+        if (p.optionalDouble) F[p.r].optionalDouble = true;
+      }
+      else if (p.ifMissing) st(`if (!Object.prototype.hasOwnProperty.call(${obj}, ${JSON.stringify(p.name)})) ${acc} = ${p.e};`);
       else if (p.gs) st(`Object.defineProperty(${obj}, ${JSON.stringify(p.name)}, { ...${p.e}, enumerable: true, configurable: true });`);
       else st(`${acc} = ${p.e};`);
     }
@@ -3628,7 +3869,10 @@ export class Raiser {
     for (let k = 0; k < 8; k++, a += 4) {
       const x = decode(this.img.word(a), a), o = x.ops || [];
       if (x.mnemonic === 'mov' && o[0] && o[0].r === 'x1' && o[1] && o[1].t === 'imm') x1 = Number(o[1].v);
-      else if (x.mnemonic === 'movk' && o[0] && o[0].r === 'x1' && x1 !== null && o[1] && o[1].t === 'imm') x1 += Number(o[1].v) * 2 ** Number(o[1].shift ? o[1].shift.amount || o[1].shift : 0);
+      else if (x.mnemonic === 'movk' && o[0] && o[0].r === 'x1' && x1 !== null && o[1] && o[1].t === 'imm') {
+        const shift = immShift(o[1]), mask = 0xffffn << BigInt(shift);
+        x1 = Number((BigInt(x1) & ~mask) | (BigInt(o[1].v) << BigInt(shift)));
+      }
       else if (x.mnemonic === 'bl') return x1 !== null && /^ClosureOfTable$/.test(this.stubName(x.sem.br.target) || '') ? x1 : null;
     }
     return null;
@@ -3863,6 +4107,15 @@ export class Raiser {
       out.push(fe && fe.k === 'c' ? this.constAs(fe.v, 'v', nm) : fe && fe.k === 'rt' ? usedLocal(nm) : null);
     }
     return out;
+  }
+  readsMatchVector(call) {
+    const layout = this.desc.regexpMatch;
+    if (!layout || !Number.isInteger(call) || call + 12 > this.img.codeSize) return false;
+    if (decode(this.img.word(call), call).mnemonic !== 'bl') return false;
+    const test = decode(this.img.word(call + 4), call + 4);
+    const load = decode(this.img.word(call + 8), call + 8);
+    return test.mnemonic === 'tbz' && rk(test.ops[0]) === 'x0' && Number(test.ops[1].v) === 0
+      && /^ldu?r$/.test(load.mnemonic) && rk(load.ops[1].base) === 'x26' && load.ops[1].disp === layout.vm;
   }
   callStub(name, F0, st, usedLocal, fail, emitting, target) {
     name = refineStub(this, name, target);   // rules-stubs.mjs: family / body names -> the variant, from the code
@@ -4122,6 +4375,11 @@ export class Raiser {
     // an inlined tslib __exportStar(m, exports) (x1 exports, x2 the module, x3 / w4 its site): w0 = 0 is "not done
     // here", and the code calls the helper itself (2.1.339 f1830)
     if (/^CallOperation(\.\w+)?->TryReExportFields$/.test(name)) return set('x0', 'w', '0');
+    if (/^ArraySlice\.Whole(?:\.\w+)?$/.test(name)) {
+      const a = val('x1');
+      if (a === null) return fail('stub:ArraySlice-args');
+      return set('x0', 'v', `(Array.isArray(${a}) ? Array.prototype.slice.call(${a}) : 0)`);
+    }
     if (/^ArraySlice(\.\w+)*$/.test(name)) {   // canary: ArraySlice.Bounded.KeepsNoFPRs
       const a = val('x1'), b = this.intExpr({ t: 'reg', k: 'x', i: 2 }, F, usedLocal, false), e = this.intExpr({ t: 'reg', k: 'x', i: 3 }, F, usedLocal, false);
       if (a === null || !b || !e) return fail('stub:ArraySlice-args');
@@ -4361,6 +4619,23 @@ export class Raiser {
       if (emitting) st(`$copyData(${t}, ${src});`);
       return;
     }
+    // A spread followed by definitions: the frame buffer has a header word, the identifier words,
+    // then the same number of JS values. The other operand selects the native copy cache.
+    if (/->CopyObjectAndDefine$/.test(name)) {
+      const source = val('x1'), count = F.x3?.k === 'c' ? Number(F.x3.v & 0xffffffffn) : null;
+      const buffer = F.x4;
+      if (source === null || count === null || count > 1024 || buffer?.k !== 'sp') return fail('stub:CopyObjectAndDefine-args');
+      const entries = [];
+      for (let k = 0; k < count; k++) {
+        const keyWord = F['@' + spSlot(buffer.off + 8 * (k + 1))];
+        const key = keyWord?.k === 'c' ? this.keyOfIdentifier(Number(keyWord.v & 0xffffffffn)) : null;
+        const slot = spSlot(buffer.off + 8 * (count + k + 1)), fact = F['@' + slot];
+        const value = fact?.k === 'c' ? this.constAs(fact.v, 'v', slot) : fact?.k === 'rt' ? usedLocal(slot) : null;
+        if (key === null || value === null) return fail('stub:CopyObjectAndDefine-entries');
+        entries.push(`[${key}]: ${value}`);
+      }
+      return set('x0', 'v', `({...${source}${entries.length ? ', ' + entries.join(', ') : ''}})`);
+    }
     // object spread ({...src}): x1 = the target, x2 = the source -> x0 = the target
     if (/^CopyAllDataProperties(\.|$)/.test(name)) {
       const t = val('x1'), src = val('x2');
@@ -4497,6 +4772,23 @@ export class Raiser {
       return `new RegExp(${JSON.stringify(r.source)}, ${JSON.stringify(fl)})`;
     };
     const cnum = (r) => (F[r] && F[r].k === 'c' ? Number(F[r].v) : null);
+    // The preserving thunk returns the template in x10. Its caller writes the per-site cache static.
+    if (/^CallOperationPreservingRegisters\..*->NewTemplateObject$/.test(name)) {
+      const offset = cnum('x10'), site = cnum('x13');
+      const template = offset === null ? null : this.templateRequest(offset);
+      if (!template || !Number.isSafeInteger(site)) return fail('stub:NewTemplateObject-request');
+      return set('x10', 'v', `$template(${site}, [${template.cooked.join(', ')}], [${template.raw.join(', ')}])`);
+    }
+    if (name === 'RegExpMatchLiteral.PartsWithoutObject'
+      || (name === 'RegExpMatchLiteral.TestOfX0' && this.readsMatchVector(this.curCallAt))) {
+      const record = cnum('x9'), r = this.text && record !== null ? this.text.regExp(record) : null;
+      const s = val(name === 'RegExpMatchLiteral.TestOfX0' ? 'x0' : 'x1');
+      if (!r || s === null || /[gy]/.test(r.flags)) return fail('stub:RegExpMatchLiteral-parts');
+      const flags = r.flags.includes('d') ? r.flags : r.flags + 'd';
+      const re = `new RegExp(${JSON.stringify(r.source)}, ${JSON.stringify(flags)})`;
+      set('$matchIndices', 'matchVector', `${re}.exec($str(${s}))?.indices`);
+      return set('x0', 'v', '$matchIndices !== undefined');
+    }
     if ((m = /^RegExpMatchLiteral\.(Test|Exec|Search|Match)WithoutObject$/.exec(name))) {
       const re = reLit(cnum('x9')), s = val('x1');
       if (!re || s === null) return fail('stub:RegExpMatchLiteral-args');
@@ -4541,6 +4833,11 @@ export class Raiser {
       const nm = this.ident(F.x1 && F.x1.k === 'c' ? Number(F.x1.v) : null), base = val('x0');
       if (nm === null || base === null) return fail('stub:DeleteById-args');
       return set('x0', 'i', `$delete(${base}, ${JSON.stringify(nm)}, ${m[1] === 'Strict'})`);
+    }
+    if ((m = /^DeleteByValCached\.(Strict|Sloppy)$/.exec(name))) {
+      const base = val('x0'), key = val('x1');
+      if (base === null || key === null) return fail('stub:DeleteByVal-args');
+      return set('x0', 'i', `$delete(${base}, ${key}, ${m[1] === 'Strict'})`);
     }
     // ---- a method called by name: the per-site thunk loads the identifier into w9; receiver x8, arguments x0..
     // a method call by a site's name: this = x8, arguments x0..
@@ -4668,12 +4965,14 @@ export class Raiser {
     // Object.defineProperty(x1, x2, x3) the compiler proved the callee of (the export helper's `__defProp`)
     if (/^CallOperation\.\w+->ObjectDefineProperty$/.test(name)) { const o = val('x1'), k2 = val('x2'), d2 = val('x3'); if (o === null || k2 === null || d2 === null) return fail('stub:ObjectDefineProperty-args'); return set('x0', 'v', `Object.defineProperty(${o}, ${k2}, ${d2})`); }
     if ((m = /^CallOperation\.(?:Slot|\w+)->Object(Values|Entries)$/.exec(name))) { const o = val('x1'); if (o === null) return fail('stub:ObjectValues-args'); return set('x0', 'v', `Object.${m[1].toLowerCase()}(${o})`); }
-    // `{...o}` (v5's CopyObjectFrontEnd: x1 = the source; w2, w3, x4 = 0 when nothing is left out): a new plain
-    // object with o's own enumerable properties
+    // CopyObjectFrontEnd copies own enumerable properties, with an optional static exclusion list in w2.
     if (name === 'CopyObjectFrontEnd') {
-      const o = val('x1'), z = (r) => F[r] && F[r].k === 'c' && (F[r].v & 0xffffffffn) === 0n;
-      if (o === null || !z('x2') || !z('x3') || !z('x4')) return fail('stub:CopyObjectFrontEnd-args');
-      return set('x0', 'v', `({ ...${o} })`);
+      const o = val('x1'), w2 = F.x2?.k === 'c' ? Number(F.x2.v & 0xffffffffn) : null;
+      if (o === null || w2 === null || F.x3?.k !== 'c' || (F.x3.v & 0xffffffffn) !== 0n || F.x4?.k !== 'c' || F.x4.v !== 0n) return fail('stub:CopyObjectFrontEnd-args');
+      if (w2 === 0) return set('x0', 'v', `({ ...${o} })`);
+      const keys = this.copyExclusions(w2);
+      if (keys === null) return fail('stub:CopyObjectFrontEnd-exclusions');
+      return set('x0', 'v', `$copyData({}, ${o}, [${keys.join(', ')}])`);
     }
     // ObjectCreate, register-preserving (the allocation slow path of `{}`; 2.1.339 f72: `mov x10, #0; mov x11, #0`
     // thunk, result read from x10): x10 = the prototype, 0 = the default (Object.prototype)
@@ -5058,6 +5357,12 @@ export class Raiser {
       if (!re) return fail('stub:NewRegExpLiteral-args');
       return set('x0', 'v', re);
     }
+    // The bare site form can read the property before the argument expressions run, including for a primitive receiver.
+    if (name === 'ReadMethodAtSiteUnlessReceiverFindsIt') {
+      const receiver = val('x2'), key = this.siteKey(cnum('x9'));
+      if (receiver === null || key === null) return fail('stub:ReadMethodAtSiteUnless-args');
+      return set('x0', 'v', `${receiver}[${key}]`);
+    }
     // the builtin's own method when the receiver is a string (x0 = 0: the inlined builtin path), else its property
     if ((m = /^ReadMethodAtSiteUnlessReceiverFindsIt\.(\w+)\.n0$/.exec(name))) {
       const r = val('x2'), nm = this.builtinMethodName(m[1]);
@@ -5065,7 +5370,13 @@ export class Raiser {
       const own = /^Array/.test(m[1]) ? `Array.isArray(${r})` : `typeof ${r} === "string"`;
       return set('x0', '?', `(${own} ? 0 : ${r}[${JSON.stringify(nm)}])`);
     }
-    // the method ReadMethodAtSiteUnlessReceiverFindsIt left in x10 (0 = the builtin's own) called on x8 with x0..
+    // The bare site's eager read supplies the actual method, so the call uses the by-value path.
+    if ((m = /^CallMethodOfAnyReceiverThatMayBeUnread\.ByValue\.n(\d+)$/.exec(name))) {
+      const callee = F.x10?.t === 'v' ? val('x10') : null, receiver = val('x8'), args = this.argList(+m[1], F, F0, usedLocal);
+      if (callee === null || receiver === null || args.includes(null)) return fail('stub:CallMethodOfAnyReceiverThatMayBeUnread-args');
+      return set('x0', 'v', `Reflect.apply(${callee}, ${receiver}, [${args.join(', ')}])`);
+    }
+    // the method ReadMethodAtSiteUnlessReceiverFindsIt's named form left in x10 (0 = the builtin's own)
     if ((m = /^CallMethodOfAnyReceiverThatMayBeUnread\.(\w+)\.n(\d+)$/.exec(name))) {
       const nm = this.builtinMethodName(m[1]), thisv = val('x8'), fn = val('x10'), args = this.argList(+m[2], F, F0, usedLocal);
       if (!nm || thisv === null || fn === null || args.includes(null)) return fail('stub:CallMethodOfAnyReceiverThatMayBeUnread-args');
@@ -5185,8 +5496,8 @@ export class Raiser {
     if (name === 'TypeOf') { const v = val('x0'); if (v === null) return fail('stub:TypeOf-args'); return set('x0', 'v', `typeof ${v}`); }
     // ---- a new array the caller fills itself (v5 NewArrayWithLength: x9 = capacity << 8 | length, zeroed words
     // = holes, x0 = the array or 0 when the inline allocation fails; the caller then stores through its butterfly)
-    // (the canary names it by indexing type: NewArrayWithLength.Contiguous / .Int32 / .Double, the same x9)
-    if (/^NewArrayWithLength(\.(Contiguous|Int32|Double))?$/.test(name) && F.x9 && F.x9.k === 'c') {
+    // The AtSite variant uses x12 for the allocation profile and the same packed x9 for all indexing types.
+    if (/^NewArrayWithLength(?:AtSite)?(?:\.(?:Contiguous|Int32|Double)(?:\.KeepsNoFPRs)?)?$/.test(name) && F.x9 && F.x9.k === 'c') {
       const len = Number(F.x9.v & ((1n << BigInt(this.desc.newArrayWithLength ? this.desc.newArrayWithLength.lengthBits : 8)) - 1n));
       return set('x0', 'v', `new Array(${len})`);
     }
@@ -5746,6 +6057,14 @@ ${this.heap.prelude()}  const G = {};
   const $wide = (bits) => undefined;
   // ++ / -- on any value: ToNumeric, then one step (a BigInt steps by 1n)
   const $bigLen = (v) => { if (v < 0n) v = -v; let n = 0; while (v) { v >>= 64n; n++; } return n; };
+  const $templates = new Map();
+  const $template = (site, cooked, raw) => {
+    if (!$templates.has(site)) {
+      Object.defineProperty(cooked, "raw", { value: Object.freeze(raw) });
+      $templates.set(site, Object.freeze(cooked));
+    }
+    return $templates.get(site);
+  };
   const $speciesCreate = (o, n) => { if (!Array.isArray(o)) return new Array(n); let C = o.constructor; if (C !== null && (typeof C === "object" || typeof C === "function")) { C = C[Symbol.species]; if (C === null) C = undefined; } if (C === undefined) return new Array(n); if (typeof C !== "function") throw new TypeError("species is not a constructor"); return new C(n); };
   const $step = (v, k) => { v = typeof v === "bigint" ? v : +v; return typeof v === "bigint" ? v + BigInt(k) : v + k; };
   // a class whose constructor the compiled code never calls (it builds instances itself)
@@ -5777,7 +6096,7 @@ ${this.heap.prelude()}  const G = {};
   const $defMethod = (c, k, f, fl) => { const o = fl & 1 ? c : c.prototype, d = Object.getOwnPropertyDescriptor(o, k) || { configurable: true, enumerable: false };
     if (fl & 2) { delete d.value; delete d.writable; d.get = f; } else if (fl & 4) { delete d.value; delete d.writable; d.set = f; } else { delete d.get; delete d.set; d.value = f; d.writable = true; }
     Object.defineProperty(o, k, d); };
-  const $copyData = (t, s) => { if (s == null) return t; const o = Object(s); for (const k of Reflect.ownKeys(o)) { const d = Object.getOwnPropertyDescriptor(o, k); if (d && d.enumerable) Object.defineProperty(t, k, { value: o[k], writable: true, enumerable: true, configurable: true }); } return t; };
+  const $copyData = (t, s, excluded) => { if (s == null) return t; const o = Object(s); for (const k of Reflect.ownKeys(o)) { if (excluded?.includes(k)) continue; const d = Object.getOwnPropertyDescriptor(o, k); if (d && d.enumerable) Object.defineProperty(t, k, { value: o[k], writable: true, enumerable: true, configurable: true }); } return t; };
   const $heritage = (c) => (c === null ? null : c.prototype);
   // NewRuntimeError(WithName): program-records.def enum RuntimeErrorKind -> the error the engine throws
   const $rtError = (k, n) => { const q = n === undefined ? '' : String(n); switch (k) {
@@ -5877,7 +6196,7 @@ ${this.heap.prelude()}  const G = {};
   const $privHas = (o, t, i) => (o !== null && (typeof o === "object" || typeof o === "function") && $privMap(t, i).has(o));
   const $privGet = (o, t, i) => { const w = $privMap(t, i); if (!w.has(o)) throw new TypeError("Cannot read private member from an object whose class did not declare it"); return w.get(o); };
   const $privSet = (o, t, i, v) => { const w = $privMap(t, i); if (!w.has(o)) throw new TypeError("Cannot write private member to an object whose class did not declare it"); w.set(o, v); };
-  const $delete = (o, k, strict) => { if (o === null || o === undefined) throw new TypeError("Cannot convert undefined or null to object"); if (typeof o !== "object" && typeof o !== "function") return 1; if (Reflect.deleteProperty(o, k)) return 1; if (strict) throw new TypeError("Unable to delete property."); return 0; };
+  const $delete = (o, k, strict) => { if (o === null || o === undefined) throw new TypeError("Cannot convert undefined or null to object"); if (Reflect.deleteProperty(Object(o), k)) return 1; if (strict) throw new TypeError("Unable to delete property."); return 0; };
   const $gget = (n) => { if (!(n in globalThis)) throw new ReferenceError(n + " is not defined"); return globalThis[n]; };
 const $gset = (n, v, strict) => { if (strict && !(n in globalThis)) throw new ReferenceError(n + " is not defined"); globalThis[n] = v; };
 const $proxies = new WeakSet();   // proxies made by raised code (a JSType test asks for them)
