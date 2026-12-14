@@ -93,7 +93,9 @@ if [ ! -x "$TP/wabt/out/wasm2c" ] || [ "$(cat "$TP/wabt/.berrry-patches" 2>/dev/
     -DBUILD_TESTS=OFF -DBUILD_LIBWASM=OFF >"$OUT/wabt-cmake.log" 2>&1
   ninja -C "$TP/wabt/out" wasm2c wasm-objdump wat2wasm >"$OUT/wabt-build.log" 2>&1
   echo "$PATCHES" > "$TP/wabt/.berrry-patches"
-  rm -f "$OUT/wa.c"
+  # Regenerate, but let the cmp below keep wa.c when the new wasm2c writes
+  # the same bytes (the usual case): its mtime stays, so no host recompiles.
+  rm -f "$OUT/wa.c.sha256"
 fi
 [ -d "$TP/simde" ] || git clone --quiet --branch v0.8.2 --depth 1 https://github.com/simd-everywhere/simde "$TP/simde" >&2
 [ -n "$QJS_DIR" ] && [ -f "$QJS_DIR/quickjs.h" ] || { echo "[wine] no QuickJS tree; run hosts/kindle/build-berrry-js-runner.sh host once" >&2; exit 1; }
@@ -127,22 +129,25 @@ fi
   grep -q "$WINE_WASM_SHA256" "$ROOT/os/lib/_wine_regions.js" ) ||
   { echo "[wine] gps_layout.h / os/lib/_wine_regions.js are stale for the pinned guest: node tools/wine/gen-gps-header.js" >&2; exit 1; }
 # Which guest wa.c came from: a switch to another (older) file must rebuild
-# even though its mtime is not newer.
+# even though its mtime is not newer. The stamp, not wa.c, carries the "when":
+# an identical regeneration leaves wa.c's mtime alone.
 WASM_SHA="$(sha256 "$WASM")"
-[ "$(cat "$OUT/wa.c.sha256" 2>/dev/null)" = "$WASM_SHA" ] || rm -f "$OUT/wa.c"
+[ "$(cat "$OUT/wa.c.sha256" 2>/dev/null)" = "$WASM_SHA" ] || rm -f "$OUT/wa.c.sha256"
 
 W2C="$TP/wabt/wasm2c"
 INC="-I$W2C -I$TP/simde -I$ROOT/engine/wine -I$OUT -I$QJS_DIR"
 
 # 2-3. guest
-if newer "$OUT/wa.c" "$WASM"; then
+if [ ! -f "$OUT/wa.c" ] || newer "$OUT/wa.c.sha256" "$WASM"; then
   echo "[wine] wasm2c" >&2
   # Into a temp dir, then rename: a concurrent target build never reads a
-  # half-written wa.c/wa.h.
-  mkdir -p "$OUT/w2c.tmp"
+  # half-written wa.c/wa.h. A file wasm2c rewrote byte for byte is dropped
+  # instead, so its mtime (and every object built from it) stays valid.
+  rm -rf "$OUT/w2c.tmp"; mkdir -p "$OUT/w2c.tmp"
   "$TP/wabt/out/wasm2c" --enable-threads "$WASM" -o "$OUT/w2c.tmp/wa.c" -n wa >"$OUT/w2c.log" 2>&1
-  mv "$OUT/w2c.tmp/wa.h" "$OUT/wa.h"
-  mv "$OUT/w2c.tmp/wa.c" "$OUT/wa.c"
+  for f in wa.h wa.c; do
+    if cmp -s "$OUT/w2c.tmp/$f" "$OUT/$f"; then rm -f "$OUT/w2c.tmp/$f"; else mv "$OUT/w2c.tmp/$f" "$OUT/$f"; fi
+  done
   echo "$WASM_SHA" > "$OUT/wa.c.sha256"
 fi
 if [ "${WINE_GEN_ONLY:-0}" != "1" ] && newer "$OBJ/wa.o" "$OUT/wa.c"; then
