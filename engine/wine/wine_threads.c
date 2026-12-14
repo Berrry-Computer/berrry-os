@@ -862,7 +862,9 @@ uint32_t wine_thr_create_thread(struct w2c_host *h, uint32_t start, uint32_t par
     /* (x87_island_predecode: gone upstream, dcfefe9a1 deleted the x87 folds) */
     w2c_wa_set_delphi_fold(nwa, w2c_wa_get_delphi_fold(cw));
     w2c_wa_set_gm_fold(nwa, w2c_wa_get_gm_fold(cw));
+    w2c_wa_set_uop_qsort(nwa, w2c_wa_get_uop_qsort(cw));
     w2c_wa_set_uop_evict(nwa, w2c_wa_get_uop_evict(cw));
+    w2c_wa_set_uop_evict_strikes(nwa, w2c_wa_get_uop_evict_strikes(cw));
     w2c_wa_set_uop(nwa, w2c_wa_get_uop(cw));
 
     pthread_mutex_lock(&W.lock);
@@ -1021,6 +1023,20 @@ uint32_t wine_thr_get_exit_code_thread(struct w2c_host *h, uint32_t handle) {
     WThread *t = thread_of(handle);
     if (!t) return 0;
     return t->state == T_EXITED ? t->exit_code : 0x103;
+}
+
+/* process_ctl ops 13/14, GetExitCodeThread since wine-assembly 3fdef0cc2
+ * (ThreadManager.queryExitCodeThread): 13 = 1 for a thread handle or the
+ * caller's pseudo handle (-2), else -6 (ERROR_INVALID_HANDLE); 14 = its
+ * exit code, 259 (STILL_ACTIVE) while it runs. Served in C (gen-bind.py
+ * C_FIRST) because the thread table is here and any guest thread asks. */
+uint32_t wine_thr_exit_code_query(struct w2c_host *h, uint32_t op, uint32_t handle) {
+    pthread_mutex_lock(&W.lock);
+    WThread *t = handle == 0xFFFFFFFEu ? &W.t[h->tid] : thread_of(handle);
+    uint32_t r = op == 13 ? (t ? 1u : (uint32_t)-6)
+                          : (t && t->state == T_EXITED ? t->exit_code : 259u);
+    pthread_mutex_unlock(&W.lock);
+    return r;
 }
 
 /* ---- a parked wait (yield 1) ------------------------------------------- */

@@ -29,6 +29,7 @@ var COMPAT = require('_wine_compat');
 var Glide = require('_wine_glide');
 var WineAudio = require('_wine_audio');
 var Icons = require('_wine_icons');
+var REGIONS = require('_wine_regions');
 
 // VK -> Set-1 scan code for a key's lParam, US layout (upstream
 // lib/renderer-input.js _set1FromVk). 0 for keys with none.
@@ -286,6 +287,14 @@ function create(opts) {
     // Only SendInput-style injection carries one on the web; this host's
     // events come from the screen, which never sets it.
     check_input_extra_info: function () { return 0; },
+    // DuplicateHandle of a child's primary-thread handle (0x00E5xxxx, from
+    // CreateProcess). This host spawns no children, so no handle is one:
+    // 0 = "not mine", and the guest goes on to its other handle kinds
+    // (lib/host-imports.js answers the same without a process tree).
+    duplicate_primary_thread: function () { return 0; },
+    // The runtime µop JIT benchmark's call (wine-assembly uop-tier-design
+    // §53): only its preload arms it, so reaching this is a bug, as on the web.
+    uop_jit_call: function () { throw new Error('uop_jit_call: the runtime µop JIT is not armed'); },
     // A message-pump query found nothing (PeekMessage / GetMessage idle).
     // The web uses it to complete a hover it holds back until the guest has
     // looked (renderer-input.js nativeInputPumpIdle marks pending pointer
@@ -294,14 +303,59 @@ function create(opts) {
     // is nothing to complete.
     input_pump_idle: function () {},
     // Process control (host.js process_ctl). This host runs no child
-    // processes (process_spawn), so a pid names none: query/terminate -1,
-    // duplicate ERROR_NOT_SUPPORTED, handle ops ERROR_INVALID_HANDLE, the
-    // WinExec readiness ops (9/10/12) -1, as lib/host-imports.js answers.
-    // Op 11 is this process telling the host it is ready for input (the end
-    // of WaitForInputIdle's startup): recorded, answered 1 as on the web.
+    // processes (process_spawn), so it answers as wine-assembly's
+    // single-process default (lib/host-imports.js defaultProcessCtl, guest
+    // 3fdef0cc2): the only process is this one. OpenProcess of its own pid
+    // (15/16) issues 0x00E6xxxx aliases (PROCESS_* access in arg) that the
+    // handle ops 4-8 and 17 resolve; query/terminate of anything else -1,
+    // duplicate ERROR_NOT_SUPPORTED, the WinExec readiness ops (9/10/12) -1.
+    // 18 is WaitForInputIdle on this process (the guest's INPUT_IDLE_STATE
+    // word), 20/21 Get/SetHandleInformation flags (inherit, protect) of an
+    // alias or a file handle. Op 11 is this process telling the host it is
+    // ready for input: recorded, answered 1 as on the web. 13/14
+    // (GetExitCodeThread) and 19 (the ms clock) never get here: C answers
+    // them (tools/wine/gen-bind.py C_FIRST).
     process_ctl: function (op, pid, arg) {
       if (op === 11) { self.inputIdleReady = true; return 1; }
-      return op === 3 ? -50 : (op >= 4 && op <= 7 ? -6 : -1);
+      var P = self.procAliases || (self.procAliases = { map: {}, next: 1 });
+      var e = self.exports, h = pid >>> 0;
+      if (op === 15 || op === 16) {
+        var me = ((e && e.get_process_id && e.get_process_id()) || 1000) >>> 0;
+        if (h !== me) return -87;
+        if ((arg >>> 0) & ~0x100641) return -50;
+        if (P.next > 0xFFFF) return -4;
+        var nh = (0x00E60000 | P.next++) >>> 0;
+        P.map[nh] = { access: arg >>> 0, inherit: op === 16 };
+        return nh;
+      }
+      var ent = P.map[h];
+      if (op === 20 || op === 21) {
+        var ref = ent || self.handles[h];
+        if (!ref) return -6;
+        if (op === 21) {
+          var mask = arg >>> 2 & 3;
+          if (mask & 1) ref.inherit = !!(arg & 1);
+          if (mask & 2) ref.protectFromClose = !!(arg & 2);
+        }
+        return (ref.inherit ? 1 : 0) | (ref.protectFromClose ? 2 : 0);
+      }
+      if (op === 18) {
+        if (h !== 0xFFFFFFFF && !ent) return -6;
+        if (ent && !(ent.access & 0x100000)) return -5;
+        var iw = new Int32Array(self.buffer, REGIONS.INPUT_IDLE_STATE, 1);
+        var st = typeof Atomics !== 'undefined' ? Atomics.load(iw, 0) : iw[0];
+        return (st & 6) || !(st & 1) ? 0 : 0x102;
+      }
+      if (op === 17) return ent ? 1 : -6;
+      if (op >= 4 && op <= 8) {
+        if (!ent) return op === 8 ? -1 : -6;
+        if (op === 7) { delete P.map[h]; return 1; }
+        if (op === 6) return (ent.access & arg) === arg ? 1 : -5;
+        if (op === 4) return 259;
+        if (op === 8) return ent.access & 0x100000 ? 0x102 : -1;
+        return -50;
+      }
+      return op === 3 ? -50 : -1;
     },
     // Beep's ownership protocol (lib/host-audio.js _beep*): a process epoch,
     // per-thread owners (root identity, retired), tones as tokens. The
@@ -2278,9 +2332,11 @@ function create(opts) {
   //               slots are kept for button edges), flushed before the next
   //               edge so a click is never crowded out
   //   +284        wheel (lZ) since the last GetDeviceState
-  // The address is the pinned guest's region map (build/wa-src
-  // lib/region-map.generated.js BASE.DI_MOUSE_INPUT_STATE): re-check it
-  // whenever tools/wine/wine-assembly.lock moves. The guest reads it with
+  // The address is the pinned guest's region map (lib/_wine_regions.js,
+  // generated from its lib/region-map.generated.js with gps_layout.h by
+  // tools/wine/gen-gps-header.js; build-wine.sh refuses a stale one). The
+  // literal it replaced (0x07B8F300) was already wrong at e8e4bd206
+  // (0x07B91300): the region moves whenever one before it grows. The guest reads it with
   // wasm atomics, from whichever pthread runs the game: QuickJS's Atomics
   // are C11 atomics on a plain ArrayBuffer too, so the JS thread's stores
   // are seen whole and in order (the slot before the tail), as the web's
@@ -2291,7 +2347,7 @@ function create(opts) {
   // somewhere (a tap, the start of a direct drag) appears there without
   // travelling (the web's motion.teleport). Quake 3 reads its menu cursor,
   // aim and buttons from here only.
-  var DI_BASE = 0x07B8F300, DI_SIZE = 0x120, DI_CAP = 64, DI_RESERVE = 4;
+  var DI_BASE = REGIONS.DI_MOUSE_INPUT_STATE, DI_SIZE = 0x120, DI_CAP = 64, DI_RESERVE = 4;
   var AT = typeof Atomics !== 'undefined' ? Atomics : null;
   var di = { point: null, events: {}, words: null };
   function diWords() {
