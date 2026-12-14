@@ -324,6 +324,14 @@ typedef struct BerrryHost {
      * capabilities.bgAgent / bgDownload / bgTimer. NULL: env.keepalive is
      * undefined (Android keeps its own JNI path in lib/_android.js). */
     void (*keepalive)(int foreground, int wake, const char *status);
+    /* A CPU-bound engine job that must keep full speed whatever the window
+     * state is running (on = 1) or has stopped (on = 0): the wine guest
+     * (engine/wine/wine_threads.c, guest start and stop). A host that
+     * throttles apps it thinks are idle (macOS App Nap: an occluded window,
+     * no audio) opts the app out while on; App Nap had cut NFS II from 53
+     * to 4 presents/s ~30 s after its window was covered. Any thread.
+     * NULL: nothing to do. */
+    void (*cpu_busy)(int on);
     /* Shake detection (env.motion.shake, lib/_shake.js). on = 0 turns it
      * off. Otherwise the host watches its accelerometer and, when `count`
      * readings of at least `g` (|a| / 9.81) land within `window_ms` and
