@@ -184,7 +184,20 @@ function create(opts) {
   // programs the host's GL thread drew. Absent on hosts without the executor.
   var G = opts.native && opts.native.gpsSerial ? opts.native : null;
   // One clock with the C side, which serves get_ticks itself.
-  function guestNow() { return N ? N.ticks() : (Date.now() - self.t0) & 0x7fffffff; }
+  // benchRun (below) swaps in wine-assembly's batch clock: the C one
+  // (threads.benchClock) where there is N, this copy of it on V8.
+  var BC = { on: false, batch: 0, step: 0, calls: 0, last: 0 };
+  function benchTicks() {
+    var base = (BC.batch * BC.step) & 0x7fffffff, cand = (base + BC.calls++) & 0x7fffffff;
+    if (BC.step && cand >= base + BC.step) cand = base + BC.step - 1;
+    if (cand < BC.last && BC.last - cand < 0x40000000) return BC.last;
+    BC.last = cand;
+    return cand;
+  }
+  function guestNow() {
+    if (N) return N.ticks();
+    return BC.on ? benchTicks() : (Date.now() - self.t0) & 0x7fffffff;
+  }
 
   // ---- windows ----------------------------------------------------------
   function win(h) { return self.windows[h | 0]; }
@@ -2800,6 +2813,8 @@ function create(opts) {
     midi: opts.audioOff ? null : opts.midi || null, soundfont: opts.soundfont, onMidiWant: opts.onMidiWant,
     onMidiBusy: function (b) { if (b) constClear('midi_stream_service'); else constSet('midi_stream_service', 0); },
     threaded: function () { return !!self.threaded; },
+    // opts.benchClock: the JS mixer's clock is the guest's (benchRun).
+    now: opts.benchClock ? function () { return guestNow(); } : null,
   });
   // opts.audioOff: leave voice_* / wave_out_* as the logging stubs (A/B).
   if (!opts.audioOff) Object.keys(self.audio.imports).forEach(function (k) { imports[k] = self.audio.imports[k]; });
@@ -3415,6 +3430,46 @@ function create(opts) {
     if (N) threadLog(N.status());
     return self.idle;
   }
+
+  // Fixed-work benchmark, the same on V8 (tools/wine/node-host.js --bench)
+  // and wasm2c (app.wine@full bench=...): wine-assembly test/run.js's
+  // headless route. Batch b sets the guest clock to b * tickMs (batch
+  // clock), then runs one e.run(batch) slice with the usual yield handling;
+  // nothing is composed. cfg: { batch, tickMs, from, to, branchClock,
+  // inputs: { <batch>: [[vk, down], ...] }, cpu: () => user ms }.
+  // CPU and wall are read at batch `from` and after batch `to - 1`.
+  // Thread 0 must run here (inline): WINE_T0_THREAD=0 on a native host.
+  self.benchRun = function (cfg) {
+    var e = self.exports, r = { from: cfg.from, to: cfg.to, batches: 0 };
+    if (cfg.branchClock) {
+      if (!e.set_branch_clock) throw new Error('guest has no set_branch_clock');
+      e.set_branch_clock(1);
+    }
+    BC.on = true; BC.step = cfg.tickMs;
+    for (var b = 0; b < cfg.to; b++) {
+      if (N) N.benchClock(b, cfg.tickMs); else if (b !== BC.batch) { BC.batch = b; BC.calls = 0; }
+      if (b === cfg.from) { r.cpu0 = cfg.cpu(); r.wall0 = Date.now(); r.blocks0 = self.stats.blocks; r.runs0 = self.stats.runs; }
+      var ins = cfg.inputs && cfg.inputs[b];
+      if (ins) for (var k = 0; k < ins.length; k++) self.key(ins[k][0], !!ins[k][1], ins[k][1] ? ins[k][0] : 0);
+      runGuest(0, cfg.batch);
+      r.batches = b + 1;
+      if (self.exited || self.fatal) break;
+    }
+    r.cpu1 = cfg.cpu(); r.wall1 = Date.now();
+    r.blocks = self.stats.blocks - (r.blocks0 || 0); r.runs = self.stats.runs - (r.runs0 || 0);
+    r.user = r.cpu0 ? r.cpu1.user - r.cpu0.user : null;
+    r.sys = r.cpu0 ? r.cpu1.sys - r.cpu0.sys : null;
+    r.wall = r.wall0 ? r.wall1 - r.wall0 : null;
+    r.exited = !!self.exited; r.fatal = self.fatal || null;
+    if (e.gl_gps_stat) { r.glDeclines = e.gl_gps_stat(14) >>> 0; }
+    r.threads = N ? N.status().threads : 0;
+    // The whole guest memory's hash: equal across builds of the same guest
+    // (bounds checks vs mask) when the run did the same work.
+    if (opts.native && opts.native.memHash) r.mem = opts.native.memHash();
+    if (opts.native && opts.native.memcheck) r.memcheck = opts.native.memcheck;
+    if (G) r.gps = G.gpsStats();
+    return r;
+  };
 
   // Release the guest (env.wine.destroy detaches `buffer`): drop our views.
   self.destroy = function () {
