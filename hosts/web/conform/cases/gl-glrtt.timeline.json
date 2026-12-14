@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "spec": "app.glrtt@full",
+  "about": "Render to texture: seven passes over five app GL surfaces in one repeating batch (scene, bright pass, two-pass blur, a trail carried between frames, composite). Conformance runs keep appGl false on both sides, so this gates the no-GL fallback; run-web --query gl=1 renders the bloom and trails in WebGL2",
+  "geometry": {"w": 600, "h": 800, "dpi": 160},
+  "cadence": "vsync",
+  "panel": "lcd",
+  "events": [
+    {"t": 0},
+    {"t": 400, "settle": true},
+    {"t": 700, "tapAt": [300, 400]},
+    {"t": 900, "settle": true}
+  ],
+  "compare": ["api", "calls", "zones", "scene", "state", "errors", "pixels"]
+}

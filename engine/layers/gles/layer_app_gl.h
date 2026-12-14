@@ -23,6 +23,11 @@ typedef struct {
     unsigned int (*surface_target)(void* user, LayerEngine* e, int surface_id,
                                    int w, int h);
     void* user;
+    /* The GL texture holding surface `surface_id`'s latest pixels, for a
+     * TEXTURE command that samples it (render to texture): the one drawn
+     * earlier in this batch, else the one on screen; 0 = nothing yet. NULL:
+     * the executor's own texture (gpu_texture, Android). */
+    unsigned int (*surface_sample)(void* user, LayerEngine* e, int surface_id);
 } LayerAppGLHooks;
 
 /* Compile one shader; 0 and a logged error on failure. */

@@ -696,8 +696,37 @@ these ops.
 A sampled texture is the CPU pixels of an `env.layers.paint`/`texture` id,
 uploaded into the executor's own GL texture and re-uploaded when its pixels
 change (a repaint into the same id); up to 64 per engine, dropped when the id
-is freed. `v = 0` is the painted image's top row. GL surfaces are not
-sampleable (iOS and the Mac rotate their storage per batch). Up to 8 units.
+is freed. `v = 0` is the painted image's top row. Up to 8 units.
+
+#### Render to texture
+
+TEXTURE also takes the texture id of another GL surface (`made.texture`
+from `createSurface`): the shader then samples that surface's pixels. This is
+how post passes and GPU simulations chain: draw the scene into surface A,
+then `target(B)` and sample A, and so on, all in one (repeating) batch.
+
+- The pixels are the ones drawn into that surface earlier in the same batch,
+  else the ones on screen (the previous batch or repeat). So a surface drawn
+  in frame N and sampled before it is redrawn in frame N+1 carries state from
+  frame to frame (ping-pong: sample P into Q, then copy Q back into P).
+- A surface never samples itself (a GL feedback loop): that binding is
+  dropped (it samples black). Every surface switch also unbinds the units the
+  last surface used, so a texture still bound from an earlier pass is never
+  the attachment being drawn.
+- Surfaces sample linear and clamped; the nearest/repeat flags are ignored.
+  A surface whose texture is shown nowhere still renders: only the card that
+  shows the last pass needs `useTexture`.
+- Hosts: Android samples the surface's own texture (`gpu_texture`); iOS and
+  the Mac rotate each surface's IOSurface textures per batch, so
+  `LayerAppGLHooks.surface_sample` returns the one drawn this batch or the
+  one on screen; the web host samples the surface's WebGL texture.
+
+`app.glrtt@full` (dev) is the demo and the conformance case
+(`gl-glrtt.timeline.json`): seven passes over five surfaces (scene, bright
+pass, a two-pass blur, a trail carried between frames, the composite). The
+papercity Night view blooms its lights the same way (scene -> quarter-size
+bright pass -> blur across and down -> scene + bloom), about 1 ms of GPU per
+frame on an M1 Mac (GL frame 2.2-2.5 ms with bloom, 1.3-1.5 ms without).
 
 The repeat buffer (512 commands) and the time slot make a 3D scene cost no
 JS per frame: animate in the vertex/fragment shader off `uniformTime`, and

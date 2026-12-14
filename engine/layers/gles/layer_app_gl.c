@@ -160,8 +160,22 @@ static void app_gl_enable(uint32_t cap, uint32_t arg, int on) {
     }
 }
 
+/* Render to texture: the GL texture holding another app GL surface's
+ * pixels, to sample while drawing `current` (0 when it is `current` itself:
+ * a feedback loop GL leaves undefined). Surfaces sample linear and clamped
+ * whatever the flags ask: the same texture is what the compositor shows. */
+static GLuint surface_texture(LayerEngine* e, LayerTexture* t, int current,
+                              const LayerAppGLHooks* hooks) {
+    int sid = t->gl_surface_handle;
+    if (sid <= 0 || sid > e->gl_surface_count || sid == current) return 0;
+    if (hooks && hooks->surface_sample) return hooks->surface_sample(hooks->user, e, sid);
+    if (hooks && hooks->surface_target) return 0;   /* a host without the hook */
+    return t->gpu_texture;
+}
+
 /* The GL texture holding painted texture `id`, uploaded or refreshed when its
- * pixels changed. 0 = no such live texture (or a GL surface: not sampleable). */
+ * pixels changed. 0 = no such live texture (or a GL surface: see
+ * surface_texture). */
 static GLuint sampled_texture(LayerEngine* e, int id, int flags) {
     LayerTexture* t = layer_texture_by_id(e, id);
     if (!t || !t->pixels || t->gl_surface_handle || t->w <= 0 || t->h <= 0) return 0;
@@ -259,6 +273,15 @@ static int exec_app_gl_commands(LayerEngine* e, const uint32_t* cmds, int count,
         }
         uint32_t op = c[0], surface = c[1];
         if ((int)surface != current_surface) {
+            /* Textures bound for the last surface could be the next one's
+             * target (render to texture): drop them before switching. */
+            for (int u = 0; unit_mask && u < LAYER_GL_TEXTURE_UNITS; u++)
+                if (unit_mask & (1u << u)) {
+                    glActiveTexture(GL_TEXTURE0 + (GLenum)u);
+                    glBindTexture(GL_TEXTURE_2D, 0);
+                    unit_mask &= ~(1u << u);
+                }
+            glActiveTexture(GL_TEXTURE0);
             /* A surface that cannot be bound drops its commands. (The ring
              * tail is already past them: drain consumed the run up front.) */
             if (!begin_app_gl_surface(e, (int)surface, hooks)) continue;
@@ -350,8 +373,11 @@ static int exec_app_gl_commands(LayerEngine* e, const uint32_t* cmds, int count,
             int unit = (int)((c[3] >> 16) & 0xffu), flags = (int)(c[3] >> 24);
             if (unit < LAYER_GL_TEXTURE_UNITS) {
                 glActiveTexture(GL_TEXTURE0 + (GLenum)unit);
-                GLuint tex = sampled_texture(e, (int)c[2], flags);
-                if (!tex) glBindTexture(GL_TEXTURE_2D, 0);
+                LayerTexture* st = layer_texture_by_id(e, (int)c[2]);
+                GLuint tex = st && st->gl_surface_handle
+                    ? surface_texture(e, st, current_surface, hooks)
+                    : sampled_texture(e, (int)c[2], flags);
+                glBindTexture(GL_TEXTURE_2D, tex);
                 unit_mask |= 1u << unit;
                 glActiveTexture(GL_TEXTURE0);
                 GLint loc = app_gl_location(e, uid, 0, &current_program);

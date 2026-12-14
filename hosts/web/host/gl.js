@@ -262,6 +262,9 @@ export class AppGL {
       }
       const op = cmds[o], sid = cmds[o + 1] | 0;
       if (sid !== surface) {
+        // a texture bound for the last surface may be this one's target
+        for (let u = 0; units; u++) if (units & (1 << u)) { gl.activeTexture(gl.TEXTURE0 + u); gl.bindTexture(gl.TEXTURE_2D, null); units &= ~(1 << u); }
+        gl.activeTexture(gl.TEXTURE0);
         const s = this.beginSurface(e, sid);
         if (!s) continue;
         surface = sid; st.program = 0; index = 0; cur = s;
@@ -330,7 +333,12 @@ export class AppGL {
         const uid = cmds[o + 3] & 0xffff, unit = (cmds[o + 3] >>> 16) & 0xff, flags = cmds[o + 3] >>> 24;
         if (unit < GL_TEXTURE_UNITS) {
           gl.activeTexture(gl.TEXTURE0 + unit);
-          if (!this.sampled(e, cmds[o + 2] >>> 0, flags)) gl.bindTexture(gl.TEXTURE_2D, null);
+          const tid = cmds[o + 2] >>> 0, tt = e.textureById(tid);
+          if (tt && tt.glSurface) {
+            // render to texture: another surface's pixels (never the target)
+            const ss = tt.glSurface !== surface ? e.glSurfaces[tt.glSurface - 1] : null;
+            gl.bindTexture(gl.TEXTURE_2D, ss && ss.tex ? ss.tex : null);
+          } else if (!this.sampled(e, tid, flags)) gl.bindTexture(gl.TEXTURE_2D, null);
           units |= 1 << unit;
           gl.activeTexture(gl.TEXTURE0);
           const loc = this.location(e, uid, false, st);

@@ -173,7 +173,18 @@ static unsigned int surface_target(void *user, LayerEngine *e, int sid, int w, i
     return CVOpenGLESTextureGetName(s->tex[s->back]);
 }
 
-static const LayerAppGLHooks g_hooks = { surface_target, NULL };
+/* LayerAppGLHooks.surface_sample: a surface sampled by another (render to
+ * texture): the buffer drawn this batch, else the one on screen. */
+static unsigned int surface_sample(void *user, LayerEngine *e, int sid) {
+    (void)user; (void)e;
+    if (sid <= 0 || sid > GL_RESOURCE_CAP) return 0;
+    GLSurface *s = &g_surfaces[sid - 1];
+    int i = s->batch == g_batch ? s->back : s->front;
+    if (i < 0 || i >= RING || !s->tex[i]) return 0;
+    return CVOpenGLESTextureGetName(s->tex[i]);
+}
+
+static const LayerAppGLHooks g_hooks = { surface_target, NULL, surface_sample };
 
 static int make_context(void) {
     g_context = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
