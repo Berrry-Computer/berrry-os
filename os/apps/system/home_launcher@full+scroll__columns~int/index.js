@@ -612,78 +612,73 @@ module.exports = {
     // A panel tap is a one-shot: one left in the saved state by a frame that
     // never came must not launch a session on the next boot.
     s.agentPanelAction = null;
-    // Tiles are laid out in this order, one section after another (see
-    // _gridPages): Essentials on grid page 1, More after it, then Games.
-    // `section` names the group; an empty section (everything filtered out
-    // by `requires` on Kindle/iOS) is skipped, never drawn as a blank page.
+    // Each section starts a new grid page. _gridPages skips empty sections
+    // and preserves tile order after capability and developer filtering.
     s.apps = [
       // Essentials
       { spec: 'app.phone@full()', label: 'Phone', section: 'Essentials', requires: ['callHandoff'] },
       { spec: 'app.sms@full()', label: 'Messages', section: 'Essentials', requires: ['messageHandoff'] },
-      { spec: 'app.notifications@full()', label: 'Notifications', section: 'Essentials', requires: ['androidJni'] },
       { spec: 'app.contacts@full()', label: 'Contacts', section: 'Essentials', requires: ['contactsProvider'] },
+      { spec: 'app.notifications@full()', label: 'Notifications', section: 'Essentials', requires: ['androidJni'] },
       { spec: 'app.calendar@full()', label: 'Calendar', section: 'Essentials', requires: ['calendarProvider'] },
       { spec: 'app.clock@full()', label: 'Clock', section: 'Essentials' },
       { spec: 'app.notes@full()', label: 'Notes', section: 'Essentials' },
       { spec: 'app.todo@full()', label: 'Todo', section: 'Essentials' },
-      { spec: 'app.reader@full()', label: 'Reader', section: 'Essentials' },
-      { spec: 'app.music@full()', label: 'Music', section: 'Essentials', requires: ['audio'] },
-      { spec: 'input.radio@full()', label: 'Radio', section: 'Essentials', requires: ['audio', 'network'] },
-      { spec: 'app.map@full()', label: 'Map', section: 'Essentials', requires: ['network', 'maps'] },
-      { spec: 'app.weather@full()', label: 'Weather', section: 'Essentials', requires: ['network'] },
-      { spec: 'app.camera@full()', label: 'Camera', section: 'Essentials', requires: ['camera'] },
-      { spec: 'app.gallery@full()', label: 'Gallery', section: 'Essentials' },
-      { spec: 'interactive.calculator@full+history+scientific()', label: 'Calculator', section: 'Essentials' },
       { spec: 'app.browser@full()', label: 'Browser', section: 'Essentials', requires: ['browser'] },
+      { spec: 'app.weather@full()', label: 'Weather', section: 'Essentials', requires: ['network'] },
+      { spec: 'app.map@full()', label: 'Map', section: 'Essentials', requires: ['network', 'maps'] },
+      // Torch is a camera setTorchMode call over JNI; the Kindle has neither,
+      // so without this gate the tile opened a permanently "Starting" screen.
+      { spec: 'app.flashlight@full()', label: 'Flashlight', section: 'Essentials', requires: ['flashlight'] },
+      { spec: 'app.appdrawer@full()', label: 'Apps', section: 'Essentials', requires: ['appLaunch'] },
       // The agent session browser (also launcher page -1). Sessions run in a
       // terminal tab, so it needs the same PTY the Terminal tile does.
       { spec: 'app.claude@full()', label: 'Agent', section: 'Essentials', requires: ['terminal'] },
       { spec: 'app.terminal@full()', label: 'Terminal', section: 'Essentials', requires: ['terminal'] },
       { spec: 'app.settings@full()', label: 'Settings', section: 'Essentials' },
-      // More
-      { spec: 'app.appdrawer@full()', label: 'Apps', section: 'More', requires: ['appLaunch'] },
-      { spec: 'app.recorder@full()', label: 'Recorder', section: 'More', requires: ['audioCapture'] },
-      { spec: 'app.storyteller@full()', label: 'Stories', section: 'More' },
-      { spec: 'app.chords@full()', label: 'Chords', section: 'More' },
-      { spec: 'app.tuner@full()', label: 'Tuner', section: 'More', requires: ['audioCapture'] },
+      // Daily life
+      { spec: 'app.schedule@full()', label: 'Schedule', section: 'Daily life' },
+      { spec: 'app.sfevents@full()', label: 'Bay Events', section: 'Daily life' },
+      { spec: 'app.food@full()', label: 'Nearby food', section: 'Daily life' },
+      { spec: 'app.recipes@full()', label: 'Recipes', section: 'Daily life' },
+      { spec: 'app.grill@full()', label: 'Grill', section: 'Daily life' },
+      { spec: 'app.soccer@full()', label: 'Soccer', section: 'Daily life', requires: ['network'] },
+      { spec: 'app.habits@full()', label: 'Habits', section: 'Daily life' },
+      // Media & reading
+      { spec: 'app.music@full()', label: 'Music', section: 'Media & reading', requires: ['audio'] },
+      { spec: 'input.radio@full()', label: 'Radio', section: 'Media & reading', requires: ['audio', 'network'] },
+      { spec: 'app.camera@full()', label: 'Camera', section: 'Media & reading', requires: ['camera'] },
+      { spec: 'app.gallery@full()', label: 'Gallery', section: 'Media & reading' },
+      { spec: 'app.recorder@full()', label: 'Recorder', section: 'Media & reading', requires: ['audioCapture'] },
+      { spec: 'app.chords@full()', label: 'Chords', section: 'Media & reading' },
+      { spec: 'app.tuner@full()', label: 'Tuner', section: 'Media & reading', requires: ['audioCapture'] },
+      { spec: 'app.reader@full()', label: 'Reader', section: 'Media & reading' },
       // Looks words up on Wiktionary: nothing works offline.
-      { spec: 'app.dictionary@full()', label: 'Dictionary', section: 'More', requires: ['network'] },
-      { spec: 'app.food@full()', label: 'Food', section: 'More' },
-      { spec: 'app.recipes@full()', label: 'Recipes', section: 'More' },
-      { spec: 'app.schedule@full()', label: 'Schedule', section: 'More' },
-      // Torch is a camera setTorchMode call over JNI; the Kindle has neither,
-      // so without this gate the tile opened a permanently "Starting" screen.
-      { spec: 'app.flashlight@full()', label: 'Flashlight', section: 'More', requires: ['flashlight'] },
-      { spec: 'app.qrscan@full()', label: 'QR Scan', section: 'More', requires: ['camera'] },
-      { spec: 'app.converter@full()', label: 'Converter', section: 'More' },
-      { spec: 'app.files@full()', label: 'Files', section: 'More' },
-      { spec: 'app.doc@full()', label: 'Docs', section: 'More' },
-      { spec: 'app.sheet@full()', label: 'Sheets', section: 'More' },
-      { spec: 'app.deck@full()', label: 'Decks', section: 'More' },
-      { spec: 'app.sheetapp@full()', label: 'Sheet apps', section: 'More' },
-      { spec: 'app.grill@full()', label: 'Grill', section: 'More' },
-      { spec: 'app.habits@full()', label: 'Habits', section: 'More' },
-      { spec: 'app.wifi@full()', label: 'Connectivity', section: 'More', requires: ['networkStatus'] },
-      { spec: 'app.sound@full()', label: 'Sound', section: 'More', requires: ['volumeStatus'] },
-      { spec: 'app.sysinfo@full()', label: 'System', section: 'More' },
-      { spec: 'app.sysmon@full()', label: 'Monitor', section: 'More' },
+      { spec: 'app.dictionary@full()', label: 'Dictionary', section: 'Media & reading', requires: ['network'] },
+      { spec: 'app.storyteller@full()', label: 'Stories', section: 'Media & reading' },
+      // Work & tools
+      { spec: 'app.files@full()', label: 'Files', section: 'Work & tools' },
+      { spec: 'app.doc@full()', label: 'Docs', section: 'Work & tools' },
+      { spec: 'app.sheet@full()', label: 'Sheets', section: 'Work & tools' },
+      { spec: 'app.deck@full()', label: 'Decks', section: 'Work & tools' },
+      { spec: 'app.sheetapp@full()', label: 'Sheet apps', section: 'Work & tools' },
+      { spec: 'interactive.calculator@full+history+scientific()', label: 'Calculator', section: 'Work & tools' },
+      { spec: 'app.converter@full()', label: 'Converter', section: 'Work & tools' },
+      // Windows programs (docs/berrry-wine.md); only hosts built with the guest.
+      { spec: 'app.wine@full()', label: 'Windows', section: 'Work & tools', requires: ['wine'] },
+      { spec: 'app.qrscan@full()', label: 'QR Scan', section: 'Work & tools', requires: ['camera'] },
+      { spec: 'app.wifi@full()', label: 'Connectivity', section: 'Work & tools', requires: ['networkStatus'] },
+      { spec: 'app.sound@full()', label: 'Sound', section: 'Work & tools', requires: ['volumeStatus'] },
+      { spec: 'app.sysinfo@full()', label: 'System info', section: 'Work & tools' },
+      { spec: 'app.sysmon@full()', label: 'Monitor', section: 'Work & tools' },
       // The interactive manual (dev/manual@full): out of Developer tools so it
       // is findable, but it lives in the Dev-mode tree (devTree).
-      { spec: 'app.manual@full()', label: 'Help', section: 'More', devTree: true },
-      // Windows programs (docs/berrry-wine.md); only hosts built with the guest.
-      { spec: 'app.wine@full()', label: 'Windows', section: 'More', requires: ['wine'] },
-      { spec: 'app.soccer@full()', label: 'Soccer', section: 'More', requires: ['network'] },
-      { spec: 'app.sfevents@full()', label: 'Bay Events', section: 'More' },
-      // Layers + app GLSL demos (shader on LCD hosts, 1-bit on e-ink, CPU on Kindle).
-      { spec: 'app.tidepool@full()', label: 'Tide Garden', section: 'More' },
-      { spec: 'app.orrery@full()', label: 'Orrery', section: 'More' },
-      { spec: 'app.lantern@full()', label: 'Lantern', section: 'More' },
-      { spec: 'app.lavalamp@full()', label: 'Lava Lamp', section: 'More' },
+      { spec: 'app.manual@full()', label: 'Help', section: 'Work & tools', devTree: true },
       // Games
       { spec: 'app.solitaire@full()', label: 'Solitaire', section: 'Games' },
       { spec: 'app.chess@full()', label: 'Chess', section: 'Games' },
       { spec: 'app.minesweeper@full()', label: 'Mines', section: 'Games' },
-      { spec: 'app.wordchain@full()', label: 'Words', section: 'Games' },
+      { spec: 'app.wordchain@full()', label: 'Word Chain', section: 'Games' },
       { spec: 'app.battleship@full()', label: 'Sea Battle', section: 'Games' },
       { spec: 'app.roguelike@full()', label: 'Rogue', section: 'Games' },
       { spec: 'app.typingrpg@full()', label: 'TypeRPG', section: 'Games' },
@@ -694,6 +689,17 @@ module.exports = {
       { spec: 'app.synthwave@full()', label: 'Synthwave', section: 'Games' },
       { spec: 'app.neonvice@full()', label: 'Neon Vice', section: 'Games' },
       { spec: 'app.lighthouse@full()', label: 'Lighthouse', section: 'Games' },
+      // Visual demos
+      { spec: 'app.lantern@full()', label: 'Lantern', section: 'Visual demos' },
+      { spec: 'app.tidepool@full()', label: 'Tide Garden', section: 'Visual demos' },
+      { spec: 'app.orrery@full()', label: 'Orrery', section: 'Visual demos' },
+      { spec: 'app.lavalamp@full()', label: 'Lava Lamp', section: 'Visual demos' },
+      // Tech demos are visible with Developer tools enabled.
+      { spec: 'app.canvas@full()', label: 'Canvas', section: 'Tech demos', dev: true },
+      { spec: 'app.present_lab@full()', label: 'Present Lab', section: 'Tech demos', dev: true },
+      { spec: 'app.diorama@full()', label: 'Diorama', section: 'Tech demos', dev: true, requires: ['layers'] },
+      { spec: 'app.techdemo@full()', label: 'Mini demos', section: 'Tech demos', dev: true },
+      { spec: 'app.einkfx@full()', label: 'E-Ink FX', section: 'Tech demos', dev: true },
       // Dev -- hidden unless Settings > Developer tools is on (see _withoutDevApps).
       // Hidden for release, code kept: Voicemail (a design doc, not an app),
       // Email (needs a self-hosted proxy), Digest (same content as home page 0),
@@ -708,15 +714,8 @@ module.exports = {
       { spec: 'app.inklab@full()', label: 'Ink Lab', section: 'Developer', dev: true },
       { spec: 'app.jobs@full()', label: 'Jobs', section: 'Developer', dev: true },
       { spec: 'app.keydebug@full()', label: 'KeyDbg', section: 'Developer', dev: true, requires: ['hardwareKeyboard'] },
-      // Lab -- test and demo apps, their own page so they are one swipe from
-      // each other and not mixed into the tools above (also dev-only).
-      { spec: 'app.canvas@full()', label: 'Canvas', section: 'Lab', dev: true },
-      { spec: 'app.present_lab@full()', label: 'Present Lab', section: 'Lab', dev: true },
-      { spec: 'app.diorama@full()', label: 'Diorama', section: 'Lab', dev: true, requires: ['layers'] },
-      { spec: 'app.techdemo@full()', label: 'Demos', section: 'Lab', dev: true },
-      { spec: 'app.einkfx@full()', label: 'E-Ink FX', section: 'Lab', dev: true },
-      { spec: 'tool.fonttest@full()', label: 'FontTest', section: 'Lab', dev: true },
-      { spec: 'test.egl-service@full()', label: 'EGL Test', section: 'Lab', dev: true, requires: ['opengl'] }
+      { spec: 'tool.fonttest@full()', label: 'FontTest', section: 'Developer', dev: true },
+      { spec: 'test.egl-service@full()', label: 'EGL Test', section: 'Developer', dev: true, requires: ['opengl'] }
     ];
     _androidHomeReady = false;
     _pruneRecent(s, s.apps);
