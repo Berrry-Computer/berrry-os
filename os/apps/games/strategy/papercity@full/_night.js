@@ -25,8 +25,11 @@
 // Input (handled by the game while s.night is on): one-finger drag orbits,
 // pinch zooms, double tap resets the camera, a tap picks the building or
 // cell under the finger (_mat4.ray against the building boxes) for the
-// inspector. Keys: arrows orbit / tilt, +/- zoom, 0 resets, t skips ahead
-// three hours.
+// inspector. With a building tool picked (anything but Look) a tap or a
+// drag builds instead: the ray onto the ground plane gives the cells
+// (groundAt), the game applies the tool, and the drag's cells glow as a
+// preview mesh (green: can build, red: cannot). Keys: arrows orbit / tilt,
+// +/- zoom, 0 resets, t skips ahead three hours.
 //
 // Follow: a chase camera behind and above one car or walker. Every agent's
 // place is a pure function of the time slot (agentAt), computed the same
@@ -703,6 +706,8 @@ var FS_MESH = PREC + CLOCK +
   ' }\n' +
   ' if(k>32.5&&k<33.5){ col*=0.9+0.12*step(fract(v_pos.x*4.0),0.5); col+=v_col*0.7*n; }\n' +
   ' if(k>33.5&&k<34.5) col+=v_col*0.28*n;\n' +
+  ' if(k>34.5&&k<35.5){ vec2 q=abs(fract(v_pos.xz)-0.5); float edge=step(0.44,max(q.x,q.y));\n' +
+  '  col=v_col*(0.55+0.2*sin(T()*6.0))+v_col*edge*0.6; }\n' +
   ' if(u_pick.w>0.5){\n' +
   '  vec2 d=v_pos.xz-u_pick.xy;\n' +
   '  if(d.x>=-0.001&&d.y>=-0.001&&d.x<=u_pick.z+0.001&&d.y<=u_pick.z+0.001){\n' +
@@ -823,8 +828,9 @@ function syncGeometry(env, s) {
 
 // ── Frame ───────────────────────────────────────────────────────────────
 // Declare the card over rect and keep its batch current. pick: {c, r, size}
+// or null; preview: [{c, r, ok}] (cells a drag would build on) or null.
 // or null. -> false when GL failed (the caller draws the 2D map).
-function render(env, s, L, rect, pick) {
+function render(env, s, L, rect, pick, preview) {
   var k = Math.min(1, 1280 / Math.max(rect.w, rect.h));
   var sw = Math.max(64, Math.round(rect.w * k)), sh = Math.max(64, Math.round(rect.h * k));
   var r = resources(env, sw, sh);
@@ -842,7 +848,8 @@ function render(env, s, L, rect, pick) {
   var pk = pick && !f ? [pick.c, pick.r, pick.size || 1, 1] : [0, 0, 0, 0];
   var fl = f ? f.R : [0, 0, 0, 0], fm = f ? [f.m[0], f.m[1], f.m[2], f.k] : [0, 0, 0, 0];
   var proj = f ? M.perspective(FOV, rect.w / rect.h, 0.03, 160) : cam.proj;
-  var sig = [r.surf.surface, _geoSig, f ? 'F' + fl.join(',') + fm.join(',') + rect.w + 'x' + rect.h
+  var pv = syncPreview(env, preview);
+  var sig = [r.surf.surface, _geoSig, pv, f ? 'F' + fl.join(',') + fm.join(',') + rect.w + 'x' + rect.h
                                        : cam.vp.map(function (x) { return x.toFixed(4); }).join(','), skew, pk.join(',')].join('|');
   if (!changed && sig === _batchSig && _live) return true;
   var b = layerGL(env);
@@ -878,6 +885,13 @@ function render(env, s, L, rect, pick) {
      .attrib(r.xCol, as.vbo, 3, ASTRIDE, 6).attrib(r.xLoop, as.vbo, 4, ASTRIDE, 9).attrib(r.xMot, as.vbo, 4, ASTRIDE, 13)
      .index(as.ibo).drawElements(TRI, 0, as.count);
   }
+  var ps = r.previewSlot;
+  if (ps && ps.count) {
+    b.use(r.mesh);
+    camU(r.cu.mesh).attrib(r.aPos, ps.vbo, 3, STRIDE, 0).attrib(r.aNrm, ps.vbo, 3, STRIDE, 3)
+     .attrib(r.aCol, ps.vbo, 3, STRIDE, 6).attrib(r.aWin, ps.vbo, 2, STRIDE, 9)
+     .index(ps.ibo).drawElements(TRI, 0, ps.count);
+  }
   var gs = r.glowSlot;
   if (gs && gs.count) {
     b.depth(true, true).cull(false).blend('additive')
@@ -894,6 +908,24 @@ function render(env, s, L, rect, pick) {
 }
 
 function stats() { return _r && _r.stats; }
+
+// The drag preview: a lit square over each cell (its own small buffer,
+// rewritten as the drag moves). -> a signature for the batch
+var OKC = [0.35, 1.0, 0.45], BADC = [1.0, 0.25, 0.2];
+function syncPreview(env, cells) {
+  var key = cells && cells.length ? cells.map(function (q) { return q.c + ',' + q.r + (q.ok ? '+' : '-'); }).join(';') : '';
+  if (_r.previewKey === key && _r.previewSlot) return key;
+  var Q = new Mesh();
+  for (var i = 0; cells && i < cells.length && i < 400; i++) {
+    var q = cells[i], y = q.y || 0.09, col = q.ok ? OKC : BADC;
+    Q.quad([q.c + 0.02, y, q.r + 0.02], [q.c + 0.98, y, q.r + 0.02], [q.c + 0.98, y, q.r + 0.98], [q.c + 0.02, y, q.r + 0.98],
+           [0, 1, 0], col, [35, 0]);
+  }
+  _r.previewSlot = _r.previewSlot || {};
+  upload(env.layers.gl, _r.previewSlot, Q.v, Q.i);
+  _r.previewKey = key;
+  return key;
+}
 
 // The night view is not on screen: stop the repeating batch (it would keep
 // drawing a hidden surface every vsync).
@@ -955,11 +987,13 @@ function groundAt(x, y) {
 
 // One input event while the night view is up. -> true (repaint), 'pick'
 // with s.inspect set, or null when it is not ours.
-function input(env, ev, s, L, rect) {
+// build: a building tool is picked, so one-finger taps and drags are the
+// game's (it builds on groundAt cells); pinch and keys still move the camera.
+function input(env, ev, s, L, rect, build) {
   var inp = env.input, c = camState(s, L);
   if (followed(s)) return followInput(env, ev, s, rect);
   var tg = tapGesture(env, ev);
-  if (tg && tg.kind === 'doubletap' && inRect(rect, tg.x, tg.y)) { s.ncam = defaultCam(s, L); s.inspect = null; return true; }
+  if (!build && tg && tg.kind === 'doubletap' && inRect(rect, tg.x, tg.y)) { s.ncam = defaultCam(s, L); s.inspect = null; return true; }
   if (ev.kind === 'pinch' && ev.pinch) {
     var p = ev.pinch;
     if (p.began || !_orbit || !_orbit.pinch) _orbit = { pinch: true, dist: c.dist };
@@ -968,6 +1002,10 @@ function input(env, ev, s, L, rect) {
     return true;
   }
   var d = inp.drag;
+  if (build && (inp.hit === 'map' || (d && (ev.kind === 'drag' || ev.kind === 'dragend')))) {
+    if (_orbit && _orbit.pinch) return false;
+    return null;
+  }
   if (d && (ev.kind === 'drag' || ev.kind === 'dragend') && inRect(rect, d.startX, d.startY)) {
     var gid = inp.touch && inp.touch.gestureId;
     if (!_orbit || _orbit.g !== gid) _orbit = { g: gid, yaw: c.yaw, pitch: c.pitch };

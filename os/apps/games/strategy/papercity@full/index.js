@@ -15,8 +15,9 @@
 //
 // Night: on a GL host with a VSYNC panel (LCD Android, iPad, Mac, web) the
 // header gets a Night button that shows the same city in 3D at night
-// (_night.js): orbit, zoom and tap to inspect, or Follow a car or walker
-// with a chase camera; editing stays on the 2D map
+// (_night.js): orbit, zoom and tap to inspect with Look, build with the
+// other tools (cells from a ray onto the ground), or Follow a car or walker
+// with a chase camera
 // (picking a tool goes back to it). E-ink and hosts without app GL never
 // see the button.
 
@@ -1282,7 +1283,7 @@ function drawNight(ctx, env, s, a) {
     pick = { c: o.c, r: o.r, size: isCivic(k) ? civicSize(k) : 1 };
   }
   ctx.setColor('#0B1020'); ctx.fillRect(L.mapX, L.mapY, L.mapW, L.mapH);
-  if (!Night.render(env, s, L, mapRect(), pick)) return false;
+  if (!Night.render(env, s, L, mapRect(), pick, _drag ? nightPreview(s) : null)) return false;
   if (s.inspect && !Night.followed(s)) {
     var lines = inspectLines(s, a, s.inspect.c, s.inspect.r);
     var lh = FONT.body + 8, w = L.mapW - GAP * 2, h = PAD + FONT.title + GAP + (lines.length - 1) * lh + PAD;
@@ -1302,6 +1303,25 @@ function drawNight(ctx, env, s, a) {
     }
   }
   return true;
+}
+
+// The cells a 3D drag would build on, and whether each can be built.
+function nightPreview(s) {
+  var cells = dragCells(s.tool, _drag.a, _drag.b), out = [];
+  for (var i = 0; i < cells.length; i++) {
+    var q = cells[i];
+    if (!inMap(q.c, q.r)) continue;
+    var ok = cellCost(s, s.tool, q.c, q.r) >= 0, n = s.tool === TOOL_CIVIC ? (CIVIC[s.civic || 0].size || 1) : 1;
+    for (var dr = 0; dr < n; dr++) for (var dc = 0; dc < n; dc++)
+      if (inMap(q.c + dc, q.r + dr)) out.push({ c: q.c + dc, r: q.r + dr, ok: ok });
+  }
+  return out;
+}
+// Which cell a window point is over: the 2D grid, or in the 3D view the
+// ground under the ray (null over the sky).
+function cellUnder(env, s, x, y) {
+  if (nightOn(env, s) && !s.menu) { var g = Night.groundAt(x, y); return g ? { c: g.c, r: g.r } : null; }
+  return cellAt(s, x, y);
 }
 
 // The Follow / Next / Orbit buttons over the top of the 3D view (a painted
@@ -1362,7 +1382,7 @@ function render(ctx, env, s) {
 }
 
 function selectTool(s, t) {
-  s.tool = t; s.menu = null; s.overview = false; s.night = false; s.follow = null;
+  s.tool = t; s.menu = null; s.overview = false; s.follow = null;
   if (t !== TOOL_LOOK) s.inspect = null;
   s.msg = t === TOOL_LOOK ? 'Look: drag to move around, tap a cell for details.'
         : t === TOOL_ROAD ? 'Road: drag a path. Lots within 2 cells of a road can grow.'
@@ -1397,7 +1417,8 @@ function handle(env, s, ev) {
   if (hit === 'norbit') { s.follow = null; s.msg = ''; return true; }
   if (hit === 'night') {
     s.night = !s.night; s.menu = null; s.overview = false; s.inspect = null; s.follow = null;
-    s.msg = s.night ? 'Night: drag to turn, pinch to zoom, double-tap to reset, tap a building for details.' : '';
+    s.msg = s.night ? (s.tool === TOOL_LOOK ? 'Night: drag to turn, pinch to zoom, double-tap to reset, tap a building for details.'
+                                            : 'Night: tap or drag to build, pinch to zoom, arrows turn; Look to orbit.') : '';
     return true;
   }
   if (hit) {
@@ -1432,7 +1453,7 @@ function handle(env, s, ev) {
   if (s.menu && (hit === 'map' || (d && (d.active || d.ended)))) { if (hit === 'map') s.menu = null; return true; }
   if (s.overview) return false;
   if (nightOn(env, s) && ev) {
-    var nr = Night.input(env, ev, s, L, mapRect());
+    var nr = Night.input(env, ev, s, L, mapRect(), s.tool !== TOOL_LOOK);
     if (nr != null) return nr;
   }
 
@@ -1448,7 +1469,12 @@ function handle(env, s, ev) {
       return true;
     }
     if (s.gameOver) return false;
-    _drag = { a: cellAt(s, d.startX, d.startY), b: cellAt(s, d.x, d.y) };
+    // In 3D the start cell is fixed when the drag starts (the camera may not
+    // move under it); a point over the sky keeps the last cell
+    var a0 = _drag && _drag.g === gid ? _drag.a : cellUnder(env, s, d.startX, d.startY);
+    var b0 = cellUnder(env, s, d.x, d.y) || (_drag && _drag.g === gid ? _drag.b : a0);
+    if (!a0) { _drag = null; return true; }
+    _drag = { g: gid, a: a0, b: b0 };
     if (d.ended) {
       if (_gesture !== gid) { _gesture = gid; applyTool(s, s.tool, dragCells(s.tool, _drag.a, _drag.b)); }
       _drag = null;
@@ -1456,7 +1482,8 @@ function handle(env, s, ev) {
     return true;
   }
   if (hit === 'map') {
-    var cell = cellAt(s, inp.touch.x, inp.touch.y);
+    var cell = cellUnder(env, s, inp.touch.x, inp.touch.y);
+    if (!cell) return false;
     if (s.tool === TOOL_LOOK) {
       s.inspect = (s.inspect && s.inspect.c === cell.c && s.inspect.r === cell.r) ? null : cell;
     } else if (!s.gameOver && _gesture !== gid) {
