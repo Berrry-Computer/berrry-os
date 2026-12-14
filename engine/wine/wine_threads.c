@@ -42,6 +42,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include "wine_bind.h"
@@ -186,7 +187,26 @@ static double now_ms(void) {
     return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
 }
 
+/* Fixed-work benchmark clock (lib/_wine.js benchRun, threads.benchClock):
+ * wine-assembly's headless batch clock (lib/batch-clock.js, call step 1 ms).
+ * Guest time is batch * step plus 1 ms per read inside the batch, never
+ * reaching the next batch's base and never going backwards, so a run is a
+ * function of the guest's own work, not of how fast the host executed it. */
+static struct { atomic_int on; atomic_uint batch, step, calls, last; } BC;
+
+static uint32_t bench_ticks(void) {
+    uint32_t b = atomic_load(&BC.batch), step = atomic_load(&BC.step);
+    uint32_t base = (b * step) & 0x7fffffffu;
+    uint32_t cand = (base + atomic_fetch_add(&BC.calls, 1)) & 0x7fffffffu;
+    if (step && cand >= base + step) cand = base + step - 1;
+    uint32_t last = atomic_load(&BC.last);
+    if (cand < last && last - cand < 0x40000000u) return last;
+    atomic_store(&BC.last, cand);
+    return cand;
+}
+
 uint32_t wine_ticks(void) {
+    if (atomic_load(&BC.on)) return bench_ticks();
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     int64_t ms = (int64_t)(t.tv_sec - W.t_start.tv_sec) * 1000 + (t.tv_nsec - W.t_start.tv_nsec) / 1000000;
@@ -1050,6 +1070,28 @@ static int finish_parked_wait(struct w2c_host *h, w2c_wa *wa, double elapsed_ms,
 
 static int at_message_point(uint32_t y) { return y == 7 || y == 10 || y == 15 || y == 17; }
 
+/* A thread parked in GetMessage / WaitMessage (yield 7) has work when its own
+ * queue does, or when host input (lib/_wine.js inputQ) is waiting, on ANY
+ * thread: USER hands a key to whichever thread polls, and the guest
+ * (wine-assembly $input_route_to_owner) forwards it to the focus window's
+ * owner. NFS II SE pumps messages only on a helper thread (T1 owns its
+ * window; thread 0 renders and never calls GetMessage in a race), so with
+ * the slot-0-only test held keys stayed in inputQ and the car never moved.
+ * The web wakes every worker the same way (thread-manager.js
+ * _hasPendingMessage). */
+static int message_wait_ready(w2c_wa *wa) {
+    return w2c_wa_has_pending_message(wa) || atomic_load(&W.host_input);
+}
+
+/* Resume a parked message wait. resume_message_wait re-runs the call; it
+ * returns to the frame's return address unless the retrieved message entered
+ * a USER hook (a WH_KEYBOARD proc), which set EIP itself and returns through
+ * its own continuation: only an untouched EIP is replaced. */
+static void message_wait_resume(w2c_wa *wa) {
+    uint32_t ret = w2c_wa_guest_read32(wa, w2c_wa_get_esp(wa)), parked = w2c_wa_get_eip(wa);
+    if (w2c_wa_resume_message_wait(wa) && w2c_wa_get_eip(wa) == parked) w2c_wa_set_eip(wa, ret);
+}
+
 static void send_kick(WThread *r) {
     if (r->slot == 0) {
         atomic_fetch_add(&W.t0_kick, 1);
@@ -1130,10 +1172,8 @@ static uint32_t send_dispatch(WThread *t, SendReq *q, int depth) {
         if (y == 17) { send_deliver(t, depth + 1); if (w2c_wa_get_yield_reason(wa) == 17) w2c_wa_clear_yield(wa); continue; }
         if (y == 7) {
             /* a modal loop inside the WndProc */
-            if (w2c_wa_has_pending_message(wa) || (t->slot == 0 && atomic_load(&W.host_input))) {
-                uint32_t ret = w2c_wa_guest_read32(wa, w2c_wa_get_esp(wa));
-                if (w2c_wa_resume_message_wait(wa)) w2c_wa_set_eip(wa, ret);
-            } else { send_deliver(t, depth + 1); send_pause(2); }
+            if (message_wait_ready(wa)) message_wait_resume(wa);
+            else { send_deliver(t, depth + 1); send_pause(2); }
             continue;
         }
         if (y == 1) {
@@ -1294,10 +1334,8 @@ static void run_loop(WThread *t) {
         if (y != 1) parked_at = 0;
         if (y != 7) msg_idle = 0;
         if (y == 7) {
-            int go = w2c_wa_has_pending_message(wa) || (is_t0 && atomic_load(&W.host_input));
-            if (go) {
-                uint32_t ret = w2c_wa_guest_read32(wa, w2c_wa_get_esp(wa));
-                if (w2c_wa_resume_message_wait(wa)) w2c_wa_set_eip(wa, ret);
+            if (message_wait_ready(wa)) {
+                message_wait_resume(wa);
                 msg_idle = 0;
                 runner_unlock();
                 continue;
@@ -1785,8 +1823,33 @@ static JSValue js_ticks(JSContext *c, JSValueConst this_val, int argc, JSValueCo
     return JS_NewInt32(c, (int32_t)wine_ticks());
 }
 
+/* benchClock(batch, stepMs): turn the batch clock on (stays on) and move it
+ * to `batch`; a new batch restarts the per-read step. */
+static JSValue js_bench_clock(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    uint32_t b = 0, step = 0;
+    if (argc < 2 || JS_ToUint32(c, &b, argv[0]) || JS_ToUint32(c, &step, argv[1])) return JS_EXCEPTION;
+    if (b != atomic_load(&BC.batch) || !atomic_load(&BC.on)) { atomic_store(&BC.batch, b); atomic_store(&BC.calls, 0); }
+    atomic_store(&BC.step, step);
+    atomic_store(&BC.on, 1);
+    return JS_UNDEFINED;
+}
+
+/* cpu(): {user, sys} ms of this process (getrusage RUSAGE_SELF: every thread). */
+static JSValue js_cpu(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    struct rusage ru;
+    getrusage(RUSAGE_SELF, &ru);
+    JSValue o = JS_NewObject(c);
+    JS_SetPropertyStr(c, o, "user", JS_NewFloat64(c, ru.ru_utime.tv_sec * 1e3 + ru.ru_utime.tv_usec / 1e3));
+    JS_SetPropertyStr(c, o, "sys", JS_NewFloat64(c, ru.ru_stime.tv_sec * 1e3 + ru.ru_stime.tv_usec / 1e3));
+    return o;
+}
+
 void wine_threads_install(JSContext *ctx, JSValue wine) {
     JSValue t = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, t, "benchClock", JS_NewCFunction(ctx, js_bench_clock, "benchClock", 2));
+    JS_SetPropertyStr(ctx, t, "cpu", JS_NewCFunction(ctx, js_cpu, "cpu", 0));
     JS_SetPropertyStr(ctx, t, "ticks", JS_NewCFunction(ctx, js_ticks, "ticks", 0));
     JS_SetPropertyStr(ctx, t, "serve", JS_NewCFunction(ctx, js_serve, "serve", 1));
     JS_SetPropertyStr(ctx, t, "release", JS_NewCFunction(ctx, js_release, "release", 0));

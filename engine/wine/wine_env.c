@@ -466,6 +466,21 @@ static JSValue js_wine_gps_forget(JSContext *ctx, JSValueConst this_val, int arg
     return JS_UNDEFINED;
 }
 
+/* memHash() -> hex string: FNV-1a (64-bit, per 32-bit word) of the whole
+ * guest memory, so a fixed-work run (lib/_wine.js benchRun) can show two
+ * builds (bounds checks vs mask, docs/berrry-wine.md) did the same work. */
+static JSValue js_wine_mem_hash(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    if (!g_host || !g_host->mem) return JS_NULL;
+    const uint32_t *w = (const uint32_t *)g_host->mem->data;
+    size_t n = (size_t)(g_host->mem->size / 4);
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < n; i++) h = (h ^ w[i]) * 0x100000001b3ull;
+    char buf[17];
+    snprintf(buf, sizeof buf, "%016llx", (unsigned long long)h);
+    return JS_NewString(ctx, buf);
+}
+
 void berrry_wine_install(JSContext *ctx, JSValue env) {
     JSValue wine = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, wine, "importNames", JS_NewCFunction(ctx, js_wine_import_names, "importNames", 0));
@@ -478,7 +493,15 @@ void berrry_wine_install(JSContext *ctx, JSValue env) {
     JS_SetPropertyStr(ctx, wine, "gpsStats", JS_NewCFunction(ctx, js_wine_gps_stats, "gpsStats", 0));
     JS_SetPropertyStr(ctx, wine, "gpsSerial", JS_NewCFunction(ctx, js_wine_gps_serial, "gpsSerial", 0));
     JS_SetPropertyStr(ctx, wine, "gpsForget", JS_NewCFunction(ctx, js_wine_gps_forget, "gpsForget", 1));
+    JS_SetPropertyStr(ctx, wine, "memHash", JS_NewCFunction(ctx, js_wine_mem_hash, "memHash", 0));
     JS_SetPropertyStr(ctx, wine, "runtime", JS_NewString(ctx, "wasm2c"));
+#if WASM_RT_MEMCHECK_MASK
+    JS_SetPropertyStr(ctx, wine, "memcheck", JS_NewString(ctx, "mask"));
+#elif WASM_RT_MEMCHECK_BOUNDS_CHECK
+    JS_SetPropertyStr(ctx, wine, "memcheck", JS_NewString(ctx, "bounds"));
+#else
+    JS_SetPropertyStr(ctx, wine, "memcheck", JS_NewString(ctx, "guard"));
+#endif
     wine_threads_install(ctx, wine);
     wine_audio_install(ctx, wine);
     wine_fs_install(ctx, wine);

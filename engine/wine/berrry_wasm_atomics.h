@@ -21,11 +21,22 @@ uint32_t berrry_futex_wait32(volatile void *addr, uint32_t expected, int64_t tim
 uint32_t berrry_futex_wait64(volatile void *addr, uint64_t expected, int64_t timeout_ns);
 uint32_t berrry_futex_notify(volatile void *addr, uint32_t count);
 
+#if WASM_RT_MEMCHECK_MASK
+/* Masked like every other access (wabt-memcheck-mask.patch): the address is
+ * folded into the reservation instead of range-checked. Alignment is still
+ * the spec's trap; the mask keeps the low bits, so it is unaffected. */
+#define BERRRY_ATOMIC_CHECK(mem, addr, n)                                 \
+  do {                                                                    \
+    (addr) &= WASM_RT_MEM_MASK(mem);                                      \
+    if ((addr) & ((n) - 1)) wasm_rt_trap(WASM_RT_TRAP_UNALIGNED);         \
+  } while (0)
+#else
 #define BERRRY_ATOMIC_CHECK(mem, addr, n)                                 \
   do {                                                                    \
     if ((addr) + (n) > (mem)->size) wasm_rt_trap(WASM_RT_TRAP_OOB);       \
     if ((addr) & ((n) - 1)) wasm_rt_trap(WASM_RT_TRAP_UNALIGNED);         \
   } while (0)
+#endif
 
 static inline uint32_t berrry_wasm_atomic_wait32(wasm_rt_shared_memory_t *mem,
                                                  uint64_t addr, uint32_t expected,

@@ -74,7 +74,7 @@ function create(o) {
   // Lifetime counts (tests, the perf line): never reset.
   var counts = { waveOpens: 0, waveWrites: 0, waveBytes: 0, womDone: 0, plays: 0, notifies: 0, lastWaveOut: 0 };
 
-  function now() { return Date.now(); }
+  function now() { return o.now ? o.now() : Date.now(); }
 
   // ---- the clock -----------------------------------------------------------
   function startOut() {

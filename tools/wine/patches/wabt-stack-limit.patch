@@ -1,0 +1,287 @@
+diff --git a/src/c-writer.cc b/src/c-writer.cc
+index 9310247..1077ee2 100644
+--- a/src/c-writer.cc
++++ b/src/c-writer.cc
+@@ -2064,6 +2064,10 @@ void CWriter::WriteV128Decl() {
+ 
+ void CWriter::WriteModuleInstance() {
+   BeginInstance();
++  // berrry-wine (wabt-stack-limit.patch): the running thread's stack limit,
++  // set by the export wrappers (WASM_RT_STACK_LIMIT_CHECK in wasm-rt.h).
++  Write("#if WASM_RT_STACK_LIMIT_CHECK", Newline(),
++        "uintptr_t wasm_rt_stack_limit;", Newline(), "#endif", Newline());
+   WriteGlobals();
+   WriteMemories();
+   WriteTables();
+@@ -2637,6 +2641,7 @@ void CWriter::WriteExports(CWriterPhase kind) {
+     switch (export_->kind) {
+       case ExternalKind::Func: {
+         Write(OpenBrace());
++        Write("WASM_RT_STACK_LIMIT_ENTER(instance);", Newline());
+         if (IsSingleUnsharedMemory()) {
+           InstallSegueBase(module_->memories[0], true /* save_old_value */);
+         }
+@@ -2659,6 +2664,7 @@ void CWriter::WriteExports(CWriterPhase kind) {
+         if (IsSingleUnsharedMemory()) {
+           RestoreSegueBase();
+         }
++        Write("WASM_RT_STACK_LIMIT_LEAVE(instance);", Newline());
+         if (num_results > 0) {
+           Write("return ret;", Newline());
+         }
+@@ -2743,6 +2749,8 @@ void CWriter::WriteInit() {
+   Write(") ", OpenBrace());
+ 
+   Write("assert(wasm_rt_is_initialized());", Newline());
++  Write("WASM_RT_STACK_LIMIT_INIT(instance);", Newline());
++  Write("WASM_RT_STACK_LIMIT_ENTER(instance);", Newline());
+ 
+   if (!import_module_set_.empty()) {
+     Write("init_instance_import(instance");
+@@ -2787,6 +2795,7 @@ void CWriter::WriteInit() {
+   if (IsSingleUnsharedMemory()) {
+     RestoreSegueBase();
+   }
++  Write("WASM_RT_STACK_LIMIT_LEAVE(instance);", Newline());
+   Write(CloseBrace(), Newline());
+ }
+ 
+diff --git a/src/template/wasm2c.declarations.c b/src/template/wasm2c.declarations.c
+index bf1e5ae..76bb35a 100644
+--- a/src/template/wasm2c.declarations.c
++++ b/src/template/wasm2c.declarations.c
+@@ -65,6 +65,15 @@ static inline void wasm_rt_segue_write_base(void* base) {
+     TRAP(EXHAUSTION);
+ 
+ #define FUNC_EPILOGUE --wasm_rt_call_stack_depth
++#elif WASM_RT_STACK_LIMIT_CHECK
++// berrry-wine: trap inside the lowest WASM_RT_STACK_LIMIT_MARGIN bytes of
++// the running thread's stack (see wasm-rt.h).
++#define FUNC_PROLOGUE                                                     \
++  if (UNLIKELY(wasm_rt_stack_pointer() - instance->wasm_rt_stack_limit < \
++               (uintptr_t)WASM_RT_STACK_LIMIT_MARGIN))                  \
++    TRAP(EXHAUSTION);
++
++#define FUNC_EPILOGUE
+ #else
+ #define FUNC_PROLOGUE
+ 
+diff --git a/wasm2c/wasm-rt-impl.c b/wasm2c/wasm-rt-impl.c
+index cb848b3..71bb4f7 100644
+--- a/wasm2c/wasm-rt-impl.c
++++ b/wasm2c/wasm-rt-impl.c
+@@ -14,6 +14,12 @@
+  * limitations under the License.
+  */
+ 
++/* berrry-wine (wabt-stack-limit.patch): pthread_getattr_np is a GNU
++ * extension. */
++#if defined(__linux__) && !defined(_GNU_SOURCE)
++#define _GNU_SOURCE
++#endif
++
+ #include "wasm-rt-impl.h"
+ 
+ #include <assert.h>
+@@ -81,6 +87,52 @@ static WASM_RT_THREAD_LOCAL void* g_alt_stack = NULL;
+ WASM_RT_THREAD_LOCAL wasm_rt_jmp_buf g_wasm_rt_jmp_buf;
+ #endif
+ 
++#if WASM_RT_STACK_LIMIT_CHECK
++#include <pthread.h>
++
++WASM_RT_THREAD_LOCAL uintptr_t wasm_rt_thread_stack_limit_tls;
++
++void wasm_rt_set_thread_stack_limit(uintptr_t limit) {
++  wasm_rt_thread_stack_limit_tls = (limit & ~(uintptr_t)1) | 1;
++}
++
++/* berrry-wine: the lowest WASM_RT_STACK_LIMIT_MARGIN bytes of this thread's
++ * stack are the trap zone; its low end is the limit. */
++uintptr_t wasm_rt_stack_limit_compute(void) {
++  uintptr_t lo = 0, size = 0;
++#if defined(__APPLE__)
++  pthread_t self = pthread_self();
++  uintptr_t hi = (uintptr_t)pthread_get_stackaddr_np(self);
++  size = (uintptr_t)pthread_get_stacksize_np(self);
++  lo = hi - size;
++#else
++  pthread_attr_t attr;
++  if (pthread_getattr_np(pthread_self(), &attr) == 0) {
++    void* addr = NULL;
++    size_t sz = 0;
++    if (pthread_attr_getstack(&attr, &addr, &sz) == 0) {
++      lo = (uintptr_t)addr;
++      size = (uintptr_t)sz;
++    }
++    pthread_attr_destroy(&attr);
++  }
++#endif
++  uintptr_t limit = 0;
++  uintptr_t sp = wasm_rt_stack_pointer();
++  if (size >= 2 * (uintptr_t)WASM_RT_STACK_LIMIT_MARGIN &&
++      sp >= lo + WASM_RT_STACK_LIMIT_MARGIN && sp <= lo + size) {
++    limit = lo;
++  } else {
++    fprintf(stderr,
++            "wasm-rt: stack [%p, +0x%llx) (sp %p) too small or not described: "
++            "stack exhaustion unchecked on this thread\n",
++            (void*)lo, (unsigned long long)size, (void*)sp);
++  }
++  wasm_rt_set_thread_stack_limit(limit);
++  return limit;
++}
++#endif
++
+ #ifdef WASM_RT_TRAP_HANDLER
+ extern void WASM_RT_TRAP_HANDLER(wasm_rt_trap_t code);
+ #endif
+@@ -282,12 +334,18 @@ void wasm_rt_init_thread(void) {
+ #if WASM_RT_STACK_EXHAUSTION_HANDLER
+   os_allocate_and_install_altstack();
+ #endif
++#if WASM_RT_STACK_LIMIT_CHECK
++  wasm_rt_stack_limit_compute();
++#endif
+ }
+ 
+ void wasm_rt_free_thread(void) {
+ #if WASM_RT_STACK_EXHAUSTION_HANDLER
+   os_disable_and_deallocate_altstack();
+ #endif
++#if WASM_RT_STACK_LIMIT_CHECK
++  wasm_rt_thread_stack_limit_tls = 0;
++#endif
+ }
+ 
+ #if WASM_RT_USE_SEGUE
+diff --git a/wasm2c/wasm-rt.h b/wasm2c/wasm-rt.h
+index 7588ae0..200aaec 100644
+--- a/wasm2c/wasm-rt.h
++++ b/wasm2c/wasm-rt.h
+@@ -326,6 +326,64 @@ extern "C" {
+ #define WASM_RT_NONCONFORMING_UNCHECKED_STACK_EXHAUSTION 0
+ #endif
+ 
++/**
++ * berrry-wine (wabt-stack-limit.patch): WASM_RT_STACK_LIMIT_CHECK=1 replaces
++ * the stack-depth counter (a thread-local ++/compare at every function entry
++ * and -- at every exit; on Darwin each access is a call through the TLV
++ * descriptor) with a check of the native stack pointer against a limit kept
++ * in the module instance, which every function already has in a register:
++ *
++ *   if ((uintptr_t)(sp - instance->wasm_rt_stack_limit) <
++ *       WASM_RT_STACK_LIMIT_MARGIN) TRAP(EXHAUSTION);
++ *
++ * i.e. it traps while the stack pointer is inside the lowest
++ * WASM_RT_STACK_LIMIT_MARGIN bytes of the current thread's stack (the "trap
++ * zone"; that much stays free for the trap path and for imports called from
++ * the deepest wasm frame). No TLS access, no signal handler, nothing at exit.
++ *
++ * The limit is per thread (pthread_get_stackaddr_np/_stacksize_np on Darwin,
++ * pthread_getattr_np on Linux/Android), computed by wasm_rt_init_thread (and
++ * wasm_rt_init for its thread), or lazily by the first export call on a
++ * thread that never called it. Every exported function stores the calling
++ * thread's limit into the instance on entry and restores the previous value
++ * on return, so an instance that several threads call into (one at a time,
++ * or nested: a JS thread calling a getter on an instance whose own thread is
++ * parked inside an import) always runs with the limit of the thread running
++ * it. A trap skips the restore; that, or a racing getter from a profiler
++ * thread, can leave another thread's limit in the slot, which only disables
++ * the check until that instance's next export call: the trap zone lies inside
++ * the owning thread's own stack mapping, which no other thread's stack
++ * pointer can be in, so a stale limit never traps falsely. An instance
++ * outside any export call holds 0 (zone [0, margin): never hit).
++ *
++ * Stacks smaller than 2 * WASM_RT_STACK_LIMIT_MARGIN, or ones the platform
++ * cannot describe, run unchecked (limit 0). Mutually exclusive with
++ * WASM_RT_STACK_DEPTH_COUNT and WASM_RT_STACK_EXHAUSTION_HANDLER. It may be
++ * combined with WASM_RT_NONCONFORMING_UNCHECKED_STACK_EXHAUSTION=1 (wasm2c's
++ * own checks off), which is what it replaces them with anyway.
++ */
++#ifndef WASM_RT_STACK_LIMIT_CHECK
++#define WASM_RT_STACK_LIMIT_CHECK 0
++#endif
++#ifndef WASM_RT_STACK_LIMIT_MARGIN
++#define WASM_RT_STACK_LIMIT_MARGIN (128u * 1024u)
++#endif
++#if WASM_RT_STACK_LIMIT_CHECK
++#if (defined(WASM_RT_STACK_DEPTH_COUNT) && WASM_RT_STACK_DEPTH_COUNT) || \
++    (defined(WASM_RT_STACK_EXHAUSTION_HANDLER) &&        \
++     WASM_RT_STACK_EXHAUSTION_HANDLER)
++#error \
++    "WASM_RT_STACK_LIMIT_CHECK replaces WASM_RT_STACK_DEPTH_COUNT, WASM_RT_STACK_EXHAUSTION_HANDLER and WASM_RT_NONCONFORMING_UNCHECKED_STACK_EXHAUSTION"
++#endif
++#if !defined(__APPLE__) && !defined(__linux__)
++#error "WASM_RT_STACK_LIMIT_CHECK supports Darwin, Linux and Android"
++#endif
++#undef WASM_RT_STACK_DEPTH_COUNT
++#undef WASM_RT_STACK_EXHAUSTION_HANDLER
++#define WASM_RT_STACK_DEPTH_COUNT 0
++#define WASM_RT_STACK_EXHAUSTION_HANDLER 0
++#endif
++
+ /**
+  * We need to detect and trap stack overflows. If we use a signal handler on
+  * POSIX systems, this can detect call stack overflows. On windows, or platforms
+@@ -363,7 +421,8 @@ extern "C" {
+ #if (WASM_RT_STACK_EXHAUSTION_HANDLER + WASM_RT_STACK_DEPTH_COUNT) > 1
+ #error \
+     "Cannot specify multiple options from WASM_RT_STACK_EXHAUSTION_HANDLER , WASM_RT_STACK_DEPTH_COUNT"
+-#elif (WASM_RT_STACK_EXHAUSTION_HANDLER + WASM_RT_STACK_DEPTH_COUNT) == 0
++#elif (WASM_RT_STACK_EXHAUSTION_HANDLER + WASM_RT_STACK_DEPTH_COUNT) == 0 && \
++    !WASM_RT_STACK_LIMIT_CHECK
+ #error \
+     "Must specify one of WASM_RT_STACK_EXHAUSTION_HANDLER , WASM_RT_STACK_DEPTH_COUNT"
+ #endif
+@@ -654,6 +713,50 @@ void wasm_rt_init_thread(void);
+  */
+ void wasm_rt_free_thread(void);
+ 
++#if WASM_RT_STACK_LIMIT_CHECK
++/** berrry-wine: this thread's stack limit, bit 0 set once computed (0: not
++ * yet). See WASM_RT_STACK_LIMIT_CHECK. */
++extern WASM_RT_THREAD_LOCAL uintptr_t wasm_rt_thread_stack_limit_tls;
++/** Compute (and cache) the calling thread's limit; 0 = unchecked. */
++uintptr_t wasm_rt_stack_limit_compute(void);
++/** Override the calling thread's limit (a host running wasm on a stack the
++ * pthread API does not describe); 0 = unchecked. */
++void wasm_rt_set_thread_stack_limit(uintptr_t limit);
++
++static inline uintptr_t wasm_rt_thread_stack_limit(void) {
++  uintptr_t l = wasm_rt_thread_stack_limit_tls;
++  return __builtin_expect(l != 0, 1) ? (l & ~(uintptr_t)1)
++                                     : wasm_rt_stack_limit_compute();
++}
++
++static inline uintptr_t wasm_rt_stack_pointer(void) {
++  uintptr_t sp;
++#if defined(__x86_64__)
++  __asm__("movq %%rsp, %0" : "=r"(sp));
++#elif defined(__i386__)
++  __asm__("movl %%esp, %0" : "=r"(sp));
++#elif defined(__aarch64__) || defined(__arm__)
++  __asm__("mov %0, sp" : "=r"(sp));
++#else
++  sp = (uintptr_t)__builtin_frame_address(0);
++#endif
++  return sp;
++}
++
++/* In every exported function (c-writer.cc): the calling thread's limit for
++ * the duration of the call. */
++#define WASM_RT_STACK_LIMIT_ENTER(inst)                          \
++  uintptr_t wasm_rt_sl_saved_ = (inst)->wasm_rt_stack_limit; \
++  (inst)->wasm_rt_stack_limit = wasm_rt_thread_stack_limit()
++#define WASM_RT_STACK_LIMIT_LEAVE(inst) \
++  ((inst)->wasm_rt_stack_limit = wasm_rt_sl_saved_)
++#define WASM_RT_STACK_LIMIT_INIT(inst) ((inst)->wasm_rt_stack_limit = 0)
++#else
++#define WASM_RT_STACK_LIMIT_ENTER(inst) (void)0
++#define WASM_RT_STACK_LIMIT_LEAVE(inst) (void)0
++#define WASM_RT_STACK_LIMIT_INIT(inst) (void)0
++#endif
++
+ /** A hardened jmp_buf that allows checking for initialization before use */
+ typedef struct {
+   /** Is the jmp buf intialized? */

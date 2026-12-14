@@ -282,6 +282,17 @@ function padPicture(v) {
   return m ? { x: v.x + m.x * v.s, y: v.y + m.y * v.s, w: m.w * v.s, h: m.h * v.s, desktop: true } : null;
 }
 
+function benchSpec(env) {
+  var p = env.params && env.params.bench;
+  if (!p) return null;
+  var v = String(p).split(':'), inputs = {};
+  String(env.params.benchInput || '').split(',').filter(Boolean).forEach(function (t) {
+    var q = t.split(':').map(Number);
+    (inputs[q[0]] = inputs[q[0]] || []).push([q[1], q[2]]);
+  });
+  return { batch: +v[0], tickMs: +v[1], from: +v[2], to: +v[3], branchClock: v[4] === 'bc', inputs: inputs };
+}
+
 function boot(env, exe, L) {
   stop(env);
   guestErr = null;
@@ -289,8 +300,13 @@ function boot(env, exe, L) {
   var fonts = env.fs.readDir(DATA_DIR + '/fonts') || [];
   var dir = env.fs.readDir(DATA_DIR) || [];
   var app = WineApps.app(exe);
+  // bench=BATCH:TICKMS:FROM:TO[:bc] (lib/_wine.js benchRun): a fixed-work
+  // run at boot, the JS mixer silent on the guest clock, nothing drawn;
+  // benchInput=AT:VK:DOWN,... keys at given batches; args= launch arguments.
+  var bench = benchSpec(env);
   try {
     guest = Wine.create({
+      benchClock: !!bench,
       loadable: app ? WineApps.catalog.loadable : null,
       dlls: app ? WineApps.dlls(app) : null,
       importNames: env.wine.importNames(),
@@ -305,7 +321,7 @@ function boot(env, exe, L) {
       environment: app && app.environment || null,
       onRegistry: function () { regDirty = regDirty || Date.now(); },
       native: env.wine,
-      audioOut: audioOut(env),
+      audioOut: bench ? null : audioOut(env),
       audioOff: !!(env.params && env.params.audio === '0'),
       audioCapture: env.params && +env.params.audioCapture || 0,
       // dscursor=heard: DirectSound ring cursors on the heard clock (the old
@@ -317,7 +333,7 @@ function boot(env, exe, L) {
       // audiomix=js: the JS mixer (lib/_wine_audio.js) instead of the native
       // one (engine/wine/wine_audio.c); audiolead=MS: the native mixer's
       // margin past the output's own lead (default: adaptive, >= 40 ms).
-      audioMix: env.params && env.params.audiomix || null,
+      audioMix: bench ? 'js' : env.params && env.params.audiomix || null,
       audioLead: env.params && +env.params.audiolead || 0,
       // dsahead=0: no adaptive cursor-ahead on a looping ring after a late
       // rewrite (engine/wine/wine_audio.c ring_cursor), for A/B.
@@ -352,7 +368,13 @@ function boot(env, exe, L) {
     var exeName = app ? app.exe.split('\\').pop().toUpperCase() : exe.toUpperCase();
     var bytes = app ? env.fs.readBytes(WineApps.localOf(app, app.exe)) : readData(env, exe);
     if (!bytes) throw new Error('cannot read ' + (app ? app.exe : DATA_DIR + '/' + exe));
-    guest.loadExe(bytes, exeName, app && app.args);
+    guest.loadExe(bytes, exeName, env.params && env.params.args != null ? env.params.args : app && app.args);
+    if (bench) {
+      bench.cpu = env.wine.threads.cpu;
+      env.log('[wine] bench start ' + exeName + ' screen=' + L.gw + 'x' + L.gh);
+      env.log('[wine] bench result ' + JSON.stringify(guest.benchRun(bench)));
+      guest.exited = true;
+    }
     // jsprof=1: what the JS thread did in each long gap between audio pumps
     // (./_jsprof.js); the stat zone gets a second, wine_jsprof:... zone.
     guest.prof = env.params && env.params.jsprof === '1' ? JsProf.create(function (m) { env.log(m); }) : null;
