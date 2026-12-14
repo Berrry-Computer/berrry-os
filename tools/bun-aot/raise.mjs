@@ -2097,10 +2097,13 @@ export class Raiser {
             // A narrow store to a known cell-pointer field proves what an untyped direct result represents.
             const cellFieldStore = () => {
               const next = c.ins[k + 1];
-              if (!next || !/^stu?r$/.test(next.mnemonic) || next.writeback || !isW(next.ops[0]) || rk(next.ops[0]) !== d) return false;
-              const mem = next.ops[1], base = F[rk(mem.base)];
-              return !mem.index && rk(mem.base) !== d && typeof base?.shape === 'number'
-                && this.layoutFields(base.shape)?.get(mem.disp || 0)?.rep === 2;
+              if (!next || !/^st(?:u?r|p)$/.test(next.mnemonic) || next.writeback || !isW(next.ops[0])) return false;
+              const paired = next.mnemonic === 'stp';
+              const slot = rk(next.ops[0]) === d ? 0 : paired && rk(next.ops[1]) === d ? 1 : -1;
+              const mem = next.ops[paired ? 2 : 1], base = F[rk(mem.base)];
+              if (slot < 0 || mem.index || rk(mem.base) === d || typeof base?.shape !== 'number') return false;
+              const offset = (mem.disp || 0) + slot * 4;
+              return this.layoutFields(base.shape)?.get(offset)?.rep === 2 || this.methodSlot(base.shape, offset) !== null;
             };
             if (b && b.t === 'imm' && Number(b.v) === 3 && F[rk(a)] && F[rk(a)].k === 'rt' && ((m === 'lsr' && !w && (F[rk(a)].t === 'v' || (F[rk(a)].t === '?' && (c3pick(rk(a)) || cellFieldStore())))) || (m === 'lsl' && F[rk(a)].cptr))) {
               const sa = F[rk(a)];
@@ -2741,6 +2744,7 @@ export class Raiser {
         const fl = this.desc.cell.inlineFlags || {};
         if (bit === fl.overridesGetCallData) { const e = `typeof ${usedLocal(sf.of)} === "function"`; return m === 'tbz' ? `!(${e})` : e; }
         if (bit === fl.masqueradesAsUndefined) return m === 'tbz';
+        if (bit === 7 && m === 'tbnz' && this.hasLayoutReadFallback(i, sf.of)) return true;
         if (F[sf.of] && F[sf.of].k === 'rt' && typeof F[sf.of].shape === 'number' && !F[sf.of].isStr) return m === 'tbz';   // an object the compiled code laid out: no flag set
         if ((fl.assumedSet || []).includes(bit)) return m === 'tbnz';   // an "overrides" flag: the generic path
         return null;
@@ -3077,6 +3081,26 @@ export class Raiser {
     return false;
   }
 
+  /** A layout guard whose fall-through indexes a field-offset table and whose miss passes the object to a direct call. */
+  hasLayoutReadFallback(branch, object) {
+    const at = branch.sem.br.target, word = (pc) => decode(this.img.word(pc), pc);
+    if (at < 0 || at + 12 > this.img.codeSize) return false;
+    const move = word(at), call = word(at + 4), rejoin = word(at + 8);
+    if (move.mnemonic !== 'mov' || rk(move.ops[0]) !== 'x1' || rk(move.ops[1]) !== object
+        || call.mnemonic !== 'bl' || !this.startSet.has(call.sem.br.target) || rejoin.mnemonic !== 'b') return false;
+    for (let d = 4; d <= 64 && branch.addr + d + 20 <= this.img.codeSize; d += 4) {
+      const pc = branch.addr + d, page = word(pc);
+      if (page.sem.br) break;
+      if (page.mnemonic !== 'adrp') continue;
+      const base = word(pc + 4), offset = word(pc + 8), add = word(pc + 12), load = word(pc + 16);
+      if (base.mnemonic === 'add' && rk(base.ops[1]) === rk(page.ops[0]) && base.ops[2].t === 'imm'
+          && offset.mnemonic === 'ldrb' && rk(offset.ops[1].base) === rk(base.ops[0]) && offset.ops[1].index
+          && add.mnemonic === 'add' && rk(add.ops[1]) === object && rk(add.ops[2]) === rk(offset.ops[0])
+          && /^ldu?r$/.test(load.mnemonic) && rk(load.ops[1].base) === rk(add.ops[0])) return true;
+    }
+    return false;
+  }
+
   /** the builtin a FillBuiltinValue block at address a loads (mov x10, #key; movk; bl ...->FillBuiltinValue) */
   builtinValueAt(a) {
     let key = 0n;
@@ -3170,6 +3194,8 @@ export class Raiser {
    *  -> {at: 'word' | 'scope', name, closure} for a slot of such a field, else null */
   methodSlot(shape, off) {
     if (typeof shape !== 'number') return null;
+    const parsed = this.methodLayout(shape);
+    if (parsed) return parsed.get(off) || null;
     this.methodSlotCache ||= new Map();
     const key = shape + ':' + off;
     if (this.methodSlotCache.has(key)) return this.methodSlotCache.get(key);
@@ -3184,6 +3210,36 @@ export class Raiser {
     }
     this.methodSlotCache.set(key, r);
     return r;
+  }
+  /** The operand words give one (field index, closure, compressed scope slot) row per layout method. */
+  methodLayout(shape) {
+    this.methodLayouts ||= new Map();
+    if (this.methodLayouts.has(shape)) return this.methodLayouts.get(shape);
+    const T = this.desc.programTables, img = this.img, layouts = programTable(img, T?.layoutsIndex);
+    const fields = this.layoutFields(shape);
+    let slots = null;
+    if (fields && layouts && shape < layouts.n && ![...fields.values()].some((field) => field.scope)) {
+      const section = img.section('ProgramTables');
+      const at = section.at + img.u32(layouts.at + 4 * shape);
+      const count = img.u16(at + 16), words = img.u16(at + 18);
+      const rows = at + T.layoutDataSize, operands = rows + count * 12;
+      if (words > 0 && words % 3 === 0 && operands + words * 4 <= section.at + section.size) {
+        slots = new Map();
+        for (let k = 0; k < words; k += 3) {
+          const row = operands + k * 4;
+          const index = img.u32(row), closure = img.u32(row + 4), scopeWord = img.u32(row + 8);
+          if (index >= count || closure === 0 || closure >= 0x1000000 || scopeWord >>> 24 !== 2) { slots = null; break; }
+          const offset = img.u32(rows + index * 12 + 8) & 0xffffff, scope = scopeWord & 0xffffff;
+          const field = fields.get(offset), previous = slots.get(scope);
+          if (field?.rep !== 0x12 || scope % 4 || scope < 8 || fields.has(scope) || slots.has(offset)) { slots = null; break; }
+          slots.set(offset, { at: 'word', name: field.name, closure });
+          const captures = previous?.methods || [];
+          slots.set(scope, { at: 'scope', methods: [...captures, { name: field.name, closure }] });
+        }
+      }
+    }
+    this.methodLayouts.set(shape, slots);
+    return slots;
   }
   layoutFields(shape) {
     this.layoutCache ||= new Map();
@@ -3503,7 +3559,14 @@ export class Raiser {
       // a layout method's two words (methodSlot): the word is 0 when made, the scope slot gives the closure
       const ms = !isLoad && ws[k] ? this.methodSlot(shape, off) : null;
       if (ms && ms.at === 'word' && regs[k] === 'zr') { plan.push(null); continue; }
-      if (ms && ms.at === 'scope' && F[regs[k]] && F[regs[k]].k === 'rt' && F[regs[k]].cptr) { plan.push({ r: regs[k], t: 'v', name: ms.name, e: `$closure(${this.closureId(ms.closure)}, [${usedLocal(regs[k])}])` }); continue; }
+      if (ms && F[regs[k]]?.k === 'rt' && F[regs[k]].cptr) {
+        const value = usedLocal(regs[k]);
+        if (ms.at === 'word') plan.push({ name: ms.name, e: value });
+        else for (const method of ms.methods || [ms]) plan.push({
+          name: method.name, e: `$closure(${this.closureId(method.closure)}, [${value}])`, ifMissing: !!ms.methods
+        });
+        continue;
+      }
       const f = this.fieldAt(off, shape);
       if (!f || (f === 'internal' && isLoad)) return false;
       // a cell with an empty layout filled by hand and then made a class (`stp x20, x21, [x0, #0x28]` before
@@ -3578,6 +3641,7 @@ export class Raiser {
         if (p.coll) F[p.r].coll = true;
         if (p.optionalDouble) F[p.r].optionalDouble = true;
       }
+      else if (p.ifMissing) st(`if (!Object.prototype.hasOwnProperty.call(${obj}, ${JSON.stringify(p.name)})) ${acc} = ${p.e};`);
       else if (p.gs) st(`Object.defineProperty(${obj}, ${JSON.stringify(p.name)}, { ...${p.e}, enumerable: true, configurable: true });`);
       else st(`${acc} = ${p.e};`);
     }
