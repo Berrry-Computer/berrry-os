@@ -20,5 +20,6 @@ console.log(JSON.stringify([
   strings, raw, first[1], second[1], strings === second[0], strings === other[0],
   Object.isFrozen(strings), Object.isFrozen(raw),
   Object.keys(strings).includes(key),
-  1 in strings, strings[1] === undefined
+  1 in strings, strings[1] === undefined,
+  site(String.raw, 7), site(String.raw, 8)
 ]));

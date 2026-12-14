@@ -2727,7 +2727,7 @@ export class Raiser {
       if (sf && sf.k === 'rt' && sf.orZero) return `${usedLocal(r)} ${m === 'cbz' ? '===' : '!=='} 0`;   // a name or 0 (EnumeratorNext)
       // A static cache can still hold the initial empty word even after its stored value acquired a JS type.
       if (sf?.k === 'rt' && sf.t === 'v' && sf.staticSlot && !isW(i.ops[0])
-          && this.missCalls(m === 'cbz' ? i.sem.br.target : i.addr + 4, /->(?:ModuleBuiltinCell|GetModuleNamespace|NewTemplateObject|SharedRegExpLiteral)$/)) {
+          && this.missCalls(m === 'cbz' ? i.sem.br.target : i.addr + 4, /->(?:ModuleBuiltinCell|GetModuleNamespace|NewTemplateObject|SharedRegExpLiteral)$/, 8)) {
         return `${usedLocal(r)} ${m === 'cbz' ? '===' : '!=='} 0`;
       }
       if (sf && sf.k === 'rt' && sf.t === 'v' && isW(i.ops[0])) return `(${usedLocal(r)} | 0) ${m === 'cbz' ? '===' : '!=='} 0`;   // the int32 payload of a value the code proved int32
@@ -3072,8 +3072,8 @@ export class Raiser {
   }
 
   /** does the code at a call a stub named like re within a few instructions (moves only before it)? */
-  missCalls(a, re) {
-    for (let n = 0; n < 4; n++, a += 4) {
+  missCalls(a, re, max = 4) {
+    for (let n = 0; n < max && a >= 0 && a + 4 <= this.img.codeSize; n++, a += 4) {
       const i = decode(this.img.word(a), a);
       if (i.mnemonic === 'bl') return re.test(this.stubName(i.sem.br.target) || '');
       if (i.mnemonic !== 'mov' && i.mnemonic !== 'movz' && i.mnemonic !== 'movk') return false;
