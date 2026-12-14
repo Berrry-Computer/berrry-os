@@ -633,6 +633,8 @@ export function stubRule(R, name, c) {
     if (a === null || v === null) { fail('stub:ArrayPush-args'); return true; }
     set('x0', 'v', `${a}.push(${v})`); return true;
   }
+  // The host array grows on demand, so the compiler's capacity hint has no visible effect.
+  if (name === 'ReserveArrayCapacity') return true;
   // ---- a double in d0 as a JS number in x10 (an unnamed v5 blob entry, raise.mjs INLINE_SIGS)
   if (name === 'BoxNumber.DoubleToX10') {
     const d = F.d0 && F.d0.k === 'rt' ? val('d0') : null;
