@@ -562,6 +562,18 @@ Modes:
 Serial is the web's `serialSlices`: one core's worth of guest at a time,
 for a single-core device or a deterministic test.
 
+**App Nap (Mac).** While a guest runs, `wine_threads_init` / `_free` call
+`BerrryHost.cpu_busy(1/0)`; the Mac host holds a latency-critical,
+user-initiated `NSProcessInfo` activity for that time (`MacServices.m`).
+Without it, macOS put the whole app in App Nap ~30 s after its window was
+covered while it played no audio (muted): every thread went from priority
+31/46 to 4 (`ps -M`), and NFS II fell from 26-53 to 4-6 presents/s with the
+same guest work per present (~160-240 kblocks, no µop-tier churn), each
+guest block, GL draw and JS render running 6-10x slower. `WINE_CPU_BUSY=0`
+turns the hook off for an A/B. `winetest nfsaudio` with `nfsprof=1` prints
+the guest work per present (`gc:` kblocks/present and thread 0's µop and
+cache counters) next to the per-thread sampler.
+
 **Why thread 0 left the JS thread.** Profiling (the `importStats=1` app
 param prints imports per second on the perf line) showed the TUNNEL gap was
 not import cost: TUNNEL calls about 1257 `dx_trace`, 667 `get_window_rect`,

@@ -47,6 +47,7 @@
 
 #include "wine_bind.h"
 #include "berrry_wasm_atomics.h"
+#include "../berrry_host.h"
 
 #define MAX_SYNC 4096
 #define MAX_WORKERS 15
@@ -1450,6 +1451,13 @@ static int env_flag(const char *name, int def) {
     return !(v[0] == '0' || v[0] == 'n' || v[0] == 'N' || v[0] == 'f');
 }
 
+/* The guest is CPU-bound work the host must not throttle (BerrryHost.cpu_busy:
+ * on the Mac, App Nap). WINE_CPU_BUSY=0 leaves the host alone (A/B). */
+static void cpu_busy(int on) {
+    const BerrryHost *h = berrry_engine_host();
+    if (h && h->cpu_busy && env_flag("WINE_CPU_BUSY", 1)) h->cpu_busy(on);
+}
+
 void wine_threads_init(JSContext *ctx, struct w2c_host *h0) {
     wine_on_js_thread = 1;
     memset(W.t, 0, sizeof W.t);
@@ -1487,6 +1495,7 @@ void wine_threads_init(JSContext *ctx, struct w2c_host *h0) {
     W.ticket_next = W.ticket_serving = 0;
     clock_gettime(CLOCK_MONOTONIC, &W.t_start);
     W.live = 1;
+    cpu_busy(1);
     W.sync_wa = w2c_wa_get_sync_table(h0->wa);
 }
 
@@ -1517,6 +1526,7 @@ void wine_threads_free(void) {
     W.serial = 0;
     W.threaded = 0;
     W.live = 0;
+    cpu_busy(0);
     W.ticket_next = W.ticket_serving = 0;
 }
 

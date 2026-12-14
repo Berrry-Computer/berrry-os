@@ -1112,6 +1112,15 @@ static void ios_keepalive(int foreground, int wake, const char *status) {
     if (keep && tick_watchdog) CFRunLoopTimerSetNextFireDate(tick_watchdog, CFAbsoluteTimeGetCurrent());
     dispatch_async(dispatch_get_main_queue(), ^{ berrry_keepalive_changed(keep); });
 }
+#if BERRRY_MAC
+/* BerrryHost.cpu_busy (the wine guest started or stopped), any thread:
+ * MacServices.m holds an App Nap opt-out while it runs. iOS has no App Nap
+ * (a background app is suspended instead), so the hook is Mac only. */
+void berrry_cpu_busy_changed(int on);
+static void mac_cpu_busy(int on) {
+    dispatch_async(dispatch_get_main_queue(), ^{ berrry_cpu_busy_changed(on); });
+}
+#endif
 void berrry_tick(void) {
     if (atomic_exchange(&tick_queued, 1)) return;   /* one queued tick is enough */
     double posted = berrry_stall_ms() ? stall_now() : 0;
@@ -1954,6 +1963,9 @@ static const BerrryHost *ios_host(void) {
         .frame_end = ios_frame_end,
         .describe = ios_describe,
         .keepalive = ios_keepalive,
+#if BERRRY_MAC
+        .cpu_busy = mac_cpu_busy,
+#endif
         .install_env = berrry_ios_install_services,
         .env_layers = 1, // retained layers: Core Animation, software fallback
         .layer_cadence = LAYER_CADENCE_VSYNC, // an LCD: animate at the display link

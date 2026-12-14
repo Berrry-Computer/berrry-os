@@ -57,3 +57,5 @@ WEAK NSString *BerrryUserHome(void) { return NSHomeDirectory(); }
 WEAK int berrry_ios_hardware_keyboard(void) { return -1; }
 /* Main.m: a job wants the process awake in the background. */
 WEAK void berrry_keepalive_changed(int keep) { (void)keep; }
+/* MacServices.m: the wine guest wants full speed (App Nap opt-out). */
+WEAK void berrry_cpu_busy_changed(int on) { (void)on; }

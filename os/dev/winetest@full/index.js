@@ -2016,6 +2016,23 @@ SCENARIOS.nfsaudio = function* () {
       var thr = T.env.wine && T.env.wine.threads && T.env.wine.threads.status(true);
       if (thr && thr.rpcTop) l += ' rpc: ' + thr.rpcTop;
       if (thr && thr.prof) l += ' prof: ' + thr.prof;
+      // Guest work counters for this window: blocks of every guest thread
+      // per present, and thread 0's tier/cache counters (its own instance).
+      if (prof) {
+        var ex = guest().exports, gc = {
+          blocks: thr ? thr.blocks : 0, runMs: thr ? thr.runMs : 0,
+          uin: ex.uop_stats ? ex.uop_stats(2) >>> 0 : 0, ukill: ex.uop_stats ? ex.uop_stats(3) >>> 0 : 0,
+          uent: ex.uop_stats ? ex.uop_stats(4) >>> 0 : 0, ublk: ex.uop_stats ? ex.uop_stats(5) >>> 0 : 0,
+          ugen: ex.uop_stats ? ex.uop_stats(8) >>> 0 : 0, ugf: ex.uop_stats ? ex.uop_stats(0) >>> 0 : 0,
+          cev: ex.get_cache_evicts ? ex.get_cache_evicts() >>> 0 : 0, pev: ex.get_page_index_evicts ? ex.get_page_index_evicts() >>> 0 : 0,
+          cws: ex.uop_stats ? ex.uop_stats(12) >>> 0 : 0, cwr: ex.uop_stats ? ex.uop_stats(13) >>> 0 : 0
+        }, gq = T._nfsGc || gc, npres = gs && gp ? Math.max(1, gs.presents - gp.presents) : 1;
+        T._nfsGc = gc;
+        l += ' gc: kblk/pres=' + Math.round((gc.blocks - gq.blocks) / npres / 1000) + ' runMs=+' + Math.round(gc.runMs - gq.runMs) +
+          ' t0 uop installs=+' + (gc.uin - gq.uin) + ' kills=+' + (gc.ukill - gq.ukill) + ' enters=+' + (gc.uent - gq.uent) +
+          ' ublocks=+' + (gc.ublk - gq.ublk) + ' gen=' + gc.ugen + ' gfail=+' + (gc.ugf - gq.ugf) + ' cw-scans=+' + (gc.cws - gq.cws) +
+          ' cw-rebuilds=+' + (gc.cwr - gq.cwr) + ' cache-evicts=+' + (gc.cev - gq.cev) + ' page-evicts=+' + (gc.pev - gq.pev);
+      }
       if (T.env.wine.audio && T.env.wine.audio.calls) l += ' nat: ' + T.env.wine.audio.calls();
       if (T.env.wine.fs && T.env.wine.fs.stats) { var fq = T.env.wine.fs.stats(); l += ' fs: r' + fq.reads + ' eof' + fq.eof + ' seek' + fq.seeks + ' size' + fq.sizes + ' open' + fq.open; }
       if (T.env.params.nfstrace && (T.env.params.nfstrace === '2' || tot.late > prev.late) && T.env.wine.audio.trace) {

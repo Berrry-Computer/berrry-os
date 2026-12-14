@@ -85,6 +85,24 @@ void berrry_keepalive_changed(int keep) {
     }
 }
 
+/* The wine guest is running (BerrryHost.cpu_busy, on main). App Nap throttles
+ * an app whose window is covered and that plays no audio (a muted game): it
+ * took NFS II from 53 to 4 presents/s ~30 s after its window went behind
+ * others, every guest thread and the GL executor slowed 6-10x. A
+ * latency-critical, user-initiated activity keeps the app out of App Nap
+ * while a guest runs; idle system sleep stays allowed. */
+static id<NSObject> cpu_busy_activity;
+void berrry_cpu_busy_changed(int on) {
+    if (on && !cpu_busy_activity) {
+        cpu_busy_activity = [NSProcessInfo.processInfo
+            beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical
+                              reason:@"Berrry: Windows program running"];
+    } else if (!on && cpu_busy_activity) {
+        [NSProcessInfo.processInfo endActivity:cpu_busy_activity];
+        cpu_busy_activity = nil;
+    }
+}
+
 /* Internal battery percent, or nil on a Mac without one (env.system.battery
  * is then null, never a guess). */
 static NSNumber *battery_level(void) {
