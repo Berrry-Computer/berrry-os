@@ -71,6 +71,7 @@ export class ImageText {
   }
 
   stringConstant(n) {
+    if (!Number.isInteger(n) || n < 0 || n >= this.nConstants) return null;
     if (n < this.numbers.numberOfPlacedConstants) return this.view((F_HAS_TEXT | F_NO_HEADER | F_CODED | F_LISTED_HASH | n) >>> 0);
     return this.view(this.img.u32(this.constants.at + 4 * n));
   }

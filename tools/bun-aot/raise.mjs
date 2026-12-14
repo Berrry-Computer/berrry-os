@@ -853,6 +853,7 @@ export class Raiser {
   }
 
   strConst(n) {
+    if (this.text && (!Number.isInteger(n) || n < 0 || n >= this.text.nConstants)) return '$fb("invalid string constant index")';
     if (!this.consts.has(n)) { this.consts.set(n, this.K.length); this.K.push(this.text ? this.text.stringConstant(n) : null); }
     return `K[${this.consts.get(n)}]`;
   }
