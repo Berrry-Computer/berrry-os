@@ -35,7 +35,10 @@
 #                                -DWASM_RT_NONCONFORMING_UNCHECKED_STACK_EXHAUSTION=1
 #   2. (gone: unshare-memory.py. The memory stays shared, one linear memory
 #      for every guest thread.)
-#   3. wasm2c -> build/wine/wa.c (~30 MB of C), cc -> wa.o
+#   3. wasm2c -> build/wine/wa_0.c .. wa_<N-1>.c + wa-impl.h (~38 MB of C in
+#      WINE_SPLIT files, default 8; WINE_SPLIT=1 = one wa.c), cc -> wa_*.o,
+#      up to WINE_JOBS (default: the core count) at once
+#      (docs/wine-split-build.md)
 #   4. gen-bind.py wa.h -> wine_bind.c (QuickJS glue), + wine_env.c,
 #      berrry_wasm_atomics.c (the futex table), wasm-rt
 #
@@ -95,7 +98,7 @@ if [ ! -x "$TP/wabt/out/wasm2c" ] || [ "$(cat "$TP/wabt/.berrry-patches" 2>/dev/
   echo "$PATCHES" > "$TP/wabt/.berrry-patches"
   # Regenerate, but let the cmp below keep wa.c when the new wasm2c writes
   # the same bytes (the usual case): its mtime stays, so no host recompiles.
-  rm -f "$OUT/wa.c.sha256"
+  rm -f "$OUT/wa.sha256"
 fi
 [ -d "$TP/simde" ] || git clone --quiet --branch v0.8.2 --depth 1 https://github.com/simd-everywhere/simde "$TP/simde" >&2
 [ -n "$QJS_DIR" ] && [ -f "$QJS_DIR/quickjs.h" ] || { echo "[wine] no QuickJS tree; run hosts/kindle/build-berrry-js-runner.sh host once" >&2; exit 1; }
@@ -128,42 +131,81 @@ fi
   grep -q "GPS_LAYOUT_WASM_SHA256 \"$WINE_WASM_SHA256\"" "$ROOT/engine/wine/gps/gps_layout.h" &&
   grep -q "$WINE_WASM_SHA256" "$ROOT/os/lib/_wine_regions.js" ) ||
   { echo "[wine] gps_layout.h / os/lib/_wine_regions.js are stale for the pinned guest: node tools/wine/gen-gps-header.js" >&2; exit 1; }
-# Which guest wa.c came from: a switch to another (older) file must rebuild
-# even though its mtime is not newer. The stamp, not wa.c, carries the "when":
-# an identical regeneration leaves wa.c's mtime alone.
+# WINE_SPLIT=N: wasm2c --num-outputs N writes wa_0.c .. wa_<N-1>.c (+ the
+# shared wa-impl.h), compiled in parallel; 1 = the single wa.c. GEN is the
+# current list, never a glob: a file left over from another N is deleted,
+# not linked.
+SPLIT="${WINE_SPLIT:-8}"
+case "$SPLIT" in ''|*[!0-9]*|0) echo "[wine] WINE_SPLIT=$SPLIT: want a count >= 1" >&2; exit 2 ;; esac
+if [ "$SPLIT" = 1 ]; then GEN="wa.c"; else GEN="$(i=0; while [ $i -lt "$SPLIT" ]; do printf 'wa_%d.c ' $i; i=$((i + 1)); done)"; fi
+# Which guest (and N) the generated C came from: a switch to another (older)
+# file must rebuild even though its mtime is not newer. The stamp, not the C,
+# carries the "when": an identical regeneration leaves the C's mtime alone.
 WASM_SHA="$(sha256 "$WASM")"
-[ "$(cat "$OUT/wa.c.sha256" 2>/dev/null)" = "$WASM_SHA" ] || rm -f "$OUT/wa.c.sha256"
+rm -f "$OUT/wa.c.sha256"   # the stamp's old name
+[ "$(cat "$OUT/wa.sha256" 2>/dev/null)" = "$WASM_SHA n=$SPLIT" ] || rm -f "$OUT/wa.sha256"
 
 W2C="$TP/wabt/wasm2c"
 INC="-I$W2C -I$TP/simde -I$ROOT/engine/wine -I$OUT -I$QJS_DIR"
 
 # 2-3. guest
-if [ ! -f "$OUT/wa.c" ] || newer "$OUT/wa.c.sha256" "$WASM"; then
-  echo "[wine] wasm2c" >&2
+IMPL=""; [ "$SPLIT" = 1 ] || IMPL="wa-impl.h"
+regen=0
+for f in wa.h $IMPL $GEN; do [ -f "$OUT/$f" ] || regen=1; done
+if [ $regen = 1 ] || newer "$OUT/wa.sha256" "$WASM"; then
+  echo "[wine] wasm2c ($SPLIT file(s))" >&2
   # Into a temp dir, then rename: a concurrent target build never reads a
-  # half-written wa.c/wa.h. A file wasm2c rewrote byte for byte is dropped
+  # half-written file. A file wasm2c rewrote byte for byte is dropped
   # instead, so its mtime (and every object built from it) stays valid.
   rm -rf "$OUT/w2c.tmp"; mkdir -p "$OUT/w2c.tmp"
-  "$TP/wabt/out/wasm2c" --enable-threads "$WASM" -o "$OUT/w2c.tmp/wa.c" -n wa >"$OUT/w2c.log" 2>&1
-  for f in wa.h wa.c; do
+  NUM=""; [ "$SPLIT" = 1 ] || NUM="--num-outputs=$SPLIT"
+  "$TP/wabt/out/wasm2c" --enable-threads $NUM "$WASM" -o "$OUT/w2c.tmp/wa.c" -n wa >"$OUT/w2c.log" 2>&1
+  for f in wa.h $IMPL $GEN; do
     if cmp -s "$OUT/w2c.tmp/$f" "$OUT/$f"; then rm -f "$OUT/w2c.tmp/$f"; else mv "$OUT/w2c.tmp/$f" "$OUT/$f"; fi
   done
-  echo "$WASM_SHA" > "$OUT/wa.c.sha256"
+  echo "$WASM_SHA n=$SPLIT" > "$OUT/wa.sha256"
 fi
-if [ "${WINE_GEN_ONLY:-0}" != "1" ] && newer "$OBJ/wa.o" "$OUT/wa.c"; then
-  echo "[wine] cc $OPT $XFLAGS wa.c (~40 s at -O2)" >&2
-  $CC $OPT $XFLAGS -c "$OUT/wa.c" $INC -include "$ROOT/engine/wine/berrry_wasm_atomics.h" \
-    -o "$OBJ/wa.o" >"$OBJ/cc-wa.log" 2>&1
+# Generated C from another N goes; so does its list for Android.mk.
+for f in "$OUT"/wa.c "$OUT"/wa_*.c "$OUT"/wa-impl.h; do
+  case " wa.h $IMPL $GEN " in *" ${f##*/} "*) ;; *) rm -f "$f" ;; esac
+done
+printf '%s\n' $GEN > "$OUT/wa.list.tmp"
+if cmp -s "$OUT/wa.list.tmp" "$OUT/wa.list"; then rm -f "$OUT/wa.list.tmp"; else mv "$OUT/wa.list.tmp" "$OUT/wa.list"; fi
+WA_OBJS=""
+for f in $GEN; do WA_OBJS="$WA_OBJS $OBJ/${f%.c}.o"; done
+if [ "${WINE_GEN_ONLY:-0}" != "1" ]; then
+  for o in "$OBJ"/wa.o "$OBJ"/wa_*.o; do
+    case "$WA_OBJS " in *" $o "*) ;; *) rm -f "$o" "$OBJ/cc-$(basename "$o" .o).log" ;; esac
+  done
+  todo=""
+  for f in $GEN; do
+    o="$OBJ/${f%.c}.o"
+    if newer "$o" "$OUT/$f" || newer "$o" "$OUT/wa.h" || { [ -n "$IMPL" ] && newer "$o" "$OUT/$IMPL"; }; then todo="$todo ${f%.c}"; fi
+  done
+  if [ -n "$todo" ]; then
+    JOBS="${WINE_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)}"
+    echo "[wine] cc $OPT $XFLAGS:$todo ($JOBS jobs)" >&2
+    # One compiler per file; each logs to cc-<file>.log, and any failure
+    # fails the build (xargs exits non-zero).
+    # shellcheck disable=SC2016
+    printf '%s\n' $todo | W_CC="$CC $OPT $XFLAGS" W_INC="$INC" W_OUT="$OUT" W_OBJ="$OBJ" \
+      W_PRE="$ROOT/engine/wine/berrry_wasm_atomics.h" xargs -P "$JOBS" -n 1 sh -c '
+        $W_CC -c "$W_OUT/$1.c" $W_INC -include "$W_PRE" -o "$W_OBJ/$1.o" >"$W_OBJ/cc-$1.log" 2>&1 ||
+          { echo "[wine] cc $1.c failed:" >&2; tail -20 "$W_OBJ/cc-$1.log" >&2; exit 255; }' _ ||
+      { echo "[wine] guest compile failed" >&2; exit 1; }
+  fi
 fi
 
 # 4. glue
 if newer "$OUT/wine_bind.c" "$OUT/wa.h" || newer "$OUT/wine_bind.c" "$ROOT/tools/wine/gen-bind.py"; then
   python3 -I "$ROOT/tools/wine/gen-bind.py" "$OUT/wa.h" "$OUT/wine_bind.c" >&2
 fi
-# WINE_GEN_ONLY=1: stop at the generated C (build/wine/wa.c, wine_bind.c) for
-# a build system that compiles it itself (hosts/android/jni/Android.mk, the iOS lib).
+# WINE_GEN_ONLY=1: stop at the generated C (build/wine/wa_*.c, listed in
+# build/wine/wa.list, and wine_bind.c) for a build system that compiles it
+# itself (hosts/android/jni/Android.mk, the bare-metal kernel).
 if [ "${WINE_GEN_ONLY:-0}" = "1" ]; then
-  printf '%s\n' "$OUT/wa.c" "$OUT/wine_bind.c"
+  for f in $GEN; do printf '%s\n' "$OUT/$f"; done
+  printf '%s\n' "$OUT/wine_bind.c"
   exit 0
 fi
 GPS="$ROOT/engine/wine/gps"
@@ -181,4 +223,4 @@ for src in "$OUT/wine_bind.c" "$ROOT/engine/wine/wine_env.c" "$ROOT/engine/wine/
   fi
   printf '%s\n' "$obj"
 done
-printf '%s\n' "$OBJ/wa.o"
+for o in $WA_OBJS; do printf '%s\n' "$o"; done

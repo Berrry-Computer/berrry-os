@@ -268,12 +268,12 @@ echo "zig: $ZIG ($("$ZIG" version))"
 # --wine: the generated guest C first (wasm2c + gen-bind.py, build/wine/),
 # then the kernel with it linked in (wine_build.zig).
 if [ "$WINE" = true ]; then
-  WINE_GEN_ONLY=1 QJS_DIR="$QJS_DIR" sh "$ROOT/tools/wine/build-wine.sh" >/dev/null
+  WINE_SPLIT="${WINE_SPLIT:-8}" WINE_GEN_ONLY=1 QJS_DIR="$QJS_DIR" sh "$ROOT/tools/wine/build-wine.sh" >/dev/null
 fi
 if [ "$ARCH" = x86_64 ]; then
   ( cd "$ROOT/hosts/baremetal" && "$ZIG" build -Darch=x86_64 -Ddemo="$DEMO" -p "$OUT/zig-out" )
 fi
-[ "$ARCH" != x86 ] || ( cd "$ROOT/hosts/baremetal" && "$ZIG" build -Ddemo="$DEMO" -Dcpu="$CPU" -Dwine="$WINE" -Dx87_nan_safe="${BM_X87_NAN_SAFE:-true}" -p "$OUT/zig-out" )
+[ "$ARCH" != x86 ] || ( cd "$ROOT/hosts/baremetal" && "$ZIG" build -Ddemo="$DEMO" -Dcpu="$CPU" -Dwine="$WINE" -Dwine-split="${WINE_SPLIT:-8}" -Dx87_nan_safe="${BM_X87_NAN_SAFE:-true}" -p "$OUT/zig-out" )
 # The image gets berrry-boot.elf (loaded segments only, build.zig): the
 # std.crypto code behind HTTPS brings ~45 MB of DWARF, which Limine would
 # read from disk on every boot. zig-out/bin/berrry.elf keeps symbols and

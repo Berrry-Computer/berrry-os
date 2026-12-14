@@ -10,6 +10,8 @@
 # space well below the 8 GB guard reservation (without the extended-virtual-
 # addressing entitlement), and the guard-page mode installs a process-wide
 # SIGSEGV handler. docs/berrry-wine.md has the measured cost (~5-8%).
+# -fvisibility=hidden: the split guest (docs/wine-split-build.md) has ~21k
+# global w2c_wa_* symbols; -force_load resolves them, the app exports none.
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 SDK="${1:-iphoneos}"
@@ -22,7 +24,7 @@ SYSROOT="$(xcrun --sdk "$SDK" --show-sdk-path)"
 DIR="$ROOT/build/wine/ios-$SDK"
 mkdir -p "$DIR"
 OBJS="$(CC="xcrun --sdk $SDK clang -target $TRIPLE -isysroot $SYSROOT" \
-  WINE_CFLAGS="-DWASM_RT_MEMCHECK_BOUNDS_CHECK=1 ${WINE_CFLAGS:-}" \
+  WINE_CFLAGS="-DWASM_RT_MEMCHECK_BOUNDS_CHECK=1 -fvisibility=hidden ${WINE_CFLAGS:-}" \
   WINE_OBJ_DIR="$DIR" "$ROOT/tools/wine/build-wine.sh")"
 rm -f "$DIR/libberrry_wine.a"
 # shellcheck disable=SC2086

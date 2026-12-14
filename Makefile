@@ -126,11 +126,14 @@ NDK_OBJ := $(OUT)/obj-quickjs
 # (docs/berrry-wine.md; guest pinned in tools/wine/wine-assembly.lock). Off by
 # default: the default build is unchanged.
 BERRRY_WINE ?= 0
+# WINE_SPLIT: the guest's C as N files compiled in parallel (1 = one wa.c;
+# docs/wine-split-build.md).
+WINE_SPLIT ?= 8
 
 ndk: $(NDK_DEPS)
 	sh hosts/kindle/patch-quickjs.sh $(QJS_DIR)
 	rm -f $(OUT)/libs/arm64-v8a/libvibe.so $(NDK_OBJ)/local/arm64-v8a/objs/vibe/__/__/__/engine/boot.o
-	@if [ "$(BERRRY_WINE)" = "1" ]; then QJS_DIR=$(CURDIR)/$(QJS_DIR) WINE_GEN_ONLY=1 tools/wine/build-wine.sh >/dev/null; fi
+	@if [ "$(BERRRY_WINE)" = "1" ]; then QJS_DIR=$(CURDIR)/$(QJS_DIR) WINE_SPLIT=$(WINE_SPLIT) WINE_GEN_ONLY=1 tools/wine/build-wine.sh >/dev/null; fi
 	$(NDK_BUILD) BERRRY_WINE=$(BERRRY_WINE) BERRRY_GIT_SHA=$$(sh scripts/git-sha.sh) \
 		NDK_PROJECT_PATH=$(CURDIR)/hosts/android \
 		NDK_OUT=$(CURDIR)/$(NDK_OBJ) \

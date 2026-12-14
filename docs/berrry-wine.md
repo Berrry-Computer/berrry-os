@@ -871,8 +871,9 @@ How each one is built:
 
 ### Bare metal (QEMU, DOSBox-X)
 
-`hosts/baremetal/wine_build.zig` compiles `wa.c` (through
-`src/wine_guest.c`), `wine_bind.c`, `engine/wine/*.c` and the wasm2c
+`hosts/baremetal/wine_build.zig` compiles the guest (`wa_0.c` .. `wa_7.c`,
+or `wa.c` with `WINE_SPLIT=1`; `-Dwine-split` must match, mk-image.sh
+passes it), `wine_bind.c`, `engine/wine/*.c` and the wasm2c
 runtime for i586 (and aarch64, below) at ReleaseFast with explicit bounds checks; the first
 build takes ~170 s and 2 GB, relinks 27 s. `src/libc_wine.zig` adds what
 the guest needs from libc: setjmp/longjmp (the trap path), signal-mask
