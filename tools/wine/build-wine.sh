@@ -19,6 +19,20 @@
 #                                berrry_wasm_atomic_* (stock wasm2c aborts)
 #        wabt-shared-simd.patch  v128 loads/stores, splats and lane ops on a
 #                                shared memory (stock output does not compile)
+#        wabt-memcheck-mask.patch  -DWASM_RT_MEMCHECK_MASK=1: every default32
+#                                access is base[(addr + offset) & mask] inside
+#                                a power-of-two reservation + 64-byte pad: no
+#                                compare/branch/trap, no signal handler, no
+#                                8 GiB guard region, so 32-bit hosts can use it
+#                                (it turns on the mmap allocator there).
+#                                -DWASM_RT_MEMCHECK_NONE=1: no check (a speed
+#                                ceiling only, never a release mode)
+#        wabt-stack-limit.patch  -DWASM_RT_STACK_LIMIT_CHECK=1: a native
+#                                stack-pointer check against a per-instance
+#                                limit (lowest 128 KB of the thread's stack
+#                                traps) instead of wasm2c's per-call TLS depth
+#                                counter; goes with
+#                                -DWASM_RT_NONCONFORMING_UNCHECKED_STACK_EXHAUSTION=1
 #   2. (gone: unshare-memory.py. The memory stays shared, one linear memory
 #      for every guest thread.)
 #   3. wasm2c -> build/wine/wa.c (~30 MB of C), cc -> wa.o
@@ -47,21 +61,29 @@ newer() { [ ! -f "$1" ] || [ -n "$(find "$2" -newer "$1" 2>/dev/null | head -1)"
 
 # 1. toolchain
 # The stamp names the patch set: a tree built with fewer patches is rebuilt.
-PATCHES="wabt-atomic-wait wabt-shared-simd"
+PATCHES="wabt-atomic-wait wabt-shared-simd wabt-memcheck-mask wabt-stack-limit"
 if [ ! -x "$TP/wabt/out/wasm2c" ] || [ "$(cat "$TP/wabt/.berrry-patches" 2>/dev/null)" != "$PATCHES" ]; then
   echo "[wine] building wabt 1.0.37 (patched wasm2c)" >&2
   [ -d "$TP/wabt" ] || git clone --quiet --branch 1.0.37 --depth 1 https://github.com/WebAssembly/wabt "$TP/wabt" >&2
   git -C "$TP/wabt" submodule update --init --depth 1 >&2
   for p in $PATCHES; do
-    # Skipped when already applied (an older tree with only the first one).
-    git -C "$TP/wabt" apply --check "$ROOT/tools/wine/patches/$p.patch" 2>/dev/null &&
+    # Skipped when already applied (an older tree with only the first one);
+    # one that neither applies nor is applied stops the build.
+    if git -C "$TP/wabt" apply --check "$ROOT/tools/wine/patches/$p.patch" 2>/dev/null; then
       git -C "$TP/wabt" apply "$ROOT/tools/wine/patches/$p.patch"
+    elif ! git -C "$TP/wabt" apply --reverse --check "$ROOT/tools/wine/patches/$p.patch" 2>/dev/null; then
+      echo "[wine] $p.patch does not apply to $TP/wabt (delete the tree to start over)" >&2; exit 1
+    fi
   done
-  # wasm2c embeds its runtime templates from src/prebuilt/; the SIMD one
-  # changed, so regenerate it (ninja does not track the template).
+  # wasm2c embeds its runtime templates from src/prebuilt/; the SIMD one and
+  # the main declarations changed, so regenerate them (ninja does not track
+  # the templates).
   cmake -D out="$TP/wabt/src/prebuilt/wasm2c_simd_source_declarations.cc" \
     -D in="$TP/wabt/src/template/wasm2c_simd.declarations.c" \
     -D symbol=s_simd_source_declarations -P "$TP/wabt/scripts/gen-wasm2c-templates.cmake" >&2
+  cmake -D out="$TP/wabt/src/prebuilt/wasm2c_source_declarations.cc" \
+    -D in="$TP/wabt/src/template/wasm2c.declarations.c" \
+    -D symbol=s_source_declarations -P "$TP/wabt/scripts/gen-wasm2c-templates.cmake" >&2
   # wasm2c runs on this machine: never the target CC an iOS/Android caller
   # passes for the guest objects (cmake caches it, so a first build that
   # inherited it stays broken).

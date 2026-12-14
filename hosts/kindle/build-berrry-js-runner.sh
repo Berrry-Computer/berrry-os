@@ -133,10 +133,17 @@ esac
 # docs/berrry-wine.md) into a second host binary, berrry-js-runner-host-wine.
 # tools/wine/build-wine.sh builds it and prints the objects; the plain runner
 # is untouched (hosts/kindle.c's weak berrry_wine_install is the no-op).
-# The Kindle (32-bit armv7, no room for guard pages) gets the explicit
-# bounds-check build, cross-compiled with zig into build/wine/kindle/, and
-# links berrry-js-runner-wine. -U__ARM_FEATURE_CRYPTO: SIMDe would use
-# poly128_t, which 32-bit arm_neon.h does not have.
+# The Kindle (32-bit armv7, no room for guard pages) is cross-compiled with
+# zig into build/wine/kindle-<mode>/ and links berrry-js-runner-wine
+# (+ BERRRY_WINE_SUFFIX). WINE_MEMCHECK picks the memory check:
+#   mask    (default) every access is base[(addr + off) & mask] in a 512 MB
+#           mmap reservation (engine/wine/wine_env.c creates the memory with
+#           max = initial pages), plus the native stack-limit check
+#           (tools/wine/patches/wabt-memcheck-mask.patch, wabt-stack-limit.patch)
+#   bounds  wasm2c's explicit compare-and-trap per access and its per-call
+#           depth counter (the build before 2026-12-13; for A/B)
+# -U__ARM_FEATURE_CRYPTO: SIMDe would use poly128_t, which 32-bit arm_neon.h
+# does not have.
 WINE_OBJS=""
 KINDLE_WINE_OBJS=""
 if [ "${BERRRY_WINE:-0}" = "1" ] && [ "$build_kind" = "host" ]; then
@@ -149,10 +156,15 @@ if [ "${BERRRY_WINE:-0}" = "1" ] && [ "$build_kind" = "host" ]; then
   esac
 fi
 if [ "${BERRRY_WINE:-0}" = "1" ] && [ "$build_kind" = "kindle" ]; then
+  case "${WINE_MEMCHECK:-mask}" in
+    mask) KINDLE_MEMCHECK="-DWASM_RT_MEMCHECK_MASK=1 -DWASM_RT_NONCONFORMING_UNCHECKED_STACK_EXHAUSTION=1 -DWASM_RT_STACK_LIMIT_CHECK=1" ;;
+    bounds) KINDLE_MEMCHECK="-DWASM_RT_MEMCHECK_BOUNDS_CHECK=1" ;;
+    *) echo "WINE_MEMCHECK=${WINE_MEMCHECK} (mask or bounds)" >&2; exit 1 ;;
+  esac
   KINDLE_WINE_OBJS="$(QJS_DIR="$QJS_DIR" CC="zig cc -target arm-linux-musleabihf -mcpu=cortex_a53 -mfloat-abi=hard" \
-    WINE_CFLAGS="-DWASM_RT_MEMCHECK_BOUNDS_CHECK=1 -U__ARM_FEATURE_CRYPTO ${WINE_CFLAGS:-}" WINE_OBJ_DIR="$ROOT/build/wine/kindle" \
+    WINE_CFLAGS="$KINDLE_MEMCHECK -U__ARM_FEATURE_CRYPTO ${WINE_CFLAGS:-}" WINE_OBJ_DIR="$ROOT/build/wine/kindle-${WINE_MEMCHECK:-mask}" \
     "$ROOT/tools/wine/build-wine.sh")"
-  OUT="$ARTIFACT_DIR/berrry-js-runner-wine"
+  OUT="$ARTIFACT_DIR/berrry-js-runner-wine${BERRRY_WINE_SUFFIX:-}"
 fi
 
 if [ "$build_kind" = "host" ] || [ "$build_kind" = "all" ]; then
@@ -216,9 +228,9 @@ fi
 
 if command -v file >/dev/null 2>&1; then
   [ "$build_kind" = "android" ] && file "$ANDROID_OUT"
-  [ -f "$OUT" ] && file "$OUT"
-  [ -f "$HOST_OUT" ] && file "$HOST_OUT"
+  if [ -f "$OUT" ]; then file "$OUT"; fi
+  if [ -f "$HOST_OUT" ]; then file "$HOST_OUT"; fi
 else
-  [ -f "$OUT" ] && echo "$OUT"
-  [ -f "$HOST_OUT" ] && echo "$HOST_OUT"
+  if [ -f "$OUT" ]; then echo "$OUT"; fi
+  if [ -f "$HOST_OUT" ]; then echo "$HOST_OUT"; fi
 fi
