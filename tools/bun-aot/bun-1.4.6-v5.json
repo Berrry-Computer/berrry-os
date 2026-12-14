@@ -538,6 +538,7 @@
   "bigInts": { "index": 56, "tableStatic": 9608, "note": "BigInt literals (ProgramStrings::bigIntConstant, profile build): range 56 = one StringID per BigInt constant, its decimal text (ImageText string, JSBigInt::parseInt); [x26 + tableStatic] = the per-instance cache, one JSBigInt* per constant, 0 until made. Code reads `ldr xT, [x26, #tableStatic]; ldr xV, [xT, xN, lsl #3]; cbz xV, make`, make = BigIntConstant(n) (canary: CallOperationPreservingRegisters, x10 in and out; v5: TailCallOperation entry, x1 = n, x0 = the BigInt). Checked on 2.1.339: the same load in its ProgramStrings::bigIntConstant body" },
   "dataIndex": 57,
   "requestsIndex": 58,
+  "copyExclusionsIndex": 9,
   "layoutsIndex": 2,
   "allocationRowsIndex": 5,
   "scopeLayout": { "kind": 3, "countWord": 5, "firstPair": 7, "note": "LayoutData kind 3 = a scope cell (variables captured by reference, AllocateCell.Header): word 1 = cell size, word 5 = number of slots, then (name or -1, offset24 | rep8) pairs from word 7; slots from byte 8, reps as layoutReps (p9-taskrunner: `let events` an int64 slot); v5: every kind-3 layout of a v5 image parses this way (distinct in-range slot offsets)" },

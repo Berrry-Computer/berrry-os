@@ -531,6 +531,7 @@
   "bigInts": { "index": 56, "tableStatic": 9088, "note": "BigInt literals (ProgramStrings::bigIntConstant, profile build): range 56 = one StringID per BigInt constant, its decimal text (ImageText string, JSBigInt::parseInt); [x26 + tableStatic] = the per-instance cache, one JSBigInt* per constant, 0 until made. Code reads `ldr xT, [x26, #tableStatic]; ldr xV, [xT, xN, lsl #3]; cbz xV, make`, make = BigIntConstant(n) (canary: CallOperationPreservingRegisters, x10 in and out; v5: TailCallOperation entry, x1 = n, x0 = the BigInt). Checked on canary m14-bigints" },
   "dataIndex": 57,
   "requestsIndex": 58,
+  "copyExclusionsIndex": 9,
   "staticDataBase": -1114112,
   "staticDataNote": "a requests word = a static slot offset from x26 - 0x110000, the word before it = the ProgramTables.data node the loader fills it from (copy-on-write array storage; checked on p7)",
   "layoutsIndex": 2,

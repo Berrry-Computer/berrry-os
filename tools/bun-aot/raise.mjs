@@ -3453,6 +3453,21 @@ export class Raiser {
     }
     return { cooked, raw };
   }
+  /** Object rest uses a one-based index into a table of counted identifier lists. */
+  copyExclusions(index) {
+    const table = programTable(this.img, this.desc.programTables?.copyExclusionsIndex);
+    if (!table || index < 1 || index >= table.n) return null;
+    const word = (i) => this.img.u32(table.at + 4 * i);
+    const first = word(0), start = word(index - 1), end = word(index);
+    if (index >= first || start < first || end <= start || end > table.n || word(start) !== end - start - 1) return null;
+    const keys = [];
+    for (let i = start + 1; i < end; i++) {
+      const key = this.keyOfIdentifier(word(i));
+      if (key === null) return null;
+      keys.push(key);
+    }
+    return keys;
+  }
   /** a property key identifier -> a JS key expression: a string literal, or Symbol.<name> for a well-known
    *  symbol (PropertyKeyKind 3, index in bits 3..: the descriptor's wellKnownSymbols order); null if unknown */
   keyExpr(n) {
@@ -4950,12 +4965,14 @@ export class Raiser {
     // Object.defineProperty(x1, x2, x3) the compiler proved the callee of (the export helper's `__defProp`)
     if (/^CallOperation\.\w+->ObjectDefineProperty$/.test(name)) { const o = val('x1'), k2 = val('x2'), d2 = val('x3'); if (o === null || k2 === null || d2 === null) return fail('stub:ObjectDefineProperty-args'); return set('x0', 'v', `Object.defineProperty(${o}, ${k2}, ${d2})`); }
     if ((m = /^CallOperation\.(?:Slot|\w+)->Object(Values|Entries)$/.exec(name))) { const o = val('x1'); if (o === null) return fail('stub:ObjectValues-args'); return set('x0', 'v', `Object.${m[1].toLowerCase()}(${o})`); }
-    // `{...o}` (v5's CopyObjectFrontEnd: x1 = the source; w2, w3, x4 = 0 when nothing is left out): a new plain
-    // object with o's own enumerable properties
+    // CopyObjectFrontEnd copies own enumerable properties, with an optional static exclusion list in w2.
     if (name === 'CopyObjectFrontEnd') {
-      const o = val('x1'), z = (r) => F[r] && F[r].k === 'c' && (F[r].v & 0xffffffffn) === 0n;
-      if (o === null || !z('x2') || !z('x3') || !z('x4')) return fail('stub:CopyObjectFrontEnd-args');
-      return set('x0', 'v', `({ ...${o} })`);
+      const o = val('x1'), w2 = F.x2?.k === 'c' ? Number(F.x2.v & 0xffffffffn) : null;
+      if (o === null || w2 === null || F.x3?.k !== 'c' || (F.x3.v & 0xffffffffn) !== 0n || F.x4?.k !== 'c' || F.x4.v !== 0n) return fail('stub:CopyObjectFrontEnd-args');
+      if (w2 === 0) return set('x0', 'v', `({ ...${o} })`);
+      const keys = this.copyExclusions(w2);
+      if (keys === null) return fail('stub:CopyObjectFrontEnd-exclusions');
+      return set('x0', 'v', `$copyData({}, ${o}, [${keys.join(', ')}])`);
     }
     // ObjectCreate, register-preserving (the allocation slow path of `{}`; 2.1.339 f72: `mov x10, #0; mov x11, #0`
     // thunk, result read from x10): x10 = the prototype, 0 = the default (Object.prototype)
@@ -6079,7 +6096,7 @@ ${this.heap.prelude()}  const G = {};
   const $defMethod = (c, k, f, fl) => { const o = fl & 1 ? c : c.prototype, d = Object.getOwnPropertyDescriptor(o, k) || { configurable: true, enumerable: false };
     if (fl & 2) { delete d.value; delete d.writable; d.get = f; } else if (fl & 4) { delete d.value; delete d.writable; d.set = f; } else { delete d.get; delete d.set; d.value = f; d.writable = true; }
     Object.defineProperty(o, k, d); };
-  const $copyData = (t, s) => { if (s == null) return t; const o = Object(s); for (const k of Reflect.ownKeys(o)) { const d = Object.getOwnPropertyDescriptor(o, k); if (d && d.enumerable) Object.defineProperty(t, k, { value: o[k], writable: true, enumerable: true, configurable: true }); } return t; };
+  const $copyData = (t, s, excluded) => { if (s == null) return t; const o = Object(s); for (const k of Reflect.ownKeys(o)) { if (excluded?.includes(k)) continue; const d = Object.getOwnPropertyDescriptor(o, k); if (d && d.enumerable) Object.defineProperty(t, k, { value: o[k], writable: true, enumerable: true, configurable: true }); } return t; };
   const $heritage = (c) => (c === null ? null : c.prototype);
   // NewRuntimeError(WithName): program-records.def enum RuntimeErrorKind -> the error the engine throws
   const $rtError = (k, n) => { const q = n === undefined ? '' : String(n); switch (k) {
