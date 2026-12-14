@@ -208,7 +208,12 @@ export function refineStub(R, name, target) {
   if (/^inline@/.test(name)) {
     const i0 = decode(R.img.word(target), target), i1 = decode(R.img.word(target + 4), target + 4);
     if (format(i0).replace(/, /g, ',') !== 'tst x8,x28' || i1.mnemonic !== 'b.ne') return name;
-    const g = i1.sem.br.target, m = decode(R.img.word(g), g), j = decode(R.img.word(g + 4), g + 4);
+    const g = i1.sem.br.target;
+    if (R.map?.target(g) && /^CallValue(\.|$)/.test(R.stubName(g) || '')) {
+      const n = callArgc(R, g);
+      if (n !== null) return `CallMethodOfBuiltinClassByValue.Any.n${n}`;
+    }
+    const m = decode(R.img.word(g), g), j = decode(R.img.word(g + 4), g + 4);
     // the identifier from the call site (`mov x9, #identifier; bl BODY`; the body keeps it in x10 and the failed
     // tests reach the by-name call's own frame, `stp x29, x30`): ...nN#x9, the rule reads the caller's x9 (2.1.339
     // f2839, `s.replace(re, "")` with a fast path for a string and a RegExp)
