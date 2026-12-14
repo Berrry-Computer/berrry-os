@@ -91,6 +91,17 @@ NATIVE.update({
     # OpenGL's WGL-mode query (engine/wine/wine_env.c): answered in C.
     'gpu_gl_call': 'return wine_gl_call(h, a0, a1, a2);',
 })
+# Ops of a JS import answered in C before the JS/RPC path: a C statement
+# that returns, on every thread. process_ctl 13/14 (GetExitCodeThread)
+# need the thread table (engine/wine/wine_threads.c); 19 is the host's
+# monotonic ms clock (WaitForInputIdle's timeout), no round trip.
+C_FIRST = {
+    'process_ctl': ('if (a0 == 13 || a0 == 14) return wine_thr_exit_code_query(h, a0, a1);\n'
+                    '  if (a0 == 19) return wine_ticks();'),
+}
+C_FIRST_DECL = {
+    'process_ctl': 'u32 wine_thr_exit_code_query(struct w2c_host *h, u32 op, u32 handle);',
+}
 # Debug output only: dropped on a guest thread rather than a round trip.
 JS_ONLY = {'log'}
 # Served in C (engine/wine/wine_audio.c, wine_audio_NAME) on every thread
@@ -144,7 +155,11 @@ def main(header, out):
         if name in FS_NATIVE:
             assert ret == 'u32', name
             w('int wine_%s(struct w2c_host *h%s, u32 *ret);' % (name, params))
+        if name in C_FIRST_DECL:
+            w(C_FIRST_DECL[name])
         w('%s %s(struct w2c_host *h%s) {' % (ret, cname, params))
+        if name in C_FIRST:
+            w('  ' + C_FIRST[name])
         # A constant JS left in C (wine_const, wine_bind.h): no JS, no RPC.
         if ret in ('void', 'u32', 'u64') and idx < 512:
             w('  { uint64_t k_; if (wine_const(%d, &k_)) %s }' % (idx, 'return;' if ret == 'void' else 'return (%s)k_;' % ret))
