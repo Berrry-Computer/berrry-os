@@ -574,6 +574,7 @@
   },
   "staticValuesNote": "static words the loader fills before any code runs, as JS values: x26-8 = the empty string (a recursion's `return \"\"` reads it; strings are compared with it)"
  },
+ "regexpMatch": { "vm": 16, "offset": 39120 },
  "cell": {
   "typeByte": 5,
   "typedArray": { "mode": 40, "vector": 16, "length": 24, "note": "JSArrayBufferView: byte 0x28 = mode (tst #7: nonzero = wasteful / data view / resizable or detached: the slow path), word 0x10 = vector (elements at vector + i << size), word 0x18 = length; read only after the mode byte of the same register (2.1.339 asset check, m3-magicbytes)" },

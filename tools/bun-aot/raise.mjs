@@ -1392,6 +1392,7 @@ export class Raiser {
         curK = k; if (ENV.RAISE_TRACE && (emitting || ENV.RAISE_TRACE_ALL) && (c.start + 4 * k).toString(16) === ENV.RAISE_TRACE.split(":")[0]) console.error("  trace", m, ENV.RAISE_TRACE.split(":").slice(1).map((r) => r + "=" + JSON.stringify(F[r], (q, v) => typeof v === "bigint" ? v.toString(16) : v)).join(" "));
         const d = rk(o[0]);
         try {
+          if ((m === 'bl' || m === 'blr') && F.$matchIndices) delete F.$matchIndices;
           // an inlined fill of a fresh array (fillIdioms)
           if (m === '$fill') { const r = rk(o[1]), fe = F[r], a = fe && fe.k === 'c' ? this.constAs(fe.v, 'v', r) : fe && fe.k === 'rt' ? usedLocal(fe.alias || r) : null; if (a === null) { fail('fill:value'); continue; } if (emitting) st(`${usedLocal('x0')}.fill(${a});`); continue; }
           // a stack string builder's buffer start and inline literals (builderIdioms): the cursor is the string so far
@@ -1549,6 +1550,17 @@ export class Raiser {
               continue;
             }
             if (mem.index && this.heap.memIndexed({ m, o, F, d, i, mem, br, base, setRt, st, usedLocal, fail, emitting, R: this })) continue;
+            // The literal match just saved a vector of capture start/end pairs.
+            const matchVector = this.desc.regexpMatch;
+            if (F.$matchIndices && matchVector && /^ldu?r$/.test(m) && !isW(o[0]) && !i.writeback) {
+              if (!mem.index && br === 'x26' && mem.disp === matchVector.vm) { F[d] = { k: 'matchVM' }; continue; }
+              if (base?.k === 'matchVM' && (mem.index
+                ? !mem.amt && F[rk(mem.index)]?.k === 'c' && Number(F[rk(mem.index)].v) === matchVector.offset
+                : mem.disp === matchVector.offset)) {
+                setRt(d, 'matchVector', usedLocal('$matchIndices'));
+                continue;
+              }
+            }
             if (mem.index) {
               // a site constant cached in a table of words (`ldr xT, [x26, #tab]; mov xI, #n; ldr wB, [xT, xI, lsl #2];
               // add xC, x25, xB, lsl #3; cbz wB, make`, make = `bl CreateConstantAtSite; udf #n`; 2.1.339 f2231, a
@@ -2218,7 +2230,7 @@ export class Raiser {
         // to our caller with its result in x0, the same as calling it and returning
         else if (!ENV.RAISE_NO_TAIL_STUB && /^[A-Z]/.test(this.stubName(B.tail) || '')) {
           const t = B.tail;
-          this.curOperand = undefined; this.stubFlags = null;
+          this.curOperand = undefined; this.stubFlags = null; this.curCallAt = last.addr;
           for (const [to, from] of this.thunkMoves(t)) {
             if (typeof from === 'bigint') { F[to] = { k: 'c', v: from }; continue; }
             const sf = F[from];
@@ -3890,6 +3902,15 @@ export class Raiser {
     }
     return out;
   }
+  readsMatchVector(call) {
+    const layout = this.desc.regexpMatch;
+    if (!layout || !Number.isInteger(call) || call + 12 > this.img.codeSize) return false;
+    if (decode(this.img.word(call), call).mnemonic !== 'bl') return false;
+    const test = decode(this.img.word(call + 4), call + 4);
+    const load = decode(this.img.word(call + 8), call + 8);
+    return test.mnemonic === 'tbz' && rk(test.ops[0]) === 'x0' && Number(test.ops[1].v) === 0
+      && /^ldu?r$/.test(load.mnemonic) && rk(load.ops[1].base) === 'x26' && load.ops[1].disp === layout.vm;
+  }
   callStub(name, F0, st, usedLocal, fail, emitting, target) {
     name = refineStub(this, name, target);   // rules-stubs.mjs: family / body names -> the variant, from the code
     const fam = name.replace(/->.*$/, '');
@@ -4529,6 +4550,16 @@ export class Raiser {
       const template = offset === null ? null : this.templateRequest(offset);
       if (!template || !Number.isSafeInteger(site)) return fail('stub:NewTemplateObject-request');
       return set('x10', 'v', `$template(${site}, [${template.cooked.join(', ')}], [${template.raw.join(', ')}])`);
+    }
+    if (name === 'RegExpMatchLiteral.PartsWithoutObject'
+      || (name === 'RegExpMatchLiteral.TestOfX0' && this.readsMatchVector(this.curCallAt))) {
+      const record = cnum('x9'), r = this.text && record !== null ? this.text.regExp(record) : null;
+      const s = val(name === 'RegExpMatchLiteral.TestOfX0' ? 'x0' : 'x1');
+      if (!r || s === null || /[gy]/.test(r.flags)) return fail('stub:RegExpMatchLiteral-parts');
+      const flags = r.flags.includes('d') ? r.flags : r.flags + 'd';
+      const re = `new RegExp(${JSON.stringify(r.source)}, ${JSON.stringify(flags)})`;
+      set('$matchIndices', 'matchVector', `${re}.exec($str(${s}))?.indices`);
+      return set('x0', 'v', '$matchIndices !== undefined');
     }
     if ((m = /^RegExpMatchLiteral\.(Test|Exec|Search|Match)WithoutObject$/.exec(name))) {
       const re = reLit(cnum('x9')), s = val('x1');
