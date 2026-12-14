@@ -2011,7 +2011,15 @@ export class Raiser {
             // A value of unknown kind compressed for a rep-3 slot (`lsr x2, x19, #3; cmp x19, #0xa; csel x19, x2,
             // x19, hi`: a cell's pointer >> 3, an immediate as it is; 2.1.339 f1740) is a JS value too
             const c3pick = (q) => { const i1 = c.ins[k + 1], i2 = c.ins[k + 2]; return i1 && i2 && i1.mnemonic === 'cmp' && rk(i1.ops[0]) === q && i1.ops[1].t === 'imm' && Number(i1.ops[1].v) === 10 && i2.mnemonic === 'csel' && rk(i2.ops[1]) === d && rk(i2.ops[2]) === q && i2.cc === 'hi'; };
-            if (b && b.t === 'imm' && Number(b.v) === 3 && F[rk(a)] && F[rk(a)].k === 'rt' && ((m === 'lsr' && !w && (F[rk(a)].t === 'v' || (F[rk(a)].t === '?' && c3pick(rk(a))))) || (m === 'lsl' && F[rk(a)].cptr))) {
+            // A narrow store to a known cell-pointer field proves what an untyped direct result represents.
+            const cellFieldStore = () => {
+              const next = c.ins[k + 1];
+              if (!next || !/^stu?r$/.test(next.mnemonic) || next.writeback || !isW(next.ops[0]) || rk(next.ops[0]) !== d) return false;
+              const mem = next.ops[1], base = F[rk(mem.base)];
+              return !mem.index && rk(mem.base) !== d && typeof base?.shape === 'number'
+                && this.layoutFields(base.shape)?.get(mem.disp || 0)?.rep === 2;
+            };
+            if (b && b.t === 'imm' && Number(b.v) === 3 && F[rk(a)] && F[rk(a)].k === 'rt' && ((m === 'lsr' && !w && (F[rk(a)].t === 'v' || (F[rk(a)].t === '?' && (c3pick(rk(a)) || cellFieldStore())))) || (m === 'lsl' && F[rk(a)].cptr))) {
               const sa = F[rk(a)]; setRt(d, 'v', usedLocal(rk(a))); if (m === 'lsr') { F[d].cptr = true; F[d].lsrOf = rk(a); } if (sa.shape !== undefined) F[d].shape = sa.shape; continue;
             }
             const ea = this.intExpr(a, F, usedLocal, w || m === 'sxtw'), eb = b ? this.intExpr(b, F, usedLocal, w) : null;
@@ -3244,6 +3252,24 @@ export class Raiser {
     const r = programTable(this.img, this.desc.programTables && this.desc.programTables.requestsIndex);
     if (!r || req % 4 || req / 4 >= r.n) return null;
     return this.img.u32(r.at + req);
+  }
+  /** Template request: a segment count, then pairs of cooked-plus-one and raw string constant numbers. */
+  templateRequest(offset) {
+    const r = programTable(this.img, this.desc.programTables?.requestsIndex);
+    if (!this.text || !r || !Number.isSafeInteger(offset) || offset < 0 || offset % 4 || offset / 4 >= r.n) return null;
+    const at = r.at + offset, count = this.img.u32(at);
+    if (count > (r.n - offset / 4 - 1) / 2) return null;
+    const cooked = [], raw = [];
+    for (let i = 0; i < count; i++) {
+      const c = this.img.u32(at + 4 + 8 * i), s = this.img.u32(at + 8 + 8 * i);
+      if (c > this.text.nConstants || s >= this.text.nConstants) return null;
+      const cv = c ? this.text.stringConstant(c - 1) : undefined;
+      const rv = this.text.stringConstant(s);
+      if (cv === null || rv === null) return null;
+      cooked.push(cv === undefined ? 'undefined' : JSON.stringify(cv));
+      raw.push(JSON.stringify(rv));
+    }
+    return { cooked, raw };
   }
   /** a property key identifier -> a JS key expression: a string literal, or Symbol.<name> for a well-known
    *  symbol (PropertyKeyKind 3, index in bits 3..: the descriptor's wellKnownSymbols order); null if unknown */
@@ -4497,6 +4523,13 @@ export class Raiser {
       return `new RegExp(${JSON.stringify(r.source)}, ${JSON.stringify(fl)})`;
     };
     const cnum = (r) => (F[r] && F[r].k === 'c' ? Number(F[r].v) : null);
+    // The preserving thunk returns the template in x10. Its caller writes the per-site cache static.
+    if (/^CallOperationPreservingRegisters\..*->NewTemplateObject$/.test(name)) {
+      const offset = cnum('x10'), site = cnum('x13');
+      const template = offset === null ? null : this.templateRequest(offset);
+      if (!template || !Number.isSafeInteger(site)) return fail('stub:NewTemplateObject-request');
+      return set('x10', 'v', `$template(${site}, [${template.cooked.join(', ')}], [${template.raw.join(', ')}])`);
+    }
     if ((m = /^RegExpMatchLiteral\.(Test|Exec|Search|Match)WithoutObject$/.exec(name))) {
       const re = reLit(cnum('x9')), s = val('x1');
       if (!re || s === null) return fail('stub:RegExpMatchLiteral-args');
@@ -5185,8 +5218,8 @@ export class Raiser {
     if (name === 'TypeOf') { const v = val('x0'); if (v === null) return fail('stub:TypeOf-args'); return set('x0', 'v', `typeof ${v}`); }
     // ---- a new array the caller fills itself (v5 NewArrayWithLength: x9 = capacity << 8 | length, zeroed words
     // = holes, x0 = the array or 0 when the inline allocation fails; the caller then stores through its butterfly)
-    // (the canary names it by indexing type: NewArrayWithLength.Contiguous / .Int32 / .Double, the same x9)
-    if (/^NewArrayWithLength(\.(Contiguous|Int32|Double))?$/.test(name) && F.x9 && F.x9.k === 'c') {
+    // The AtSite variant uses x12 for the allocation profile and the same packed x9 for all indexing types.
+    if (/^NewArrayWithLength(?:AtSite)?(?:\.(?:Contiguous|Int32|Double)(?:\.KeepsNoFPRs)?)?$/.test(name) && F.x9 && F.x9.k === 'c') {
       const len = Number(F.x9.v & ((1n << BigInt(this.desc.newArrayWithLength ? this.desc.newArrayWithLength.lengthBits : 8)) - 1n));
       return set('x0', 'v', `new Array(${len})`);
     }
@@ -5746,6 +5779,14 @@ ${this.heap.prelude()}  const G = {};
   const $wide = (bits) => undefined;
   // ++ / -- on any value: ToNumeric, then one step (a BigInt steps by 1n)
   const $bigLen = (v) => { if (v < 0n) v = -v; let n = 0; while (v) { v >>= 64n; n++; } return n; };
+  const $templates = new Map();
+  const $template = (site, cooked, raw) => {
+    if (!$templates.has(site)) {
+      Object.defineProperty(cooked, "raw", { value: Object.freeze(raw) });
+      $templates.set(site, Object.freeze(cooked));
+    }
+    return $templates.get(site);
+  };
   const $speciesCreate = (o, n) => { if (!Array.isArray(o)) return new Array(n); let C = o.constructor; if (C !== null && (typeof C === "object" || typeof C === "function")) { C = C[Symbol.species]; if (C === null) C = undefined; } if (C === undefined) return new Array(n); if (typeof C !== "function") throw new TypeError("species is not a constructor"); return new C(n); };
   const $step = (v, k) => { v = typeof v === "bigint" ? v : +v; return typeof v === "bigint" ? v + BigInt(k) : v + k; };
   // a class whose constructor the compiled code never calls (it builds instances itself)
