@@ -276,6 +276,32 @@ This re-run uses fixed work instead.
   host (Kindle) runs ~1.25-1.5x slower than a 64-bit one with guard
   pages.
 
+#### Kindle: bounds vs mask (2026-12-13, branch `wine-w2c-mask32-20261213`)
+
+The Kindle build defaults to the mask build (wasm2c workarounds 5 and 6).
+Fixed-work mode: `app.wine@full` param `bench=BATCH:TICKMS:FROM:TO[:bc]`
+(`lib/_wine.js` `benchRun`, ported from `bench/wasm2c-compat`) runs the
+guest on wine-assembly's batch clock, with no audio and nothing composed,
+and logs `[wine] bench result {...}`. The result carries user/sys CPU, the
+block count and `mem`, a hash of the whole 512 MB guest memory
+(`env.wine.memHash`). `tools/wine/bench-run.sh` makes one run on the Mac;
+`tools/wine/kindle-bench.sh` does the A/B on the Kindle and cleans up after
+itself.
+
+Correctness, Mac runner (`bench=20000:10:0:300`): bounds and mask give the
+same block count and the same memory hash on dxball (2837094 blocks),
+marbles (5178967), ski32, empipe, fourstones and funtris. Pinball, snake and
+bricks are not deterministic run to run even on one build, so they cannot
+be hash-compared. `tools/wine/test-stack-limit.sh` passes.
+
+Kindle timing is **not measured yet**: the Kindle was not on USBNet (no
+RNDIS port, 192.168.15.244 unreachable) during this work. Run
+`tools/wine/kindle-bench.sh OUT 3 20000:10:0:300 dxball marbles ski32 pinball`
+once it is connected. For the expected size, see wine-assembly
+`docs/wasm-replay.md` "Results, 2026-12-13b": i386 mask runs at 0.62-0.70x
+the cycles of bounds, and on armv7 `$uop_fast` drops from 10628 to 7024
+instructions.
+
 Pin: moved to e8e4bd206 on main (2026-12-13, owner's call). Item 6 is
 covered (the CPU executor is the default wherever GL is missing); item 5
 is not finished, see "Imports still stubbed" below. A diff of the binding
@@ -386,7 +412,37 @@ choice for Berrry.
    (guard-page mode: the alternate signal stack; bounds-check mode on iOS,
    Android and Kindle: a no-op).
 4. SIMDe provides the SIMD intrinsics wasm2c's v128 lowering uses.
-5. `gen-bind.py` generates the binding from `wa.h` (demangling wasm2c's
+5. `patches/wabt-memcheck-mask.patch` (32-bit hosts):
+   `-DWASM_RT_MEMCHECK_MASK=1` turns every default32 access into
+   `base[(addr + offset) & mask]`, with no compare, branch or trap. The
+   memory is one power-of-two mmap reservation plus a 64-byte pad, all
+   read/write, so a masked access never faults and no signal handler or
+   8 GB guard region is needed. On a 32-bit host the patch switches wasm2c to
+   its mmap allocator. `engine/wine/wine_env.c` creates the memory with
+   max = initial (8192 pages), so the reservation is the 512 MB memory itself.
+   An out-of-range access wraps inside the guest's memory instead of
+   trapping. The mask is a `uint32_t` const global, so armv7 masks with one
+   AND. Bulk ops keep their range checks; atomic wait/notify addresses are
+   masked too (`berrry_wasm_atomics.h`). `-DWASM_RT_MEMCHECK_NONE=1` is the
+   no-check ceiling, for benchmarks only.
+   This is wine-assembly's 1.0.42 patch (bebe0f567,
+   `tools/wasm-replay/wabt-1.0.42-memcheck-mask.patch`) ported to 1.0.37. It
+   is the Nov `bench/wasm2c-compat` 64-bit patch plus the 32-bit deltas:
+   `WASM_RT_USE_MMAP` on 32-bit, no `UINTPTR_MAX` `#error`, the mask as a
+   `uint32_t`, and no FORCE_READ under the mask. That was chosen over moving
+   to wabt 1.0.42, which would mean re-porting the atomic-wait, shared-SIMD
+   and stack-limit patches and re-checking every target for an
+   about 40-line change.
+6. `patches/wabt-stack-limit.patch`: `-DWASM_RT_STACK_LIMIT_CHECK=1` replaces
+   wasm2c's per-call TLS depth counter (what every mode without the SIGSEGV
+   handler otherwise gets) with one compare of the native stack pointer
+   against a per-instance limit. It traps inside the lowest 128 KB of the
+   running thread's stack (`pthread_getattr_np` / `pthread_get_stackaddr_np`;
+   export wrappers install the calling thread's limit). It goes with
+   `-DWASM_RT_NONCONFORMING_UNCHECKED_STACK_EXHAUSTION=1` (wasm2c's own
+   checks off). `tools/wine/test-stack-limit.sh` checks it on the main
+   thread, on a 512 KB pthread and with two threads in one instance.
+7. `gen-bind.py` generates the binding from `wa.h` (demangling wasm2c's
    `0xHH` escapes in import/export names) and decides per import where it
    runs (see "Guest threads").
 
@@ -694,7 +750,12 @@ is absent and the launcher hides the Windows tile. All device builds use
 switches wasm2c to stack-depth counting. That way no process-wide SIGSEGV
 handler competes with ART (Android) or the crash reporter (iOS), and no 8 GB
 guard region is needed (iOS caps the address space, and the Kindle is
-32-bit). The cost is about 5-8% (benchmark above). All three were built from
+32-bit). The cost is about 5-8% (benchmark above). **Exception: the Kindle**
+(32-bit) defaults to the mask build (`WINE_MEMCHECK=mask`: mask + native
+stack-limit check, wasm2c workarounds 5 and 6); `WINE_MEMCHECK=bounds` gives
+the old build for A/B. 64-bit hosts are unchanged (guard pages on the Mac
+runner; bounds on Android/iOS, which keep ART's and the crash reporter's
+signal handlers). All three were built from
 the same guest (a local build, sha256 `196667d2...`; the lock now pins site v701, see "Pinned guest").
 
 | Target | Built | Artifact | Size without / with wine | Run |
@@ -743,8 +804,10 @@ How each one is built:
 - **Kindle.** `BERRRY_WINE=1 hosts/kindle/build-berrry-js-runner.sh kindle`
   cross-compiles the guest with
   `zig cc -target arm-linux-musleabihf -mcpu=cortex_a53` into
-  `build/wine/kindle/` (`wa.o` is 48 MB unstripped, about a minute to
-  compile), then links `berrry-js-runner-wine`. It needs
+  `build/wine/kindle-<mode>/` (`wa.o` is 48 MB unstripped, about a minute to
+  compile), then links `berrry-js-runner-wine` (+ `BERRRY_WINE_SUFFIX`).
+  `WINE_MEMCHECK=mask` (default) or `bounds` picks the memory check (wasm2c
+  workarounds 5 and 6). It needs
   `-U__ARM_FEATURE_CRYPTO`: with crypto on, SIMDe uses `poly128_t`, which
   32-bit `arm_neon.h` lacks. The 30 MB of C is not too big to build, and the
   stripped binary adds 7.7 MB.
