@@ -234,10 +234,15 @@ const INLINE_SIGS = [
   // v5 only: a bitwise operator's int32 fast path (x0 op x1; x0 = the int32 result): each operand to an int32
   // (an int32 as is, an integral double through fcvtzs, a boolean 0 / 1), the operator on w9 / w10, the result
   // boxed (`add x0, x27, w11, uxtw`); the operator names it (int32Op)
+  // v5 only: an untyped arithmetic body that tests both operands for numbers, then does the op on doubles
+  // (`fsub d0, d0, d1` at +0x30; 2.1.339 f2014, a subtraction): BinaryOperation.<op of that instruction>
+  ['BinaryOperation.Double', ['tst x0,x27', 'b.eq ', 'tst x1,x27', 'b.eq ', 'cmp x0,x27', 'b.hs ', 'cmp x1,x27', 'b.hs ', 'add x0,x27,x0', 'fmov d0,x0', 'add x1,x27,x1', 'fmov d1,x1'], 'fpOp'],
   ['BinaryOperation.Int32', ['mov x9,x0', 'cmp x0,x27', 'b.hs ', 'tst x0,x27', 'b.eq ', 'add x11,x27,x0', 'fmov d0,x11', 'fcvtzs x9,d0'], 'int32Op'],
   // v5 only: `re.test(s)` (x1 = RegExp, x2 = string; w0 = 0 / 1): the canary's RegExpMatch.Boolean. Its Array and
   // BoxedBoolean siblings start the same (the string's impl, the regexp's lastIndex); this one returns 0 / 1
   ['RegExpMatch.Boolean', ['ldur x10,', 'tbnz w10,#0', 'ldur x0,', 'ldur w13,', 'ldur x9,', 'tst x9,x27', 'b.eq ', 'ldur x11,', 'and x11,x11,#18446744073709551608', 'ldurh w12,', 'mov w16,#130', 'tst w12,w16'], 'returnsZeroOne'],
+  // the Array sibling (`re.exec(s)`: the match array, or null = `mov x0, #2; ret`; 2.1.339 f1981)
+  ['RegExpMatch.Array', ['ldur x10,', 'tbnz w10,#0', 'ldur x0,', 'ldur w13,', 'ldur x9,', 'tst x9,x27', 'b.eq ', 'ldur x11,', 'and x11,x11,#18446744073709551608', 'ldurh w12,', 'mov w16,#130', 'tst w12,w16'], 'returnsNull'],
   // v5 only: `v instanceof C` with C a global binding (x0 = v, w1 = its binding number; w0 = 0 / 1): the binding's
   // cached value (3 words a binding, [x26+0x2540]), else the GetGlobalBinding slow path, then the InstanceOf body
   ['InstanceOf.GlobalBinding', ['mov w11,w1', 'add x12,x11,x11', 'ldr x1,', 'ldr x1,', 'cbz x1', 'b ']],
@@ -724,8 +729,10 @@ export class Raiser {
       }
       if (ok && check === 'foundReturnsTrue' && !this.foundReturnsTrue(t)) ok = false;
       if (ok && check === 'clearsSlotReturnsOne' && !this.clearsSlotReturnsOne(t)) ok = false;
+      if (ok && check === 'returnsNull') { const seen = this.returnsSeen(t, 160); ok = seen.has('mov x0,#2') && !seen.has('mov x0,#1') && !seen.has('mov x0,#0') && !seen.has('mov x0,#7'); }
       if (ok && check === 'returnsZeroOne') { const seen = this.returnsSeen(t, 160); ok = seen.has('mov x0,#1') && seen.has('mov x0,#0') && !seen.has('mov x0,#7') && !seen.has('mov x0,#6'); }
       if (ok && (check === 'foundReturnsCollection' || check === 'foundStoresValue')) { const h = this.probeHit(t); ok = !!h && (check === 'foundReturnsCollection' ? h[0] === 'mov x0,x8' && h[1] === 'ret ' : h.slice(0, 8).includes('mov x9,x1')); }
+      if (ok && check === 'fpOp') { const i = decode(this.img.word(t + 48), t + 48), op = { fadd: 'Add', fsub: 'Sub', fmul: 'Mul', fdiv: 'Div' }[i.mnemonic]; if (op && i.ops.map((q) => q.r).join(',') === 'd0,d0,d1') { name = 'BinaryOperation.' + op; break; } ok = false; }
       if (ok && check === 'int32Op') { const op = this.int32OpOf(t); if (op) { name = 'BinaryOperation.' + op; break; } ok = false; }
       if (ok) { name = nm; break; }
     }
@@ -1284,7 +1291,10 @@ export class Raiser {
   refield(key) { let m; for (const v of this.fieldBy.get(key).values()) m = m === undefined ? v : meetStatic(m, v); const FF = this.fieldFacts || (this.fieldFacts = new Map()); if (m === undefined) FF.delete(key); else FF.set(key, m); }
   restatic(slot) { let m; for (const v of this.staticBy.get(slot).values()) m = m === undefined ? v : meetStatic(m, v); const SF = this.staticFacts || (this.staticFacts = new Map()); if (m === undefined) SF.delete(slot); else SF.set(slot, m); }
   dep(key, v) { const D = this._deps; if (D && !D.has(key)) D.set(key, v === undefined ? 'u' : JSON.stringify(v)); return v; }
-  factNow(key) { const k = key.slice(1), M = key[0] === 'r' ? this.retFacts : key[0] === 'R' ? this.retRegs : key[0] === 's' ? this.staticFacts : key[0] === 'F' ? this.fieldFacts : this.capShapes;
+  /** the layout every raised direct caller passes in x0 (a number), null when two disagree or one is unknown */
+  argShapeOf(g) { const m = this.argShapes && this.argShapes.get(g); if (!m || !m.size) return undefined; let sh;
+    for (const v of m.values()) { if (typeof v !== 'number' || (sh !== undefined && v !== sh)) return null; sh = v; } return sh; }
+  factNow(key) { if (key[0] === 'A') return this.argShapeOf(+key.slice(1)); const k = key.slice(1), M = key[0] === 'r' ? this.retFacts : key[0] === 'R' ? this.retRegs : key[0] === 's' ? this.staticFacts : key[0] === 'F' ? this.fieldFacts : this.capShapes;
     return M ? M.get(key[0] === 'c' ? k : key[0] === 's' || key[0] === 'F' ? k : +k) : undefined; }
   factsChanged(f) { const D = this.depsOf && this.depsOf.get(f); if (!D) return false;   // not raised (too large)
     for (const [k, v] of D) { const n = this.factNow(k); if ((n === undefined ? 'u' : JSON.stringify(n)) !== v) return true; } return false; }
@@ -1304,7 +1314,7 @@ export class Raiser {
   }
 
   raiseFunction0(f) {
-    this.curFn = f;
+    this.curFn = f; this._argSeen = new Set();
     this._deps = new Map(); (this.depsOf || (this.depsOf = new Map())).set(f, this._deps);
     const c = this.cfg(f);
     const fb = {};
@@ -1315,7 +1325,9 @@ export class Raiser {
     const usedLocal = (r) => { locals.add(r); return r; };
     let opsOut = 0;
     const emit = (b, s) => { out[b].push(s); };
-    const fall = (reason, b) => { fb[reason] = (fb[reason] || 0) + 1; emit(b, `$fb(${JSON.stringify(reason)});`); };
+    // sites: [reason, pc] of each fallback emitted (--sites FILE: matched with a trace of the real binary's blocks)
+    const sites = [];
+    const fall = (reason, b, pc) => { fb[reason] = (fb[reason] || 0) + 1; sites.push([reason, pc !== undefined ? pc : c.start + 4 * c.blocks[b].s]); emit(b, `$fb(${JSON.stringify(reason)});`); };
 
     // forward facts to a fixpoint (facts are compile-time only; runtime values carry a coarse type)
     const entryFacts = c.blocks.map(() => null);
@@ -1329,6 +1341,9 @@ export class Raiser {
     // a method's own body (direct calls: x0 = this) knows the layout of its receiver
     const fr = this.rec(f);
     if (!gen && fr && fr.role === 0 && init.x0 && this.methodShapes().has(`${fr.unit}:${fr.id}`)) { const msh = this.methodShapes().get(`${fr.unit}:${fr.id}`); init.x0 = { k: 'rt', t: 'v', shape: msh }; if (this.privateLayout(msh)) init.x0.priv = true; }
+    // a direct callee whose every raised caller passes x0 with one known layout (2.1.339 f1957 allocates shape
+    // 10381 and calls f1960, which fills its fields): x0 has that layout (argument facts 'A', meet over callers)
+    if (!gen && init.x0 && !init.x0.shape && !this.heap.off('arg-shapes')) { const ash = this.dep('A' + f, this.argShapeOf(f)); if (typeof ash === 'number' && this.layoutFields(ash)) { init.x0 = { k: 'rt', t: 'v', shape: ash }; if (this.privateLayout(ash)) init.x0.priv = true; } }
     if (init.x0 && !init.x0.shape) { const esh = this.entryShape(f); if (esh !== null) { init.x0 = { k: 'rt', t: 'v', shape: esh }; if (this.privateLayout(esh)) init.x0.priv = true; } }
     init[ncm] = { k: 'c', v: (BigInt(this.desc.jsvalue.numberTag) | 2n) & M64 };
     if (ENV.RAISE_NTC !== "0") init[this.desc.registers.numberTag] = { k: "c", v: BigInt(this.desc.jsvalue.numberTag) & M64 };
@@ -1366,7 +1381,7 @@ export class Raiser {
       // reached from it (2.1.339 f1599: an unknown slow-path call laid out just before a barrier block that a
       // store's fast path also enters; its made-up result facts spoiled the store's object shape)
       let dead = false;
-      const fail = (r) => { if (/^stub:/.test(r)) dead = true; if (emitting) { fall(r, B.b); if (ENV.RAISE_DEBUG) console.error(`f${f} ${r} at 0x${c.ins[curK].addr.toString(16)}`); } };
+      const fail = (r) => { if (/^stub:/.test(r)) dead = true; if (emitting) { fall(r, B.b, c.start + 4 * curK); if (ENV.RAISE_DEBUG) console.error(`f${f} ${r} at 0x${c.ins[curK].addr.toString(16)}`); } };
       // flags a predecessor set, read by a block that is only a conditional branch (b.vs; b.ne after fcmp)
       let flags = F.$flags && F.$flags.k === 'flags' && (B.s === B.e && CBR.has(c.ins[B.s].mnemonic) || this.heap.readsFlagsFirst(c.ins[B.s])) ? F.$flags.f : null;
       delete F.$flags;
@@ -1535,6 +1550,20 @@ export class Raiser {
             }
             if (mem.index && this.heap.memIndexed({ m, o, F, d, i, mem, br, base, setRt, st, usedLocal, fail, emitting, R: this })) continue;
             if (mem.index) {
+              // a site constant cached in a table of words (`ldr xT, [x26, #tab]; mov xI, #n; ldr wB, [xT, xI, lsl #2];
+              // add xC, x25, xB, lsl #3; cbz wB, make`, make = `bl CreateConstantAtSite; udf #n`; 2.1.339 f2231, a
+              // switch over string constants): as the statics-word form (findSiteConstants), the word is constant n
+              if (mem.index && m.startsWith('ld') && isW(o[0]) && mem.amt === 2 && F[rk(mem.index)] && F[rk(mem.index)].k === 'c' && !this.heap.off('site-table')) {
+                const n = Number(F[rk(mem.index)].v), a1 = c.ins[k + 1], a2 = c.ins[k + 2];
+                const cbzOf = [a1, a2].find((q) => q && q.mnemonic === 'cbz' && rk(q.ops[0]) === d && q.sem.br);
+                if (cbzOf && a1 && a1.mnemonic === 'add' && rk(a1.ops[1]) === 'x25' && a1.ops[2] && a1.ops[2].t === 'reg' && rk(a1.ops[2]) === d) {
+                  let mk = cbzOf.sem.br.target, bl = decode(this.img.word(mk), mk);
+                  if (bl.mnemonic === 'b' && bl.sem.br) { mk = bl.sem.br.target; bl = decode(this.img.word(mk), mk); }
+                  const ud = decode(this.img.word(mk + 4), mk + 4), t = bl.mnemonic === 'bl' && bl.sem.br ? bl.sem.br.target : null;
+                  const mm = t !== null && ud.mnemonic === 'udf' && Number(ud.ops[0].v) === n ? /^CreateConstantAtSite\.(String|BuiltinCell|Key)\((x\d+)\)$/.exec(refineStub(this, this.stubName(t), t) || '') : null;
+                  if (mm) { F[d] = { k: 'csite', n, kind: mm[1] }; continue; }
+                }
+              }
               // a module state byte at a ModuleID held in a register (`mov x17, #id; ldrb w0, [states, x17]`, 2.1.339 f4)
               if (base && base.k === 'rt' && base.t === 'modst' && /^ldu?rb$/.test(m) && !mem.disp && !mem.amt && F[rk(mem.index)] && F[rk(mem.index)].k === 'c') { setRt(d, 'w', `($modState.get(${Number(F[rk(mem.index)].v)}) || 0)`); continue; }
               // element i of an object's butterfly (the local holds the object itself, type 'bf'): obj[i]
@@ -1681,7 +1710,15 @@ export class Raiser {
             // the 32-bit flags word of an object the compiled code laid out (descriptor cell.layoutFlagsWord): a
             // field store's fast path tests one bit of it before writing in place; an object raised code made is
             // never in that state, and the slow path (PutById) does the same JS store
-            if (isLoad && (m === 'ldur' || m === 'ldr') && isW(o[0]) && this.desc.cell.layoutFlagsWord !== undefined && mem.disp === this.desc.cell.layoutFlagsWord && !mem.index && base && base.k === 'rt' && typeof base.shape === 'number') { F[d] = { k: 'c', v: 0n }; continue; }
+            // A field initializer counts its progress in that word (2.1.339 f1960: `ldur w0, [o, #8]; cmp w0, #K;
+            // b.ne SLOW; mov w0, #K + 0x8000; stur w0, [o, #8]`, then the field store): a store of a constant there
+            // is kept as a fact of the object's register and read back; it is not a JS field
+            if (isLoad && (m === 'ldur' || m === 'ldr') && isW(o[0]) && this.desc.cell.layoutFlagsWord !== undefined && mem.disp === this.desc.cell.layoutFlagsWord && !mem.index && base && base.k === 'rt' && typeof base.shape === 'number') { F[d] = { k: 'c', v: base.flagsWord !== undefined ? base.flagsWord : 0n }; continue; }
+            if (!isLoad && (m === 'stur' || m === 'str') && isW(o[0]) && this.desc.cell.layoutFlagsWord !== undefined && mem.disp === this.desc.cell.layoutFlagsWord && !mem.index && base && base.k === 'rt' && typeof base.shape === 'number'
+              && !(this.layoutFields(base.shape) && this.layoutFields(base.shape).has(mem.disp)) && !this.heap.off('flags-word-store')) {
+              const v = rk(o[0]) === 'zr' || rk(o[0]) === 'wzr' ? { k: 'c', v: 0n } : F[rk(o[0])];
+              if (v && v.k === 'c') { const nf = { ...base, flagsWord: BigInt.asUintN(32, v.v) }; for (const r of Object.keys(F)) if (F[r] === base) F[r] = nf; continue; }
+            }
             if (isLoad && base && base.k === 'ifld' && (m === 'ldr' || m === 'ldur')) {
               const e = this.instanceTableLoad(base.name, mem.disp || 0);
               if (e !== null) { setRt(d, 'v', e); F[d].big = true; continue; }
@@ -1884,6 +1921,7 @@ export class Raiser {
           if (m === 'add' && rk(o[1]) === 'x25' && o[2].t === 'reg' && F[rk(o[2])] && F[rk(o[2])].k === 'csite') {
             const cs = F[rk(o[2])];
             if (cs.kind === 'String') { setRt(d, 'v', this.strConst(cs.n)); continue; }
+            if (cs.kind === 'Key') { const e = this.keyConst(cs.n); if (e !== null) { setRt(d, 'v', e); continue; } }
             const cell = this.cellName(cs.n);
             if (cell && (cell.kind === 0 || cell.kind === 3)) { setRt(d, 'v', `$B(${JSON.stringify(cell.name)})`); continue; }
           }
@@ -2289,7 +2327,7 @@ export class Raiser {
           if (pr === undefined) RR.set(f, cur); else { const m = {}; for (const r of Object.keys(pr)) if (cur[r] === pr[r]) m[r] = pr[r]; RR.set(f, m); }
         }
         const exp = [...S.exp].filter((r) => locals.has(r) || F[r]);
-        for (const r of exp) if (F[r] && F[r].k === 'opaque') fall(F[r].why, B.b);
+        for (const r of exp) if (F[r] && F[r].k === 'opaque') fall(F[r].why, B.b, c.start + 4 * B.e);
         const NTr = BigInt(this.desc.jsvalue.numberTag);
         // a returned x0 word with the number tag is a JS number (a boxed int32 -1 is 0xfffe0000ffffffff, not a raw word)
         const sets = exp.map((r) => { const fe = F[r]; if (fe && fe.k === 'c') return `G.${r} = ${r.startsWith('d') ? numText(f64bits(fe.v)) : this.constAs(fe.v, r === 'x0' && ((fe.v & NTr) || (retIsValue && [2n, 6n, 7n, 10n].includes(fe.v))) ? 'v' : '?', r)};`; if (fe && fe.k === 'rt') return `G.${usedLocal(r)} = ${r};`; return ''; }).filter(Boolean);
@@ -2300,11 +2338,11 @@ export class Raiser {
         const [taken, fallThrough] = B.succ.length === 2 ? B.succ : [null, B.succ[0]];
         if (term.cond === true) emit(B.b, goto(taken));
         else if (term.cond === false) emit(B.b, goto(fallThrough));
-        else if (term.cond === null) { fall('branch:untyped-condition', B.b); if (ENV.RAISE_DEBUG) console.error('  untyped branch at', (c.start + 4 * B.e).toString(16), 'block from', (c.start + 4 * B.s).toString(16), c.ins[B.e].mnemonic, JSON.stringify(term.flags, (k, v) => typeof v === 'bigint' ? v.toString(16) : v)); }
+        else if (term.cond === null) { fall('branch:untyped-condition', B.b, c.start + 4 * B.e); if (ENV.RAISE_DEBUG) console.error('  untyped branch at', (c.start + 4 * B.e).toString(16), 'block from', (c.start + 4 * B.s).toString(16), c.ins[B.e].mnemonic, JSON.stringify(term.flags, (k, v) => typeof v === 'bigint' ? v.toString(16) : v)); }
         else { emit(B.b, `if (${term.cond}) { ${goto(taken)} }`); opsOut++; const g = goto(fallThrough); if (g) emit(B.b, g); }
       } else if (B.succ.length === 1) { const g = goto(B.succ[0]); if (g) emit(B.b, g); }
-      else if (B.tail !== undefined && !this.heap.tailEntry(B.tail)) { fall('tail-jump', B.b); if (ENV.RAISE_DEBUG) console.error('  tail to', B.tail.toString(16), this.stubName(B.tail), this.startSet.has(B.tail) ? 'fn-start' : this.img.functionAt(B.tail)); }
-      else if (!B.succ.length && !['ret', 'udf', 'brk'].includes(c.ins[B.e].mnemonic)) fall('end:' + c.ins[B.e].mnemonic, B.b);
+      else if (B.tail !== undefined && !this.heap.tailEntry(B.tail)) { fall('tail-jump', B.b, c.start + 4 * B.e); if (ENV.RAISE_DEBUG) console.error('  tail to', B.tail.toString(16), this.stubName(B.tail), this.startSet.has(B.tail) ? 'fn-start' : this.img.functionAt(B.tail)); }
+      else if (!B.succ.length && !['ret', 'udf', 'brk'].includes(c.ins[B.e].mnemonic)) fall('end:' + c.ins[B.e].mnemonic, B.b, c.start + 4 * B.e);
     }
     // assemble
     const decl = [...locals].filter((r) => !S.use.has(r) && !(/^s\d+$/.test(r) && +r.slice(1) % 8 === 0 && +r.slice(1) < 8 * this.incomingArgs(f)));
@@ -2339,7 +2377,7 @@ export class Raiser {
     this.stats.insIn += nIn; this.stats.opsOut += opsOut; this.stats.functions++;
     if (!Object.keys(fb).length) this.stats.raised++;
     for (const [k, v] of Object.entries(fb)) { const key = k.replace(/@.*$/, ''); this.stats.fallbacks[key] = (this.stats.fallbacks[key] || 0) + 1; }
-    this.stats.perFn.push({ f, insIn: nIn, opsOut, fallbacks: fb });
+    this.stats.perFn.push({ f, insIn: nIn, opsOut, fallbacks: fb, sites });
     return src;
   }
 
@@ -2451,6 +2489,19 @@ export class Raiser {
       const mk = o[1].t === 'imm' ? BigInt(o[1].v) : F[rk(o[1])] && F[rk(o[1])].k === 'c' ? F[rk(o[1])].v : null;
       if (mk !== null && (mk & 0x90n) === mk && mk) return { kind: 'const', eq: true };
     }
+    // the inline flags of any other cell tested against a mask (2.1.339 f133: `ldurb w1, [o, #6]; tst w1, #0xc0`
+    // after a layout check): an object the compiled code laid out overrides nothing (zero: its fast path); any
+    // other value has the assumed "overrides" bits set (the generic path), MasqueradesAsUndefined never
+    if (m === 'tst' && fa && fa.k === 'tif') {
+      const mk = o[1].t === 'imm' ? BigInt(o[1].v) : F[rk(o[1])] && F[rk(o[1])].k === 'c' ? F[rk(o[1])].v : null, fl = this.desc.cell.inlineFlags || {};
+      if (mk !== null && mk) {
+        const fo = F[fa.of];
+        if (fo && fo.k === 'rt' && typeof fo.shape === 'number' && !fo.isStr) return { kind: 'const', eq: true };
+        const assumed = (fl.assumedSet || []).reduce((a, b) => a | (1n << BigInt(b)), 0n);
+        if (mk & assumed) return { kind: 'const', eq: false };
+        if (fl.masqueradesAsUndefined !== undefined && mk === 1n << BigInt(fl.masqueradesAsUndefined)) return { kind: 'const', eq: true };
+      }
+    }
     if (m === 'tst' && fa && fa.k === 'ntag' && o[1].t === 'reg' && F[rk(o[1])] === fa) return { kind: 'bool', ne: `typeof ${fa.of} === "number"` };
     // JS value tests
     if (fa && fa.k === 'rt' && fa.t === 'v' || fa && fa.k === 'rt' && fa.t === '?' && (m === 'tst' || m === 'cmp' && rk(o[1]) === regs.numberTag)) {
@@ -2561,6 +2612,7 @@ export class Raiser {
         const fl = this.desc.cell.inlineFlags || {};
         if (bit === fl.overridesGetCallData) { const e = `typeof ${usedLocal(sf.of)} === "function"`; return m === 'tbz' ? `!(${e})` : e; }
         if (bit === fl.masqueradesAsUndefined) return m === 'tbz';
+        if (F[sf.of] && F[sf.of].k === 'rt' && typeof F[sf.of].shape === 'number' && !F[sf.of].isStr) return m === 'tbz';   // an object the compiled code laid out: no flag set
         if ((fl.assumedSet || []).includes(bit)) return m === 'tbnz';   // an "overrides" flag: the generic path
         return null;
       }
@@ -2763,6 +2815,9 @@ export class Raiser {
       else if (!fe || fe.k === 'conflict' || fe.k === 'nullish') { /* never defined here, or defined differently on merging paths: native code would read garbage, so the callee's read is dead (a stub summary's conservative use) */ }
       else { fail('call:symbolic-arg'); if (ENV.RAISE_DEBUG) console.error('  symbolic', r, JSON.stringify(fe), 'callee f' + g, [...C.use].join(',')); }
     }
+    // what this caller passes in x0 (argShapeOf): a known layout, else null
+    if (C.use.has('x0')) { const AS = this.argShapes || (this.argShapes = new Map()), fe = F.x0; const M = AS.get(g) || (AS.set(g, new Map()), AS.get(g)), v = fe && fe.k === 'rt' && typeof fe.shape === 'number' && !fe.isStr ? fe.shape : null;
+      const seen = this._argSeen || (this._argSeen = new Set()); M.set(this.curFn, seen.has(g) && M.get(this.curFn) !== v ? null : v); seen.add(g); }
     // a coroutine body returns its promise (what the arm64 code finds in x0 once the body first suspends)
     st(`${sets.join(' ')} ${C.async ? usedLocal('x0') + ' = ' : ''}f${g}();`);
     for (const r of C.def) { F[r] = RT(r.startsWith('d') ? 'f' : '?'); if (C.exp.has(r) && !(C.async && r === 'x0')) st(`${usedLocal(r)} = G.${r};`); }
@@ -4110,6 +4165,21 @@ export class Raiser {
       const rest = b.off >= 0 ? `(G.$sa || []).slice(${b.off / 8})` : '(G.$sa || [])';
       return set('x0', 'v', `[${vals.join(', ')}].concat(${rest}).slice(0, ${n})`);
     }
+    // a concatenation of more parts than the register forms take (a long template literal): w1 = how many, x2 = a
+    // buffer of that many values the caller stored on its stack, x3 = 0 (2.1.339 f1827: 17 parts); the string is
+    // the parts in order, each as the register forms read it
+    if (/->Concatenate$/.test(name)) {
+      const b = F.x2, n = F.x1 && F.x1.k === 'c' ? Number(F.x1.v & 0xffffffffn) : null;
+      if (!b || b.k !== 'sp' || n === null || n < 1 || n > 256 || b.off % 8 || !(F.x3 && F.x3.k === 'c' && F.x3.v === 0n)) return fail('stub:Concatenate-args');
+      const parts = [];
+      for (let q = 0; q < n; q++) {
+        const nm = spSlot(b.off + 8 * q), fe = F0['@' + nm];
+        const e = fe && fe.k === 'c' ? this.constAs(fe.v, 'v', nm) : fe && fe.k === 'rt' && fe.t !== 'f' ? usedLocal(nm) : null;
+        if (e === null) return fail('stub:Concatenate-part');
+        parts.push(`$str(${e})`);
+      }
+      return set('x0', 'v', parts.join(' + '));
+    }
     // a class member the compiler defines one by one (methods that close over a function's locals): x1 = the
     // class, x2 = the key, x3 = the function, w4 = member index << 4 | 1 static | 2 getter | 4 setter (canary
     // m21-classmethods; 2.1.339 f1835)
@@ -4351,6 +4421,13 @@ export class Raiser {
       if (sv === null || sep === null) return fail('stub:StringSplitString-args');
       return set('x0', 'v', `$str(${sv}).split(${sep}${lim !== null && lim >= 0 ? ', ' + lim : ''})`);
     }
+    // an iterator over a Map, Set or Array the code proved (x1; w2 = JSC IterationKind: 0 keys, 1 values, 2 entries)
+    // -> x0, which the code then spreads (AppendIterable) or steps (2.1.339 f2014: `[...s.keys()]` of a static Set)
+    if (name === 'NewIterator') {
+      const o = val('x1'), kd = F.x2 && F.x2.k === 'c' ? Number(F.x2.v & 0xffffffffn) : null;
+      if (o === null || kd === null || kd > 2) return fail('stub:NewIterator-args');
+      return set('x0', 'v', `${o}.${['keys', 'values', 'entries'][kd]}()`);
+    }
     if (/^AppendIterable(\.|$)/.test(name)) {
       const a = val('x1'), it = val('x2'); if (a === null || it === null) return fail('stub:AppendIterable-args');
       if (emitting) st(`${a}.push(...${it});`);
@@ -4536,7 +4613,8 @@ export class Raiser {
     // whether a constructed object's layout fields are all stored (x0 = the object after a shape test; w10 = 1 when
     // they are, else the code throws): the raised object holds each field as an own property once stored
     if (/^CallOperationPreservingRegisters\..*->AreHeldFieldsFilled$/.test(name)) {
-      const o = val('x0'), sh = F.x0 && F.x0.shape, fs = typeof sh === 'number' ? this.layoutFields(sh) : null;
+      // the object: x0, or the register the thunk moves into x10 (`mov x10, x1; b BODY`, canary m22-fieldinit)
+      const src = this.thunkMov(target, 'x10') || 'x0', o = val(src), sh = F[src] && F[src].shape, fs = typeof sh === 'number' ? this.layoutFields(sh) : null;
       if (o === null || !fs) return fail('stub:AreHeldFieldsFilled-args');
       return set('x10', 'v', `(${JSON.stringify([...new Set([...fs.values()].map((f) => f.name))])}.every((k) => Object.prototype.hasOwnProperty.call(${o}, k)) ? 1 : 0)`);
     }
@@ -4565,6 +4643,8 @@ export class Raiser {
     }
     if (/->RegExp(Flags|Source)$/.test(name)) { const re = val('x1'); if (re === null) return fail('stub:RegExpFlags-args'); return set('x0', 'v', `${re}.${/Flags$/.test(name) ? 'flags' : 'source'}`); }
     // RegExpMatch.Boolean: `re.test(s)` of a RegExp object (x1) on a string (x2) -> w0 0 / 1
+    // RegExpMatch.Array: `re.exec(s)` of a RegExp object (x1) on a string (x2) -> x0 the match array or null
+    if (/^RegExpMatch\.Array$/.test(name)) { const re = val('x1'), str = val('x2'); if (re === null || str === null) return fail('stub:RegExpMatch-args'); return set('x0', 'v', `${re}.exec(${str})`); }
     if (/^RegExpMatch\.Boolean$/.test(name)) { const re = val('x1'), str = val('x2'); if (re === null || str === null) return fail('stub:RegExpMatch-args'); return set('x0', 'w', `(${re}.test(${str}) ? 1 : 0)`); }
     // AppendElements(x1 = array, x2 = array): x2's elements pushed onto x1, holes as undefined (`[...a, ...b]`
     // of arrays; nothing in x0)
@@ -4712,8 +4792,9 @@ export class Raiser {
     // a native result checked to be an int32 as the code expects: the host's result already is
     if (/->StopUnlessNativeResult/.test(name)) return;
     // ---- a method of a builtin class called by name (#N = identifier): receiver x8, arguments x0..
-    if ((m = /^CallMethodOf(?:Proven)?BuiltinClass\.(\w+)\.n(\d+)#(\d+)$/.exec(name))) {
-      const nm = this.ident(+m[3]), thisv = val('x8'), args = this.argList(+m[2], F, F0, usedLocal);
+    if ((m = /^CallMethodOf(?:Proven)?BuiltinClass\.(\w+)\.n(\d+)#(\d+|x9)$/.exec(name))) {
+      const id = m[3] === 'x9' ? (F.x9 && F.x9.k === 'c' ? Number(F.x9.v & 0xffffffffn) : null) : +m[3];
+      const nm = id === null ? null : this.ident(id), thisv = val('x8'), args = this.argList(+m[2], F, F0, usedLocal);
       if (nm === null || thisv === null || args.includes(null)) return fail('stub:CallMethodOfBuiltinClass-args');
       return set('x0', 'v', `${thisv}[${JSON.stringify(nm)}](${args.join(', ')})`);
     }
@@ -4793,7 +4874,10 @@ export class Raiser {
       // a module of the program (it has a module program): run it if it has not run; its value (exports or
       // namespace) is not modelled yet, so a use of x10 falls back
       const mods = !mod && u !== null ? this.modulePrograms() : null;
-      if (mods && u < mods.n && mods.prog(u).length) { st(`$startModule(${u});`); F0.x10 = { k: 'opaque', why: 'stub:RequireModule-value' }; return; }
+      // (require() of an ES module gives its namespace: a unit with an export table hands out that namespace, the
+      // rows reading its statics; 2.1.339 f2247 checks the value against a closure it expects)
+      const nsOf = () => { (this.nsUsed || (this.nsUsed = new Set())).add(u); return set('x10', 'v', `$namespace(${u})`); };
+      if (mods && u < mods.n && mods.prog(u).length) { st(`$startModule(${u});`); if (this.moduleExports(u)?.length && !this.heap.off('require-namespace')) return nsOf(); F0.x10 = { k: 'opaque', why: 'stub:RequireModule-value' }; return; }
       // a unit with no program whose record names a Node-compat module (2.1.339 f1933: `require("node:fs")`,
       // record u = its path): the host's module, as import() of it does
       if (mods && u < mods.n && !mods.prog(u).length) {
@@ -4802,9 +4886,25 @@ export class Raiser {
         if (hn) return set('x10', 'v', `$mod(${JSON.stringify(hn)})`);
       }
       // a chunk with no program of its own (2.1.339: export rows only): nothing to run
-      if (mods && u < mods.n) { F0.x10 = { k: 'opaque', why: 'stub:RequireModule-value' }; return; }
+      if (mods && u < mods.n) { if (this.moduleExports(u)?.length && !this.heap.off('require-namespace')) return nsOf(); F0.x10 = { k: 'opaque', why: 'stub:RequireModule-value' }; return; }
       if (!mod) return fail('stub:RequireModule-unit' + (src ? ':' + src : ''));
       return set('x10', 'v', `$mod(${JSON.stringify(mod)})`);
+    }
+    // a module's namespace object (`import * as ns`; a call `ns.f(..)` passes it as this), made once and kept in
+    // a static by the caller: the ModuleID is in x10 at the call (`mov x10, #id; bl ...`), the namespace comes
+    // back in x10. A unit with no program whose record names a Node-compat module is the host's module, as
+    // for RequireModule; a unit of the program is its import() namespace
+    if (/->GetModuleNamespace$/.test(name)) {
+      const u = this.thunkImmOf(target, 'x10') ?? (F.x10 && F.x10.k === 'c' ? Number(F.x10.v) : null), mods = this.modulePrograms();
+      if (u === null) return fail('stub:GetModuleNamespace-args');
+      const hasProg = !!(mods && u < mods.n && mods.prog(u).length);
+      if (!hasProg) {
+        const recs = this.moduleRecords(), p = recs && recs[u] ? recs[u].path : null, hm = this.desc.hostModules;
+        const hn = p && hm && hm.modules && hm.modules[p] ? hm.modules[p] : p && /^node:[\w/]+$/.test(p) ? p : null;
+        if (hn) return set('x10', 'v', `$mod(${JSON.stringify(hn)})`);
+      }
+      if (hasProg || this.moduleExports(u)?.length) { (this.nsUsed || (this.nsUsed = new Set())).add(u); return set('x10', 'v', `$namespace(${u})`); }
+      return fail('stub:GetModuleNamespace-unit');
     }
     // `import(...)` of a module compiled into the image (operationAOTImportModule: x1 = the imported module,
     // x2 = the options (undefined), x3 = the importing module; x0 = the promise). The module runs (once) after
@@ -5019,6 +5119,13 @@ export class Raiser {
       if (n === null || v === null || t === null) return fail('stub:ConvertAndConcatenate-args');
       return set('x0', 'v', `${this.strConst(n)} + String(${v}) + $str(${t})`);
     }
+    // x11 + x12 + String(int32 x3): the stub turns x3 into its string (a small-number cache) and continues in
+    // Concatenate.n3 (canary m22-fieldinit, a template literal ending in an integer)
+    if (/^ConcatenateInteger\.StringsThenInteger(\.|$)/.test(name)) {
+      const a = val('x11'), b = val('x12'), v = F.x3 && F.x3.k === 'c' ? String(Number(BigInt.asIntN(32, F.x3.v & 0xffffffffn))) : val('x3');
+      if (a === null || b === null || v === null) return fail('stub:ConcatenateInteger-args');
+      return set('x0', 'v', `$str(${a}) + $str(${b}) + String(${v} | 0)`);
+    }
     // the parts are x11, x12, then x3 (n3)
     if ((m = /^Concatenate\.n(\d)(?:\.\w+)?$/.exec(name))) {
       const parts = (+m[1] === 3 ? ['x11', 'x12', 'x3'] : ['x11', 'x12', 'x13', 'x14']).slice(0, +m[1]).map(val);
@@ -5035,10 +5142,11 @@ export class Raiser {
       return;
     }
     // ---- a constant made at a site: the operand word after the call is its number (BuiltinCell / string)
-    if ((m = /^CreateConstantAtSite\.(BuiltinCell|String)\((x\d+)\)$/.exec(name))) {
+    if ((m = /^CreateConstantAtSite\.(BuiltinCell|String|Key)\((x\d+)\)$/.exec(name))) {
       const n = this.curOperand;
       if (n === undefined) return fail('stub:CreateConstantAtSite-operand');
       if (m[1] === 'String') return set(m[2], 'v', this.strConst(n));
+      if (m[1] === 'Key') { const e = this.keyConst(n); if (e === null) return fail('stub:CreateConstantAtSite-key'); return set(m[2], 'v', e); }
       const cell = this.cellName(n);
       if (!cell || (cell.kind !== 0 && cell.kind !== 3)) return fail('stub:CreateConstantAtSite-cell');
       return set(m[2], 'v', `$B(${JSON.stringify(cell.name)})`);
@@ -5376,12 +5484,15 @@ export class Raiser {
       // order, so a short --budget covers the path the program takes; what they refer to follows in the usual order
       const hotQ = [];
       if (O.reachHot) { let txt = ''; try { txt = fs.readFileSync(O.reachHot, 'utf8'); } catch (e) { progress(`--reach-hot: ${e.message}`); }
-        for (const t of txt.split(/\s+/)) { const g = t[0] === 'c' ? this.closureEntry.get(+t.slice(1)) ?? -1 : +t; if (t && Number.isInteger(g) && g >= 0 && g < this.starts.length && !seenQ.has(g)) { seenQ.add(g); hotQ.push(g); } }
+        const listed = new Set();
+        for (const t of txt.split(/\s+/)) { const g = t[0] === 'c' ? this.closureEntry.get(+t.slice(1)) ?? -1 : +t; if (t && Number.isInteger(g) && g >= 0 && g < this.starts.length) listed.add(g); if (t && Number.isInteger(g) && g >= 0 && g < this.starts.length && !seenQ.has(g)) { seenQ.add(g); hotQ.push(g); } }
         progress(`--reach-hot: ${hotQ.length} functions first`);
         // the entries themselves before them: a profiled entry was skipped above (already seen), and a budget
         // spent on the profile never reached it in the breadth-first queue (r21 j5 / j6 under load: unraised f6)
         // (not with --reach-max: a short list asks for its own functions)
-        if (hotQ.length && !O.reachMax) hotQ.unshift(...roots); }
+        if (hotQ.length && !O.reachMax) hotQ.unshift(...roots);
+        else if (O.reachMax) hotQ.unshift(...roots.filter((g) => listed.has(g)));   // a listed entry is raised too
+      }
       const enqueue = (src) => { for (const g of refsOf(src)) if (!seenQ.has(g)) { seenQ.add(g); queue.push(g); }
         for (const g of lazyRefsOf(src)) if (!seenQ.has(g)) lazyQ.push(g); };
       const max = O.reachMax || Infinity, budget = O.budget ? O.budget * 1000 : Infinity;
@@ -5490,6 +5601,7 @@ export class Raiser {
       for (const g of next) if (!seen.has(g) && srcOf.has(g)) { seen.add(g); work.push(g); }
     }
     this.stats.reach = seen.size;
+    this.reachSet = seen;
     this.stats.reachOk = this.stats.perFn.filter((p) => seen.has(p.f) && !Object.keys(p.fallbacks).length).length;
     this.stats.reachFallbacks = {};
     for (const p of this.stats.perFn) if (seen.has(p.f)) for (const k of Object.keys(p.fallbacks)) { const key = k.replace(/@.*$/, ''); this.stats.reachFallbacks[key] = (this.stats.reachFallbacks[key] || 0) + 1; }
@@ -5527,6 +5639,11 @@ export class Raiser {
     // calls and table entries (f<N>(), <n>: f<N>) name $O[N]. Nothing else names a function
     const FN_SCOPE = +ENV.RAISE_FN_SCOPE || 60000;
     let srcs = O.reach ? fns.map((t) => t.replace(/^(  (?:async )?function f(\d+)\(\) \{)/, '$1 if ($PF) $PF($2);')) : fns;
+    // keep-going (AOT_KEEP_GOING=1 at run time, a measuring mode): every body in a try whose catch takes a
+    // fallback ($kgc records it and the function returns undefined); with the mode off the catch rethrows, so
+    // the program behaves as without it (RAISE_KG=0: no wrapper)
+    if (ENV.RAISE_KG !== '0') srcs = srcs.map((t) => { const m = /^  (?:async )?function f(\d+)\(\) \{(?: if \(\$PF\) \$PF\(\d+\);)?/.exec(t);
+      return m ? m[0] + ' try {' + t.slice(m[0].length).replace(/\}\n?$/, `} catch ($e) { return $kgc(${m[1]}, $e); } }\n`) : t; });
     const ovSet = new Set();
     let overflow = [];
     if (split && srcs.length > FN_SCOPE) {
@@ -5595,7 +5712,24 @@ ${this.heap.prelude()}  const G = {};
   const $PFsave = () => { if ($PFfile) try { $mod("fs").writeFileSync($PFfile, [...$PFs].join("\\n") + "\\n"); } catch {} };
   const $PF = $PFfile ? (n) => { if (!$PFs.has(n)) { $PFs.add(n); if (($PFs.size & 1023) === 0) $PFsave(); } } : null;
   if ($PF) try { process.on("exit", $PFsave); } catch {}
-  const $fb = (why) => { const e = new Error("raise fallback: " + why); e.$fb = true; $PFsave(); throw e; };
+  const $fb = (why) => { const e = new Error("raise fallback: " + why); e.$fb = true; if (!$KG) $PFsave(); throw e; };
+  // AOT_KEEP_GOING=1: a measuring mode, results after the first fallback can be wrong. A fallback is recorded
+  // (reason, the function it is in, the raised callers above it) and that function returns undefined; a module
+  // body that throws is recorded and the next module goes on. AOT_KG_OUT=FILE: the records as JSON at exit
+  // (stderr: a summary); AOT_KG_MAX (default 20000): fallbacks taken before the run stops
+  const $KG = typeof process === "object" && process.env && process.env.AOT_KEEP_GOING === "1", $KGs = new Map();
+  let $KGn = 0;
+  const $kgSave = () => { const recs = [...$KGs.values()];
+    const out = { mode: "keep-going (results after the first stop can be wrong)", fallbacks: $KGn, distinct: recs.length, stops: recs };
+    try { if (process.env.AOT_KG_OUT) $mod("fs").writeFileSync(process.env.AOT_KG_OUT, JSON.stringify(out, null, 1)); } catch {}
+    return out; };
+  const $kgNote = (why, f, e) => { $KGn++; const k = why + "|" + f; let r = $KGs.get(k);
+    if (!r) { const chain = String(e && e.stack || "").split("\\n").map((l) => (/at (f\\d+) /.exec(l) || [])[1]).filter(Boolean).slice(0, 8);
+      $KGs.set(k, r = { why, f, n: 0, order: $KGs.size, chain }); if ((($KGs.size) & 31) === 0) $kgSave(); }
+    r.n++;
+    if ($KGn > (+process.env.AOT_KG_MAX || 20000)) { $kgSave(); $PFsave(); process.stderr.write("[kg] stopped after " + $KGn + " fallbacks\\n"); process.exit(3); } };
+  const $kgc = (f, e) => { if (!$KG || !e || !e.$fb) throw e; $kgNote(String(e.message).replace(/^raise fallback: /, ""), f, e); G.x0 = undefined; return undefined; };
+  if ($KG) try { process.on("exit", () => { const o = $kgSave(); $PFsave(); process.stderr.write("[kg] fallbacks " + o.fallbacks + ", distinct stops " + o.distinct + "\\n"); }); } catch {}
   // a value the raiser could not build (a data node of an unknown kind): it is not null, and any other use is the fallback
   const $opaque = (why) => new Proxy({}, { get(t, k) { if (k === Symbol.toPrimitive || k === "then") return undefined; $fb(why); }, set() { $fb(why); }, has() { $fb(why); }, ownKeys() { $fb(why); }, getPrototypeOf() { $fb(why); } });
   const $wide = (bits) => undefined;
@@ -5686,7 +5820,8 @@ ${this.heap.prelude()}  const G = {};
   const $startModule = (n) => { if (($modState.get(n) || 0) > 2) return; if ($trace) $trace("start module " + n); const p = $MODS[n]; if (!p) $fb("module " + n + " not raised");
     for (const [op, a, fl] of p) switch (op) {
       case 1: if (($modState.get(a) || 0) <= 2 && !($modState.get(a) === 1)) $startModule(a); break;
-      case 2: { const f = $MF[a]; if (!f) { if ($PF) $PF(a); $fb("unraised f" + a); } G.x0 = undefined; f(); break; }
+      case 2: { const f = $MF[a]; if (!f) { if ($PF) $PF(a); if ($KG) { $kgNote("unraised f" + a, a, null); break; } $fb("unraised f" + a); } G.x0 = undefined;
+        if ($KG) try { f(); } catch (e) { if (e && e.name === "ProcessExit") throw e; $kgNote("module body threw: " + String(e && e.message || e).slice(0, 120), a, e); } else f(); break; }
       case 4: if (($modState.get(a) || 0) > 2) return; $modState.set(a, 1); break;
       case 3: if (($modState.get(a) || 0) > 2) break; $modState.set(a, 1); break;
       case 5: $modState.set(a, 3); break;
@@ -5756,17 +5891,24 @@ export function raise(binPath, builtinsPath, opts = {}) {
   const R = new Raiser(img, builtins, opts);
   const code = R.program();
   if (Object.keys(R.heap.counts).length) R.stats.heapRules = R.heap.counts;   // rules-heap.mjs hits (corpus coverage)
-  return { code, stats: R.stats };
+  return { code, stats: R.stats, reachSet: R.reachSet, hostSet: new Set([...R.hostFns.keys(), ...R.hostModuleFns]) };
 }
 
 if (process.argv[1] && process.argv[1].endsWith('raise.mjs')) {
   const args = process.argv.slice(2);
   const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
-  const { code, stats } = raise(args[0], opt('--builtins', null), { count: args.includes('--count'), lib: args.includes('--lib'), sample: +opt('--sample', 0), map: opt('--map', null), structure: !args.includes('--no-structure'), reach: args.includes('--reach') ? (opt('--reach', '') || '').split(',').filter((x) => /^\d+$/.test(x)).map(Number) : null, reachMax: +opt('--reach-max', 0), startModule: opt('--start-module', null) === null ? null : +opt('--start-module', 0), reachHot: opt('--reach-hot', null), budget: +opt('--budget', 0), progress: args.includes('--progress'), noRecords: args.includes('--no-records'), fnames: opt('--fnames', null), letLocals: args.includes('--let'), alias: !args.includes('--no-alias'), ssa: args.includes('--ssa') });
+  const { code, stats, reachSet, hostSet } = raise(args[0], opt('--builtins', null), { count: args.includes('--count'), lib: args.includes('--lib'), sample: +opt('--sample', 0), map: opt('--map', null), structure: !args.includes('--no-structure'), reach: args.includes('--reach') ? (opt('--reach', '') || '').split(',').filter((x) => /^\d+$/.test(x)).map(Number) : null, reachMax: +opt('--reach-max', 0), startModule: opt('--start-module', null) === null ? null : +opt('--start-module', 0), reachHot: opt('--reach-hot', null), budget: +opt('--budget', 0), progress: args.includes('--progress'), noRecords: args.includes('--no-records'), fnames: opt('--fnames', null), letLocals: args.includes('--let'), alias: !args.includes('--no-alias'), ssa: args.includes('--ssa') });
   if (opt('--out', null)) fs.writeFileSync(opt('--out'), code); else process.stdout.write(code);
   if (args.includes('--stats')) {
     const s = { ...stats }; delete s.perFn;
     console.error(JSON.stringify({ ...s, ratio: +(stats.opsOut / stats.insIn).toFixed(3) }));
-    if (args.includes('--per-fn')) for (const p of stats.perFn) console.error(JSON.stringify(p));
+    if (args.includes('--per-fn')) for (const p of stats.perFn) console.error(JSON.stringify({ ...p, sites: undefined }));
   }
+  // --sites FILE: one line per fallback the raised bodies hold, "f reason pc" (pc in hex, image offset), and
+  // "f -" for a raised function with none (fbsites.mjs matches them with the real binary's executed blocks)
+  if (opt('--sites', null)) fs.writeFileSync(opt('--sites'), stats.perFn.map((p) => p.sites && p.sites.length ? p.sites.map(([r, pc]) => `${p.f} ${r.replace(/\s+/g, '_')} ${pc.toString(16)}`).join('\n') : `${p.f} -`).join('\n') + '\n');
+  // --sites FILE also writes FILE.reach: the raised functions reachable from the entry (the rest run as host code)
+  if (opt('--sites', null) && reachSet) fs.writeFileSync(opt('--sites') + '.reach', [...reachSet].sort((a, b) => a - b).join('\n') + '\n');
+  // and FILE.host: the functions the raised program leaves to the host runtime (Bun builtins, Node-compat modules)
+  if (opt('--sites', null) && hostSet) fs.writeFileSync(opt('--sites') + '.host', [...hostSet].sort((a, b) => a - b).join('\n') + '\n');
 }

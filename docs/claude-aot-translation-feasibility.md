@@ -1859,6 +1859,62 @@ Next:
 - `call:symbolic-arg` (24 on the j18 reach) and WeakMap / WeakSet inlined hashing: not worked on this round. The summary cache's order dependence: not worked on; a summary rule change still needs `summ.json` deleted.
 - Then `-p` (a real API round trip through `runtime/bunhost.js`) and the interactive TUI under a pty.
 
+### 7.z20 Round 22: keep-going tries, the executed-path table, fixes by category (measured)
+
+**Why.** Through round 21 a try found one stop: the strict run throws at the first fallback, the stop is fixed, the next try (about 10 min) finds the next one. This round measures every stop a try can reach, and every fallback on the path the real binary takes, and fixes them a category at a time.
+
+**Method.**
+- **Keep-going mode** (measuring only). `raise.mjs` wraps each raised function's fallback (`RAISE_KG=0` turns the wrapper off). At run time `AOT_KEEP_GOING=1` makes a fallback record `{function, reason, caller chain}` into `AOT_KG_OUT`, return undefined in x0 and continue; `AOT_KG_MAX` caps the records. The report is a stop list deduped by reason (count, first function) plus the module bodies entered. Its later entries can be consequences of earlier ones (an undefined x0 read as an object), so it ranks work and is never a milestone: milestone runs stay strict.
+- **Executed-path table.** `raise.mjs --sites FILE` writes every fallback site (function, reason, address) of the raise, plus the reach (`FILE.reach`) and the functions mapped to the host (`FILE.host`). `fbsites.mjs` intersects it with a qemu trace of the real binary running `--help` (`aotcalltrace.c`: the functions entered and the translated blocks run): a site counts when its function was entered and its block ran. The trace enters 3,996 functions (12 of them host code); the table ranks reasons by executed sites and by the functions they block. The table itself names functions of the binary and stays out of the repository; this section gives counts and reasons only.
+- **Fixes by category**, each with a corpus program where the public canary emits the pattern, then a new try. One-function raises (`--reach-hot F --reach-max 1 --no-records`, 30 to 60 s) check each rule on the binary before a try.
+
+**Tries.** `--reach-hot` with the merged profile, `BUDGET=300`; one raise feeds both a strict and a keep-going run. The load average was 5 to 14 this round.
+
+| try | rules added | stop list (distinct) | keep-going fallbacks | executed-path sites / functions | strict stop | raise / try |
+| --- | --- | --- | --- | --- | --- | --- |
+| s0 | round 21 (static table only) | - | - | 1,855 / 285 | f133 `cmp:untyped` | - |
+| t1 | the header flag byte | 105 | 278 | 1,851 / 284 | f117 `GetModuleNamespace` | 433 s / 446 s |
+| t2 | field initializers, argument shapes, a test of a known flag bit, module namespaces, string-and-integer concatenation | 74 | 248 | 1,587 / 239 | f1827 `Concatenate` (buffer form) | 454 s / 476 s |
+| t3 | namespaces from `RequireModule`, key-table site constants, the buffer `Concatenate`, nullable string equality | 74 | 244 | 1,415 / 238 | f1826 heap word 48 | 434 s / 447 s |
+| t4 | inlined `replace` bodies, `re.exec`, `NewIterator`, a closure's late capture | 58 | 171 | 1,409 / 226 | f2014 `stub:inline` (an unnamed subtraction body) | 1,273 s / 1,285 s (load 14 to 26, the sample run beside it) |
+| t5 | the untyped double arithmetic body | 54 | 167 | 1,406 / 223 | f2059 bare `CallOperation` (an operation number in x1) | 1,233 s / 2,208 s (load 11 to 13) |
+
+Module bodies entered (of the real binary's 1,046 for `--help`): strict **141** in t1 to t3 (each stop inside f1825's first calls, as in round 21), **184** in t4 (past f1825; the stop is in a later module body), **204** in t5; keep-going **1,002** in every try. `--help` does not print yet.
+
+Executed-path sites by reason, s0 to t3 (sites / functions): `alu:operand-not-int` 392 / 89 to 307 / 88; `mem:heap-load` 417 / 86 to 297 / 58; `mem:heap-store` 251 / 40 to 132 / 23; `branch:untyped-condition` 245 / 56 to 160 / 48; `cmp:untyped` 89 / 36; `stub:GetById-name` 153 / 57; `stub:inline` 30 / 27; `NativeBinding` calls 27 / 27; `statics:store-symbolic` 34 / 21.
+
+What changed:
+- **Field initializers.** A class field initializer's held-fields test (`AreHeldFieldsFilled`) reads its object from the thunk's register (x10), not x0. A flags word the code stores (progress bits) keeps its constant, and a test of a known bit (`tst`, `tbz` on a tif fact) folds. Arguments carry the shapes their callers pass. `m22-fieldinit` fails without the first and the concatenation rule.
+- **Concatenation.** `ConcatenateInteger.StringsThenInteger` (two strings, then an int32), and the buffer form of `Concatenate` (w1 parts, x2 = a stack buffer of words): `$str(a) + ...` from the stack slots.
+- **Module namespaces.** `GetModuleNamespace` of a unit with a program or exports is `$namespace(u)`, of a Node or host module `$mod(...)`; `RequireModule` of a unit with exports gives its namespace in x10 (it was opaque). `m22-nsfs` (`import * as fs from "node:fs"`) fails without the first.
+- **Site constants.** The key table (`ldr wB, [xT, xI, lsl #2]` with a constant index, `cbz wB, MAKE` where MAKE calls `CreateConstantAtSite` with `udf #n` after it) gives the constant n's value; `CreateConstantAtSite.Key` is refined by its target.
+- **Strings.** `NullableStringsAreEqual` and `DistinctStringsAreEqual` are `===`.
+- **Inlined method bodies.** A call site that sets the method identifier in x9 and calls a body that keeps it in x10, with fast paths and a by-name fallback that builds its own frame, is the method by name (`s.replace(re, x)`, 33 sites in one executed function). `RegExpMatch.Array`, the sibling of `RegExpMatch.Boolean`, is `re.exec(s)` (`m22-regexec` fails without it). `NewIterator` (x1, kind in w2) is `keys()` / `values()` / `entries()`.
+- **Late captures.** A closure's capture stored by its maker after `NewSlimClosure` (word 2 + k of the cell) goes into the closure's captures, as loads already read them.
+- **Untyped double arithmetic.** An unnamed body that tests both operands for numbers and does the op on doubles (`fsub d0, d0, d1` at +0x30) is `BinaryOperation.<op>`.
+
+Checked on the binary only (the canary emits other forms): the namespace from `RequireModule`, the key-table constants (the canary has a different table), the buffer `Concatenate` (the canary chains three-part concatenations), nullable string equality, the inlined `replace` body (the canary inlines a search prefilter instead), the late capture, the unnamed arithmetic body (the canary names its own).
+
+**Statistics.**
+
+| | round 21 (j18) | round 22 (t5) |
+| --- | --- | --- |
+| `--help` stop | f133: header flag byte | f2059: bare `CallOperation` |
+| module bodies entered, strict (of 1,046) | 141 | 204 |
+| module bodies entered, keep-going | - | 1,002 |
+| stop list (distinct reasons) | one stop a try | 54 (105 in t1) |
+| executed-path fallback sites / functions | 1,855 / 285 | 1,406 / 223 |
+| sample raisability (`--sample 500`) | 414/573 = 72.3% | 416/573 = 72.6% |
+| corpus | 94/94 (as counted in 7.z19) | 75/75 (the default `corpus-check.sh` set) |
+| try | 10.7 min (`BUDGET=400`) | 7.5 to 8 min at load 5 to 14, 21 to 37 min at load 11 to 26 (`BUDGET=300`) |
+
+Corpus: **75/75** on node, qjs where it applies, and claude-qjs (72 + 3 new: `m22-fieldinit`, `m22-nsfs`, `m22-regexec`; every ladder rung, speed and program file). Try time: a raise of 430 to 455 s and a run of about 15 s at `BUDGET=300` and load 5 to 14 (t1 to t3); t4 took 21 min at load 14 to 26 with a sample run beside it. One raise serves both runs. A skip-unchanged raise cache was not built (7.z19).
+
+Next:
+- The strict stop (f2059: a bare `CallOperation` thunk that loads x3 / x4 from the frame and jumps into the generic operation body with an operation number in x1), then the largest executed-path reasons: `alu:operand-not-int` (the inline structure-transition cache of field initializers on an unknown object, and nullish tests of lazily required values), `mem:heap-load`, `stub:GetById-name`, `branch:untyped-condition`.
+- Keep-going stops not yet worked on: `NewTemplateObject`, `CallMethodOfProvenTable`, `StringFindSeparators8`, `StringReplaceAllString`.
+- Then `-p` (needs an API credential) and the interactive TUI.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
@@ -1880,3 +1936,4 @@ Next:
   11. Builtin function names (7.z10): `node fnmatch.mjs refs REFS.json REF...` over canary builds with maps, `node fnmatch.mjs check REF REFS.json` (held-out image), `node fnmatch.mjs match BIN REFS.json NAMES.json`, then add `--fnames NAMES.json` to step 9. NAMES.json describes the binary: keep it in a scratch directory.
   12. Profile-guided tries (7.z17): run the raised program with `BUNAOT_PROFILE=FILE` (the functions it entered, `cN` for an unraised closure it called) and `BUNAOT_TRACE=1` (each exception a raised catch takes, each module start; stderr), merge the profiles, then raise with `--reach-hot FILE --budget 120`. `RAISE_SPLIT_AT=N` and `RAISE_FN_SCOPE=N` lower the statics-scope and `$O` thresholds (QuickJS's 65,535 locals) to test them on a small program. The profile names the binary's functions: keep it in a scratch directory.
   13. Module yardstick (7.z19): trace the real binary under qemu-user with `aotcalltrace.c` and `execmin=N` (the first executable mapping of at least N bytes is the code), then `node modcount.mjs BIN ENTRIES [OUT]` counts the module bodies entered; the same script takes a raised run's `BUNAOT_PROFILE` file. Both outputs name the binary's functions: keep them in a scratch directory.
+  14. Keep-going tries and the executed-path table (7.z20): add `--sites FILE` to step 9 (writes FILE, FILE.reach, FILE.host); run the raised program with `AOT_KEEP_GOING=1 AOT_KG_OUT=KG.json [AOT_KG_MAX=N]` for the stop list (measuring only; raise with `RAISE_KG=0` for a raise without the wrapper); then `node fbsites.mjs BIN FILE TRACE_PREFIX --out TABLE.tsv` with the step-13 trace of the real binary on the same arguments. All three outputs name the binary's functions: keep them in a scratch directory.
