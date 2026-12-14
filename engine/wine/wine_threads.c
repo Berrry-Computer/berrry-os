@@ -1050,6 +1050,28 @@ static int finish_parked_wait(struct w2c_host *h, w2c_wa *wa, double elapsed_ms,
 
 static int at_message_point(uint32_t y) { return y == 7 || y == 10 || y == 15 || y == 17; }
 
+/* A thread parked in GetMessage / WaitMessage (yield 7) has work when its own
+ * queue does, or when host input (lib/_wine.js inputQ) is waiting, on ANY
+ * thread: USER hands a key to whichever thread polls, and the guest
+ * (wine-assembly $input_route_to_owner) forwards it to the focus window's
+ * owner. NFS II SE pumps messages only on a helper thread (T1 owns its
+ * window; thread 0 renders and never calls GetMessage in a race), so with
+ * the slot-0-only test held keys stayed in inputQ and the car never moved.
+ * The web wakes every worker the same way (thread-manager.js
+ * _hasPendingMessage). */
+static int message_wait_ready(w2c_wa *wa) {
+    return w2c_wa_has_pending_message(wa) || atomic_load(&W.host_input);
+}
+
+/* Resume a parked message wait. resume_message_wait re-runs the call; it
+ * returns to the frame's return address unless the retrieved message entered
+ * a USER hook (a WH_KEYBOARD proc), which set EIP itself and returns through
+ * its own continuation: only an untouched EIP is replaced. */
+static void message_wait_resume(w2c_wa *wa) {
+    uint32_t ret = w2c_wa_guest_read32(wa, w2c_wa_get_esp(wa)), parked = w2c_wa_get_eip(wa);
+    if (w2c_wa_resume_message_wait(wa) && w2c_wa_get_eip(wa) == parked) w2c_wa_set_eip(wa, ret);
+}
+
 static void send_kick(WThread *r) {
     if (r->slot == 0) {
         atomic_fetch_add(&W.t0_kick, 1);
@@ -1130,10 +1152,8 @@ static uint32_t send_dispatch(WThread *t, SendReq *q, int depth) {
         if (y == 17) { send_deliver(t, depth + 1); if (w2c_wa_get_yield_reason(wa) == 17) w2c_wa_clear_yield(wa); continue; }
         if (y == 7) {
             /* a modal loop inside the WndProc */
-            if (w2c_wa_has_pending_message(wa) || (t->slot == 0 && atomic_load(&W.host_input))) {
-                uint32_t ret = w2c_wa_guest_read32(wa, w2c_wa_get_esp(wa));
-                if (w2c_wa_resume_message_wait(wa)) w2c_wa_set_eip(wa, ret);
-            } else { send_deliver(t, depth + 1); send_pause(2); }
+            if (message_wait_ready(wa)) message_wait_resume(wa);
+            else { send_deliver(t, depth + 1); send_pause(2); }
             continue;
         }
         if (y == 1) {
@@ -1294,10 +1314,8 @@ static void run_loop(WThread *t) {
         if (y != 1) parked_at = 0;
         if (y != 7) msg_idle = 0;
         if (y == 7) {
-            int go = w2c_wa_has_pending_message(wa) || (is_t0 && atomic_load(&W.host_input));
-            if (go) {
-                uint32_t ret = w2c_wa_guest_read32(wa, w2c_wa_get_esp(wa));
-                if (w2c_wa_resume_message_wait(wa)) w2c_wa_set_eip(wa, ret);
+            if (message_wait_ready(wa)) {
+                message_wait_resume(wa);
                 msg_idle = 0;
                 runner_unlock();
                 continue;
