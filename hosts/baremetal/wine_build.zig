@@ -56,15 +56,16 @@ pub fn add(
     };
     wmod.addCSourceFiles(.{ .root = b.path(wine_dir), .files = &.{"wine_bind.c"}, .flags = &flags });
     // The guest itself, with the futex table its atomic wait/notify calls
-    // land in declared first (berrry_wasm_atomics.h, found through
-    // engine/wine on the include path; tools/wine/patches/wabt-atomic-wait.patch),
-    // as build-wine.sh does with -include.
+    // land in declared first (engine/wine/berrry_wasm_atomics.h;
+    // tools/wine/patches/wabt-atomic-wait.patch), as build-wine.sh does with
+    // -include. The path is relative to this directory: zig opens -include files
+    // from the build root (its cache check), not through the include path.
     const guest: []const []const u8 = if (split == 1) &.{"wa.c"} else blk: {
         const names = b.allocator.alloc([]const u8, split) catch @panic("OOM");
         for (names, 0..) |*n, i| n.* = b.fmt("wa_{d}.c", .{i});
         break :blk names;
     };
-    const guest_flags = std.mem.concat(b.allocator, []const u8, &.{ &flags, &.{ "-include", "berrry_wasm_atomics.h" } }) catch @panic("OOM");
+    const guest_flags = std.mem.concat(b.allocator, []const u8, &.{ &flags, &.{ "-include", "../../engine/wine/berrry_wasm_atomics.h" } }) catch @panic("OOM");
     wmod.addCSourceFiles(.{ .root = b.path(wine_dir), .files = guest, .flags = guest_flags });
     wmod.addCSourceFiles(.{ .root = b.path("../../engine/wine"), .files = &.{
         "wine_env.c",           "wine_threads.c",     "wine_audio.c",       "wine_fs.c",

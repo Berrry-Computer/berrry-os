@@ -234,8 +234,10 @@ Notes:
   1.0.37 emits import fallbacks for `return_call` that do not compile, and
   under Node the tail-call build behaved anomalously (the guest clock read
   ~1000 s after a 6 s run), so it was set aside.
-- Build cost: `wa.c` is ~30 MB; clang -O2 takes ~41 s on the Mac, one
-  object of ~6 MB.
+- Build cost: wasm2c writes `WINE_SPLIT` (default 8) files `wa_0.c ..
+  wa_7.c`, compiled in parallel: ~24 s of guest compile for the Mac app
+  against ~108 s as one `wa.c` (`WINE_SPLIT=1`), objects ~11.6 MB.
+  `docs/wine-split-build.md`.
 
 #### Re-run 2026-12-13 on wine-assembly e8e4bd206 (branch `wine-w2c-bench-20261213`, not on main)
 
