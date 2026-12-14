@@ -734,6 +734,14 @@ commit a new batch only when the camera or the scene changes.
 `app.gl3dtest@full` (dev) exercises every op; `app.papercity@full`'s Night
 view is the showcase.
 
+Models: `lib/_mesh.js` parses Wavefront OBJ (+ MTL colours) and glTF 2.0
+(`.gltf` JSON, buffers as data: URIs or handed in; the default scene's
+node tree) into one indexed triangle list per material, with normals and
+bounds; `fit`/`transform` place it. It reads text and bytes the widget
+already has (a module holding the OBJ text, or an `env.fs` read), so it runs
+on every host. Papercity's University and airport tower are OBJ models
+(`_models.js`): 810 + 186 vertices.
+
 Native render callbacks and imported `AHardwareBuffer`/external textures are
 not needed by any current widget and are not implemented yet. They are ABI and
 lifetime-management extensions to this content tier, not missing pieces of the
