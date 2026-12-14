@@ -5,7 +5,8 @@
 // shown in a card over the map rect:
 //   sky      a full-screen quad: gradient, sun, stars, moon (world directions
 //            from the inverse view-projection, so they turn with the camera)
-//   meshes   ground (terrain, roads, water) and buildings in four row chunks:
+//   meshes   ground (terrain, roads, water) and buildings, batched into as
+//            few 16-bit meshes as hold them (one for a 32x32 city):
 //            boxes, gable roofs, tanks and stacks from the game's CATALOG,
 //            the stadium bowl, the runway; the University and the airport
 //            tower are OBJ models (_models.js through lib/_mesh.js);
@@ -60,7 +61,8 @@ var _agents = [];      // {k: 1 car | 2 walker, R: loop rect, m: [speed, phase, 
 var _live = false;     // our batch is the repeating one
 var _t0 = 0;           // Date.now() when it started (time slot ~ 0)
 var FOV = Math.PI * 0.3;
-var CHUNKS = 4, CHUNK_ROWS = 8, MAX_V = 65000;
+var MAX_V = 65000;      // vertices per mesh (16-bit indices)
+var ROOM = 1500;        // the most one cell's objects add (the University: 810)
 var STRIDE = 11;       // pos3 normal3 colour3 win2 (floats)
 var GSTRIDE = 16;      // centre3 corner2 move4 param4 colour3
 var ASTRIDE = 17;      // agents: local pos3 normal3 colour3 loop4 motion4
@@ -346,8 +348,14 @@ function zoneCode(G, kind) {
 // The world: x = column, z = row, one cell = one unit, y up.
 function buildGeometry(s) {
   var COLS = G.COLS, ROWS = G.ROWS, K = s.kind, Lv = s.lvl, T = s.terrain;
-  var ground = new Mesh(), chunks = [], glow = [], gq = 0;
-  for (var ci = 0; ci < CHUNKS; ci++) chunks.push(new Mesh());
+  // Everything static shares as few meshes as fit: the ground first, then
+  // each cell's objects into the last mesh while ROOM is left in it
+  var ground = new Mesh(), meshes = [ground], glow = [], gq = 0;
+  function room() {
+    var q = meshes[meshes.length - 1];
+    if (q.n + ROOM > MAX_V) { q = new Mesh(); meshes.push(q); }
+    return q;
+  }
   var heights = new Float32Array(COLS * ROWS);
   _aabbs = [];
   var pop = 0;
@@ -407,9 +415,9 @@ function buildGeometry(s) {
     }
   }
 
-  // Objects, chunked by row
+  // Objects
   for (r = 0; r < ROWS; r++) for (c = 0; c < COLS; c++) {
-    var Q = chunks[Math.min(CHUNKS - 1, Math.floor(r / CHUNK_ROWS))];
+    var Q = room();
     var i2 = G.idx(c, r), k2 = K[i2], hv = G.hash(c, r);
     if (k2 === G.K_ROAD) roadDecor(Q, c, r, hv, pop, addGlow, isRoad, T[i2] === G.G_WATER);
     else if ((k2 === G.K_RES || k2 === G.K_COM || k2 === G.K_IND) && Lv[i2] > 0) {
@@ -448,7 +456,7 @@ function buildGeometry(s) {
       gq++;
     }
   }
-  return { ground: ground, chunks: chunks, glow: glow, gq: gq, agents: agents };
+  return { meshes: meshes, glow: glow, gq: gq, agents: agents };
 }
 
 function tree(Q, x, z, sc, v) {
@@ -882,13 +890,14 @@ function citySig(s) {
 
 function syncGeometry(env, s) {
   var sig = citySig(s);
-  if (sig === _geoSig && _r.ground) return false;
+  if (sig === _geoSig && _r.chunks.length) return false;
   var gl = env.layers.gl, geo = buildGeometry(s);
-  _r.ground = _r.ground || {};
-  upload(gl, _r.ground, geo.ground.v, geo.ground.i);
-  for (var c = 0; c < CHUNKS; c++) {
+  // Buffers are never freed: reuse the slots, empty the ones left over
+  for (var c = 0; c < Math.max(geo.meshes.length, _r.chunks.length); c++) {
     _r.chunks[c] = _r.chunks[c] || {};
-    upload(gl, _r.chunks[c], geo.chunks[c].v, geo.chunks[c].i);
+    var gm = geo.meshes[c];
+    if (gm) upload(gl, _r.chunks[c], gm.v, gm.i);
+    else if (_r.chunks[c].count) upload(gl, _r.chunks[c], [], []);
   }
   var gi = [];
   for (var q = 0; q < geo.gq; q++) { var b = q * 4; gi.push(b, b + 1, b + 2, b, b + 2, b + 3); }
@@ -906,9 +915,13 @@ function syncGeometry(env, s) {
   var f = followed(s);
   if (f && !_agents.some(function (a) { return a.R.join() === f.R.join(); })) { if (!followNext(s)) followStop(s); }
   _geoSig = sig;
-  _r.stats = { verts: geo.ground.n + geo.chunks.reduce(function (a, m) { return a + m.n; }, 0) + ag.n, lights: geo.gq,
+  _r.stats = { verts: geo.meshes.reduce(function (a, m) { return a + m.n; }, 0) + ag.n, lights: geo.gq,
+                meshes: geo.meshes.length,
                 cars: _agents.filter(function (a) { return a.k === 1; }).length,
                 walkers: _agents.filter(function (a) { return a.k === 2; }).length };
+  var st = _r.stats;
+  env.log('papercity night: ' + st.verts + ' verts in ' + st.meshes + ' meshes, ' + st.lights + ' lights, ' +
+          st.cars + ' cars, ' + st.walkers + ' walkers');
   return true;
 }
 
@@ -957,7 +970,7 @@ function render(env, s, L, rect, pick, preview) {
     .depth(true).cull(true)
     .use(r.mesh).uniform(r.cu.mesh.u_pick, pk);
   camU(r.cu.mesh);
-  var meshes = [r.ground].concat(r.chunks);
+  var meshes = r.chunks;
   for (var m = 0; m < meshes.length; m++) {
     var sl = meshes[m];
     if (!sl || !sl.count) continue;
