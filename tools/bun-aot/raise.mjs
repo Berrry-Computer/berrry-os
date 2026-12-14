@@ -1295,7 +1295,7 @@ export class Raiser {
    *  function's previous body stored there at the end, as for statics) */
   noteField(key, sf) {
     if (sf && sf.k === 'c') return;   // an immediate (the field's undefined before it is made): says nothing of the cells there
-    const nf = sf && sf.k === 'rt' && sf.t === 'v' ? { t: 'v', shape: sf.shape } : null, N = this._fieldNew || (this._fieldNew = new Map());
+    const nf = sf && sf.k === 'rt' && sf.t === 'v' ? { t: 'v', shape: sf.shape, coll: !!sf.coll } : null, N = this._fieldNew || (this._fieldNew = new Map());
     N.set(key, N.has(key) ? meetStatic(N.get(key), nf) : nf);
   }
   refield(key) { let m; for (const v of this.fieldBy.get(key).values()) m = m === undefined ? v : meetStatic(m, v); const FF = this.fieldFacts || (this.fieldFacts = new Map()); if (m === undefined) FF.delete(key); else FF.set(key, m); }
@@ -1466,6 +1466,14 @@ export class Raiser {
           if ((m === 'sub' || m === 'add') && rk(o[1]) === 'x26' && o[2].t === 'imm') {
             const sh = immShift(o[2]);
             F[d] = { k: 'st', off: (m === 'sub' ? -1 : 1) * Number(o[2].v) * 2 ** sh }; continue;
+          }
+          // Integer literal loads read the code image's inline constant pool.
+          const load = i.sem.mem;
+          if (load?.literal !== undefined && !load.fp && load.literal >= 0 && load.literal + load.size <= this.img.codeSize) {
+            const at = this.img.codeFile + load.literal;
+            const word = load.size === 4 ? BigInt(this.img.u32(at)) : this.img.dv.getBigUint64(at, true);
+            if (d !== 'zr') F[d] = { k: 'c', v: m === 'ldrsw' ? BigInt.asUintN(64, BigInt.asIntN(32, word)) : word };
+            continue;
           }
           if (['ldr', 'ldur', 'str', 'stur', 'ldrb', 'ldurb', 'ldrh', 'ldurh', 'strb', 'sturb', 'strh', 'sturh'].includes(m)) {
             const mem = o[1], br = rk(mem.base), base = F[br];
@@ -2095,7 +2103,11 @@ export class Raiser {
                 && this.layoutFields(base.shape)?.get(mem.disp || 0)?.rep === 2;
             };
             if (b && b.t === 'imm' && Number(b.v) === 3 && F[rk(a)] && F[rk(a)].k === 'rt' && ((m === 'lsr' && !w && (F[rk(a)].t === 'v' || (F[rk(a)].t === '?' && (c3pick(rk(a)) || cellFieldStore())))) || (m === 'lsl' && F[rk(a)].cptr))) {
-              const sa = F[rk(a)]; setRt(d, 'v', usedLocal(rk(a))); if (m === 'lsr') { F[d].cptr = true; F[d].lsrOf = rk(a); } if (sa.shape !== undefined) F[d].shape = sa.shape; continue;
+              const sa = F[rk(a)];
+              setRt(d, 'v', usedLocal(rk(a)));
+              if (m === 'lsr') { F[d].cptr = true; F[d].lsrOf = rk(a); }
+              for (const key of ['shape', 'coll', 'isStr']) if (sa[key] !== undefined) F[d][key] = sa[key];
+              continue;
             }
             const ea = this.intExpr(a, F, usedLocal, w || m === 'sxtw'), eb = b ? this.intExpr(b, F, usedLocal, w) : null;
             const ec = o[3] ? this.intExpr(o[3], F, usedLocal, w) : null;
@@ -3553,10 +3565,19 @@ export class Raiser {
       const acc = /^[A-Za-z_$][\w$]*$/.test(p.name) ? `${obj}.${p.name}` : `${obj}[${JSON.stringify(p.name)}]`;
       // what every raised store into this field of this layout stored (a lazily made object kept in a field)
       if (typeof shape === 'number' && p.off !== undefined) {
-        if (isLoad && (p.t === 'cv' || p.t === 'v')) { const ff = this.dep('F' + shape + ':' + p.off, this.fieldFacts && this.fieldFacts.get(shape + ':' + p.off)); if (ff && ff.shape !== undefined) p.shape = ff.shape; }
+        if (isLoad && (p.t === 'cv' || p.t === 'v')) {
+          const ff = this.dep('F' + shape + ':' + p.off, this.fieldFacts?.get(shape + ':' + p.off));
+          if (ff) { p.shape = ff.shape; p.coll = ff.coll; }
+        }
         else if (!isLoad) this.noteField(shape + ':' + p.off, p.sf);
       }
-      if (isLoad && p.t === 'cv') { setRt(p.r, 'v', acc); F[p.r].cptr = true; if (p.c3) F[p.r].c3 = true; if (p.shape !== undefined) F[p.r].shape = p.shape; } else if (isLoad) { setRt(p.r, p.t, p.sent ? `$isent${p.sent}(${acc})` : acc); if (p.shape !== undefined) F[p.r].shape = p.shape; if (p.optionalDouble) F[p.r].optionalDouble = true; }
+      if (isLoad) {
+        if (p.t === 'cv') { setRt(p.r, 'v', acc); F[p.r].cptr = true; if (p.c3) F[p.r].c3 = true; }
+        else setRt(p.r, p.t, p.sent ? `$isent${p.sent}(${acc})` : acc);
+        if (p.shape !== undefined) F[p.r].shape = p.shape;
+        if (p.coll) F[p.r].coll = true;
+        if (p.optionalDouble) F[p.r].optionalDouble = true;
+      }
       else if (p.gs) st(`Object.defineProperty(${obj}, ${JSON.stringify(p.name)}, { ...${p.e}, enumerable: true, configurable: true });`);
       else st(`${acc} = ${p.e};`);
     }
