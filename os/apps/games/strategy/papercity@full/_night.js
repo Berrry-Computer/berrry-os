@@ -7,7 +7,9 @@
 //            from the inverse view-projection, so they turn with the camera)
 //   meshes   ground (terrain, roads, water) and buildings in four row chunks:
 //            boxes, gable roofs, tanks and stacks from the game's CATALOG,
-//            the stadium bowl, the runway; windows are drawn by the fragment
+//            the stadium bowl, the runway; the University and the airport
+//            tower are OBJ models (_models.js through lib/_mesh.js);
+//            windows are drawn by the fragment
 //            shader (lit fraction by zone, level and the hour)
 //   glow     additive quads: streetlight pools and bulbs, traffic moving
 //            along the roads, aviation beacons, stadium floodlights, runway
@@ -42,6 +44,8 @@
 // inside the repeating batch: no JS per frame while it rides along.
 
 var M = require('_mat4');
+var MeshLib = require('_mesh');
+var Models = require('./_models');
 
 var G = null;          // the game's tables and helpers (setup)
 var _r = null;         // GL resources on the live engine
@@ -479,11 +483,43 @@ function roadDecor(Q, c, r, v, pop, addGlow, isRoad, bridge) {
   if (vv) { car(0, 1, -0.14, 0, 3); car(0, -1, 0.14, 0, 4); }
 }
 
+// The landmark models (lib/_mesh.js over _models.js), parsed once.
+var _models = null;
+function model(name) {
+  if (!_models) _models = {};
+  if (!_models[name]) { var t = Models[name]; _models[name] = MeshLib.parseOBJ(t.obj, MeshLib.parseMTL(t.mtl)); }
+  return _models[name];
+}
+
+// Append a loaded model to a Mesh: material 'windows' gets the building's
+// window code (lit at night like any wall), an emissive material glows by
+// night (code 36), the rest is plain colour. -> the model's bounds.
+function addModel(Q, m, win, c, r) {
+  if (Q.n + MeshLib.count(m).verts > MAX_V) return m.bounds;
+  for (var i = 0; i < m.parts.length; i++) {
+    var p = m.parts[i], P = p.positions, N = p.normals, base = Q.n;
+    var lit = p.emissive[0] + p.emissive[1] + p.emissive[2] > 0;
+    var w = p.material === 'windows' ? win : lit ? [36, 0] : W0;
+    for (var k = 0; k < P.length; k += 3)
+      Q.vert([P[k], P[k + 1], P[k + 2]], [N[k], N[k + 1], N[k + 2]], lit ? p.emissive : p.color, w);
+    Q.n += P.length / 3;
+    for (var t = 0; t < p.indices.length; t++) Q.i.push(base + p.indices[t]);
+  }
+  var b = m.bounds;
+  _aabbs.push([b[0], b[1], b[2], b[3], b[4], b[5], c, r]);
+  return m.bounds;
+}
+
 // One building (or a civic landmark of S×S cells) from the game's CATALOG.
 // -> the height of its top.
 function building(Q, kind, lvl, c, r, S, v, addGlow) {
   var boxes = G.buildingBoxes(kind, lvl, v), zc = zoneCode(G, kind), top = 0;
   var hs = S > 1 ? S * 0.7 : 1;
+  // The University is a model over its whole footprint
+  if (kind === G.K_UNI) {
+    var ub = addModel(Q, MeshLib.transform(model('uni'), [S, hs, S], [c, 0, r]), [zc * 4 + lvl, (v % 97) / 97], c, r);
+    return ub[4];
+  }
   for (var b = 0; b < boxes.length; b++) {
     var o = boxes[b];
     if (o.tree) {
@@ -514,6 +550,15 @@ function building(Q, kind, lvl, c, r, S, v, addGlow) {
         addGlow(ex, 0.03, z1 - 0.02, 0.05, 5, RUNWAY, 0, 0, 0, e / 12);
       }
       continue;
+    }
+    // The airport's control tower is a model fitted to its box
+    if (kind === G.K_AIRPORT && o.roof === 'dark') {
+      var tm = model('tower'), tb = tm.bounds, th = h * 1.15;
+      var tw = MeshLib.transform(tm, [(x1 - x0) / (tb[3] - tb[0]) * 1.3, th / tb[4], (z1 - z0) / (tb[5] - tb[2]) * 1.3],
+                                 [(x0 + x1) / 2, 0, (z0 + z1) / 2]);
+      addModel(Q, tw, W0, c, r);
+      addGlow((x0 + x1) / 2, th + 0.04, (z0 + z1) / 2, 0.13, 2, [0.3, 1.0, 0.45], 0, 0, 0, 0.5);
+      top = Math.max(top, th); continue;
     }
     if (o.roof === 'oval') { stadium(Q, x0, z0, x1, z1, h, addGlow); top = Math.max(top, h); continue; }
     if (o.roof === 'tank') {
@@ -560,7 +605,6 @@ function building(Q, kind, lvl, c, r, S, v, addGlow) {
       Q.quad([fx, fh - 0.06, fz], [fx + 0.14, fh - 0.06, fz], [fx + 0.14, fh + 0.04, fz], [fx, fh + 0.04, fz], [0, 0, 1], hex('#C0392B'), W0);
       Q.quad([fx, fh - 0.06, fz], [fx + 0.14, fh - 0.06, fz], [fx + 0.14, fh + 0.04, fz], [fx, fh + 0.04, fz], [0, 0, -1], hex('#C0392B'), W0);
     }
-    if (kind === G.K_AIRPORT && o.roof === 'dark') addGlow((x0 + x1) / 2, h + 0.06, (z0 + z1) / 2, 0.13, 2, [0.3, 1.0, 0.45], 0, 0, 0, 0.5);
   }
   return top;
 }
@@ -711,6 +755,7 @@ var FS_MESH = PREC + CLOCK +
   ' }\n' +
   ' if(k>32.5&&k<33.5){ col*=0.9+0.12*step(fract(v_pos.x*4.0),0.5); col+=v_col*0.7*n; }\n' +
   ' if(k>33.5&&k<34.5) col+=v_col*0.28*n;\n' +
+  ' if(k>35.5&&k<36.5) col=mix(col,v_col*(0.85+0.15*sin(T()*1.7)),n*0.9);\n' +
   ' if(k>34.5&&k<35.5){ vec2 q=abs(fract(v_pos.xz)-0.5); float edge=step(0.44,max(q.x,q.y));\n' +
   '  col=v_col*(0.55+0.2*sin(T()*6.0))+v_col*edge*0.6; }\n' +
   ' if(u_pick.w>0.5){\n' +
