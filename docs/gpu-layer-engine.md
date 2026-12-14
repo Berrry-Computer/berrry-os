@@ -727,6 +727,10 @@ pass, a two-pass blur, a trail carried between frames, the composite). The
 papercity Night view blooms its lights the same way (scene -> quarter-size
 bright pass -> blur across and down -> scene + bloom), about 1 ms of GPU per
 frame on an M1 Mac (GL frame 2.2-2.5 ms with bloom, 1.3-1.5 ms without).
+On an INK panel with app GL (the Minimal Phone) papercity's map opens a
+"Postcard" instead: the same scene drawn once (repeat off, fixed clock)
+and dithered to black and white by a last pass (8x8 ordered dither in
+screen pixels), sampling the scene surface the same way.
 
 The repeat buffer (512 commands) and the time slot make a 3D scene cost no
 JS per frame: animate in the vertex/fragment shader off `uniformTime`, and

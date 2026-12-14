@@ -1003,10 +1003,14 @@ function drawPerson(ctx, x, y, sz) {
 }
 
 function nightOn(env, s) { return !!s.night && Night.available(env); }
+// The e-ink postcard: the night view as one dithered still (Night.render
+// with still on)
+function postcardOn(env, s) { return !!s.night && Night.stillAvailable(env); }
 
 function drawTop(ctx, env, s, a) {
   var slot = {}, cy, acts = [{ icon: 'menu', id: 'menu' }];
   if (Night.available(env)) acts.push({ label: s.night ? 'Map' : 'Night', id: 'night' });
+  else if (Night.stillAvailable(env)) acts.push({ label: s.night ? 'Map' : 'Postcard', id: 'night' });
   drawHeader(ctx, env, 'Paper City', { titleReserveOnly: true, titleSlot: slot, actions: acts });
   if (slot.y == null) cy = PAD / 2 + FONT.body / 2 + 2;
   else cy = slot.y + slot.h / 2;
@@ -1272,6 +1276,11 @@ function drawInspector(ctx, env, s, a) {
   ctx.setLineWidth(4); ctx.strokeRect(cx, cyy, L.T, L.T); ctx.setLineWidth(1);
 }
 
+function drawPostcard(ctx, env, s) {
+  ctx.setColor('#000000'); ctx.fillRect(L.mapX, L.mapY, L.mapW, L.mapH);
+  return Night.render(env, s, L, mapRect(), null, null, true);
+}
+
 // The 3D view in the map rect; the inspector rides above it as a painted
 // card (ctx draws under the layers). -> false when GL is not up.
 var _inspTex = 0;
@@ -1368,6 +1377,8 @@ function render(ctx, env, s) {
   else if (nightOn(env, s) && !s.menu && drawNight(ctx, env, s, a)) {
     env.hitZone(L.mapX, L.mapY, L.mapW, L.mapH, 'map');
     drawNightButtons(ctx, env, s);
+  } else if (postcardOn(env, s) && !s.menu && drawPostcard(ctx, env, s)) {
+    // a still: nothing on it is touchable
   } else {
     if (Night.available(env)) Night.idle(env);
     drawMap(ctx, env, s, a);
@@ -1417,7 +1428,8 @@ function handle(env, s, ev) {
   if (hit === 'norbit') { s.follow = null; s.msg = ''; return true; }
   if (hit === 'night') {
     s.night = !s.night; s.menu = null; s.overview = false; s.inspect = null; s.follow = null;
-    s.msg = s.night ? (s.tool === TOOL_LOOK ? 'Night: drag to turn, pinch to zoom, double-tap to reset, tap a building for details.'
+    s.msg = s.night && !Night.available(env) ? 'A postcard of the city at night. Map to go back.'
+          : s.night ? (s.tool === TOOL_LOOK ? 'Night: drag to turn, pinch to zoom, double-tap to reset, tap a building for details.'
                                             : 'Night: tap or drag to build, pinch to zoom, arrows turn; Look to orbit.') : '';
     return true;
   }
@@ -1452,6 +1464,8 @@ function handle(env, s, ev) {
   }
   if (s.menu && (hit === 'map' || (d && (d.active || d.ended)))) { if (hit === 'map') s.menu = null; return true; }
   if (s.overview) return false;
+  // The postcard is a still: the map under it takes no taps or drags
+  if (postcardOn(env, s) && (hit === 'map' || (d && (d.active || d.ended) && inMapRect(d.startX, d.startY)))) return false;
   if (nightOn(env, s) && ev) {
     var nr = Night.input(env, ev, s, L, mapRect(), s.tool !== TOOL_LOOK);
     if (nr != null) return nr;

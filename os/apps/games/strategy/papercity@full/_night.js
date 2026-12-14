@@ -30,6 +30,12 @@
 //            park paths): bodies placed by their vertex shader, headlights
 //            and tail lights as glow quads
 //
+// Postcard: on an INK panel (e-ink) with app GL the same scene is drawn
+// once, at about 10 pm, and dithered to black and white by a last shader
+// pass (8x8 ordered dither in screen pixels) into the surface the card
+// shows: one frame, no repeat. The 2D map opens it ("Postcard") and the
+// camera is the orbit camera as it was last left.
+//
 // Input (handled by the game while s.night is on): one-finger drag orbits,
 // pinch zooms, double tap resets the camera, a tap picks the building or
 // cell under the finger (_mat4.ray against the building boxes) for the
@@ -69,13 +75,18 @@ var ASTRIDE = 17;      // agents: local pos3 normal3 colour3 loop4 motion4
 
 function setup(tables) { G = tables; }
 
-function available(env) {
+function glUp(env) {
   var Ly = env.layers;
   if (!Ly || !Ly.gl || !Ly.gl.createIndexBuffer || !Ly.gl.attrib || !Ly.gl.updateBuffer) return false;
-  if (!hostSupports(env, 'appGl') || !layersAnimate(env)) return false;
+  if (!hostSupports(env, 'appGl')) return false;
   var st = Ly.stats && Ly.stats();
   return !!(st && st.gpu);
 }
+// The live Night view: GL on a VSYNC panel
+function available(env) { return layersAnimate(env) && glUp(env); }
+// The postcard: GL on an INK panel (one still frame, dithered to black and
+// white in the shader; no repeat, no animation)
+function stillAvailable(env) { return !layersAnimate(env) && glUp(env); }
 
 // ── Camera ──────────────────────────────────────────────────────────────
 function defaultCam(s, L) {
@@ -816,9 +827,20 @@ var FS_COMPOSE = PREC + CLOCK + 'varying vec2 v_uv;\nuniform sampler2D u_scene;\
   'void main(){ vec3 c=texture2D(u_scene,v_uv).rgb+texture2D(u_bloom,v_uv).rgb*(u_k*nightK());\n' +
   ' gl_FragColor=vec4(min(c,vec3(1.)),1.); }\n';
 var BLOOM_K = 1.15;
+// The postcard: luminance (the night's darks crushed to black, the lights
+// opened up), against an 8x8 ordered
+// (Bayer) threshold in screen pixels -> pure black or white
+var FS_DITHER = PREC + 'varying vec2 v_uv;\nuniform sampler2D u_src;\n' +
+  'float b2(vec2 a){ a=floor(a); return fract(a.x/2.0+a.y*a.y*0.75); }\n' +
+  'float b4(vec2 a){ return b2(0.5*a)*0.25+b2(a); }\n' +
+  'float b8(vec2 a){ return b4(0.5*a)*0.25+b2(a); }\n' +
+  'void main(){ vec3 c=texture2D(u_src,v_uv).rgb; float l=dot(c,vec3(0.299,0.587,0.114));\n' +
+  ' l=smoothstep(0.07,0.5,l);\n' +
+  ' gl_FragColor=vec4(vec3(step(b8(gl_FragCoord.xy)+0.02,l)),1.0); }\n';
+var POSTCARD_T = 17;    // the shader clock for the postcard: about 10 pm
 
 // ── Resources ───────────────────────────────────────────────────────────
-function resources(env, sw, sh) {
+function resources(env, sw, sh, still) {
   var gl = env.layers.gl;
   if (!_r) {
     var r = { chunks: [], glowBuf: 0, glowIbo: 0, glowCount: 0 };
@@ -845,7 +867,8 @@ function resources(env, sw, sh) {
     r.gPrm = gl.attrib(r.glow, 'a_prm'); r.gCol = gl.attrib(r.glow, 'a_col');
     r.post = {};
     var pb = gl.createProgram(VS_POST, FS_BRIGHT), pl = gl.createProgram(VS_POST, FS_BLUR),
-        pc = gl.createProgram(VS_POST, FS_COMPOSE);
+        pc = gl.createProgram(VS_POST, FS_COMPOSE), pd = gl.createProgram(VS_POST, FS_DITHER);
+    if (pd) r.dither = { id: pd, xy: gl.attrib(pd, 'a_xy'), src: gl.uniform(pd, 'u_src') };
     if (pb && pl && pc) {
       r.post = { bright: pb, blur: pl, compose: pc,
                  bXY: gl.attrib(pb, 'a_xy'), lXY: gl.attrib(pl, 'a_xy'), cXY: gl.attrib(pc, 'a_xy'),
@@ -861,7 +884,7 @@ function resources(env, sw, sh) {
     var made = gl.createSurface(sw, sh, { depth: true });
     if (!made) return null;
     // Bloom: two quarter-size surfaces to blur in, one to show
-    if (_r.post.compose) {
+    if (_r.post.compose && !still) {
       var qw = Math.max(16, sw >> 2), qh = Math.max(16, sh >> 2);
       var b1 = gl.createSurface(qw, qh), b2 = gl.createSurface(qw, qh), out = gl.createSurface(sw, sh);
       if (b1 && b2 && out) made.bloom = { b1: b1, b2: b2, out: out, qw: qw, qh: qh, sw: sw, sh: sh };
@@ -870,6 +893,7 @@ function resources(env, sw, sh) {
     _batchSig = '';
   }
   _r.surf = _surfaces[key];
+  if (still && _r.dither && !_r.surf.still) _r.surf.still = gl.createSurface(sw, sh) || null;
   return _r;
 }
 
@@ -929,19 +953,21 @@ function syncGeometry(env, s) {
 // Declare the card over rect and keep its batch current. pick: {c, r, size}
 // or null; preview: [{c, r, ok}] (cells a drag would build on) or null.
 // or null. -> false when GL failed (the caller draws the 2D map).
-function render(env, s, L, rect, pick, preview) {
+function render(env, s, L, rect, pick, preview, still) {
   var k = Math.min(1, 1280 / Math.max(rect.w, rect.h));
   var sw = Math.max(64, Math.round(rect.w * k)), sh = Math.max(64, Math.round(rect.h * k));
-  var r = resources(env, sw, sh);
+  var r = resources(env, sw, sh, still);
   if (!r) return false;
+  if (still && !r.surf.still) return false;
   env.layers.card('pc_night', { cx: rect.x + rect.w / 2, cy: rect.y + rect.h / 2, w: rect.w, h: rect.h,
                                 z: 1, radius: 0, fill: '#0B1020', border: '#0B1020' });
-  var bl = s.nbloom !== false && r.surf.bloom;
-  if (!env.layers.useTexture('pc_night', bl ? bl.out.texture : r.surf.texture)) { _r = null; return false; }
+  var bl = !still && s.nbloom !== false && r.surf.bloom;
+  if (!env.layers.useTexture('pc_night', still ? r.surf.still.texture : bl ? bl.out.texture : r.surf.texture)) { _r = null; return false; }
   var changed = syncGeometry(env, s);
-  var f = followed(s);
+  var f = still ? null : followed(s);
+  if (still) { pick = null; preview = null; }
   var cam = camera(s, L, rect);
-  var skew = +s.nskew || 0;
+  var skew = still ? POSTCARD_T : +s.nskew || 0;
   // Picking and the JS side see the chase camera at this instant; the
   // shaders compute it on their own every frame
   _cam = f ? followCam(f, nowT(s), rect) : cam;
@@ -949,18 +975,23 @@ function render(env, s, L, rect, pick, preview) {
   var fl = f ? f.R : [0, 0, 0, 0], fm = f ? [f.m[0], f.m[1], f.m[2], f.k] : [0, 0, 0, 0];
   var proj = f ? M.perspective(FOV, rect.w / rect.h, 0.03, 160) : cam.proj;
   var pv = syncPreview(env, preview);
-  var sig = [r.surf.surface, !!bl, _geoSig, pv, f ? 'F' + fl.join(',') + fm.join(',') + rect.w + 'x' + rect.h
+  var sig = [r.surf.surface, still ? 'still' : !!bl, _geoSig, pv, f ? 'F' + fl.join(',') + fm.join(',') + rect.w + 'x' + rect.h
                                        : cam.vp.map(function (x) { return x.toFixed(4); }).join(','), skew, pk.join(',')].join('|');
   if (!changed && sig === _batchSig && _live) return true;
   var b = layerGL(env);
   if (!b || !b.has3d) return false;
   var TRI = b.modes.TRIANGLES;
-  // A fresh start resets the time slot, so JS knows where everyone is
-  if (!_live) { b.repeat(false); _t0 = Date.now(); _live = true; }
-  b.repeat(true);
+  // A fresh start resets the time slot, so JS knows where everyone is.
+  // The postcard is one batch drawn once, at a fixed time.
+  if (still) { b.repeat(false); _live = true; }
+  else {
+    if (!_live) { b.repeat(false); _t0 = Date.now(); _live = true; }
+    b.repeat(true);
+  }
   function camU(u) {
     b.mat4(u.u_vp, cam.vp).mat4(u.u_proj, proj).uniform(u.u_eye, cam.eye).uniform(u.u_right, cam.right)
-     .uniform(u.u_up, cam.up).uniform(u.u_fl, fl).uniform(u.u_fm, fm).uniformTime(u.u_time).uniform(u.u_skew, skew);
+     .uniform(u.u_up, cam.up).uniform(u.u_fl, fl).uniform(u.u_fm, fm).uniform(u.u_skew, skew);
+    if (still) b.uniform(u.u_time, 0); else b.uniformTime(u.u_time);
     return b;
   }
   b.target(r.surf.surface).clear(0, 0, 0, 1)
@@ -1003,6 +1034,12 @@ function render(env, s, L, rect, pick, preview) {
      .index(gs.ibo).drawElements(TRI, 0, gs.count);
   }
   if (bl) bloom(b, r.post, r.surf, bl, skew);
+  if (still) {
+    var D = r.dither;
+    b.depth(false).cull(false).blend(false);
+    b.target(r.surf.still.surface).use(D.id).attrib(D.xy, r.quad, 2, 2, 0)
+     .texture(0, r.surf.texture, D.src).draw(b.modes.TRIANGLE_STRIP, 0, 4);
+  }
   b.commit();
   _batchSig = sig;
   return true;
@@ -1170,6 +1207,6 @@ function followInput(env, ev, s, rect) {
 }
 function inRect(R, x, y) { return x >= R.x && y >= R.y && x < R.x + R.w && y < R.y + R.h; }
 
-module.exports = { setup: setup, available: available, render: render, input: input, stats: stats, pickAt: pickAt,
+module.exports = { setup: setup, available: available, stillAvailable: stillAvailable, render: render, input: input, stats: stats, pickAt: pickAt,
                    groundAt: groundAt, idle: idle, followNext: followNext, followStop: followStop, followed: followed,
                    agentsNow: agentsNow, agentAt: agentAt };
