@@ -40,12 +40,31 @@ export class HeapRules {
    *  code lays out carry it, $shapes) and a per-offset table emitted with the prelude ($FLD). An
    *  object with no such field there stops with a fallback at run time instead of guessing */
   mem(c) {
-    const { m, o, F, d, mem, br, isLoad, setRt, st, usedLocal } = c;
+    const { m, o, F, d, mem, br, base, isLoad, setRt, st, usedLocal, ins, k } = c;
     if (!['ldr', 'ldur', 'str', 'stur'].includes(m) || c.i.writeback || mem.index) return false;
     // a cell's whole 64-bit header word (structure id, indexing type, JSType, flags, cell state): only
     // compared with the instance's barrier threshold (see compare); any other use falls back there
     if (isLoad && !isW(o[0]) && !(mem.disp || 0) && !d.startsWith('d') && F[br] && F[br].k === 'rt' && (F[br].t === 'v' || F[br].t === '?') && !this.off('cell-header')) {
       F[d] = { k: 'hdr', of: br }; return this.hit('heap:cell-header');
+    }
+    // The use of the loaded word in a cell-base add proves the representation. The compiler can
+    // first compare it with the largest sentinel for the slot and branch around the decode.
+    const off = mem.disp || 0;
+    if (isLoad && isW(o[0]) && off >= 16 && off % 4 === 0 &&
+        base?.k === 'rt' && ['v', '?'].includes(base.t) && base.shape === undefined && !base.coll && !this.off('heap-compressed')) {
+      const a = ins[k + 1], b = ins[k + 2], e = ins[k + 3];
+      const limit = a?.mnemonic === 'cmp' && rk(a.ops[0]) === d && isW(a.ops[0]) && a.ops[1].t === 'imm' && !immShift(a.ops[1]) &&
+        b?.mnemonic === 'b.ls' ? Number(a.ops[1].v) : null;
+      const add = limit === null ? a : e;
+      if ((limit === null || limit === 1 || limit === 10) && add?.mnemonic === 'add' && !isW(add.ops[0]) &&
+          rk(add.ops[1]) === 'x25' && rk(add.ops[2]) === d && add.ops[2].amt === 3 &&
+          (add.ops[2].ext === 'uxtw' || ['uxtw', 'lsl'].includes(add.ops[2].shift)) && this.fieldsAt(off, true)) {
+        this.usedOffs.add('c' + off);
+        setRt(d, 'v', `$heapCompressed(${usedLocal(br)}, "c${off}")`);
+        F[d].cptr = true;
+        if (limit !== null) F[d].compressedLimit = limit;
+        return this.hit('heap:compressed');
+      }
     }
     return this.fieldWords(isLoad, [d], [isW(o[0])], br, F, mem.disp || 0, setRt, st, usedLocal);
   }
@@ -121,21 +140,23 @@ export class HeapRules {
   /** {t, by: shape -> name} for every layout with a whole-word field at off (reps 0/1 a JS value 'v',
    *  9/10 double bits 'fb', 8 an int64 'i'; layouts with a narrow field there are skipped); t is '?'
    *  when they disagree. Null when no layout has one */
-  fieldsAt(off) {
+  fieldsAt(off, compressed = false) {
     this.byOff ||= new Map();
-    if (this.byOff.has(off)) return this.byOff.get(off);
+    const key = compressed ? 'c' + off : off;
+    if (this.byOff.has(key)) return this.byOff.get(key);
     const T = this.desc.programTables || {}, lays = programTable(this.R.img, T.layoutsIndex);
-    const tOf = (rep) => [0, 1].includes(rep) ? 'v' : [9, 10].includes(rep) ? 'fb' : rep === 8 ? 'i' : null;
+    const tOf = compressed ? (rep) => rep === 2 || rep === 3 ? 'v' : null :
+      (rep) => [0, 1].includes(rep) ? 'v' : [9, 10].includes(rep) ? 'fb' : rep === 8 ? 'i' : null;
     let by = {}, t, n = 0;
     for (let sh = 0; lays && sh < lays.n; sh++) {
       const fs = this.R.layoutFields(sh), f = fs && fs.get(off);
       if (!f) continue;
       const ft = tOf(f.rep);
-      if (!ft) continue;   // a narrow field there (u8 / u32 reps): that layout is not read as a whole word
+      if (!ft || (compressed && this.R.privateLayout(sh))) continue;
       t = t === undefined || t === ft ? ft : "?"; by[sh] = f.name; n++;   // layouts disagree: the word is untyped (the property holds the JS number either way)
     }
     const r = by && n ? { t, by } : null;
-    this.byOff.set(off, r);
+    this.byOff.set(key, r);
     return r;
   }
   /** the layouts with a boolean byte field (rep boolByte) at offset off: {by: {shape: name}} or null */
@@ -223,10 +244,13 @@ export class HeapRules {
   prelude() {
     if (!this.usedOffs.size) return '';
     const tab = {};
-    for (const off of [...this.usedOffs].sort((a, b) => String(a).localeCompare(String(b)))) tab[off] = typeof off === 'string' ? this.boolFieldsAt(+off.slice(1)).by : this.fieldsAt(off).by;
+    for (const off of [...this.usedOffs].sort((a, b) => String(a).localeCompare(String(b)))) {
+      tab[off] = typeof off === 'number' ? this.fieldsAt(off).by :
+        off[0] === 'b' ? this.boolFieldsAt(+off.slice(1)).by : this.fieldsAt(+off.slice(1), true).by;
+    }
     // every field name of each candidate layout, to recognise an object the host made by its keys
     const lay = {};
-    for (const by of Object.values(tab)) for (const sh of Object.keys(by)) if (!(sh in lay)) { const fs = this.R.layoutFields(+sh); lay[sh] = fs ? [...new Set([...fs.values()].map((f) => f.name))] : []; }
+    for (const [off, by] of Object.entries(tab)) if (off[0] !== 'c') for (const sh of Object.keys(by)) if (!(sh in lay)) { const fs = this.R.layoutFields(+sh); lay[sh] = fs ? [...new Set([...fs.values()].map((f) => f.name))] : []; }
     return `  // a field word of an object whose shape the code did not know: the name by the object's own shape
   const $FLD = ${JSON.stringify(tab)};
   const $LAYN = ${JSON.stringify(lay)};
@@ -240,6 +264,11 @@ export class HeapRules {
     if (n === undefined) $fb("heap word " + off + " of an object with no field there"); return n; };
   // a closure's captures are words 2.. of its cell (an inlined call of a known closure reads them: 2.1.339's lazy module holders)
   const $heapGet = (o, off) => (typeof o === "function" && o.$c !== undefined && off >= 16 ? o.$c[(off - 16) >> 3] : o[$heapName(o, off)]);
+  const $heapCompressed = (o, key) => {
+    const name = $FLD[key][$shapes.get(o)];
+    if (name === undefined) $fb("compressed heap word " + key.slice(1) + " of an object with no field there");
+    return o[name];
+  };
   // and the code that made one may store a capture the closure body left to it (2.1.339 f1826: a four-register
   // NewSlimClosure, then a store to word 6, its fifth capture)
   const $heapSet = (o, off, v) => { if (typeof o === "function" && o.$n !== undefined && off >= 16) (o.$c ||= [])[(off - 16) >> 3] = v; else o[$heapName(o, off)] = v; };
@@ -295,6 +324,13 @@ export class HeapRules {
       const ra = rk(o[0]), fa = F[ra], regs = this.desc.registers, NT = BigInt(this.desc.jsvalue.numberTag) & M64;
       const tagOp = o[1].t === 'reg' ? [regs.numberTag, regs.notCellMask].includes(rk(o[1])) : m === 'tst' && (BigInt(o[1].v) & M64) === NT;
       if (fa && fa.k === 'rt' && fa.t === '?' && tagOp) { F[ra] = { ...fa, t: 'v' }; this.hit('tag:promote'); }
+    }
+    if (m === 'cmp' && isW(o[0]) && o[1].t === 'imm' && !immShift(o[1])) {
+      const reg = rk(o[0]), fact = F[reg], word = Number(o[1].v);
+      if (word === fact?.compressedLimit || (word === 1 && fact?.deferredMethod && fact.cptr)) {
+        const cell = `$isCell(${usedLocal(reg)})`;
+        return { kind: 'bool', cc: { hi: cell, ls: '!' + cell } };
+      }
     }
     if (m !== 'cmp' || isW(o[0]) || o[1].t !== 'imm' || this.off('tag-imm')) return null;
     const fa = F[rk(o[0])];
