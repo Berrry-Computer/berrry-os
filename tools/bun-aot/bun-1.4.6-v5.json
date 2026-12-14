@@ -634,7 +634,8 @@
   },
   "names": {
    "prelude/array-sort.ts:sort": "Array.prototype.sort"
-  }
+  },
+  "argumentCount": ["engine/ArrayPrototype.ts:reduce"]
  },
  "directFunctions": {
   "1544": { "builtin": "Object.entries", "form": "entriesFlat" },
