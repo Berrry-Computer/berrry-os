@@ -3247,10 +3247,11 @@ function create(opts) {
   function messageWaitResume(e) {
     var hostInput = inputReady();
     if (!(e.has_pending_message && e.has_pending_message()) && !hostInput) return false;
-    var ret = e.guest_read32(e.get_esp()) >>> 0;
+    var ret = e.guest_read32(e.get_esp()) >>> 0, parked = e.get_eip() >>> 0;
     var ok = !!e.resume_message_wait();
     if (opts.verbose) log('[wine] resume_message_wait input=' + self.inputQ.length + ' -> ' + ok);
-    if (ok) { e.set_eip(ret); return true; }
+    // A message that entered a USER hook (WH_KEYBOARD) already set EIP.
+    if (ok) { if ((e.get_eip() >>> 0) === parked) e.set_eip(ret); return true; }
     return false;
   }
   // Guest thread 0 on its own pthread (env.wine.threads.start): this JS
