@@ -12,6 +12,11 @@
 //   glow     additive quads: streetlight pools and bulbs, traffic moving
 //            along the roads, aviation beacons, stadium floodlights, runway
 //            chase lights
+//   bloom    render to texture: what is brighter than the threshold (lit
+//            windows, lamps, headlights) goes to a quarter-size surface,
+//            is blurred across and down (two more surfaces, ping-pong),
+//            and added back over the scene into the surface the card shows.
+//            A host without the extra surfaces shows the scene as it is.
 // Day and night come from one clock in the shaders (a 96 s day starting at
 // dusk, off the engine's time slot), the batch repeats, so a still camera
 // costs no JS per frame. A camera move commits a new batch; a city change
@@ -740,6 +745,25 @@ var FS_GLOW = 'precision mediump float;\nvarying vec2 v_uv;\nvarying vec3 v_c;\n
   ' float a=v_ty<0.5?g*g*0.6:g*g*g*1.7+g*0.18;\n' +
   ' gl_FragColor=vec4(v_c*a,1.0); }\n';
 
+// Bloom passes: full-screen quads sampling another surface.
+var VS_POST = 'attribute vec2 a_xy;\nvarying vec2 v_uv;\n' +
+  'void main(){ v_uv=a_xy*0.5+0.5; gl_Position=vec4(a_xy,0.,1.); }\n';
+var FS_BRIGHT = 'precision mediump float;\nvarying vec2 v_uv;\nuniform sampler2D u_src;\nuniform vec2 u_px;\n' +
+  'vec3 tap(vec2 o){ vec3 c=texture2D(u_src,v_uv+o*u_px).rgb; float l=max(c.r,max(c.g,c.b)); return c*smoothstep(0.55,0.95,l); }\n' +
+  'void main(){ gl_FragColor=vec4((tap(vec2(-1.,-1.))+tap(vec2(1.,-1.))+tap(vec2(-1.,1.))+tap(vec2(1.,1.)))*0.25,1.); }\n';
+var FS_BLUR = 'precision mediump float;\nvarying vec2 v_uv;\nuniform sampler2D u_src;\nuniform vec2 u_step;\n' +
+  'void main(){ vec3 c=texture2D(u_src,v_uv).rgb*0.2270;\n' +
+  ' c+=(texture2D(u_src,v_uv+u_step).rgb+texture2D(u_src,v_uv-u_step).rgb)*0.1946;\n' +
+  ' c+=(texture2D(u_src,v_uv+u_step*2.).rgb+texture2D(u_src,v_uv-u_step*2.).rgb)*0.1216;\n' +
+  ' c+=(texture2D(u_src,v_uv+u_step*3.).rgb+texture2D(u_src,v_uv-u_step*3.).rgb)*0.0541;\n' +
+  ' c+=(texture2D(u_src,v_uv+u_step*4.).rgb+texture2D(u_src,v_uv-u_step*4.).rgb)*0.0162;\n' +
+  ' gl_FragColor=vec4(c,1.); }\n';
+// (by night only: sunlit walls would wash out)
+var FS_COMPOSE = PREC + CLOCK + 'varying vec2 v_uv;\nuniform sampler2D u_scene;\nuniform sampler2D u_bloom;\nuniform float u_k;\n' +
+  'void main(){ vec3 c=texture2D(u_scene,v_uv).rgb+texture2D(u_bloom,v_uv).rgb*(u_k*nightK());\n' +
+  ' gl_FragColor=vec4(min(c,vec3(1.)),1.); }\n';
+var BLOOM_K = 1.15;
+
 // ── Resources ───────────────────────────────────────────────────────────
 function resources(env, sw, sh) {
   var gl = env.layers.gl;
@@ -766,12 +790,29 @@ function resources(env, sw, sh) {
     r.aCol = gl.attrib(r.mesh, 'a_col'); r.aWin = gl.attrib(r.mesh, 'a_win');
     r.gCtr = gl.attrib(r.glow, 'a_ctr'); r.gCrn = gl.attrib(r.glow, 'a_crn'); r.gMov = gl.attrib(r.glow, 'a_mov');
     r.gPrm = gl.attrib(r.glow, 'a_prm'); r.gCol = gl.attrib(r.glow, 'a_col');
+    r.post = {};
+    var pb = gl.createProgram(VS_POST, FS_BRIGHT), pl = gl.createProgram(VS_POST, FS_BLUR),
+        pc = gl.createProgram(VS_POST, FS_COMPOSE);
+    if (pb && pl && pc) {
+      r.post = { bright: pb, blur: pl, compose: pc,
+                 bXY: gl.attrib(pb, 'a_xy'), lXY: gl.attrib(pl, 'a_xy'), cXY: gl.attrib(pc, 'a_xy'),
+                 bSrc: gl.uniform(pb, 'u_src'), bPx: gl.uniform(pb, 'u_px'),
+                 lSrc: gl.uniform(pl, 'u_src'), lStep: gl.uniform(pl, 'u_step'),
+                 cScene: gl.uniform(pc, 'u_scene'), cBloom: gl.uniform(pc, 'u_bloom'), cK: gl.uniform(pc, 'u_k'),
+                 cTime: gl.uniform(pc, 'u_time'), cSkew: gl.uniform(pc, 'u_skew') };
+    }
     _r = r; _geoSig = ''; _batchSig = ''; _surfaces = {};
   }
   var key = sw + 'x' + sh;
   if (!_surfaces[key]) {
     var made = gl.createSurface(sw, sh, { depth: true });
     if (!made) return null;
+    // Bloom: two quarter-size surfaces to blur in, one to show
+    if (_r.post.compose) {
+      var qw = Math.max(16, sw >> 2), qh = Math.max(16, sh >> 2);
+      var b1 = gl.createSurface(qw, qh), b2 = gl.createSurface(qw, qh), out = gl.createSurface(sw, sh);
+      if (b1 && b2 && out) made.bloom = { b1: b1, b2: b2, out: out, qw: qw, qh: qh, sw: sw, sh: sh };
+    }
     _surfaces[key] = made;
     _batchSig = '';
   }
@@ -837,7 +878,8 @@ function render(env, s, L, rect, pick, preview) {
   if (!r) return false;
   env.layers.card('pc_night', { cx: rect.x + rect.w / 2, cy: rect.y + rect.h / 2, w: rect.w, h: rect.h,
                                 z: 1, radius: 0, fill: '#0B1020', border: '#0B1020' });
-  if (!env.layers.useTexture('pc_night', r.surf.texture)) { _r = null; return false; }
+  var bl = s.nbloom !== false && r.surf.bloom;
+  if (!env.layers.useTexture('pc_night', bl ? bl.out.texture : r.surf.texture)) { _r = null; return false; }
   var changed = syncGeometry(env, s);
   var f = followed(s);
   var cam = camera(s, L, rect);
@@ -849,7 +891,7 @@ function render(env, s, L, rect, pick, preview) {
   var fl = f ? f.R : [0, 0, 0, 0], fm = f ? [f.m[0], f.m[1], f.m[2], f.k] : [0, 0, 0, 0];
   var proj = f ? M.perspective(FOV, rect.w / rect.h, 0.03, 160) : cam.proj;
   var pv = syncPreview(env, preview);
-  var sig = [r.surf.surface, _geoSig, pv, f ? 'F' + fl.join(',') + fm.join(',') + rect.w + 'x' + rect.h
+  var sig = [r.surf.surface, !!bl, _geoSig, pv, f ? 'F' + fl.join(',') + fm.join(',') + rect.w + 'x' + rect.h
                                        : cam.vp.map(function (x) { return x.toFixed(4); }).join(','), skew, pk.join(',')].join('|');
   if (!changed && sig === _batchSig && _live) return true;
   var b = layerGL(env);
@@ -902,9 +944,28 @@ function render(env, s, L, rect, pick, preview) {
      .attrib(r.gCol, gs.vbo, 3, GSTRIDE, 13)
      .index(gs.ibo).drawElements(TRI, 0, gs.count);
   }
+  if (bl) bloom(b, r.post, r.surf, bl, skew);
   b.commit();
   _batchSig = sig;
   return true;
+}
+
+// Bloom over the scene just drawn: bright pass to b1 (a quarter size, four
+// taps each), blur across into b2 and down back into b1, then scene + b1
+// into the surface the card shows. Each pass samples another surface's
+// texture (render to texture).
+function bloom(b, P, scene, bl, skew) {
+  var STRIP = b.modes.TRIANGLE_STRIP;
+  b.depth(false).cull(false).blend(false);
+  b.target(bl.b1.surface).use(P.bright).attrib(P.bXY, _r.quad, 2, 2, 0)
+   .texture(0, scene.texture, P.bSrc).uniform(P.bPx, [1 / bl.sw, 1 / bl.sh]).draw(STRIP, 0, 4);
+  b.target(bl.b2.surface).use(P.blur).attrib(P.lXY, _r.quad, 2, 2, 0)
+   .texture(0, bl.b1.texture, P.lSrc).uniform(P.lStep, [1.4 / bl.qw, 0]).draw(STRIP, 0, 4);
+  b.target(bl.b1.surface).use(P.blur).attrib(P.lXY, _r.quad, 2, 2, 0)
+   .texture(0, bl.b2.texture, P.lSrc).uniform(P.lStep, [0, 1.4 / bl.qh]).draw(STRIP, 0, 4);
+  b.target(bl.out.surface).use(P.compose).attrib(P.cXY, _r.quad, 2, 2, 0)
+   .texture(0, scene.texture, P.cScene).texture(1, bl.b1.texture, P.cBloom).uniform(P.cK, BLOOM_K)
+   .uniformTime(P.cTime).uniform(P.cSkew, skew).draw(STRIP, 0, 4);
 }
 
 function stats() { return _r && _r.stats; }
