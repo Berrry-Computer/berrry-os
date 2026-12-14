@@ -4358,6 +4358,11 @@ export class Raiser {
     // an inlined tslib __exportStar(m, exports) (x1 exports, x2 the module, x3 / w4 its site): w0 = 0 is "not done
     // here", and the code calls the helper itself (2.1.339 f1830)
     if (/^CallOperation(\.\w+)?->TryReExportFields$/.test(name)) return set('x0', 'w', '0');
+    if (/^ArraySlice\.Whole(?:\.\w+)?$/.test(name)) {
+      const a = val('x1');
+      if (a === null) return fail('stub:ArraySlice-args');
+      return set('x0', 'v', `(Array.isArray(${a}) ? Array.prototype.slice.call(${a}) : 0)`);
+    }
     if (/^ArraySlice(\.\w+)*$/.test(name)) {   // canary: ArraySlice.Bounded.KeepsNoFPRs
       const a = val('x1'), b = this.intExpr({ t: 'reg', k: 'x', i: 2 }, F, usedLocal, false), e = this.intExpr({ t: 'reg', k: 'x', i: 3 }, F, usedLocal, false);
       if (a === null || !b || !e) return fail('stub:ArraySlice-args');
