@@ -1,6 +1,7 @@
 //! berrry-wine part of the bare-metal build (called from build.zig with
-//! -Dwine=true): the wasm2c-compiled Windows guest (build/wine/wa.c, ~33 MB
-//! of C), its generated QuickJS binding (build/wine/wine_bind.c), the glue in
+//! -Dwine=true): the wasm2c-compiled Windows guest (build/wine/wa_0.c ..
+//! wa_<N-1>.c, ~38 MB of C in -Dwine-split=N files, the WINE_SPLIT that
+//! generated them; 1 = one wa.c; docs/wine-split-build.md), its generated QuickJS binding (build/wine/wine_bind.c), the glue in
 //! engine/wine/ and wasm2c's runtime, as one static library at ReleaseFast.
 //!
 //! The generated C comes from `WINE_GEN_ONLY=1 tools/wine/build-wine.sh`
@@ -20,6 +21,7 @@ pub fn add(
     const wine_dir = b.option([]const u8, "wine-dir", "generated guest dir (wa.c, wa.h, wine_bind.c)") orelse "../../build/wine";
     const wabt_dir = b.option([]const u8, "wabt-dir", "wabt checkout (wasm2c runtime)") orelse "../../build/third_party/wabt";
     const simde_dir = b.option([]const u8, "simde-dir", "SIMDe checkout") orelse "../../build/third_party/simde";
+    const split = b.option(u32, "wine-split", "WINE_SPLIT the guest C was generated with (wa_0.c .. wa_<N-1>.c; 1 = wa.c)") orelse 8;
     const w2c = b.pathJoin(&.{ wabt_dir, "wasm2c" });
 
     const wmod = b.createModule(.{
@@ -53,10 +55,18 @@ pub fn add(
         "-Wno-everything",
     };
     wmod.addCSourceFiles(.{ .root = b.path(wine_dir), .files = &.{"wine_bind.c"}, .flags = &flags });
-    // The guest itself, through src/wine_guest.c: wasm2c's atomic
-    // wait/notify calls land in the futex table (berrry_wasm_atomics.h,
-    // tools/wine/patches/wabt-atomic-wait.patch).
-    wmod.addCSourceFiles(.{ .root = b.path("src"), .files = &.{"wine_guest.c"}, .flags = &flags });
+    // The guest itself, with the futex table its atomic wait/notify calls
+    // land in declared first (engine/wine/berrry_wasm_atomics.h;
+    // tools/wine/patches/wabt-atomic-wait.patch), as build-wine.sh does with
+    // -include. The path is relative to this directory: zig opens -include files
+    // from the build root (its cache check), not through the include path.
+    const guest: []const []const u8 = if (split == 1) &.{"wa.c"} else blk: {
+        const names = b.allocator.alloc([]const u8, split) catch @panic("OOM");
+        for (names, 0..) |*n, i| n.* = b.fmt("wa_{d}.c", .{i});
+        break :blk names;
+    };
+    const guest_flags = std.mem.concat(b.allocator, []const u8, &.{ &flags, &.{ "-include", "../../engine/wine/berrry_wasm_atomics.h" } }) catch @panic("OOM");
+    wmod.addCSourceFiles(.{ .root = b.path(wine_dir), .files = guest, .flags = guest_flags });
     wmod.addCSourceFiles(.{ .root = b.path("../../engine/wine"), .files = &.{
         "wine_env.c",           "wine_threads.c",     "wine_audio.c",       "wine_fs.c",
         "berrry_wasm_atomics.c", "gps/gps_service.c", "gps/gps_exec.c",     "gps/gps_gles.c",

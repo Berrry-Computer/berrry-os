@@ -1,6 +1,8 @@
 # Compiling the wine guest's wasm2c output on several cores
 
-Status: design and measurements (2026-12-13). No build script is changed yet.
+Status: steps 1-2 landed (2026-12-14): the cmp guard and `WINE_SPLIT` (default 8)
+are in `tools/wine/build-wine.sh` and every consumer; measured results in
+"Landed: steps 1-2" below. Steps 3-5 are open.
 The benchmark script is `tools/wine/split-bench.sh`.
 
 Summary: wasm2c 1.0.37 already has `--num-outputs N`. With N = 8 and 8
@@ -10,6 +12,77 @@ s). The four wabt patches work unchanged. The guest runs with identical block
 counts and memory hashes. Separately, a `cmp` guard in `tools/wine/build-wine.sh`
 would turn the most common rebuild (a reset wabt tree regenerating a
 byte-identical `wa.c`) into 0 s on every host.
+
+## Landed: steps 1-2 (2026-12-14, guest 3fdef0cc2)
+
+What changed:
+
+- `build-wine.sh` runs wasm2c into `build/wine/w2c.tmp` and moves a file
+  over only when `cmp` says it differs, so a reset wabt tree that writes the
+  same bytes keeps every mtime. The stamp is `wa.sha256` (`<guest sha> n=<N>`;
+  the old `wa.c.sha256` is gone).
+- `WINE_SPLIT` (default 8; 1 = one `wa.c`) passes `--num-outputs N`. The
+  parts are `wa_0.c .. wa_<N-1>.c` plus `wa-impl.h` (no include guard, so
+  they cannot be concatenated into one TU). They compile with up to
+  `WINE_JOBS` (default: core count) clangs through `xargs -P`; each logs to
+  `cc-<name>.log`. C and objects left from another N are deleted, never
+  globbed into a link. `build/wine/wa.list` names the current files.
+- Android.mk reads `wa.list` (ndk-build `-jN` compiles them); the Makefile
+  passes `WINE_SPLIT`. iOS and Mac libs add `-fvisibility=hidden` (0 exported
+  `w2c_wa_*` symbols in the app; the strong hidden `berrry_wine_install` still
+  wins over the weak stub). Kindle wine objects add `-g0`. The host runner,
+  harness, iOS project and Mac build take the printed object list unchanged.
+- Bare metal: `wine_build.zig` compiles the listed files (`-Dwine-split=N`,
+  from `WINE_SPLIT` in `mk-image.sh`) with `-include`
+  `../../engine/wine/berrry_wasm_atomics.h` (relative to `hosts/baremetal`: zig
+  opens it from the build root); `src/wine_guest.c` is deleted.
+  `zig build -Dwine=true` compiles the guest at N = 1 and N = 8 (cold: 448 s
+  and 89 s, load 18-54), then the link fails on both with
+  `undefined symbol: __getrusage_time64` from `js_cpu` in
+  `engine/wine/wine_threads.c` (782f390d1, not this change): open.
+
+Builds, M1, all hosts at N = 1 and N = 8 in one sequential pass each (wall
+of the whole build script, then the guest-compile wall: first `cc-*.log` to
+last `wa*.o`). Load is the 1-min average before / after. The machine ran
+other agents throughout, so walls are noisy; CPU is the steadier column.
+
+| Host | N = 1 build (guest) | load | N = 8 build (guest) | load |
+| --- | --- | --- | --- | --- |
+| host runner (incl. wasm2c) | 88.5 s (66 s) | 14 / 8 | 93.1 s (37 s) | 21 / 22 |
+| Mac app `build-mac.sh` | 122.3 s (108 s) | 8 / 10 | 31.8 s (24 s) | 22 / 18 |
+| `make ndk BERRRY_WINE=1` | 289.7 s (~280 s) | 10 / 11 | 49.4 s (48 s) | 18 / 27 |
+| iOS `build-ios.sh iphoneos` | 144.6 s (99 s) | 11 / 7 | 64.5 s (24 s) | 27 / 22 |
+| Kindle runner (mask, zig cc) | 289.2 s (264 s) | 7 / 24 | see below | |
+
+The host runner row includes wasm2c (the N flip regenerates the C), which
+is why its whole-build gain is small. The Kindle N = 8 pass in the table
+reused objects; the earlier cold N = 8 Kindle build took 327.6 s with a
+221 s guest compile at load 22-36: zig still stalls here (2e), so the
+split does not yet pay off on the Kindle build. Before this change, under
+load ~100, the old single-file host build took 1307.9 s, 1172 s of it the
+one `wa.o`. Object sizes (N = 1 / 8): host 8.2 / 11.6 MB, iOS 10.3 /
+16.5 MB, Kindle 9.1 / 10.2 MB (`-g0`). Android `libvibe.so` is 13.3 MB.
+
+Correctness: `bench-run.sh native` at 20000:10:0:300 on the host runner,
+N = 1 against N = 8, gives identical block counts and memory hashes (the
+values differ from the table above because the guest pin moved):
+
+| App | Blocks | mem hash |
+| --- | --- | --- |
+| dxball | 2,837,088 | f81cafb299867459 |
+| marbles | 5,178,961 | c73129d13f27fde1 |
+| ski32 | 124,605 | b63ba41e68aefe1b |
+
+`tools/wine/test-stack-limit.sh` passes and `scripts/test-android-host.sh`
+passes on the N = 8 tree.
+
+cmp guard: `rm build/third_party/wabt/.berrry-patches`, then
+`build-wine.sh` (host), `build-wine-ios.sh`, `build-wine-mac.sh`, the
+Kindle runner and `make ndk BERRRY_WINE=1`. wabt rebuilt and wasm2c ran
+(29.4 s), no `[wine] cc` line was printed, and the mtimes of `wa.h`,
+`wa-impl.h`, all 8 `wa_i.c` and all 40 `wa_i.o` (host, iOS, Mac, Kindle,
+ndk) were unchanged; ndk-build recompiled only `boot.c` (it embeds the git
+sha) and relinked.
 
 ## 1. Current state
 
@@ -431,10 +504,10 @@ Total: about 45 LOC.
 
 ### Rollout
 
-1. Land the cmp guard alone first (6 LOC). Check it: reset wabt, then
+1. Done (4894ec2a). Land the cmp guard alone first (6 LOC). Check it: reset wabt, then
    confirm that `ios-iphoneos/wa.o` keeps its mtime and ndk-build prints no
    `Compile ... wa.c`.
-2. Land `--num-outputs 8` behind `WINE_SPLIT` (default 8). Run the
+2. Done (f2bfea88). Land `--num-outputs 8` behind `WINE_SPLIT` (default 8). Run the
    hash-checked bench (`bench-run.sh native`, dxball/marbles/ski32 at
    20000:10:0:300) on the host runner, and `tools/wine/test-stack-limit.sh`.
 3. Build iOS (`scripts/ios-setup-device.sh`), the Mac app (`build-mac.sh`),

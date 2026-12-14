@@ -20,7 +20,9 @@ GLINC="${2:-}"
 MIN_MACOS="${BERRRY_MAC_MIN:-14.0}"
 DIR="$ROOT/build/wine/mac-$ARCH${GLINC:+-angle}"
 mkdir -p "$DIR"
-XF="${WINE_CFLAGS:-}"
+# -fvisibility=hidden: keep the split guest's ~21k global w2c_wa_* symbols
+# (docs/wine-split-build.md) out of the app's export trie.
+XF="-fvisibility=hidden ${WINE_CFLAGS:-}"
 [ -n "$GLINC" ] && XF="$XF -I$GLINC"
 OBJS="$(CC="xcrun clang -target $ARCH-apple-macos$MIN_MACOS" \
   WINE_CFLAGS="$XF" WINE_OBJ_DIR="$DIR" "$ROOT/tools/wine/build-wine.sh")"

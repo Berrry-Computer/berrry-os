@@ -143,7 +143,9 @@ esac
 #   bounds  wasm2c's explicit compare-and-trap per access and its per-call
 #           depth counter (the build before 2026-12-13; for A/B)
 # -U__ARM_FEATURE_CRYPTO: SIMDe would use poly128_t, which 32-bit arm_neon.h
-# does not have.
+# does not have. -g0: zig cc emits full debug info by default, which doubles
+# the guest's compile CPU and the link strips anyway (-s;
+# docs/wine-split-build.md 2e).
 WINE_OBJS=""
 KINDLE_WINE_OBJS=""
 if [ "${BERRRY_WINE:-0}" = "1" ] && [ "$build_kind" = "host" ]; then
@@ -162,7 +164,7 @@ if [ "${BERRRY_WINE:-0}" = "1" ] && [ "$build_kind" = "kindle" ]; then
     *) echo "WINE_MEMCHECK=${WINE_MEMCHECK} (mask or bounds)" >&2; exit 1 ;;
   esac
   KINDLE_WINE_OBJS="$(QJS_DIR="$QJS_DIR" CC="zig cc -target arm-linux-musleabihf -mcpu=cortex_a53 -mfloat-abi=hard" \
-    WINE_CFLAGS="$KINDLE_MEMCHECK -U__ARM_FEATURE_CRYPTO ${WINE_CFLAGS:-}" WINE_OBJ_DIR="$ROOT/build/wine/kindle-${WINE_MEMCHECK:-mask}" \
+    WINE_CFLAGS="$KINDLE_MEMCHECK -U__ARM_FEATURE_CRYPTO -g0 ${WINE_CFLAGS:-}" WINE_OBJ_DIR="$ROOT/build/wine/kindle-${WINE_MEMCHECK:-mask}" \
     "$ROOT/tools/wine/build-wine.sh")"
   OUT="$ARTIFACT_DIR/berrry-js-runner-wine${BERRRY_WINE_SUFFIX:-}"
 fi
