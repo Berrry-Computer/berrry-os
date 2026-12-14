@@ -4817,6 +4817,11 @@ export class Raiser {
       if (nm === null || base === null) return fail('stub:DeleteById-args');
       return set('x0', 'i', `$delete(${base}, ${JSON.stringify(nm)}, ${m[1] === 'Strict'})`);
     }
+    if ((m = /^DeleteByValCached\.(Strict|Sloppy)$/.exec(name))) {
+      const base = val('x0'), key = val('x1');
+      if (base === null || key === null) return fail('stub:DeleteByVal-args');
+      return set('x0', 'i', `$delete(${base}, ${key}, ${m[1] === 'Strict'})`);
+    }
     // ---- a method called by name: the per-site thunk loads the identifier into w9; receiver x8, arguments x0..
     // a method call by a site's name: this = x8, arguments x0..
     if ((m = /^CallMethodAtSite\w*\.\w*Under(?:Any)?Name\w*\.n(\d+)$/.exec(name))) {   // AnyName: the same site name, no column fast path
@@ -6172,7 +6177,7 @@ ${this.heap.prelude()}  const G = {};
   const $privHas = (o, t, i) => (o !== null && (typeof o === "object" || typeof o === "function") && $privMap(t, i).has(o));
   const $privGet = (o, t, i) => { const w = $privMap(t, i); if (!w.has(o)) throw new TypeError("Cannot read private member from an object whose class did not declare it"); return w.get(o); };
   const $privSet = (o, t, i, v) => { const w = $privMap(t, i); if (!w.has(o)) throw new TypeError("Cannot write private member to an object whose class did not declare it"); w.set(o, v); };
-  const $delete = (o, k, strict) => { if (o === null || o === undefined) throw new TypeError("Cannot convert undefined or null to object"); if (typeof o !== "object" && typeof o !== "function") return 1; if (Reflect.deleteProperty(o, k)) return 1; if (strict) throw new TypeError("Unable to delete property."); return 0; };
+  const $delete = (o, k, strict) => { if (o === null || o === undefined) throw new TypeError("Cannot convert undefined or null to object"); if (Reflect.deleteProperty(Object(o), k)) return 1; if (strict) throw new TypeError("Unable to delete property."); return 0; };
   const $gget = (n) => { if (!(n in globalThis)) throw new ReferenceError(n + " is not defined"); return globalThis[n]; };
 const $gset = (n, v, strict) => { if (strict && !(n in globalThis)) throw new ReferenceError(n + " is not defined"); globalThis[n] = v; };
 const $proxies = new WeakSet();   // proxies made by raised code (a JSType test asks for them)
