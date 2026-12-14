@@ -3081,13 +3081,12 @@ export class Raiser {
     return false;
   }
 
-  /** A layout guard whose fall-through indexes a field-offset table and whose miss passes the object to a direct call. */
+  /** A layout guard whose fall-through indexes a field-offset table and whose miss shares the shape guards' target. */
   hasLayoutReadFallback(branch, object) {
-    const at = branch.sem.br.target, word = (pc) => decode(this.img.word(pc), pc);
-    if (at < 0 || at + 12 > this.img.codeSize) return false;
-    const move = word(at), call = word(at + 4), rejoin = word(at + 8);
-    if (move.mnemonic !== 'mov' || rk(move.ops[0]) !== 'x1' || rk(move.ops[1]) !== object
-        || call.mnemonic !== 'bl' || !this.startSet.has(call.sem.br.target) || rejoin.mnemonic !== 'b') return false;
+    if (branch.addr < 12) return false;
+    const word = (pc) => decode(this.img.word(pc), pc), miss = branch.sem.br.target;
+    const range = word(branch.addr - 12), member = word(branch.addr - 8);
+    if (range.mnemonic !== 'b.hs' || member.mnemonic !== 'tbz' || range.sem.br.target !== miss || member.sem.br.target !== miss) return false;
     for (let d = 4; d <= 64 && branch.addr + d + 20 <= this.img.codeSize; d += 4) {
       const pc = branch.addr + d, page = word(pc);
       if (page.sem.br) break;
@@ -4597,6 +4596,23 @@ export class Raiser {
       if (t === null || src === null || !z('x3') || !z('x5')) return fail('stub:CopyDataProperties-args');
       if (emitting) st(`$copyData(${t}, ${src});`);
       return;
+    }
+    // A spread followed by definitions: the frame buffer has a header word, the identifier words,
+    // then the same number of JS values. The other operand selects the native copy cache.
+    if (/->CopyObjectAndDefine$/.test(name)) {
+      const source = val('x1'), count = F.x3?.k === 'c' ? Number(F.x3.v & 0xffffffffn) : null;
+      const buffer = F.x4;
+      if (source === null || count === null || count > 1024 || buffer?.k !== 'sp') return fail('stub:CopyObjectAndDefine-args');
+      const entries = [];
+      for (let k = 0; k < count; k++) {
+        const keyWord = F['@' + spSlot(buffer.off + 8 * (k + 1))];
+        const key = keyWord?.k === 'c' ? this.keyOfIdentifier(Number(keyWord.v & 0xffffffffn)) : null;
+        const slot = spSlot(buffer.off + 8 * (count + k + 1)), fact = F['@' + slot];
+        const value = fact?.k === 'c' ? this.constAs(fact.v, 'v', slot) : fact?.k === 'rt' ? usedLocal(slot) : null;
+        if (key === null || value === null) return fail('stub:CopyObjectAndDefine-entries');
+        entries.push(`[${key}]: ${value}`);
+      }
+      return set('x0', 'v', `({...${source}${entries.length ? ', ' + entries.join(', ') : ''}})`);
     }
     // object spread ({...src}): x1 = the target, x2 = the source -> x0 = the target
     if (/^CopyAllDataProperties(\.|$)/.test(name)) {
