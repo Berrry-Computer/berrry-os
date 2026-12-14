@@ -2051,7 +2051,7 @@ export class Raiser {
               setRt(d, 'w', `(${ea.e} >>> ${lsb}) & ${2 ** wd - 1}`); continue;
             }
           }
-          if (['add', 'sub', 'mul', 'and', 'orr', 'eor', 'lsl', 'lsr', 'asr', 'sxtw', 'neg', 'madd', 'msub', 'sdiv', 'udiv', 'mneg', 'mvn'].includes(m)) {
+          if (['add', 'sub', 'mul', 'and', 'orr', 'eor', 'lsl', 'lsr', 'asr', 'sxtw', 'neg', 'madd', 'msub', 'sdiv', 'udiv', 'mneg', 'mvn'].includes(m) || (m === 'ror' && isW(o[0]))) {
             const w = isW(o[0]);
             const a = o[1], b = o[2];
             // tag boxing/unboxing that is the identity on JS values: orr/add with the number tag register
@@ -2139,6 +2139,7 @@ export class Raiser {
                 case 'lsl': e = `${A} << ${Bv}`; break;
                 case 'lsr': e = `(${A} >>> ${Bv}) | 0`; break;
                 case 'asr': e = `${A} >> ${Bv}`; break;
+                case 'ror': e = `(${A} >>> ${Bv}) | (${A} << -(${Bv}))`; break;
                 case 'neg': e = `-${A} | 0`; break;
                 case 'mvn': e = `~${A}`; break;
                 case 'sdiv': e = `${Bv} === 0 ? 0 : (${A} / ${Bv}) | 0`; break;
@@ -2552,6 +2553,7 @@ export class Raiser {
       case 'add': return (a + b) & mask; case 'sub': return (a - b) & mask; case 'mul': return (a * b) & mask;
       case 'and': return a & b; case 'orr': return a | b; case 'eor': return a ^ b;
       case 'lsl': return (a << b) & mask; case 'lsr': return a >> b; case 'asr': return s(a) >> b & mask;
+      case 'ror': { const count = b & 31n; return ((a >> count) | (a << (32n - count))) & mask; }
       case 'neg': return (-a) & mask; case 'mvn': return ~a & mask; case 'sxtw': return BigInt.asIntN(32, a) & M64;
       default: return null;
     }
