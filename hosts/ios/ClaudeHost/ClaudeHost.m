@@ -48,6 +48,19 @@
 // goes through the prefixed stand-ins; Foundation reads map by hand.
 #include "../../../tools/ios/vfs/berrry_vfs_redirect.h"
 
+// -fileSystemRepresentation throws (NSInvalidArgumentException) for an empty
+// string or one with no file-system form, and an exception escaping a JS
+// callback aborts the whole app (Berrry-2026-12-13-175211: unixConnect with
+// such a path). Node code hands us whatever path it has, so every syscall
+// path goes through here: nil stays NULL, a bad path becomes "" and the call
+// fails with ENOENT like it would on Linux.
+static const char *FS(NSString *s) {
+    if (!s) return NULL;
+    if (![s isKindOfClass:[NSString class]] || !s.length) return "";
+    @try { return s.fileSystemRepresentation; }
+    @catch (NSException *e) { return ""; }
+}
+
 // Per-thread working directory (libsystem_pthread; not in the iOS headers).
 // A run keeps its cwd on its JS thread, so runs in one process do not move
 // each other's.
@@ -421,7 +434,7 @@ static NSArray *statArray(const struct stat *st) {
     __weak BerrryClaudeHost *weakSelf = self;
     JSContext *ctx = _ctx;
     host[@"readFile"] = ^JSValue *(NSString *path) {
-        int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+        int fd = open(FS(path), O_RDONLY | O_CLOEXEC);
         if (fd < 0) { throwErrno(errno, @"open", path); return nil; }
         struct stat st;
         if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) { close(fd); throwErrno(EISDIR, @"read", path); return nil; }
@@ -443,7 +456,7 @@ static NSArray *statArray(const struct stat *st) {
         if (!data) {
             NSError *u = error.userInfo[NSUnderlyingErrorKey];
             int e = [u.domain isEqual:NSPOSIXErrorDomain] ? (int)u.code : ENOENT;
-            struct stat st; if (stat(path.fileSystemRepresentation, &st) == 0 && S_ISDIR(st.st_mode)) e = EISDIR;
+            struct stat st; if (stat(FS(path), &st) == 0 && S_ISDIR(st.st_mode)) e = EISDIR;
             throwErrno(e, @"open", path); return nil;
         }
         NSString *s = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
@@ -454,7 +467,7 @@ static NSArray *statArray(const struct stat *st) {
     // string: no UTF-16 copy of tens of MB. Non-ASCII -> undefined.
     host[@"readFileAscii"] = ^JSValue *(NSString *path) {
         JSContext *ctx = JSContext.currentContext;
-        int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+        int fd = open(FS(path), O_RDONLY | O_CLOEXEC);
         if (fd < 0) { throwErrno(errno, @"open", path); return nil; }
         struct stat st;
         if (fstat(fd, &st) || S_ISDIR(st.st_mode)) { close(fd); throwErrno(EISDIR, @"read", path); return nil; }
@@ -489,7 +502,7 @@ static NSArray *statArray(const struct stat *st) {
             int err = 0;
             char *buf = NULL;
             size_t got = 0;
-            int fd = open(fsPath.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+            int fd = open(FS(fsPath), O_RDONLY | O_CLOEXEC);
             struct stat st;
             if (fd < 0) err = errno;
             else if (fstat(fd, &st) || S_ISDIR(st.st_mode)) err = EISDIR;
@@ -530,7 +543,7 @@ static NSArray *statArray(const struct stat *st) {
         });
     };
     host[@"writeFile"] = ^(NSString *path, JSValue *data, int flags, int mode) {
-        int fd = open(path.fileSystemRepresentation, flags | O_CLOEXEC, mode ?: 0666);
+        int fd = open(FS(path), flags | O_CLOEXEC, mode ?: 0666);
         if (fd < 0) { throwErrno(errno, @"open", path); return; }
         Bytes b = bytesOf(data);
         size_t off = 0;
@@ -543,7 +556,7 @@ static NSArray *statArray(const struct stat *st) {
     };
     host[@"stat"] = ^JSValue *(NSString *path, BOOL follow, BOOL throwIfMissing) {
         struct stat st;
-        int r = follow ? stat(path.fileSystemRepresentation, &st) : lstat(path.fileSystemRepresentation, &st);
+        int r = follow ? stat(FS(path), &st) : lstat(FS(path), &st);
         if (r) {
             if (!throwIfMissing && (errno == ENOENT || errno == ENOTDIR)) return [JSValue valueWithUndefinedInContext:JSContext.currentContext];
             throwErrno(errno, follow ? @"stat" : @"lstat", path); return nil;
@@ -556,7 +569,7 @@ static NSArray *statArray(const struct stat *st) {
         return [JSValue valueWithObject:statArray(&st) inContext:JSContext.currentContext];
     };
     host[@"readdir"] = ^JSValue *(NSString *path) {
-        DIR *d = opendir(path.fileSystemRepresentation);
+        DIR *d = opendir(FS(path));
         if (!d) { throwErrno(errno, @"scandir", path); return nil; }
         NSMutableArray *out = [NSMutableArray array];
         struct dirent *e;
@@ -568,51 +581,51 @@ static NSArray *statArray(const struct stat *st) {
         return [JSValue valueWithObject:out inContext:JSContext.currentContext];
     };
     host[@"mkdir"] = ^(NSString *path, int mode) {
-        if (mkdir(path.fileSystemRepresentation, mode ?: 0777)) throwErrno(errno, @"mkdir", path);
+        if (mkdir(FS(path), mode ?: 0777)) throwErrno(errno, @"mkdir", path);
     };
-    host[@"rmdir"] = ^(NSString *path) { if (rmdir(path.fileSystemRepresentation)) throwErrno(errno, @"rmdir", path); };
-    host[@"unlink"] = ^(NSString *path) { if (unlink(path.fileSystemRepresentation)) throwErrno(errno, @"unlink", path); };
+    host[@"rmdir"] = ^(NSString *path) { if (rmdir(FS(path))) throwErrno(errno, @"rmdir", path); };
+    host[@"unlink"] = ^(NSString *path) { if (unlink(FS(path))) throwErrno(errno, @"unlink", path); };
     host[@"rename"] = ^(NSString *from, NSString *to) {
-        if (rename(from.fileSystemRepresentation, to.fileSystemRepresentation)) throwErrno(errno, @"rename", from);
+        if (rename(FS(from), FS(to))) throwErrno(errno, @"rename", from);
     };
     host[@"realpath"] = ^NSString *(NSString *path) {
         char buf[PATH_MAX];
-        if (!realpath(path.fileSystemRepresentation, buf)) { throwErrno(errno, @"realpath", path); return nil; }
+        if (!realpath(FS(path), buf)) { throwErrno(errno, @"realpath", path); return nil; }
         return @(buf);
     };
     host[@"readlink"] = ^NSString *(NSString *path) {
-        char buf[PATH_MAX]; ssize_t n = readlink(path.fileSystemRepresentation, buf, sizeof buf - 1);
+        char buf[PATH_MAX]; ssize_t n = readlink(FS(path), buf, sizeof buf - 1);
         if (n < 0) { throwErrno(errno, @"readlink", path); return nil; }
         buf[n] = 0; return @(buf);
     };
     host[@"symlink"] = ^(NSString *target, NSString *path) {
-        if (symlink(target.fileSystemRepresentation, path.fileSystemRepresentation)) throwErrno(errno, @"symlink", path);
+        if (symlink(FS(target), FS(path))) throwErrno(errno, @"symlink", path);
     };
     host[@"access"] = ^(NSString *path, int mode) {
-        if (access(path.fileSystemRepresentation, mode)) throwErrno(errno, @"access", path);
+        if (access(FS(path), mode)) throwErrno(errno, @"access", path);
     };
-    host[@"chmod"] = ^(NSString *path, int mode) { if (chmod(path.fileSystemRepresentation, mode)) throwErrno(errno, @"chmod", path); };
+    host[@"chmod"] = ^(NSString *path, int mode) { if (chmod(FS(path), mode)) throwErrno(errno, @"chmod", path); };
     host[@"utimes"] = ^(NSString *path, double atime, double mtime) {
         struct timeval tv[2] = {{(time_t)atime, (int)((atime - (time_t)atime) * 1e6)}, {(time_t)mtime, (int)((mtime - (time_t)mtime) * 1e6)}};
-        if (utimes(path.fileSystemRepresentation, tv)) throwErrno(errno, @"utime", path);
+        if (utimes(FS(path), tv)) throwErrno(errno, @"utime", path);
     };
-    host[@"truncate"] = ^(NSString *path, double len) { if (truncate(path.fileSystemRepresentation, (off_t)len)) throwErrno(errno, @"truncate", path); };
+    host[@"truncate"] = ^(NSString *path, double len) { if (truncate(FS(path), (off_t)len)) throwErrno(errno, @"truncate", path); };
     host[@"ftruncate"] = ^(int fd, double len) { if (ftruncate(fd, (off_t)len)) throwErrno(errno, @"ftruncate", nil); };
     host[@"fsync"] = ^(int fd) { if (fsync(fd)) throwErrno(errno, @"fsync", nil); };
     host[@"copyFile"] = ^(NSString *from, NSString *to, int flags) {
         NSData *d = [NSData dataWithContentsOfFile:BerrryRealPath(from)];
         if (!d) { throwErrno(ENOENT, @"copyfile", from); return; }
-        int fd = open(to.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC | ((flags & 1) ? O_EXCL : 0), 0666);
+        int fd = open(FS(to), O_WRONLY | O_CREAT | O_TRUNC | ((flags & 1) ? O_EXCL : 0), 0666);
         if (fd < 0) { throwErrno(errno, @"copyfile", to); return; }
         write(fd, d.bytes, d.length); close(fd);
     };
     host[@"mkdtemp"] = ^NSString *(NSString *prefix) {
-        char *buf = strdup([prefix stringByAppendingString:@"XXXXXX"].fileSystemRepresentation);
+        char *buf = strdup(FS([prefix stringByAppendingString:@"XXXXXX"]));
         if (!mkdtemp(buf)) { free(buf); throwErrno(errno, @"mkdtemp", prefix); return nil; }
         NSString *s = @(buf); free(buf); return s;
     };
     host[@"open"] = ^JSValue *(NSString *path, int flags, int mode) {
-        int fd = open(path.fileSystemRepresentation, flags | O_CLOEXEC, mode ?: 0666);
+        int fd = open(FS(path), flags | O_CLOEXEC, mode ?: 0666);
         if (fd < 0) { throwErrno(errno, @"open", path); return nil; }
         return [JSValue valueWithInt32:fd inContext:JSContext.currentContext];
     };
@@ -657,7 +670,7 @@ static NSArray *statArray(const struct stat *st) {
 - (void)installProcess:(JSValue *)host {
     __weak BerrryClaudeHost *weakSelf = self;
     host[@"cwd"] = ^NSString *{ char b[PATH_MAX]; return getcwd(b, sizeof b) ? @(b) : @"/"; };
-    host[@"chdir"] = ^(NSString *path) { if (threadChdir(path.fileSystemRepresentation)) throwErrno(errno, @"chdir", path); };
+    host[@"chdir"] = ^(NSString *path) { if (threadChdir(FS(path))) throwErrno(errno, @"chdir", path); };
     host[@"now"] = ^double { return nowMs(); };
     host[@"hrtime"] = ^double { return monotonicNs(); };
     host[@"rss"] = ^double { return residentBytes(); };
@@ -1019,7 +1032,7 @@ static SecKeyAlgorithm secAlgorithm(NSString *name) {
     // -> [0, id] or [errno, 0, code, message]
     host[@"watchStart"] = ^NSArray *(NSString *path) {
         BerrryClaudeHost *s = weakSelf;
-        int fd = open(path.fileSystemRepresentation, O_EVTONLY | O_CLOEXEC);
+        int fd = open(FS(path), O_EVTONLY | O_CLOEXEC);
         if (fd < 0) { int e = errno; return @[@(e), @0, @(errnoName(e)), @(strerror(e))]; }
         dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, fd,
             DISPATCH_VNODE_DELETE | DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_ATTRIB |
@@ -1155,7 +1168,7 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
         for (NSUInteger i = 0; i < argc; i++) cargv[i] = argv[i].UTF8String;
         for (NSUInteger i = 0; i < env.count; i++) cenv[i] = env[i].UTF8String;
         BerrryProcess p;
-        int r = s->_processAPI.start((int)argc, cargv, cenv, cwd.fileSystemRepresentation, &p);
+        int r = s->_processAPI.start((int)argc, cargv, cenv, FS(cwd), &p);
         free(cargv); free(cenv);
         if (r) return r;
         BerrryClaudeChild *child = [BerrryClaudeChild new];
@@ -1201,7 +1214,7 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
         for (NSUInteger i = 0; i < argc; i++) cargv[i] = argv[i].UTF8String;
         for (NSUInteger i = 0; i < env.count; i++) cenv[i] = env[i].UTF8String;
         BerrryProcess p;
-        int r = s->_processAPI.start((int)argc, cargv, cenv, cwd.fileSystemRepresentation, &p);
+        int r = s->_processAPI.start((int)argc, cargv, cenv, FS(cwd), &p);
         free(cargv); free(cenv);
         if (r) return [JSValue valueWithInt32:r inContext:ctx];
         Bytes in = bytesOf(input);
@@ -1334,15 +1347,15 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
     @synchronized (_sockets) {
         for (NSNumber *fd in _sockets.allValues) shutdown(fd.intValue, SHUT_RDWR);
         [_sockets removeAllObjects];
-        for (NSString *path in _unixPaths.allValues) unlink(path.fileSystemRepresentation);
+        for (NSString *path in _unixPaths.allValues) unlink(FS(path));
         [_unixPaths removeAllObjects];
     }
 }
 
 static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
     memset(a, 0, sizeof *a);
-    const char *p = BerrryRealPath(path).fileSystemRepresentation;
-    size_t n = strlen(p);
+    const char *p = FS(BerrryRealPath(path));
+    size_t n = p ? strlen(p) : 0;
     if (!n || n >= sizeof a->sun_path) return NO;
     a->sun_family = AF_UNIX;
     memcpy(a->sun_path, p, n);
@@ -1546,7 +1559,7 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
         BOOL prewrapped = NO;
         {
             char head[512] = {0};
-            int hfd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+            int hfd = open(FS(path), O_RDONLY | O_CLOEXEC);
             ssize_t hn = hfd >= 0 ? pread(hfd, head, sizeof head - 1, 0) : -1;
             if (hfd >= 0) close(hfd);
             char *nl = hn > 0 ? strchr(head, '\n') : NULL;
@@ -1565,7 +1578,7 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
             s->_compileTimes = [@[@0, @(t2 - t0), @(nowMs() - t2), @NO] mutableCopy];
             return fn;
         }
-        int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+        int fd = open(FS(path), O_RDONLY | O_CLOEXEC);
         if (fd < 0) { throwErrno(errno, @"open", path); return nil; }
         struct stat st;
         if (fstat(fd, &st) || st.st_size <= 0) { close(fd); throwErrno(EINVAL, @"read", path); return nil; }
@@ -1613,7 +1626,7 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
 
 - (int)run {
     @autoreleasepool {
-        if (_directory.length) threadChdir(_directory.fileSystemRepresentation);
+        if (_directory.length) threadChdir(FS(_directory));
         _startMs = nowMs();
         _ctx = [JSContext new];
         _ctx.name = @"claude";
