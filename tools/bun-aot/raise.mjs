@@ -1535,11 +1535,21 @@ export class Raiser {
               const n = m.endsWith('b') ? 1 : m.endsWith('h') ? 2 : isW(o[0]) ? 4 : 8, sv = usedLocal(br);
               setRt(d, 'w', `$chars(${sv}[0], ${sv}[1] + ${mem.disp || 0}, ${n})`); continue;
             }
-            if (mem.index && base && base.k === 'ifld' && base.name === 'closureTable' && m.startsWith('ld') && isW(o[0]) && F[rk(mem.index)] && F[rk(mem.index)].k === 'c') {
-              // the table index is a slot, not the closure number: in an image without records the number is the
-              // one the empty-slot path passes to ClosureOfTable (x1); 2.1.339 f101: slot 0x8ef, closure 0xaad
-              const nx = c.ins[k + 1], num = this.noRecords && nx && nx.mnemonic === 'cbz' && rk(nx.ops[0]) === d ? this.closureOfTableAt(nx.sem.br.target) : null;
-              F[d] = num !== null ? { k: 'ctw', n: num, num: true } : { k: 'ctw', n: Number(F[rk(mem.index)].v) }; continue;
+            if (mem.index && m === 'ldr' && isW(o[0])) {
+              const index = F[rk(mem.index)];
+              // In the commuted form the byte offset is already scaled and the table is the index register.
+              const tableOnBase = base?.k === 'ifld' && base.name === 'closureTable';
+              const tableOnIndex = index?.k === 'ifld' && index.name === 'closureTable';
+              const bytes = tableOnBase && index?.k === 'c' ? index.v << BigInt(mem.amt || 0)
+                : tableOnIndex && base?.k === 'c' && !mem.amt ? base.v : null;
+              if (bytes !== null && bytes >= 0n && bytes % 4n === 0n && bytes / 4n <= 0xffffffffn) {
+                // The empty-slot path passes the closure number to ClosureOfTable in x1.
+                const nx = c.ins[k + 1], num = this.noRecords && nx?.mnemonic === 'cbz' && rk(nx.ops[0]) === d ? this.closureOfTableAt(nx.sem.br.target) : null;
+                if (num !== null || tableOnBase || !this.noRecords) {
+                  F[d] = num !== null ? { k: 'ctw', n: num, num: true } : { k: 'ctw', n: Number(bytes / 4n) };
+                  continue;
+                }
+              }
             }
             // a closure's captured values (words 2.. of the callee cell; x10 at entry)
             if (base && base.k === 'rt' && base.callee && m.startsWith('ld') && (m === 'ldur' || m === 'ldr') && !isW(o[0]) && !mem.index && (mem.disp || 0) >= 16 && (mem.disp || 0) % 8 === 0) {
@@ -1952,6 +1962,20 @@ export class Raiser {
           // a structure id mixed with a JS value (`eor w2, wSid, wProto; ubfx`): the row of Object.setPrototypeOf's
           // transition cache (2.1.339 f144), which raised code never fills
           if (m === 'eor' && [o[1], o[2]].every((q) => q && q.t === 'reg' && F[rk(q)]) && [o[1], o[2]].some((q) => F[rk(q)].k === 'sid') && [o[1], o[2]].some((q) => F[rk(q)].k === 'rt' && F[rk(q)].t === 'v')) { F[d] = { k: 'vhash' }; continue; }
+          // The null-prototype form hashes the structure id with the constant JSValue for null.
+          // Check the table load and row address before treating the probe as an empty-cache read.
+          if (m === 'eor' && isW(o[0]) && o[2].t === 'imm' && Number(o[2].v) === 2
+              && F[rk(o[1])]?.k === 'sid' && this.desc.structure?.prototypeTransitionCache !== undefined) {
+            const [bits, load, row] = c.ins.slice(k + 1, k + 4);
+            if (bits?.mnemonic === 'ubfx' && rk(bits.ops[1]) === d
+                && /^ldu?r$/.test(load?.mnemonic) && rk(load.ops[1].base) === 'x26'
+                && load.ops[1].disp === this.desc.structure.prototypeTransitionCache
+                && row?.mnemonic === 'add' && rk(row.ops[1]) === rk(load.ops[0])
+                && rk(row.ops[2]) === rk(bits.ops[0]) && row.ops[2].shift === 'lsl' && row.ops[2].amt === 4) {
+              F[d] = { k: 'vhash' };
+              continue;
+            }
+          }
           // ---- integer ALU
           if (m === 'sub' && o[2].t === 'imm' && !o[2].shift && F[rk(o[1])] && F[rk(o[1])].k === 'jt' && F[rk(o[1])].sub === undefined) { F[d] = { ...F[rk(o[1])], sub: Number(o[2].v) }; continue; }
           // a string's impl word & 1 (the rope bit): never a rope in raised code (same as `tbz x, #0` below). The
@@ -2621,6 +2645,11 @@ export class Raiser {
       // null 2 after), never in a raised object (2.1.339 f1727 checks each before publishing the object)
       if (sf && sf.k === 'rt' && sf.boolByte) return m === 'cbnz';
       if (sf && sf.k === 'rt' && sf.orZero) return `${usedLocal(r)} ${m === 'cbz' ? '===' : '!=='} 0`;   // a name or 0 (EnumeratorNext)
+      // A static cache can still hold the initial empty word even after its stored value acquired a JS type.
+      if (sf?.k === 'rt' && sf.t === 'v' && sf.staticSlot && !isW(i.ops[0])
+          && this.missCalls(m === 'cbz' ? i.sem.br.target : i.addr + 4, /->(?:ModuleBuiltinCell|GetModuleNamespace|NewTemplateObject|SharedRegExpLiteral)$/)) {
+        return `${usedLocal(r)} ${m === 'cbz' ? '===' : '!=='} 0`;
+      }
       if (sf && sf.k === 'rt' && sf.t === 'v' && isW(i.ops[0])) return `(${usedLocal(r)} | 0) ${m === 'cbz' ? '===' : '!=='} 0`;   // the int32 payload of a value the code proved int32
       if (sf && (sf.k === 'csite' || sf.k === 'ctw')) return m === 'cbnz';   // a site constant's cache word: already made
       if (sf && sf.k === 'rt' && (sf.t === 'v' || sf.t === 'bf')) return m === 'cbnz';
@@ -3666,7 +3695,10 @@ export class Raiser {
     for (let k = 0; k < 8; k++, a += 4) {
       const x = decode(this.img.word(a), a), o = x.ops || [];
       if (x.mnemonic === 'mov' && o[0] && o[0].r === 'x1' && o[1] && o[1].t === 'imm') x1 = Number(o[1].v);
-      else if (x.mnemonic === 'movk' && o[0] && o[0].r === 'x1' && x1 !== null && o[1] && o[1].t === 'imm') x1 += Number(o[1].v) * 2 ** Number(o[1].shift ? o[1].shift.amount || o[1].shift : 0);
+      else if (x.mnemonic === 'movk' && o[0] && o[0].r === 'x1' && x1 !== null && o[1] && o[1].t === 'imm') {
+        const shift = immShift(o[1]), mask = 0xffffn << BigInt(shift);
+        x1 = Number((BigInt(x1) & ~mask) | (BigInt(o[1].v) << BigInt(shift)));
+      }
       else if (x.mnemonic === 'bl') return x1 !== null && /^ClosureOfTable$/.test(this.stubName(x.sem.br.target) || '') ? x1 : null;
     }
     return null;

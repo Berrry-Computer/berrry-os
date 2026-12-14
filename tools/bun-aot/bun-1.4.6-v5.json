@@ -640,7 +640,7 @@
   "note": "CallDirectFunction.WithFrame: w9 = a byte index into the direct-function table ([x26 + 0x34a0] in 2.1.339), x0 = the global object, x1.. the arguments, 0 back on an exception. 1544: Object.entries for a destructuring loop, the pairs flattened (m17-clone)"
  },
  "structure": {
-  "heapBaseStatic": -16, "prototype": 56,
+  "heapBaseStatic": -16, "prototype": 56, "prototypeTransitionCache": 9680,
   "note": "a cell's Structure is its structure id (u32 at 0) or'd with the structure heap base (the static word at x26 - 0x10); the Structure's prototype is the word at +0x38 (Object.getPrototypeOf inlined: 2.1.339 f144, canary m17-protoof)"
  },
  "enumerator": {
