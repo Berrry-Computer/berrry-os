@@ -2281,6 +2281,21 @@ the wine-assembly checkout is still where `stage-data.py` gets fonts, icons
 and programs. `build-wine.sh` writes `wa.c`/`wa.h` atomically, and the glue
 objects depend on `wa.h`, because `sizeof(w2c_wa)` changes with the module.
 
+The local cursor fix in `tools/wine/patches/wine-assembly-cursor-planes.patch`
+applies to `3fdef0cc2`. In this revision CreateCursor stacks the XOR plane
+first even though CreateBitmap stores rows top-down. The guest interprets
+the transparent padding of SDL's cursor as opaque white. To try the fix on
+the Mac, run these commands from the Berrry OS checkout with
+`WINE_ASSEMBLY_REPO` set to the local wine-assembly checkout:
+
+```sh
+git clone --no-checkout "$WINE_ASSEMBLY_REPO" build/wa-cursor
+git -C build/wa-cursor checkout --detach 3fdef0cc2
+git -C build/wa-cursor apply "$PWD/tools/wine/patches/wine-assembly-cursor-planes.patch"
+(cd build/wa-cursor && bash tools/build.sh)
+WINE_WASM="$PWD/build/wa-cursor/build/wine-assembly.compat.wasm" scripts/build-app.sh wine mac
+```
+
 Pin-bump checklist (from the e8e4bd206 move, where a changed meaning of an
 existing import, not a new one, broke Minesweeper):
 

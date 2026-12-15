@@ -1,0 +1,18 @@
+diff --git a/src/09a1-comctl-handlers.wat b/src/09a1-comctl-handlers.wat
+index 6db244833..4a4867ba5 100644
+--- a/src/09a1-comctl-handlers.wat
++++ b/src/09a1-comctl-handlers.wat
+@@ -1204,9 +1204,11 @@
+     (local.set $ga (call $dib_alloc (i32.shl (local.get $plane) (i32.const 1))))
+     (if (i32.eqz (local.get $ga)) (then (return (i32.const 0))))
+     (local.set $wa (call $g2w (local.get $ga)))
+-    (memory.copy (local.get $wa) (call $g2w (local.get $xor_bits)) (local.get $plane))
++    ;; CreateBitmap stores device-dependent rows top-down. In the logical
++    ;; double-height mask the AND plane comes first, followed by XOR.
++    (memory.copy (local.get $wa) (call $g2w (local.get $and_bits)) (local.get $plane))
+     (memory.copy (i32.add (local.get $wa) (local.get $plane))
+-      (call $g2w (local.get $and_bits)) (local.get $plane))
++      (call $g2w (local.get $xor_bits)) (local.get $plane))
+     (local.set $handle (call $gdi_bitmap_create_bitmap
+       (local.get $width) (i32.shl (local.get $height) (i32.const 1))
+       (i32.const 1) (i32.const 1) (local.get $wa)))
