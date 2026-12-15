@@ -59,3 +59,10 @@ WEAK int berrry_ios_hardware_keyboard(void) { return -1; }
 WEAK void berrry_keepalive_changed(int keep) { (void)keep; }
 /* MacServices.m: the wine guest wants full speed (App Nap opt-out). */
 WEAK void berrry_cpu_busy_changed(int on) { (void)on; }
+/* MacAgents.m, left out of a build without the terminal (BERRRY_TERMINAL=0,
+ * scripts/build-mac.sh): no login-shell probe, no agents, no projects. */
+WEAK id BerrryMacAgentsPerform(NSString *operation, NSArray *arguments) { (void)operation; (void)arguments; return nil; }
+WEAK NSString *BerrryMacProject(void) { return nil; }
+WEAK BOOL BerrryMacClaimProject(NSString *path, NSString *lockDir) { (void)path; (void)lockDir; return YES; }
+WEAK BOOL BerrryMacOpenProject(NSString *path) { (void)path; return NO; }
+WEAK NSString *BerrryMacProjectSlug(NSString *path) { return path.lastPathComponent; }

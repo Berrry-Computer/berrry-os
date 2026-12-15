@@ -32,7 +32,11 @@ function load(cat) {
   const file = path.join(WT, 'os/lib/_wine_apps.js');
   delete require.cache[file];
   require.cache['/fake/_wine_catalog'] = { id: '/fake/_wine_catalog', filename: '/fake/_wine_catalog', loaded: true, exports: cat };
-  Module._resolveFilename = function (r, ...a) { return r === '_wine_catalog' ? '/fake/_wine_catalog' : orig.call(this, r, ...a); };
+  Module._resolveFilename = function (r, ...a) {
+    if (r === '_wine_catalog') return '/fake/_wine_catalog';
+    if (r === '_wine_licenses') return path.join(WT, 'os/lib/_wine_licenses.js');
+    return orig.call(this, r, ...a);
+  };
   try { return require(file); } finally { Module._resolveFilename = orig; }
 }
 function fakeEnv() {

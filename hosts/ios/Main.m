@@ -251,6 +251,7 @@ static void trace_step(int kind, double ms) {
     }
 #endif
     __weak typeof(self) weak = self;
+#if BERRRY_TERMINAL   // no terminal, no commands (Runtime.h)
     BerrryRegisterJSCommand();
     BerrryRegisterWasiCommands();
     BerrryRegisterRipgrepCommand();
@@ -258,6 +259,7 @@ static void trace_step(int kind, double ms) {
     BerrryRegisterLinuxCommands();
     BerrryRegisterTestbedCommand();
     BerrryRegisterNodeCommand();
+#endif
     BerrryInstallMapTestFixture();
     self.nativeServices = [[BerrryNativeServices alloc] initWithCanvas:self];
     __weak BerrryNativeServices *services = self.nativeServices;
@@ -756,8 +758,10 @@ void berrry_keepalive_native(int delta) {
     // install gets "Berrry OS (<device>)" <device@berrry.app> in the global
     // config, which lg2 reads from $HOME/Documents/.gitconfig. iOS 16+ names
     // every device by its model ("iPad"). Never replaces one already set.
+#if BERRRY_TERMINAL
     NSString *gitconfig = [BerrryUserHome() stringByAppendingPathComponent:@"Documents/.gitconfig"];
     berrry_ensure_git_identity(gitconfig.fileSystemRepresentation, UIDevice.currentDevice.name.UTF8String);
+#endif
     return YES;
 }
 - (BOOL)application:(UIApplication *)application openURL:(NSURL *)url options:(NSDictionary *)options {

@@ -44,15 +44,20 @@ icon_spec=$(M get "$id" icon)
 include=$(M get "$id" include)
 wine=$(M get "$id" features.wine)
 angle=$(M get "$id" features.angle)
+terminal=$(M get "$id" features.terminal)
 OUT="build/apps/$id"
 mkdir -p "$OUT"
 
 case "$platform" in
 mac)
   # The runtime: one binary per flavor, shared by every app of that flavor.
+  # Without features.terminal: BERRRY_TERMINAL=0 (no forkpty, no agents),
+  # in its own output dir so the dev app (build/mac) is never replaced.
   runtime_out=build/mac
   if [[ $wine == true ]]; then runtime_out=build/mac-wine; fi
+  if [[ $terminal != true ]]; then runtime_out=$runtime_out-noterm; fi
   BERRRY_WINE=$([[ $wine == true ]] && echo 1 || echo 0) BERRRY_MAC_OUT=$runtime_out \
+  BERRRY_TERMINAL=$([[ $terminal == true ]] && echo 1 || echo 0) \
     bash scripts/build-mac.sh >&2
   runtime_app=$runtime_out/Berrry.app
   M app-json "$id" "$OUT/berrry-app.extra.json"
@@ -126,12 +131,13 @@ ios|iphoneos|iphonesimulator)
   mkdir -p "$IOS"
   abs_ios="$ROOT/$IOS"
   product=$(M get "$id" productName)
-  # 1. Engine dependency and the one framework the runtime links (ios_system).
+  # 1. Engine dependency, and with the terminal the one framework the runtime
+  #    links (ios_system); without it (BERRRY_TERMINAL=0) none.
   if [[ ! -f hosts/kindle/artifacts/quickjs-2026-06-04/quickjs.c ]]; then
     bash hosts/kindle/build-berrry-js-runner.sh host >&2
   fi
   sh hosts/kindle/patch-quickjs.sh hosts/kindle/artifacts/quickjs-2026-06-04 >&2
-  bash tools/ios/build-command-frameworks.sh "$sdk" >&2
+  if [[ $terminal == true ]]; then bash tools/ios/build-command-frameworks.sh "$sdk" >&2; fi
   # 2. The app's file closure and fonts (as the Mac exporter stages them).
   includes=()
   while IFS= read -r p; do [[ -n $p ]] && includes+=(--include "$p"); done < <(node -e 'for (const p of JSON.parse(process.argv[1] || "[]")) console.log(p)' "$include")

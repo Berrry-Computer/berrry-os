@@ -7,7 +7,7 @@
 #
 # PARAMS.json (written by tools/export/app-manifest.mjs ios-params):
 #   productName, displayName, bundleId, version, widgets, fonts, legal, assets,
-#   appJson, infoPlist (absolute paths), claudeHost, curlNative, usage
+#   appJson, infoPlist (absolute paths), claudeHost, curlNative, terminal, usage
 #   ({NSxxxUsageDescription: text}), orientations
 #
 # The copy lives in build/apps/<id>/ios/, so every path the spec gives
@@ -52,9 +52,12 @@ base = spec['settings']['base']
 base['PRODUCT_BUNDLE_IDENTIFIER'] = p['bundleId']
 base['BERRRY_CURL_NATIVE'] = p['curlNative'] ? '1' : '0'
 base['BERRRY_LINUXKIT'] = '0'
-claude = "BERRRY_CLAUDE_HOST=#{p['claudeHost'] ? 1 : 0}"
+terminal = p['terminal'] ? true : false
+claude = "BERRRY_CLAUDE_HOST=#{p['claudeHost'] && terminal ? 1 : 0}"
 [base['GCC_PREPROCESSOR_DEFINITIONS'], spec['settings']['configs']['Debug']['GCC_PREPROCESSOR_DEFINITIONS']].each do |defs|
   defs.map! { |d| d.to_s.start_with?('BERRRY_CLAUDE_HOST=') ? claude : d }
+  # Runtime.h: no terminal, no PTY, no commands (default 1 when unset).
+  defs << 'BERRRY_TERMINAL=0' unless terminal
 end
 
 app = spec['targets']['Berrry']
@@ -77,12 +80,36 @@ app['sources'] = app['sources'].each_with_object([]) do |s, acc|
 end
 app['sources'] << { 'path' => p['appJson'], 'buildPhase' => 'resources' }
 
-# Frameworks: ios_system stays (the app links it: terminal code compiles in
-# but is never reached); the embedded command tools and the share extension go.
+# Without the terminal (features.terminal false, BERRRY_TERMINAL=0): the
+# terminal sessions, every command, the runner behind `vibe-testbed`
+# (hosts/kindle/kindle.c: fork/exec), the Claude host and engine/claude_host
+# (posix_spawn) and the vfs core the tools resolve with dlsym are not compiled
+# at all, so the binary imports no fork/exec/spawn/dlsym and names no
+# /bin/sh. VirtualPaths.m stays with real paths only; AgentSettings.m stays
+# (Keychain only; NativeServices.m's Settings sheet uses it).
+unless terminal
+  no_term = lambda do |path|
+    base_name = File.basename(path)
+    base_name.start_with?('Command') || %w[TerminalSession.h TerminalSession.m ThreadDirectory.h].include?(base_name) ||
+      path.start_with?('ClaudeHost/') || path == '../../hosts/kindle/kindle.c' ||
+      path.start_with?('../../tools/ios/vfs/')
+  end
+  app['sources'] = app['sources'].each_with_object([]) do |s, acc|
+    path = REL.(s.is_a?(Hash) ? s['path'] : s)
+    next if no_term.(path)
+    if path == '../../engine' && s.is_a?(Hash)
+      s = s.merge('excludes' => (s['excludes'] || []) + ['claude_host/**'])
+    end
+    acc << s
+  end
+end
+
+# Frameworks: the embedded command tools and the share extension go;
+# ios_system stays only with the terminal (its jobs run the commands).
 app['dependencies'] = app['dependencies'].select do |d|
   next true if d['sdk']
   next false if d['target']
-  d['framework'].to_s.end_with?('/ios_system.framework')
+  terminal && d['framework'].to_s.end_with?('/ios_system.framework')
 end
 
 # No app group, no share extension.

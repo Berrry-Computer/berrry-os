@@ -499,6 +499,8 @@ function fetchApp(env, a) {
     if (job.err) { s.job = null; s.dialog = { kind: 'error', app: a, text: job.err }; env.log('[wine] download ' + a.id + ': ' + job.err); return; }
     if (job.done) { s.job = null; s.dialog = null; delete icons[a.id]; launch(env, a.id); }
   });
+  // Refused before it started (store mode: not offered here).
+  if (s.job && s.job.err && !s.job.i) { s.dialog = { kind: 'error', app: a, text: s.job.err }; s.job = null; }
 }
 // A program opened MIDI without the SoundFont (one not known to play MIDI):
 // fetch it in the background; the synth picks it up when it lands.
@@ -785,15 +787,16 @@ function drawWinLogo(ctx, x, y, u) {
 
 function fontPx(env, z, base) { return Math.max(FONT.small, Math.round(base * z)); }
 
-// The web desktop's programs, in its order. One that cannot run here keeps
-// its icon and says why when opened.
+// The web desktop's programs, in its order (a store build: only the ones it
+// may offer, lib/_wine_licenses.js). One that cannot run here keeps its icon
+// and says why when opened.
 function desktopIcons(env) {
-  return WineApps.apps.map(function (a) { return a.id; });
+  return WineApps.list().map(function (a) { return a.id; });
 }
 // Start menu: catalog programs already fetched, then the staged ones.
 function startItems(env) {
   var out = [];
-  WineApps.apps.forEach(function (a) { if (WineApps.installed(env, a)) out.push({ key: a.id, id: 'wine_sm_' + a.id }); });
+  WineApps.list().forEach(function (a) { if (WineApps.installed(env, a)) out.push({ key: a.id, id: 'wine_sm_' + a.id }); });
   var all = listExes(env);
   FEATURED.forEach(function (b) {
     for (var i = 0; i < all.length; i++) if (baseName(all[i]) === b) out.push({ key: all[i], id: 'wine_open_' + all[i] });
@@ -1414,6 +1417,7 @@ module.exports = {
 
   init(env) {
     initState(env, { exe: null });
+    WineApps.configure(env);   // full or store catalog (lib/_wine_apps.js)
     if (!env.wine) return;
     if (env.params && env.params.stats) ui.showFps = true;
     if (!guest) ui.kbd = false;

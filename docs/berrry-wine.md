@@ -1527,6 +1527,50 @@ the site. It needs a file picker app.wine does not have (a `env.fs` browse
 dialog in the Win98 desktop, about 150 lines) and is left until the site
 stops serving a program.
 
+### Store catalog
+
+A store build (App Store / TestFlight) offers only programs whose licence
+lets anyone redistribute them. `lib/_wine_licenses.js` classifies every
+catalog id by hand (`license`, rights holder, where the terms were read);
+`lib/_wine_apps.js` copies `license` onto each entry and, in store mode,
+keeps only those that are `freeware` / `open-source` / `public-domain` with
+`redistributable: true`. The rest are not on the desktop or in the Start
+menu, `WineApps.app(id)` answers null for them (a `?app=sol` link, a route
+restore or the remote opens nothing) and `download` refuses them before any
+request. An id the table does not know is `unknown` and out, so a
+regenerated catalog cannot put a new program in a store build by itself.
+
+Staged programs (any `*.exe` in `data/wine/`, the user's own files) are
+not catalog entries and stay in the Start menu and openable by `?exe=` in
+both modes.
+
+The mode, first of: `env.params.catalog` (dev: `vibe-testbed
+'app.wine@full()' --params '{"catalog":"store"}'`), `env.system.wineCatalog`
+(Apple hosts: `BERRRY_WINE_CATALOG=full|store` in the environment, else
+`wineCatalog` in the app's `berrry-app.json`, from the manifest's
+`features.wineCatalog`), else `full`. `release/apps/wine.json` says
+`"wineCatalog": "store"`, so `scripts/build-app.sh wine ...` and
+`scripts/release-ios-testflight.sh wine` build the store catalog; a DIY
+build with everything: `BERRRY_WINE_CATALOG=full scripts/build-app.sh wine
+mac|ios` (the variable overrides the manifest in `app-manifest.mjs`). The
+full OS (app.wine inside Berrry OS) stays `full`.
+`node tools/wine/test-catalog-licenses.js` lists the counts, fails on an
+unclassified id and checks the mode switch, list, `app(id)` and refused
+download.
+
+Site v701, 47 programs: kept 1, excluded 38 by licence, 8 unknown.
+
+| Class | n | Programs | Why |
+| --- | --- | --- | --- |
+| kept: freeware, redistributable | 1 | EmPipe | `EMPIPEE.TXT` (Yutaka Emura, EmSoft): freeware since 1.20, "You can freely distribute EmPipe." |
+| microsoft | 23 | Notepad, Calculator, Paint, WordPad, RegEdit, Task Manager, Sound Recorder, FreeCell, Solitaire, Cruel, Golf, Pegged, Rattler (snake), Rodent's Revenge, JezzBall, Taipei, TicTactics, Reversi, Minesweeper, SkiFree, Pinball, Spider, Marbles | Microsoft programs (Windows accessories, Entertainment Packs, Plus! 98; Pinball by Cinematronics for Microsoft) |
+| commercial | 13 | Winamp, StarCraft demo, Diablo shareware, Heroes II demo, RollerCoaster Tycoon, Quake II demo, Quake III Arena demo, Half-Life: Uplink, NFS II SE demo, NFS III demo, SimCity 2000 demo, Moorhuhn, Hexen II demo | commercial demos, shareware and proprietary freeware: free to try, not ours to redistribute |
+| restricted | 2 | DX-Ball, Blobby Volley | freeware, but copies only as the author's unmodified archive (the site serves loose files); DX-Ball also not in commercial products without permission |
+| unknown | 8 | Screen Savers, Bricks, Funtris, Peaks, Pyramid, FourStones, CWordZap, Blackjack (QuickBlackjack) | no redistribution grant found: Bricks and CWordZap carry a bare copyright, the Funpack four no author, QuickBlackjack a donate link only, the screen savers are the site's own module |
+
+To move a program in, record the grant (`license`, `redistributable: true`,
+`src`) in `lib/_wine_licenses.js` and add a row here.
+
 Site v701: 47 programs. On the host runner (`test-events.sh`, catalog
 scenario):
 

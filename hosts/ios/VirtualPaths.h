@@ -19,3 +19,7 @@ NSDictionary<NSString *, NSString *> *BerrryVirtualEnvironment(NSDictionary<NSSt
 // virtual form: tool state saved before the namespace (Codex's config and
 // thread index, Claude's project keys) moves with it.
 NSString *BerrryVirtualizeContainerPaths(NSString *text);
+
+// HOME for commands and agents, and env.system.homeDirectory. Defined in
+// CommandJob.m; without the terminal (BERRRY_TERMINAL=0) in VirtualPaths.m.
+NSString *BerrryUserHome(void);

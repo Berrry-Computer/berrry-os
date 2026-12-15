@@ -30,12 +30,32 @@
 // some hosts) and joined the same way; with a program known to play MIDI it
 // is part of that program's download, else it is fetched when a program
 // first opens a MIDI device.
+//
+// Store mode (docs/berrry-wine.md, "Store catalog"): a store build offers only
+// the programs lib/_wine_licenses.js marks free and redistributable; the rest
+// are not listed, cannot be opened by id (a link, the remote) and are never
+// fetched. Staged .exe files (the user's own, wine/*.exe) are not catalog
+// programs and stay available. configure(env) picks the mode, first of:
+// env.params.catalog (dev: vibe-testbed --params '{"catalog":"store"}'),
+// env.system.wineCatalog (a standalone app's manifest, features.wineCatalog;
+// BERRRY_WINE_CATALOG on the Apple hosts), else 'full'.
 var Catalog = require('_wine_catalog');
+var Licenses = require('_wine_licenses');
 
 var DIR = 'wine';
 var APPS = DIR + '/apps';
 var byId = {};
-Catalog.apps.forEach(function (a) { byId[a.id] = a; });
+Catalog.apps.forEach(function (a) { byId[a.id] = a; a.license = Licenses.of(a.id).license; });
+var storeApps = Catalog.apps.filter(function (a) { return Licenses.storeOk(a.id); });
+var mode = 'full';
+function catalogMode(env) {
+  var p = env && env.params && env.params.catalog;
+  var c = env && env.system && env.system.wineCatalog;
+  var m = p || c;
+  return m === 'store' ? 'store' : 'full';
+}
+function configure(env) { mode = catalogMode(env); return mode; }
+function list() { return mode === 'store' ? storeApps : Catalog.apps; }
 var installedMemo = {};
 var INSTALLED = Catalog.version + ' sha256';
 var checked = {};   // dst -> true: hashed against the catalog this session
@@ -129,7 +149,10 @@ var WINDOW_MIN = {
   heroes2_demo: [[H2_KEY, 'Main Game Width', 640], [H2_KEY, 'Main Game Height', 480]],
 };
 
-function app(id) { return byId[id] || null; }
+function app(id) {
+  var a = byId[id] || null;
+  return a && mode === 'store' && !Licenses.storeOk(a.id) ? null : a;
+}
 function appDir(a) { return APPS + '/' + a.id; }
 function localOf(a, guestPath) {
   return appDir(a) + '/' + guestPath.replace(/^[A-Za-z]:\\/, '').replace(/\\/g, '/').toLowerCase();
@@ -244,6 +267,8 @@ function join(env, j) {
 // progress record: {got, total, file, done, err, cancelled}; onChange(job)
 // runs after every file and once at the end (done or err set).
 function download(env, a, onChange) {
+  // Store mode: never fetch a program this build does not offer.
+  if (!app(a.id)) return { app: a, queue: [], i: 0, got: 0, total: 0, file: '', done: false, err: a.label + ' is not offered in this build', cancelled: false };
   var p = plan(env, a);
   return run(env, { app: a, queue: p.queue, total: p.total }, onChange, function () {
     env.fs.write(appDir(a) + '/.installed', INSTALLED);
@@ -410,7 +435,9 @@ function dlls(a) {
 }
 
 module.exports = {
-  catalog: Catalog, app: app, apps: Catalog.apps, installed: installed, plan: plan,
+  catalog: Catalog, app: app, installed: installed, plan: plan,
+  configure: configure, list: list, mode: function () { return mode; },
+  license: function (id) { return Licenses.of(id); },
   download: download, fileReader: fileReader, dlls: dlls, localOf: localOf,
   soundfontReady: soundfontReady, wantsSoundfont: wantsSoundfont, fetchSoundfont: fetchSoundfont,
   midiOff: function (a) { return a && MIDI_OFF[a.id] || []; },
@@ -427,3 +454,5 @@ module.exports = {
     return f ? { path: localOf(a, a.exe), n: f.n, h: f.h, url: f.k ? null : url(f.u) } : null;
   },
 };
+// The programs this build offers (store mode: the licence-filtered list).
+Object.defineProperty(module.exports, 'apps', { enumerable: true, get: list });

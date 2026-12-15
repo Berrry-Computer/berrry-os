@@ -1,4 +1,12 @@
 #pragma once
+/* BERRRY_TERMINAL=0: a build without the terminal (docs/standalone-apps.md,
+ * "Without a terminal"): no PTY or ios_system jobs, no command frameworks,
+ * no Claude host. Standalone apps whose manifest leaves features.terminal
+ * false set it (tools/ios/standalone-project.rb drops those sources, the Mac
+ * build drops hosts/pty_posix.c); every other build has the terminal. */
+#ifndef BERRRY_TERMINAL
+#define BERRRY_TERMINAL 1
+#endif
 /* Main-thread adapter. The engine lives for the application lifetime on its
  * own JS thread (docs/threading.md): these calls post work there and return
  * without waiting for it, and main reads only what the JS thread published

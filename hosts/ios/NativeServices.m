@@ -2,7 +2,9 @@
 #import "AgentSettings.h"
 #import "NativeServices.h"
 #import "Runtime.h"
+#if BERRRY_TERMINAL
 #import "TerminalSession.h"
+#endif
 #import "AudioPlayer.h"
 #import "AudioCapture.h"
 #import "PCMPlayer.h"
@@ -35,7 +37,9 @@ int berrry_ios_hardware_keyboard(void) { return atomic_load(&hardware_keyboard);
 @property(nonatomic,weak) UIView *canvas;
 @property(nonatomic) BOOL configuringAgent;
 @property(nonatomic,strong) NSMutableDictionary<NSNumber *, WKWebView *> *tabs;
+#if BERRRY_TERMINAL
 @property(nonatomic,strong) NSMutableDictionary<NSNumber *, BerrryTerminalSession *> *terminals;
+#endif
 @property(nonatomic) NSInteger nextTab;
 @property(nonatomic) NSInteger activeTab;
 @property(nonatomic) CGRect webRect;
@@ -90,7 +94,9 @@ static NSArray<NSArray<NSString *> *> *BerrryAppCatalog(void) {
     if ((self = [super init])) {
         _canvas = canvas;
         _tabs = [NSMutableDictionary dictionary];
+#if BERRRY_TERMINAL
         _terminals = [NSMutableDictionary dictionary];
+#endif
         _nextTab = 1;
         // Attaching or detaching an iPad keyboard changes env.system.hardwareKeyboard.
         for (NSNotificationName name in @[GCKeyboardDidConnectNotification, GCKeyboardDidDisconnectNotification])
@@ -462,6 +468,7 @@ static NSArray<NSArray<NSString *> *> *BerrryAppCatalog(void) {
         return [self.audio perform:[operation substringFromIndex:6] arguments:args];
     }
     if ([operation isEqualToString:@"agents.configure"]) return @([self configureAgent]);
+#if BERRRY_TERMINAL
     if ([operation isEqualToString:@"terminal.start"]) {
         BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:args[0]];
         if (!terminal) return @(-1);
@@ -486,6 +493,7 @@ static NSArray<NSArray<NSString *> *> *BerrryAppCatalog(void) {
         for (BerrryTerminalSession *terminal in self.terminals.allValues) [terminal pump];
         return @YES;
     }
+#endif
     id first = args.count ? args[0] : nil;
     NSString *text = [first isKindOfClass:NSString.class] ? first : @"";
     // Photos library, picked folders, the Open in Berrry inbox (OpenIn.h).

@@ -27,7 +27,7 @@ A new app needs only this one file:
   "root": "app.wine@full()",
   "version": "0.1.0",
   "include": [],
-  "features": { "wine": true, "angle": true },
+  "features": { "wine": true, "angle": true, "wineCatalog": "store" },
   "mac": { "category": "public.app-category.games", "window": { "w": 1024, "h": 768, "minW": 640, "minH": 480 } }
 }
 ```
@@ -43,7 +43,7 @@ A new app needs only this one file:
 | `version` | `0.1.0` | `CFBundleShortVersionString`; the build number is always `git rev-list --count HEAD` |
 | `include` | `[]` | extra `os/` paths the closure scan cannot see (data files, dynamically required modules), or `"all"` = the whole tree (the OS) |
 | `standalone` | `include != "all"` | root has no Back, the capabilities below are off, no bridge |
-| `features` | all false | `wine` (link the wasm2c guest), `angle` (bundle ANGLE on the Mac), `claudeHost`, `curlNative`, `linuxkit`, `bridge` (BCP socket stays on) |
+| `features` | all false | `wine` (link the wasm2c guest), `angle` (bundle ANGLE on the Mac), `claudeHost`, `curlNative`, `linuxkit`, `bridge` (BCP socket stays on), `terminal` (default: on for `os`, off for a standalone app; see "Without the terminal"), `wineCatalog` (`"full"` default, or `"store"`: only redistributable programs, `docs/berrry-wine.md` "Store catalog"; `BERRRY_WINE_CATALOG=full` overrides it at build time) |
 | `capabilities` | see below | `{key: bool}` overrides applied to `env.capabilities` |
 | `mac` | `{}` | `category` (LSApplicationCategoryType), `window` (w, h, minW, minH) |
 | `ios` | `{}` | `displayName`, `orientations` |
@@ -108,6 +108,10 @@ The shared project is never edited. Instead:
    - sets the manifest's bundle id and product name;
    - has `BERRRY_CLAUDE_HOST=0`, `BERRRY_LINUXKIT=0`, and
      `BERRRY_CURL_NATIVE` taken from the manifest;
+   - without `features.terminal`: `BERRRY_TERMINAL=0`, and drops the
+     `Command*` sources, `TerminalSession`, `ClaudeHost/`, `engine/claude_host/`,
+     the vfs (`tools/ios/vfs/`), the `vibe-testbed` command
+     (`hosts/kindle/kindle.c`) and the `ios_system` dependency;
    - drops the command tools, WASI binaries, Claude host payload, share
      extension, entitlements and app group;
    - keeps an Info.plist with only the keys the app needs: display name,
@@ -151,9 +155,50 @@ State and data live in the app's own container. On the Mac that is
 `private/`). On iOS it is the app's sandbox, as before. Two standalone apps
 never share state with each other or with the OS.
 
-What is still linked on iOS: `ios_system.framework`, which the runtime links
-for the terminal code. That code is compiled in but never reached. Splitting
-`Runtime.m` would remove it; see Open problems.
+### Without the terminal (`BERRRY_TERMINAL=0`)
+
+`features.terminal` is off by default for a standalone app (wine, chess).
+Such a build compiles the terminal out rather than leaving it unreached:
+
+- `hosts/ios/Runtime.h` defaults `BERRRY_TERMINAL` to 1; the standalone
+  project (`tools/ios/standalone-project.rb`) and `scripts/build-mac.sh`
+  (`BERRRY_TERMINAL=0`, output `build/mac-noterm` / `build/mac-wine-noterm`)
+  set 0.
+- `Runtime.m` then leaves every `term_*` hook and `run_command` NULL, so
+  `env.termStart` answers false (ENOSYS, `engine/terminal.c`), and forces
+  `pty`, `terminal` and `localCommands` false in `env.capabilities`; no
+  `berrry-app.json` override can turn them back on.
+- iOS: `NativeServices.m` has no `terminal.*` operations, `Main.m`
+  registers no commands and writes no gitconfig, `VirtualPaths.m` keeps
+  paths real (no vfs, so no `dlsym`), and `BerrryUserHome` moves there from
+  `CommandJob.m`. `ios_system.framework` is not linked or embedded, and
+  `tools/ios/build-command-frameworks.sh` does not run.
+- Mac: `hosts/pty_posix.c`, `MacAgents.m` and `engine/posix_run.h` are not
+  compiled; `hosts/mac/AppleHostStubs.m` has weak stubs for the agent
+  entry points the window code calls.
+
+The full OS (`scripts/build-ios.sh`, the default `scripts/build-mac.sh`,
+`build-app.sh os`) keeps `BERRRY_TERMINAL=1` and is unchanged.
+
+`tools/ios/static-scan.sh <App.app>` is the scan the release script runs
+(`nm -u` of every Mach-O for fork/vfork/exec*/posix_spawn/system/popen/
+dlopen/dlsym/`_NSGetExecutablePath`, plus private-framework and `/bin/sh`
+strings).
+
+| Berrry Wine, 2026-12-14 | before | after (`BERRRY_TERMINAL=0`) |
+| --- | --- | --- |
+| iOS Release, main binary imports | `__NSGetExecutablePath _dlopen _dlsym _execv _execvp _fork` | `_dlsym` (compiler-rt's `@available` check, `os_version_check.c`; in every iOS app) |
+| iOS Release, other Mach-Os | `ios_system`: `_dlsym` | none (no Frameworks/) |
+| iOS strings | `/bin/sh`, `/usr/bin/sh` | none |
+| iOS main binary, stripped | 12,121,168 B (archive, signed) | 11,756,064 B (unsigned) |
+| iOS .app | 17.3 MB (archive, incl. 240 KB `ios_system`) | 16.6 MB (stripped binary, unsigned) |
+| Mac main binary imports | `_execve _fork _forkpty _posix_spawn`, string `/bin/sh` | none |
+| Mac main binary | 11,517,008 B | 11,474,256 B (app still 21 MB, most of it ANGLE + wine) |
+
+The remaining `dlopen`/`dlsym`/`_NSGetExecutablePath` on the Mac are in
+ANGLE's `libEGL`/`libGLESv2` (bundled code, allowed). The iOS Debug
+simulator build also shows `_dlsym` from Xcode's previews stub
+(`libPreviewsJITStubExecutor.a`), Debug only.
 
 ### Sizes (2026-12-14, arm64)
 
@@ -291,20 +336,19 @@ Static pass, 2026-12-14, Release archives (`static-scan.txt`):
 
 | flavor | symbols that would likely be flagged |
 | --- | --- |
-| wine | main binary: `_fork _execv _execvp _dlopen _dlsym __NSGetExecutablePath`; strings `/bin/sh`, `/usr/bin/sh`; `ios_system`: `_dlsym` |
+| wine | before `BERRRY_TERMINAL=0`: main binary `_fork _execv _execvp _dlopen _dlsym __NSGetExecutablePath`; strings `/bin/sh`, `/usr/bin/sh`; `ios_system`: `_dlsym`. After (Release build, not yet archived): `_dlsym` only (compiler-rt) |
 | os | main binary: the same as wine; `shell`: `_fork _vfork`; `curl_ios`: `_execl _fork`; `GhEmbedded`: `_execve _fork`; `CodexEmbedded`, `RipgrepEmbedded`: `_fork`; `openssl`: `_dlopen`; `_dlsym` in 15 frameworks; `#!/bin/sh` strings in lg2, Codex, Fx, Ripgrep |
 
 How to read the table:
 
-- **fork/exec in wine.** They come from the terminal and PTY code in
-  `Runtime.m` (`TerminalSession`, the `/bin/sh` fallback), which is compiled
-  into every flavor. A standalone app never reaches it, but App Review's
-  scanner flags any reference to `fork` or `exec*`. The fix is to compile
-  the terminal out of standalone builds: a `BERRRY_TERMINAL=0` define
-  around the PTY code and the `ios_system` link. That has not been done yet.
+- **fork/exec in wine.** They came from the `vibe-testbed` command
+  (`hosts/kindle/kindle.c` built as a library: fork, execv, execvp,
+  `/bin/sh`) and the command/vfs code, compiled into every flavor. A
+  standalone app now builds with `BERRRY_TERMINAL=0` and compiles none of
+  it ("Without the terminal" above).
 - **dlopen/dlsym.** Allowed for bundled code. `ios_system` uses `dlsym` to
   find its commands in embedded frameworks, which is fine in the OS
-  flavor. In wine it is a leftover of the same link.
+  flavor; a standalone app no longer links it.
 - **The OS flavor.** It also embeds the command frameworks (git, rg, gh,
   codex, fx), WASI tools run by wasm3, and the Claude host, and it uses a
   silent-audio keepalive unless `BERRRY_STORE=1`. It is a DIY dev-mode
@@ -319,14 +363,17 @@ How to read the table:
 
 ## Open problems
 
-- **iOS standalone builds still link the terminal code and
-  `ios_system.framework`.** Only the embedded tools are dropped, which
-  leaves 17 MB, of which wine is most. This is also the source of the
-  fork/exec findings above.
 - **Purpose strings are generic.** They name the app but are written for
   any app, because the runtime links Contacts, EventKit, Photos,
-  AVFoundation and CoreLocation whatever the closure uses. Trimming them
-  needs the same split as the first problem.
+  AVFoundation and CoreLocation whatever the closure uses, and App Store
+  Connect refuses a binary that references one of them without its string
+  (ITMS-90683). A manifest `permissions` list would have to compile out
+  the providers it leaves off: `ContactsProvider`, `CalendarProvider`,
+  `PhotosProvider`, `LocationProvider`, `CameraController`, `AudioCapture`
+  and their `NativeServices.m` operations (about 12 call sites) behind
+  defines, the same pattern as `BERRRY_TERMINAL`, plus the Info.plist keys
+  and `-framework` links in `standalone-project.rb`. Estimate: 1 agent run,
+  ~200 changed lines; not done.
 - **No universal Mac binary** (arm64 only). M4 in `docs/mac-berrry-os.md`
   wants `x86_64` too.
 - **Back at the root.** Apps that draw a Back key through the retained

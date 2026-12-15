@@ -1,5 +1,5 @@
 #import "OpenIn.h"
-#import "CommandJob.h"   // BerrryUserHome
+#import "VirtualPaths.h"   // BerrryUserHome
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 void berrry_native_changed(void);

@@ -20,7 +20,14 @@ const DIR = path.join(ROOT, 'release/apps');
 
 const KEYS = ['id', 'name', 'productName', 'bundleId', 'root', 'icon', 'version', 'include', 'standalone',
   'features', 'capabilities', 'mac', 'ios', 'description'];
-const FEATURES = { wine: false, angle: false, claudeHost: false, curlNative: false, linuxkit: false, bridge: false };
+// terminal: the PTY/terminal, ios_system and the command frameworks
+// (BERRRY_TERMINAL); default on for the OS, off for a standalone app.
+// wineCatalog: "full" (every berrry.wine program) or "store" (only the ones
+// os/lib/_wine_licenses.js marks free to redistribute; docs/berrry-wine.md,
+// "Store catalog"). BERRRY_WINE_CATALOG=full|store overrides the manifest at
+// build time (a DIY full build of a store manifest).
+const FEATURES = { wine: false, angle: false, claudeHost: false, curlNative: false, linuxkit: false, bridge: false, terminal: false,
+  wineCatalog: 'full' };
 // What a standalone app cannot do (no terminal, no URL scheme, no share
 // sheet target, no Files picker): off unless its manifest turns one back on.
 const STANDALONE_CAPS = { pty: false, terminal: false, localCommands: false, bgAgent: false, deepLink: false,
@@ -59,6 +66,12 @@ export function loadManifest(id) {
   if (include !== 'all' && !Array.isArray(include)) fail(`${id}.json: include is a list of os/ paths or "all"`);
   for (const f of Object.keys(m.features || {})) if (!(f in FEATURES)) fail(`${id}.json: unknown feature ${f}`);
   const standalone = m.standalone !== undefined ? !!m.standalone : include !== 'all';
+  const terminal = m.features && m.features.terminal !== undefined ? !!m.features.terminal : !standalone;
+  const wineCatalog = process.env.BERRRY_WINE_CATALOG || (m.features && m.features.wineCatalog) || FEATURES.wineCatalog;
+  if (wineCatalog !== 'full' && wineCatalog !== 'store') fail(`${id}: wineCatalog is "full" or "store", not "${wineCatalog}"`);
+  // A standalone app that keeps the terminal (features.terminal) keeps its caps.
+  const offCaps = { ...STANDALONE_CAPS };
+  if (terminal) { delete offCaps.pty; delete offCaps.terminal; delete offCaps.localCommands; }
   return {
     id,
     name: m.name,
@@ -69,8 +82,8 @@ export function loadManifest(id) {
     version: String(m.version || '0.1.0'),
     include,
     standalone,
-    features: { ...FEATURES, ...(m.features || {}) },
-    capabilities: { ...(standalone ? STANDALONE_CAPS : {}), ...(m.capabilities || {}) },
+    features: { ...FEATURES, ...(m.features || {}), terminal, wineCatalog },
+    capabilities: { ...(standalone ? offCaps : {}), ...(m.capabilities || {}) },
     mac: m.mac || {},
     ios: m.ios || {},
     description: m.description || '',
@@ -83,6 +96,7 @@ export function loadManifest(id) {
 export function appJson(m) {
   const out = { standalone: m.standalone, name: m.name, appId: m.id, capabilities: m.capabilities };
   if (m.features.bridge) out.bridge = true;
+  if (m.features.wine) out.wineCatalog = m.features.wineCatalog;
   if (m.mac.window) out.window = m.mac.window;
   return out;
 }
@@ -111,7 +125,8 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
       widgets: path.join(dir, 'stage/widgets'), fonts: path.join(dir, 'stage/fonts'), legal: path.join(dir, 'stage/legal'),
       assets: path.join(dir, 'Assets.xcassets'), appJson: path.join(dir, 'berrry-app.json'),
       infoPlist: path.join(dir, 'Info.plist'),
-      claudeHost: m.features.claudeHost, curlNative: m.features.curlNative,
+      claudeHost: m.features.claudeHost && m.features.terminal, curlNative: m.features.curlNative && m.features.terminal,
+      terminal: m.features.terminal,
       usage, orientations: m.ios.orientations || null,
     };
     fs.writeFileSync(b, JSON.stringify(p, null, 2) + '\n');

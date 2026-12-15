@@ -74,27 +74,11 @@ plutil -extract ITSAppUsesNonExemptEncryption raw "$app/Info.plist" > /dev/null 
   || echo "warning: Info.plist has no ITSAppUsesNonExemptEncryption" >&2
 echo "archive: $archive (app $(du -sh "$app" | cut -f1))"
 
-# 3. Static pass: undefined symbols App Review's scanner tends to flag, per
-#    Mach-O in the app (main binary + embedded frameworks).
+# 3. Static pass (tools/ios/static-scan.sh): undefined symbols App Review's
+#    scanner tends to flag, per Mach-O in the app (main binary + embedded
+#    frameworks), and system paths named in them.
 scan="$out/static-scan.txt"
-{
-  echo "# $name $version ($build): nm -u, symbols review may flag"
-  # exec/fork family and process control: not allowed for third-party apps;
-  # dlopen: fine for bundled code, flagged when it loads a non-bundled path;
-  # the rest are private or sandbox-escaping entry points.
-  pat='^_(fork|vfork|execv|execve|execvp|execl|execle|execlp|posix_spawn|posix_spawnp|system|popen|ptrace|task_for_pid|dlopen|dlsym|syscall|csops|sandbox_init|sandbox_check|_NSGetExecutablePath)$'
-  find "$app" -type f -perm -u+x | while read -r f; do
-    file "$f" | grep -q 'Mach-O' || continue
-    hits=$(nm -u "$f" 2>/dev/null | sed 's/^ *//' | grep -E "$pat" | sort -u | tr '\n' ' ' || true)
-    echo "${f#$app/}: ${hits:-none}"
-  done
-  echo
-  echo "# private frameworks / absolute system paths named in the binaries"
-  find "$app" -type f -perm -u+x | while read -r f; do
-    file "$f" | grep -q 'Mach-O' || continue
-    strings -a "$f" | grep -E '/System/Library/PrivateFrameworks/|^/usr/lib/[a-z]+\.dylib|/bin/sh$' | sort -u | sed "s|^|${f#$app/}: |" | head -20 || true
-  done
-} > "$scan"
+bash tools/ios/static-scan.sh "$app" "$name $version ($build)" > "$scan"
 echo "static scan: $scan"
 sed -n '2,40p' "$scan" | grep -v ': none$' | head -20 || true
 

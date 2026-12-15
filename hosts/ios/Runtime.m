@@ -16,7 +16,7 @@
 #import "LayerPresenter.h"
 #import "LayerGL.h"
 #import "PCMPlayer.h"
-#import "CommandJob.h"
+#import "VirtualPaths.h"   // BerrryUserHome
 #include <pthread.h>
 #include <stdatomic.h>
 
@@ -176,7 +176,7 @@ static id call_native(NSString *operation, NSArray *arguments) {
     STALL_END("js.native-sync", operation.UTF8String);
     return result;
 }
-#if !BERRRY_MAC   // the Mac terminal is forkpty (ios_term_start below)
+#if !BERRRY_MAC && BERRRY_TERMINAL   // the Mac terminal is forkpty (ios_term_start below)
 /* Terminal sessions (TerminalSession.m: line discipline, command-line
  * parsing, job start, output pumping) touch no UIKit, so they run on their
  * own serial queue, never on main: a flood of output or a long command line
@@ -703,7 +703,7 @@ static int tick_impl(void) {
     irh_tick(monotonic_ms());
     maybe_hot_reload();
     if (atomic_exchange(&native_dirty, 0)) engine.pending_render = 1;
-#if !BERRRY_MAC
+#if !BERRRY_MAC && BERRRY_TERMINAL
     if (native_handler) call_terminal(@"terminal.poll", @[]);
 #endif
     if (drain_terminal_output(&engine)) engine.pending_render = 1;
@@ -1548,7 +1548,7 @@ __attribute__((weak)) void berrry_wine_install(JSContext *ctx, JSValue env) {
     (void)ctx; (void)env;
 }
 
-#if BERRRY_MAC
+#if BERRRY_MAC && BERRRY_TERMINAL
 #include "../pty_posix.h"
 #include "../../engine/posix_run.h"
 #include "../mac/MacAgents.h"
@@ -1610,19 +1610,21 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
         native_method(ctx, projects, "open", @"projects.open");
         native_method(ctx, projects, "pick", @"projects.pick");
         JS_SetPropertyStr(ctx, env, "projects", projects);
+#if BERRRY_TERMINAL
         mac_term_setup();
         JSValue sys = JS_GetPropertyStr(ctx, env, "system");
         // terminal@full starts this instead of the Android bootstrap bash.
         JS_SetPropertyStr(ctx, sys, "shell", JS_NewString(ctx, mac_shell));
         JS_SetPropertyStr(ctx, sys, "terminalDirectory", JS_NewString(ctx, mac_term_dir));
         JS_FreeValue(ctx, sys);
+#endif
         JSValue caps = JS_GetPropertyStr(ctx, env, "capabilities");
         JS_SetPropertyStr(ctx, caps, "openUrl", JS_TRUE);
         JS_SetPropertyStr(ctx, caps, "share", JS_TRUE);
         JS_SetPropertyStr(ctx, caps, "appList", JS_TRUE);    // /Applications (MacServices.m)
         JS_SetPropertyStr(ctx, caps, "appLaunch", JS_TRUE);
-        JS_SetPropertyStr(ctx, caps, "pty", JS_TRUE);
-        JS_SetPropertyStr(ctx, caps, "terminal", JS_TRUE);
+        JS_SetPropertyStr(ctx, caps, "pty", JS_NewBool(ctx, BERRRY_TERMINAL));
+        JS_SetPropertyStr(ctx, caps, "terminal", JS_NewBool(ctx, BERRRY_TERMINAL));
         JS_SetPropertyStr(ctx, caps, "desktopInput", JS_TRUE);   // env.desktopInput (keys up, hover, buttons)
         JS_FreeValue(ctx, caps);
         return;
@@ -1744,8 +1746,8 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
     JS_SetPropertyStr(ctx, caps, "deepLink", JS_TRUE);
     JS_SetPropertyStr(ctx, caps, "webview", JS_TRUE);
     JS_SetPropertyStr(ctx, caps, "browser", JS_TRUE);
-    JS_SetPropertyStr(ctx, caps, "terminal", JS_TRUE);
-    JS_SetPropertyStr(ctx, caps, "localCommands", JS_TRUE);
+    JS_SetPropertyStr(ctx, caps, "terminal", JS_NewBool(ctx, BERRRY_TERMINAL));
+    JS_SetPropertyStr(ctx, caps, "localCommands", JS_NewBool(ctx, BERRRY_TERMINAL));
     JS_SetPropertyStr(ctx, caps, "audio", JS_TRUE);
     JS_SetPropertyStr(ctx, caps, "audioCapture", JS_TRUE);
     JS_SetPropertyStr(ctx, caps, "gps", JS_NewBool(ctx, native_request_handler != nil));
@@ -1766,6 +1768,17 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
  * overrides, applied after every service has set its own. */
 static void install_env(JSContext *ctx, JSValue env) {
     berrry_ios_install_services(ctx, env);
+    // lib/_wine_apps.js: "store" lists only the programs a store build may
+    // offer. The manifest's features.wineCatalog, or BERRRY_WINE_CATALOG
+    // (dev: try either catalog in any build).
+    const char *wine_catalog = getenv("BERRRY_WINE_CATALOG");
+    if (!(wine_catalog && *wine_catalog) && [bundled_app[@"wineCatalog"] isKindOfClass:NSString.class])
+        wine_catalog = [bundled_app[@"wineCatalog"] UTF8String];
+    if (wine_catalog && *wine_catalog) {
+        JSValue sys = JS_GetPropertyStr(ctx, env, "system");
+        if (JS_IsObject(sys)) JS_SetPropertyStr(ctx, sys, "wineCatalog", JS_NewString(ctx, wine_catalog));
+        JS_FreeValue(ctx, sys);
+    }
     if (!bundled_app) return;
     JSValue system = JS_GetPropertyStr(ctx, env, "system");
     if (JS_IsObject(system)) {
@@ -1787,6 +1800,14 @@ static void install_env(JSContext *ctx, JSValue env) {
                 JS_SetPropertyStr(ctx, caps, key.UTF8String, JS_NewBool(ctx, [value boolValue]));
         }
     }
+#if !BERRRY_TERMINAL
+    // Not compiled in (Runtime.h): no override can turn these back on.
+    if (JS_IsObject(caps)) {
+        JS_SetPropertyStr(ctx, caps, "pty", JS_FALSE);
+        JS_SetPropertyStr(ctx, caps, "terminal", JS_FALSE);
+        JS_SetPropertyStr(ctx, caps, "localCommands", JS_FALSE);
+    }
+#endif
     JS_FreeValue(ctx, caps);
 }
 
@@ -1868,7 +1889,10 @@ static void ios_gestures(Runner *r, JSContext *ctx, JSValue cfg) {
     JS_SetPropertyStr(ctx, cfg, "flingMs", JS_NewInt32(ctx, 500));
     JS_SetPropertyStr(ctx, cfg, "holdMs", JS_NewInt32(ctx, 500));
 }
-#if !BERRRY_MAC
+#if !BERRRY_TERMINAL
+// No terminal compiled in (Runtime.h): the term_* hooks stay NULL, so
+// env.termStart answers false (ENOSYS) and no child process exists.
+#elif !BERRRY_MAC
 // Terminals are ios_system jobs behind a pipe fd; the engine reads master_fd.
 static int ios_term_start(BerrryTerminal *t, const char *shell) {
     (void)shell;
@@ -2036,7 +2060,9 @@ static const BerrryHost *ios_host(void) {
 #if BERRRY_MAC
         .background = berrry_mac_background,  // the window behind the canvas (BerrryMacView.m)
 #endif
-#if BERRRY_MAC   // forkpty + the login shell (hosts/pty_posix.c)
+#if !BERRRY_TERMINAL
+        // no term_* hooks, no run_command (Runtime.h)
+#elif BERRRY_MAC   // forkpty + the login shell (hosts/pty_posix.c)
         .term_start = ios_term_start,
         .term_alive = ios_term_alive,
         .term_stop = ios_term_stop,

@@ -67,9 +67,18 @@ if [[ "${BERRRY_WINE:-0}" == 1 ]]; then
   WINE_LINK=(-Wl,-force_load,"$wine_lib" -framework AVFoundation)
   if (( ! ${#GL_SRC[@]} )); then WINE_LINK+=(-framework OpenGL); fi
 fi
+# BERRRY_TERMINAL=0 (scripts/build-app.sh, a manifest without
+# features.terminal): no forkpty terminal, terminal.run or login-shell/agent
+# support (MacAgents.m, hosts/pty_posix.c), so the binary has no fork/exec;
+# AppleHostStubs.m answers for MacAgents.h. Default 1: the full OS.
+TERM_SRC=(hosts/mac/MacAgents.m hosts/pty_posix.c)
+if [[ "${BERRRY_TERMINAL:-1}" == 0 ]]; then
+  TERM_SRC=()
+  CFLAGS+=(-DBERRRY_TERMINAL=0)
+fi
 xcrun clang "${CFLAGS[@]}" \
-  hosts/mac/MacMain.m hosts/mac/BerrryMacView.m hosts/mac/MacServices.m hosts/mac/MacDriver.m hosts/mac/AppleHostStubs.m hosts/mac/MacAgents.m \
-  hosts/ios/Runtime.m hosts/ios/RescueHost.m hosts/ios/LayerPresenter.m hosts/pty_posix.c ${GL_SRC[@]+"${GL_SRC[@]}"} \
+  hosts/mac/MacMain.m hosts/mac/BerrryMacView.m hosts/mac/MacServices.m hosts/mac/MacDriver.m hosts/mac/AppleHostStubs.m \
+  hosts/ios/Runtime.m hosts/ios/RescueHost.m hosts/ios/LayerPresenter.m ${TERM_SRC[@]+"${TERM_SRC[@]}"} ${GL_SRC[@]+"${GL_SRC[@]}"} \
   ${WINE_SRC[@]+"${WINE_SRC[@]}"} "$engine" \
   -framework AppKit -framework QuartzCore -framework CoreVideo -framework IOKit -framework IOSurface -framework Foundation -lsqlite3 \
   ${GL_LINK[@]+"${GL_LINK[@]}"} ${WINE_LINK[@]+"${WINE_LINK[@]}"} -o "$APP/Contents/MacOS/Berrry"
