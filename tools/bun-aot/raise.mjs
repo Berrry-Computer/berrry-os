@@ -1502,6 +1502,22 @@ export class Raiser {
           }
           if (['ldr', 'ldur', 'str', 'stur', 'ldrb', 'ldurb', 'ldrh', 'ldurh', 'strb', 'sturb', 'strh', 'sturh'].includes(m)) {
             const mem = o[1], br = rk(mem.base), base = F[br];
+            if (m === 'ldur' && isW(o[0]) && !mem.index && !i.writeback && typeof base?.shape === 'number') {
+              const extension = this.heap.extensionRead(c.ins, k, B.e, base.shape);
+              if (extension) {
+                delete F[d];
+                F[extension.address] = extension;
+                k += 2;
+                continue;
+              }
+            }
+            if (base?.k === 'extensionSlot' && m === 'ldur' && !isW(o[0]) && !mem.index) {
+              if (!mem.disp && d === base.word) { F[d] = { k: 'c', v: base.bitmap }; continue; }
+              if (mem.disp === 8 && d === br) {
+                setRt(d, 'v', `Object.getOwnPropertyDescriptor(${usedLocal(base.object)}, ${JSON.stringify(base.field)})?.value`);
+                continue;
+              }
+            }
             // a named VM word (descriptor vm.fields): the iteration-done marker etc.
             if (base && base.k === 'ifld' && base.name === 'vm' && m.startsWith('ld') && this.desc.vm && this.desc.vm.fields) {
               const ix = mem.index ? F[rk(mem.index)] : null, at = (mem.disp || 0) + (ix && ix.k === 'c' && !mem.amt ? Number(ix.v) : 0);

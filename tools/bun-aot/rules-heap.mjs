@@ -12,7 +12,7 @@
 //   select(ctx)   a csel family op whose flags are not typed (before select:untyped-condition)
 
 import { programTable } from './raise.mjs';
-import { decode } from './arm64-decode.mjs';
+import { decode, format } from './arm64-decode.mjs';
 const HEAP_OFF = (process.env.RAISE_HEAP_OFF || '').split(',');   // read once (off() runs per rule per instruction)
 
 const M32 = 0xffffffffn, M64 = (1n << 64n) - 1n;
@@ -64,6 +64,36 @@ export class HeapRules {
     }
     this.extensionLayouts.set(shape, result);
     return result;
+  }
+  /** A packed extension read that converts a missing granule to undefined. Match
+   *  through the select so the virtual extension can use that same value for a
+   *  missing field, with only the selected granule represented in the bitmap. */
+  extensionRead(ins, k, end, shape) {
+    const first = ins[k], cage = ins[k + 1], branch = ins[k + 4], next = ins[k + 14];
+    if (end !== k + 4 || !next || cage.mnemonic !== 'add' || rk(cage.ops[1]) !== 'x25' ||
+        cage.ops[2].t !== 'imm' || immShift(cage.ops[2]) !== 12 || branch.mnemonic !== 'tbz') return null;
+    const layout = this.extensionLayout(shape);
+    if (layout?.rep !== 2 || layout.slot !== first.ops[1].disp) return null;
+    const word = rk(first.ops[0]), address = rk(cage.ops[0]), object = rk(first.ops[1].base);
+    const bit = Number(branch.ops[1].v), mask = (1 << bit) - 1;
+    if (bit > 2 || word === address || object === word || object === address ||
+        rk(branch.ops[0]) !== word || branch.sem.br.target !== ins[k + 10].addr) return null;
+    const field = layout.fields.get((bit + 1) * 8);
+    if (field?.rep !== 0 || field.flags & 0x4040) return null;
+    const test = ins[k + 12], select = ins[k + 13], missing = rk(select.ops[2]);
+    const text = j => format(ins[k + j]).replace(/, /g, ',');
+    if (text(2) !== `add ${address},${address},${word},lsl #3` ||
+        text(3) !== `ldur ${word},[${address}]` ||
+        text(5) !== `and ${word},${word},#${mask}` ||
+        text(6) !== `sub ${word},${word},${word},lsr #1` ||
+        text(7) !== `add ${address},${address},${word},lsl #3` ||
+        text(8) !== `ldur ${address},[${address},#8]` ||
+        ins[k + 9].mnemonic !== 'b' || ins[k + 9].sem.br.target !== ins[k + 11].addr ||
+        text(10) !== `mov ${address},#0` || text(11) !== `mov ${missing},#0xa` ||
+        test.mnemonic !== 'tst' || text(12) !== `tst ${address},${address}` ||
+        select.mnemonic !== 'csel' || select.cc !== 'ne' || rk(select.ops[1]) !== address ||
+        !next.sem.writes.includes(word) || next.sem.reads.includes(word)) return null;
+    return { k: 'extensionSlot', address, word, object, field: field.name, bitmap: 1n << BigInt(bit) };
   }
   /** a JS-value word at a fixed offset of an object whose shape is not known here: when some layout
    *  of the image has a value field at that offset, the read / write is `$heapGet(o, off)` /
@@ -474,6 +504,8 @@ export class HeapRules {
   /** add / sub of an immediate to a shape word keeps it a shape word with a bias */
   alu(c) {
     const { m, o, F, d } = c;
+    if (m === 'add' && d === rk(o[1]) && F[d]?.k === 'extensionSlot' &&
+        rk(o[2]) === F[d].word && o[2].amt === 3 && F[F[d].word]?.v === 0n) return true;
     // `orr x0, x0, #6` on a 0/1 word: boxing a boolean (false = 6, true = 7); !! reads the word the
     // same whether the raised local holds 0/1 or already a JS boolean
     if (m === 'orr' && !isW(o[0]) && o[2] && o[2].t === 'imm' && BigInt(o[2].v) === 6n && !this.off('box-bool')) {
