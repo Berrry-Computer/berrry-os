@@ -33,6 +33,37 @@ export class HeapRules {
     this.R = R; this.desc = R.desc;
     this.counts = {};
     this.usedOffs = new Set();
+    this.extensionLayouts = new Map();
+  }
+  /** LayoutData has an ExtensionLayoutData prefix when bit 29 is set. Its fields keep
+   *  offsets in the logical extension, separate from the fields in the object cell. */
+  extensionLayout(shape) {
+    if (typeof shape !== 'number' || shape <= 0) return null;
+    if (this.extensionLayouts.has(shape)) return this.extensionLayouts.get(shape);
+    const img = this.R.img, tables = this.desc.programTables;
+    const layouts = programTable(img, tables?.layoutsIndex);
+    const section = img.section('ProgramTables');
+    let result = null;
+    if (layouts && shape < layouts.n) {
+      const offset = img.u32(layouts.at + 4 * shape), at = section.at + offset;
+      if (offset >= 20 && offset + tables.layoutDataSize <= section.size) {
+        const header = img.u32(at), count = img.u16(at + 16);
+        if ((header & 0x20000000) && offset + tables.layoutDataSize + count * 12 <= section.size) {
+          const ext = at - (header & 0x10000000 ? 20 : 16);
+          const slot = img.u32(ext), size = img.u32(ext + 4), fields = new Map();
+          for (let k = 0; k < count; k++) {
+            const row = at + tables.layoutDataSize + 12 * k, flags = img.u16(row + 4), word = img.u32(row + 8);
+            const off = word & 0xffffff;
+            if (!(flags & 2) || off < 8 || off >= size) continue;
+            const name = this.R.ident(img.u32(row) & 0xffffff);
+            if (name !== null) fields.set(off, { name, flags, rep: word >>> 24 });
+          }
+          result = { slot: slot & 0xffffff, rep: slot >>> 24, fields };
+        }
+      }
+    }
+    this.extensionLayouts.set(shape, result);
+    return result;
   }
   /** a JS-value word at a fixed offset of an object whose shape is not known here: when some layout
    *  of the image has a value field at that offset, the read / write is `$heapGet(o, off)` /

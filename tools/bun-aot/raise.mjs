@@ -4188,6 +4188,15 @@ export class Raiser {
       F0.x11 = RT('ce'); if (emitting) { usedLocal('x11'); st(`x11 = ${usedLocal(fe.alias || 'x10')};`); }
       return;
     }
+    // The out-of-line boxed store passes a SlotKey in w2. The key's high bit selects the extension.
+    if (name === 'PutSlotOrAdd.OutOfLine.n0#N') {
+      const key = F.x2?.k === 'c' ? Number(F.x2.v) : this.thunkImmOf(target, 'x2');
+      const shape = F.x0?.shape, o = val('x0'), v = val('x1');
+      const field = key >= 0x8000 && key <= 0xffff ? this.heap.extensionLayout(shape)?.fields.get(key & 0x7fff) : null;
+      if (o === null || v === null || field?.rep !== 0 || (field.flags & 0x7840)) return fail('stub:PutSlotOrAdd-OutOfLine-args');
+      if (emitting) st(`Object.defineProperty(${o}, ${JSON.stringify(field.name)}, { value: ${v}, writable: true, enumerable: true, configurable: true });`);
+      return;
+    }
     // ---- store a field that may not be there yet (PutSlotOrAdd.InCell.nK#N): the thunk moves the object and the
     // value into place and jumps to a body for one slot offset, `ldur x11, [xO, #off]; cbz x11, add; stur xV,
     // [xO, #off]` (2.1.339 0x7ecbd0c: x0 = object, x1 = value). Raised as a store of the layout's field there
