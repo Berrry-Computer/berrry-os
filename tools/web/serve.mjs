@@ -60,6 +60,7 @@ function moduleFile(rel) {
 }
 
 function mapUrl(pathname) {
+  if (pathname === '/install' || pathname === '/install/') return path.join(ROOT, 'install/index.html');
   if (pathname === '/' || pathname === '/index.html') return path.join(ROOT, 'hosts/web/index.html');
   if (pathname.startsWith('/hosts/web/')) return inside(path.join(ROOT, 'hosts/web'), pathname.slice(11));
   if (pathname.startsWith('/m/')) return moduleFile(pathname.slice(3));
