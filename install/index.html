@@ -3,24 +3,69 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Get Berrry OS</title>
+<meta name="theme-color" content="#05050f">
+<link rel="icon" href="berrry.png">
+<link rel="preload" href="space-grotesk.ttf" as="font" type="font/ttf" crossorigin>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f8f6ed;color:#161616;font:17px/1.48 system-ui,sans-serif}
-main{width:min(100%,34rem);margin:auto;padding:clamp(24px,7vh,88px) 22px}
-header{display:flex;align-items:center;gap:10px;font-weight:750;letter-spacing:-.02em}
-svg{width:38px;height:42px;color:#a01c3a}header{padding-bottom:18px;border-bottom:2px solid #173c2b}h1{font-size:clamp(36px,9vw,56px);line-height:1.04;letter-spacing:-.06em;margin:1em 0 .35em}
-p{margin:0 0 1.4em}a{color:inherit;text-underline-offset:4px}
-.action,button,summary{display:block;border:2px solid;border-radius:10px;padding:15px 14px;cursor:pointer;text-align:center;font:inherit;font-weight:680;text-decoration:none;width:100%}
-.action,button,details[open] summary{color:white;background:#173c2b;border-color:#173c2b}
-summary{list-style:none}summary::-webkit-details-marker{display:none}
-details{margin-top:14px}details p{margin:1em 0 .6em}
-textarea,select{font:inherit;color:inherit;background:white;border:1px solid;border-radius:6px;padding:10px}
-textarea{width:100%;font-size:16px;resize:vertical;margin-bottom:8px}
-small{display:block;margin-top:32px;font-size:14px}footer{margin-top:34px;padding-top:18px;border-top:1px solid;display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;font-size:15px}
-:focus-visible{outline:3px solid #7145d9;outline-offset:3px}
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("space-grotesk.ttf") format("truetype");
+  font-weight: 300 700;
+  font-display: swap;
+}
+:root {
+  color-scheme: dark;
+  --night: #05050f;
+  --cyan: #00ced1;
+  --berry: linear-gradient(135deg, #ff1493, #ff6347);
+}
+* { box-sizing: border-box }
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: radial-gradient(ellipse 32rem 24rem at 42% 0, #ff14931c, transparent),
+              radial-gradient(ellipse 28rem 26rem at 68% 12%, #00ced114, transparent), var(--night);
+  color: white;
+  font: 17px/1.5 "Space Grotesk", system-ui, sans-serif;
+}
+main { width: min(100%, 32rem); margin: auto; padding: clamp(18px, 5vh, 64px) 20px 36px }
+header { text-align: center }
+img { width: clamp(100px, 18vh, 168px); height: auto; filter: drop-shadow(0 8px 32px #9370db33) }
+h1 { margin: 0 0 16px; font-size: clamp(36px, 10vw, 56px); line-height: 1.1; letter-spacing: -.055em }
+p { margin: 0 0 1.5em; color: #d6d6e5 }
+#info { text-align: center; text-wrap: pretty }
+a { color: inherit; text-underline-offset: 4px }
+.action, button, summary {
+  display: block;
+  width: 100%;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  padding: 15px 12px;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 700;
+}
+.action, button { background: var(--berry) border-box; color: var(--night) }
+.action:hover, button:hover { box-shadow: 0 6px 26px #ff149342 }
+summary { list-style: none; border-color: var(--cyan); background: #00ced108 }
+summary::-webkit-details-marker { display: none }
+summary:hover, details[open] summary { background: #00ced120 }
+details { margin-top: 14px }
+details p { margin: 1em 0 .6em }
+textarea, select { font: inherit; color: inherit; background: #0a0a1f; border: 1px solid #686881; border-radius: 8px; padding: 10px }
+textarea { width: 100%; font-size: 16px; resize: vertical; margin-bottom: 8px }
+small { display: block; margin-top: 30px; font-size: 14px; text-align: center; color: #b7b7cd }
+small a:hover { color: var(--cyan) }
+footer { margin-top: 28px; padding-top: 20px; border-top: 1px solid #343448; gap: 10px; flex-wrap: wrap; align-items: center; justify-content: space-between; font-size: 16px }
+:focus-visible { outline: 3px solid #ff69b4; outline-offset: 4px }
 </style>
 <main>
-<header><svg aria-hidden="true" viewBox="0 0 40 44" fill="currentColor"><path d="M19 11Q6 11 7 1Q20 0 19 11M21 11Q22 0 35 2Q32 12 21 11"/><circle cx="12" cy="21" r="9"/><circle cx="28" cy="21" r="9"/><circle cx="20" cy="34" r="9"/></svg>Berrry OS</header>
+<header>
+<img src="berrry.png" width="812" height="851" alt="">
 <h1>Get Berrry OS</h1>
+</header>
 <p id="info">Choose your platform in the setup guide, or ask an agent to help with a custom install.</p>
 <a class="action" id="guide" href="https://github.com/Berrry-Computer/berrry-os#targets">Open setup guides</a>
 <details>
