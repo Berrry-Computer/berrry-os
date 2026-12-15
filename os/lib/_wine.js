@@ -450,8 +450,20 @@ function create(opts) {
     input_validate: function () { return 0; },
     input_consumed: function () { return 0; },
     wall_clock: function (out, kind) {
-      out >>>= 0; if (!out || kind > 4) return 0;
+      out >>>= 0; if (!out || kind > 5) return 0;
       mem(); var dv = self.dv, d = new Date();
+      if (kind === 5) {
+        // MSVCRT's 32-bit _timeb. Date exposes the current offset, so
+        // compare winter and summer offsets to recover standard time.
+        var year = d.getFullYear(), current = d.getTimezoneOffset();
+        var standard = Math.max(current, new Date(year, 0, 1).getTimezoneOffset(),
+          new Date(year, 6, 1).getTimezoneOffset());
+        dv.setInt32(out, Math.floor(d.getTime() / 1000), true);
+        dv.setUint16(out + 4, d.getMilliseconds(), true);
+        dv.setInt16(out + 6, standard, true);
+        dv.setInt16(out + 8, current !== standard ? 1 : 0, true);
+        return 1;
+      }
       if (kind === 4) return 0;
       if (kind === 3) { dv.setInt32(out, d.getTimezoneOffset(), true); return 1; }
       if (kind === 2) {
