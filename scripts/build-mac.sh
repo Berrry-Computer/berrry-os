@@ -18,7 +18,9 @@ cd "$ROOT"
 ARCH=arm64
 MIN_MACOS=14.0
 QJS=hosts/kindle/artifacts/quickjs-2026-06-04
-OUT=build/mac
+# BERRRY_MAC_OUT: another output dir (relative to the repo), so a flavor
+# (BERRRY_WINE=1 for scripts/build-app.sh) does not replace the dev app.
+OUT=${BERRRY_MAC_OUT:-build/mac}
 APP="$OUT/Berrry.app"
 run=0
 [[ "${1:-}" == --run ]] && run=1

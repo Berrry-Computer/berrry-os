@@ -50,6 +50,13 @@ NativeActivity glue thread (`setprop debug.vibe.js_thread 0` for A/B), the
 Kindle service runs its poll loop off main, and terminal work (PTY drain, iOS
 `TerminalSession`) never runs on main either. Setup, limits, and test commands: `docs/ios-berrry-os.md`.
 
+**One app as its own app (Mac + iOS).** `release/apps/<id>.json` (name, bundle id, root spec, features) makes any app a separate product, e.g. Berrry Wine (`com.berrry.wine`):
+- `scripts/build-app.sh <id> mac|iphoneos|iphonesimulator` builds it. It bundles only the app's file closure, opens straight into the root, keeps its data in its own container, and never edits `hosts/ios/project.yml`.
+- `scripts/release-mac.sh <id|os>` signs with Developer ID; it notarizes only when `BERRRY_NOTARY_PROFILE` is set.
+- `scripts/release-ios-testflight.sh <id|os>` archives and exports, then uploads with an App Store Connect API key from `BERRRY_ASC_*`.
+
+Format, owner actions and Store readiness: `docs/standalone-apps.md`.
+
 ## Project-Level Files
 
 `README.md` is the human-facing entry point (both targets, testbed-first quickstart, security posture). `LICENSE` is MIT. `NOTICE.md` tracks third-party components — **when you add or upgrade a dependency, a vendored file, a fetched binary, or a font, add it to NOTICE.md in the same change.** One constraint worth remembering: Claude Code itself is not redistributable (only the hosting shims in `agents/claude-node/` are ours).

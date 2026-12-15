@@ -1,0 +1,12 @@
+{
+  "_comment": "The whole OS (launcher, terminal, agents, every app), for scripts/release-mac.sh os. iOS builds the OS from hosts/ios/project.yml as is. Format: docs/standalone-apps.md.",
+  "id": "os",
+  "name": "Berrry",
+  "bundleId": "com.berrry.os",
+  "root": "app.home.launcher@full+scroll(columns~int)",
+  "version": "0.1.0",
+  "include": "all",
+  "standalone": false,
+  "features": { "wine": true, "angle": true, "bridge": true },
+  "mac": { "category": "public.app-category.productivity" }
+}

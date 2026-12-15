@@ -162,6 +162,17 @@ built. M4 (Developer ID) and M5 onward are design. Written 2026-11-29.
   (`read -r R; echo GOT=$R` printed `GOT=yes`); a second launch on an open
   project exits and activates the first. Not done: signing (M4), the Back chevron
   at the root, real drawer icons, a "Set path" field per provider.
+- **M4 Developer ID, signed (2026-12-14).** `scripts/release-mac.sh <id|os>`:
+  - Covers any `release/apps/<id>.json` (`docs/standalone-apps.md`), e.g.
+    Berrry Wine, as well as `os`, the whole OS with its widgets bundled.
+  - Signs with Developer ID: hardened runtime, timestamp, empty
+    entitlements (no JIT).
+  - Checks with `codesign --verify --deep --strict` and `spctl -a -vv`;
+    both pass (`accepted, source=Developer ID`).
+  - Writes a zip and a DMG under `build/release/`.
+  - Notarization and stapling run only when `BERRRY_NOTARY_PROFILE` is set.
+    The profile is not set up yet.
+  - Still arm64 only (no universal binary).
 - **M4/M6 need the owner's accounts** (not done): a Developer ID
   Application certificate in the keychain and `APPLE_TEAM`; notarytool
   credentials (`xcrun notarytool store-credentials`, an app-specific
