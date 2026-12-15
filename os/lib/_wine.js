@@ -1003,7 +1003,11 @@ function create(opts) {
       var bytes = opts.readFile(base, path);
       // Cached under the path asked for: two directories may hold files of
       // the same name (a catalog app's data tree).
-      if (bytes) { self.files[key] = { bytes: bytes, path: abs }; return self.files[key]; }
+      if (bytes) {
+        var saved = persist && persist.has && persist.has(abs);
+        self.files[key] = { bytes: bytes, path: abs, name: saved ? abs.split('\\').pop().toLowerCase() : null };
+        return self.files[key];
+      }
     }
     return null;
   }
@@ -1035,7 +1039,11 @@ function create(opts) {
     return [f.ct, f.at, f.wt];
   }
   function touch(f) { times(f); f.wt = f.at = fileTimeNow(); }
-  function newEntry(absU) { var f = { bytes: new Uint8Array(0), attrs: 0x80, path: absU }; times(f); return f; }
+  function newEntry(abs) {
+    var f = { bytes: new Uint8Array(0), attrs: 0x80, path: abs.toUpperCase(), name: abs.split('\\').pop() };
+    times(f);
+    return f;
+  }
   // Access masks as the web's fileAccessMask: generic rights to file rights.
   function fileAccessMask(access) {
     var m = access & 0x0fffffff;
@@ -1201,7 +1209,7 @@ function create(opts) {
   // directory is missing too; a directory is ERROR_ACCESS_DENIED (Myth reads
   // that as "exists").
   function createFile(path, access, disp) {
-    var f = lookupFile(path), abs = fullPath(path).toUpperCase(), rights = fileAccessMask(access);
+    var f = lookupFile(path), full = fullPath(path), abs = full.toUpperCase(), rights = fileAccessMask(access);
     if (disp < 1 || disp > 5) return { h: -1, err: 87 };
     if (disp === 5 && !(rights & 2)) return { h: -1, err: 5 };
     if (/^[\\\/]{2}\.[\\\/]/.test(path)) return { h: -1, err: 2 };   // \\.\DEVICE
@@ -1213,7 +1221,7 @@ function create(opts) {
       return { h: -1, err: isDir(parentOf(abs)) ? 2 : 3 };
     }
     if (!exists) {
-      f = self.files[abs] = newEntry(abs);
+      f = self.files[abs] = newEntry(full);
       delete self.deleted[abs];
       ensureDirs(parentOf(abs));
     } else if (disp === 2 || disp === 5) {
@@ -1631,18 +1639,21 @@ function create(opts) {
   };
   function listDir(dir) {   // dir: upper-case full path without the trailing '\'
     var seen = {}, out = [];
-    function add(p, n) {
+    function add(p, n, fileName) {
       var up = p.toUpperCase();
       if (up.lastIndexOf(dir + '\\', 0) !== 0) return;
       var rest = p.slice(dir.length + 1), cut = rest.indexOf('\\');
-      var name = cut < 0 ? rest : rest.slice(0, cut);
+      var name = cut < 0 ? fileName || rest : rest.slice(0, cut);
       if (!name || seen[name.toUpperCase()]) return;
       seen[name.toUpperCase()] = 1;
       out.push({ name: name, size: cut < 0 ? n : 0, dir: cut >= 0 });
     }
     // This session's files first (their size is the current one), then
     // the saved ones, then the app's; a deleted file is not listed.
-    for (var k in self.files) if (/^[A-Z]:\\/.test(k) && !self.deleted[k]) add(k, self.files[k].bytes.length);
+    for (var k in self.files) {
+      var f = self.files[k];
+      if (/^[A-Z]:\\/.test(k) && !self.deleted[k]) add(k, f.bytes.length, f.name);
+    }
     var list = (persist && persist.list ? persist.list() : []).concat(opts.listFiles ? opts.listFiles() : []);
     for (var i = 0; i < list.length; i++) if (!self.deleted[list[i].p.toUpperCase()]) add(list[i].p, list[i].n || 0);
     for (var d in self.dirs) if (d.length > dir.length + 1) add(d + '\\', 0);

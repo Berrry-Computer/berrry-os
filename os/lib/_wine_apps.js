@@ -401,7 +401,9 @@ function savedFiles(env, a) {
     match: function (p) { return res.some(function (r) { return r.test(p); }); },
     has: function (p) { return have[p] !== undefined; },
     local: local,
-    list: function () { return Object.keys(have).map(function (p) { return { p: p, n: have[p] }; }); },
+    // The save tree's filenames are lowercase. Return that spelling to
+    // FindFirstFile, which still matches them case-insensitively.
+    list: function () { return Object.keys(have).map(function (p) { return { p: p.toLowerCase(), n: have[p] }; }); },
     write: function (p, bytes) {
       if (env.fs.writeBytes(local(p), bytes) !== bytes.length) throw new Error('cannot write ' + local(p));
       have[p] = bytes.length;
