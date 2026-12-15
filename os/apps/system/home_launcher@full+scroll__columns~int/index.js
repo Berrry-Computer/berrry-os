@@ -667,6 +667,7 @@ module.exports = {
       // Windows programs (docs/berrry-wine.md); only hosts built with the guest.
       { spec: 'app.wine@full()', label: 'Windows', section: 'Work & tools', requires: ['wine'] },
       { spec: 'app.qrscan@full()', label: 'QR Scan', section: 'Work & tools', requires: ['camera'] },
+      { spec: 'app.shareberry@full()', label: 'Share Berrry', section: 'Work & tools' },
       { spec: 'app.wifi@full()', label: 'Connectivity', section: 'Work & tools', requires: ['networkStatus'] },
       { spec: 'app.sound@full()', label: 'Sound', section: 'Work & tools', requires: ['volumeStatus'] },
       { spec: 'app.sysinfo@full()', label: 'System info', section: 'Work & tools' },
