@@ -71,7 +71,7 @@ function readsSiteTable(R, t) {
 }
 
 // the operand registers of stubs these rules raise (a caller may pass its own argument straight through)
-const OPERANDS = [[/^StringEquals(Value|Nullable)$/, ['x11', 'x12']], [/^UnaryOperation(\.|$)/, ['x0']], [/^BinaryOperation(\.|$)/, ['x0', 'x1']], [/^GetByValAtKnownIndex\./, ['x0']], [/^ValueIsTruthy\(x\d+\)$/, null], [/^ToBoolean\(x\d+\)$/, null], [/^ToBoolean$/, ['x0']], [/^ValueIsTruthy$/, ['x0']], [/^Equal\./, ['x0', 'x1']], [/^(Distinct)?StringsAreEqual(\.|$)/, ['x11', 'x12']],
+const OPERANDS = [[/^(StringEquals(Value|Nullable)|CompareStrings)$/, ['x11', 'x12']], [/^UnaryOperation(\.|$)/, ['x0']], [/^BinaryOperation(\.|$)/, ['x0', 'x1']], [/^GetByValAtKnownIndex\./, ['x0']], [/^ValueIsTruthy\(x\d+\)$/, null], [/^ToBoolean\(x\d+\)$/, null], [/^ToBoolean$/, ['x0']], [/^ValueIsTruthy$/, ['x0']], [/^Equal\./, ['x0', 'x1']], [/^(Distinct)?StringsAreEqual(\.|$)/, ['x11', 'x12']],
   [/^GetByVal(Cached)?(Cells)?KeepingRegisters(\.|$)/, ['x0', 'x1']], [/^GetByVal(Cached)?(Cells)?$/, ['x0', 'x1']], [/^ReadLengthAtSite(\.|$)/, ['x2']], [/^ArrayPush(\.|$)/, ['x1', 'x2']], [/^BoxNumber\.DoubleToX10$/, ['d0']], [/^DoubleToString(\.|$)/, ['d0']], [/^PutById(AtSite)?(\.(Strict|Sloppy|Define))?(\.n\d+)?$/, ['x0', 'x1', 'x9']]];
 const ENTRY_READS = /^((Value|String)Equals(LiteralOfLength|Characters)(\.|$)|ReadTruthAtSite)/;   // v5: the bare family name (2.1.339 f1669)
 
@@ -563,6 +563,13 @@ export function stubRule(R, name, c) {
     const a = val('x11'), b = val('x12');
     if (a === null || b === null) { fail('stub:DistinctStringsAreEqual-args'); return true; }
     set('x0', 'w', `(${a} === ${b} ? 1 : 0)`); return true;
+  }
+  // Lexicographic UTF-16 order of the string cells in x11 and x12.
+  if (name === 'CompareStrings') {
+    const a = val('x11'), b = val('x12');
+    if (a === null || b === null) { fail('stub:CompareStrings-args'); return true; }
+    set('x0', 'w', `(${a} < ${b} ? -1 : ${a} > ${b} ? 1 : 0)`);
+    return true;
   }
   // a value (Value*: any value, String*: a string cell) in x11 against a short literal whose 8-bit characters
   // are packed little-endian into x9 (7: two overlapping 4-byte halves, checked on p9) -> Z set when equal

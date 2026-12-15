@@ -289,7 +289,7 @@ const meetReturn = (a, b) => {
   return typeof shapes[0] === 'number' && shapes.every((s) => s === shapes[0])
     ? { t: 'v', guardedShape: shapes[0] } : null;
 };
-const spillFact = (f) => { if (!f) return RT('?'); const r = RT(f.t); for (const k of ['shape', 'coll', 'isStr', 'str', 'callee', 'cptr', 'ta', 'gs', 'big', 'optionalDouble']) if (f[k] !== undefined) r[k] = f[k]; return r; };
+const spillFact = (f) => { if (!f) return RT('?'); const r = RT(f.t); for (const k of ['shape', 'coll', 'isStr', 'str', 'callee', 'cptr', 'deferredMethod', 'ta', 'gs', 'big', 'optionalDouble']) if (f[k] !== undefined) r[k] = f[k]; return r; };
 const spSlot = (off) => `s${off < 0 ? 'm' + -off : off}`;
 
 /** argument registers a stub rule reads that the caller may never write itself (it passes them through) */
@@ -853,6 +853,7 @@ export class Raiser {
   }
 
   strConst(n) {
+    if (this.text && (!Number.isInteger(n) || n < 0 || n >= this.text.nConstants)) return '$fb("invalid string constant index")';
     if (!this.consts.has(n)) { this.consts.set(n, this.K.length); this.K.push(this.text ? this.text.stringConstant(n) : null); }
     return `K[${this.consts.get(n)}]`;
   }
@@ -982,8 +983,24 @@ export class Raiser {
   }
 
   cloneIdioms(ins, idx) {
+    const copyFallback = (target, limit) => {
+      const at = idx.get(target);
+      return at !== undefined && ins.slice(at, at + limit).some((q) =>
+        q.mnemonic === 'bl' && q.sem.br && this.stubName(q.sem.br.target) === 'CopyAllDataProperties');
+    };
     for (let k = 0; k + 11 < ins.length; k++) {
       const i = ins[k], j = ins[k + 1];
+      const p = ins[k + 2], guard = ins[k + 3];
+      // A copy specializes on layout flags from the native cell, then clones particular field slots.
+      // Its existing generic arm allocates the destination and copies own enumerable properties.
+      if (/^ldu?r$/.test(i.mnemonic) && isW(i.ops[0]) && !i.writeback && !i.ops[1].index &&
+          i.ops[1].disp === this.desc.cell.layoutFlagsWord && j.mnemonic === 'and' && isW(j.ops[0]) &&
+          rk(j.ops[1]) === rk(i.ops[0]) && j.ops[2].t === 'imm' && BigInt(j.ops[2].v) === 0x7ffffffn &&
+          p.mnemonic === 'cmp' && rk(p.ops[0]) === rk(j.ops[0]) && p.ops[1].t === 'imm' &&
+          guard.mnemonic === 'b.ne' && copyFallback(guard.sem.br.target, 12)) {
+        ins[k] = decode(0x14000000 | (((guard.sem.br.target - i.addr) >> 2) & 0x3ffffff), i.addr);
+        continue;
+      }
       if ((i.mnemonic !== 'mov' && i.mnemonic !== 'movz') || !i.ops[1] || i.ops[1].t !== 'imm' || Number(i.ops[1].v) !== 0x10 || j.mnemonic !== 'b' || !j.sem.br) continue;
       const I = rk(i.ops[0]), L = ins.slice(k + 2, k + 11).map((q) => q.mnemonic).join(' ');
       if (L !== 'add add ldur stur ldur stur add cmp b.lo') continue;
@@ -991,8 +1008,7 @@ export class Raiser {
       let slow = null;
       for (let q = k - 1; q >= 0 && q >= k - 12; q--) if (CBR.has(ins[q].mnemonic) && ins[q].sem.br && idx.has(ins[q].sem.br.target)) { slow = ins[q].sem.br.target; break; }
       if (slow === null) continue;
-      const si = idx.get(slow), calls = ins.slice(si, si + 4).some((q) => q.mnemonic === 'bl' && q.sem.br && this.stubName(q.sem.br.target) === 'CopyAllDataProperties');
-      if (!calls) continue;
+      if (!copyFallback(slow, 4)) continue;
       ins[k] = decode(0x14000000 | (((slow - i.addr) >> 2) & 0x3ffffff), i.addr);
     }
   }
@@ -1381,6 +1397,8 @@ export class Raiser {
         else if ((!a || !b) && k.startsWith('@S')) continue;
         else if ((a && a.k !== 'rt' && a.k !== 'c') || (b && b.k !== 'rt' && b.k !== 'c')) R[k] = { k: 'conflict' };
         else { if (a && a.shapeOf) (cand || (cand = [])).push(k); R[k] = RT((a && a.k === 'rt' ? a.t : null) || (b && b.k === 'rt' ? b.t : null) || '?'); if (a && b && a.coll && b.coll) R[k].coll = true; if (a && b && a.big && b.big) R[k].big = true; if (a && b && a.str && b.str) R[k].str = true; if (a && b && a.ta && b.ta) R[k].ta = true;
+          if (a?.cptr && b?.cptr) R[k].cptr = true;
+          if (a?.deferredMethod && b?.deferredMethod) R[k].deferredMethod = true;
           else if ((a?.optionalDouble || b?.optionalDouble) && a?.t === b?.t) R[k].optionalDouble = true;
           // one object of either path's shape (a merge after a shape guard): the union of the shapes
           else if (a && b && a.k === 'rt' && b.k === 'rt' && a.t === b.t && a.shape != null && b.shape != null) { const u = [...new Set([a.shape, b.shape].flat())]; R[k].shape = u.length === 1 ? u[0] : u; }
@@ -1580,9 +1598,9 @@ export class Raiser {
               }
             }
             // a closure's captured values (words 2.. of the callee cell; x10 at entry)
-            if (base && base.k === 'rt' && base.callee && m.startsWith('ld') && (m === 'ldur' || m === 'ldr') && !isW(o[0]) && !mem.index && (mem.disp || 0) >= 16 && (mem.disp || 0) % 8 === 0) {
+            if (base && base.k === 'rt' && (base.callee || base.deferredMethod) && (m === 'ldur' || m === 'ldr') && !isW(o[0]) && !mem.index && (mem.disp || 0) >= 16 && (mem.disp || 0) % 8 === 0) {
               setRt(d, 'v', `${usedLocal(br)}.$c[${(mem.disp - 16) / 8}]`);
-              const ck = this.capKeyOf(f, (mem.disp - 16) / 8);
+              const ck = base.callee && this.capKeyOf(f, (mem.disp - 16) / 8);
               if (ck) this.dep('c' + ck, this.capShapes.get(ck));
               if (ck && this.capShapes.has(ck)) { if (typeof this.capShapes.get(ck) === 'number') F[d].shape = this.capShapes.get(ck); } else if (ck) this.capAsked.add(f);
               continue;
@@ -1685,7 +1703,7 @@ export class Raiser {
                   if (base.k === 'st' && sf && sf.k === 'rt' && !d.startsWith('d')) { if (sf.shape !== undefined) F[d].shape = sf.shape; if (sf.coll) F[d].coll = true; }
                   const gs = base.k === 'st' && (!sf || (sf.k === 'rt' && sf.t === 'v' && sf.shape === undefined)) && !d.startsWith('d') ? this.dep('s' + slot, this.staticFacts && this.staticFacts.get(slot)) : null;
                   if (gs) { F[d].t = gs.t; if (gs.shape !== undefined) F[d].shape = gs.shape; if (gs.coll) F[d].coll = true; }   // a module's `const s = new Set(..)`
-                  if (emitting) { usedLocal(d); if (base.k === 'sp') usedLocal(slot); st(`${d} = ${slot};`); }
+                  if (emitting) { usedLocal(d); st(`${d} = ${base.k === 'sp' ? usedLocal(slot) : '$S.' + slot};`); }
                 }
               } else {
                 const src = rk(o[0]);
@@ -1696,20 +1714,20 @@ export class Raiser {
                   if (e === null) { fail('statics:store-symbolic'); continue; }
                   // undefined / null stored as a lazily-initialised static's "not yet" mark: the JS value (its
                   // readers test `=== undefined || === 10`), not the double with those bits
-                  if (sf && sf.k === 'c' && !src.startsWith('d') && (sf.v === 10n || sf.v === 2n)) { F['@' + slot] = RT('v'); st(`${slot} = ${sf.v === 10n ? 'undefined' : 'null'};`); }
+                  if (sf && sf.k === 'c' && !src.startsWith('d') && (sf.v === 10n || sf.v === 2n)) { F['@' + slot] = RT('v'); st(`$S.${slot} = ${sf.v === 10n ? 'undefined' : 'null'};`); }
                   // false / true (a module's `let x = false`; as double bits they would be denormals), and a narrow
                   // store (strb / strh / 32-bit str: an initialised-binding flag byte, a count): the integer
-                  else if (sf && sf.k === 'c' && !src.startsWith('d') && (sf.v === 6n || sf.v === 7n) && !isW(o[0]) && (m === 'str' || m === 'stur')) { F['@' + slot] = RT('v'); st(`${slot} = ${sf.v === 7n ? 'true' : 'false'};`); }
-                  else if (sf && sf.k === 'c' && !src.startsWith('d') && (/^stu?r[bh]$/.test(m) || isW(o[0]))) { F['@' + slot] = RT('w'); st(`${slot} = ${Number(sf.v & (m.endsWith('b') ? 0xffn : m.endsWith('h') ? 0xffffn : 0xffffffffn))};`); }
+                  else if (sf && sf.k === 'c' && !src.startsWith('d') && (sf.v === 6n || sf.v === 7n) && !isW(o[0]) && (m === 'str' || m === 'stur')) { F['@' + slot] = RT('v'); st(`$S.${slot} = ${sf.v === 7n ? 'true' : 'false'};`); }
+                  else if (sf && sf.k === 'c' && !src.startsWith('d') && (/^stu?r[bh]$/.test(m) || isW(o[0]))) { F['@' + slot] = RT('w'); st(`$S.${slot} = ${Number(sf.v & (m.endsWith('b') ? 0xffn : m.endsWith('h') ? 0xffffn : 0xffffffffn))};`); }
                   // a small constant in a full word (an int64 slot: a module's `export const v = 42`): as double
                   // bits it would be a denormal, which no program stores; readers take the slot as an integer
                   // a boxed int32 (number tag 0xfffe in the top 16 bits; as double bits a NaN, which no program stores so):
                   // a JSValue static (`export let count = 1`), read back through the int32 test
-                  else if (sf && sf.k === 'c' && !src.startsWith('d') && !isW(o[0]) && (m === 'str' || m === 'stur') && (sf.v >> 48n) === 0xfffen) { F['@' + slot] = RT('v'); st(`${slot} = ${Number(BigInt.asIntN(32, sf.v))};`); }
-                  else if (sf && sf.k === 'c' && !src.startsWith('d') && sf.v > 0n && sf.v < 1n << 32n) { this.staticInit.set(slot, sf.v); F['@' + slot] = RT('i'); st(`${slot} = ${Number(sf.v)};`); }
-                  else if (sf && sf.k === 'c' && !src.startsWith('d')) { this.staticInit.set(slot, sf.v); F['@' + slot] = RT('f'); st(`${slot} = ${numText(f64bits(sf.v))};`); }
+                  else if (sf && sf.k === 'c' && !src.startsWith('d') && !isW(o[0]) && (m === 'str' || m === 'stur') && (sf.v >> 48n) === 0xfffen) { F['@' + slot] = RT('v'); st(`$S.${slot} = ${Number(BigInt.asIntN(32, sf.v))};`); }
+                  else if (sf && sf.k === 'c' && !src.startsWith('d') && sf.v > 0n && sf.v < 1n << 32n) { this.staticInit.set(slot, sf.v); F['@' + slot] = RT('i'); st(`$S.${slot} = ${Number(sf.v)};`); }
+                  else if (sf && sf.k === 'c' && !src.startsWith('d')) { this.staticInit.set(slot, sf.v); F['@' + slot] = RT('f'); st(`$S.${slot} = ${numText(f64bits(sf.v))};`); }
                   else {
-                    F['@' + slot] = RT(sf ? sf.t : '?'); st(`${slot} = ${e};`);
+                    F['@' + slot] = RT(sf ? sf.t : '?'); st(`$S.${slot} = ${e};`);
                     if (sf && sf.k === 'rt' && sf.t === 'v') { if (sf.shape !== undefined) F['@' + slot].shape = sf.shape; if (sf.coll) F['@' + slot].coll = true; }
                     if (emitting) {
                       // per storing function, so raising a function again replaces what its earlier body stored (a
@@ -1822,14 +1840,14 @@ export class Raiser {
             }
             if (/^(ldu?rb|stu?rb)$/.test(m) && !mem.index && this.boolField(isLoad, d, br, F, mem.disp || 0, setRt, st, usedLocal)) continue;
             if (['ldr', 'ldur', 'str', 'stur'].includes(m) && this.fieldAccess(isLoad, [d], [isW(o[0])], br, F, mem.disp || 0, 8, setRt, st, usedLocal, i.writeback)) continue;
-            if (this.heap.mem({ m, o, F, d, i, mem, br, base, isLoad, setRt, st, usedLocal, fail, emitting })) continue;
-            // a function's code identity (the 32-bit word at +0x24) compared with one compiled function's
-            // (`ldur w0, [x10, #0x24]; mov x2, #lo; movk x2, #hi, lsl #16; cmp w0, w2`): the guard of a call
-            // inlined for that one callee (a derived default constructor calling its known parent). The raised
-            // function has no such word: taken as different, so the generic path runs (2.1.339 f67147)
+            if (this.heap.mem({ m, o, F, d, i, mem, br, base, isLoad, setRt, st, usedLocal, ins: c.ins, k })) continue;
+            // A function identity guard compares the cell's word at +0x24 with a compiled closure word.
+            // With image-wide closure numbers we can look up that word on the raised function.
             if (isLoad && isW(o[0]) && (mem.disp || 0) === 0x24 && !mem.index && base && base.k === 'rt' && base.t === 'v' && !this.heap.off('code-identity')) {
               const nx = [1, 2, 3].map((q) => c.ins[k + q]).filter(Boolean);
-              if (nx.some((q) => q.mnemonic === 'cmp' && rk(q.ops[0]) === d && isW(q.ops[0])) && nx.some((q) => q.mnemonic === 'movk')) { setRt(d, 'w', '-1'); continue; }
+              if (nx.some((q) => q.mnemonic === 'cmp' && rk(q.ops[0]) === d && isW(q.ops[0])) && nx.some((q) => q.mnemonic === 'movk')) {
+                setRt(d, 'w', this.noRecords ? `$codeIdentity(${usedLocal(br)})` : '-1'); continue;
+              }
             }
             fail(isLoad ? 'mem:heap-load' : 'mem:heap-store'); if (ENV.RAISE_DEBUG && emitting) console.error('  base', (c.start + 4 * k).toString(16), m, br, JSON.stringify(base, (k, v) => typeof v === 'bigint' ? v.toString(16) : v)); if (isLoad) F[d] = RT('?'); continue;
           }
@@ -1863,6 +1881,7 @@ export class Raiser {
             if (sf && sf.str) F[d].str = true;       // a string's impl word
             if (sf && sf.isStr) F[d].isStr = true;
             if (sf && sf.cptr) F[d].cptr = true;     // a compressed cell pointer (decoded later against x25)
+            if (sf?.deferredMethod) F[d].deferredMethod = true;
             if (sf && sf.ctorProto) F[d].ctorProto = true;   // GetConstructPrototype's answer (AllocateInstance's prototype)
             if (sf && typeof sf.staticOff === 'number') F[d].staticOff = sf.staticOff;   // a copy-on-write literal's storage moved to x11 (2.1.339 f1603)
             continue;
@@ -1984,7 +2003,7 @@ export class Raiser {
           if (m === 'add' && o[2].t === 'imm' && Number(o[2].v) === 1 && F[rk(o[1])] && F[rk(o[1])].k === 'ctw') { F[d] = F[rk(o[1])]; continue; }
           // a compressed cell pointer (a field of slot rep 2: the cell's offset >> 3) decoded against the cell base x25
           if (m === 'add' && !isW(o[0]) && rk(o[1]) === 'x25' && o[2].t === 'reg' && Number(o[2].amt) === 3 && (o[2].shift === 'lsl' || o[2].ext === 'uxtw' || o[2].shift === 'uxtw') && F[rk(o[2])] && F[rk(o[2])].k === 'rt' && F[rk(o[2])].cptr) {
-            const sf = F[rk(o[2])]; setRt(d, 'v', usedLocal(rk(o[2]))); for (const k of ['shape', 'coll', 'isStr']) if (sf[k] !== undefined) F[d][k] = sf[k]; continue;
+            const sf = F[rk(o[2])]; setRt(d, 'v', usedLocal(rk(o[2]))); for (const k of ['shape', 'coll', 'isStr', 'deferredMethod']) if (sf[k] !== undefined) F[d][k] = sf[k]; continue;
           }
           if (m === 'add' && rk(o[1]) === 'x25' && o[2].t === 'reg' && F[rk(o[2])] && F[rk(o[2])].k === 'ctw') { setRt(d, 'v', `$closureT(${F[rk(o[2])].num ? F[rk(o[2])].n : this.closureId(F[rk(o[2])].n)})`); continue; }
           if (m === 'add' && rk(o[1]) === 'x25' && o[2].t === 'reg' && F[rk(o[2])] && F[rk(o[2])].k === 'csite') {
@@ -2063,7 +2082,7 @@ export class Raiser {
               if (b.t === 'imm') { F[d] = { k: 'c', v: (BigInt(b.v) * 2n ** BigInt(immShift(b)) + BigInt(this.desc.jsvalue.numberTag)) & M64 }; continue; }
               const ie = this.intExpr({ ...b, ext: undefined, shift: undefined }, F, usedLocal, true);
               if (!ie || b.shift) { fail('box:int-payload'); F[d] = RT('?'); continue; }
-              setRt(d, 'v', ie.e); continue;
+              setRt(d, 'v', `(${ie.e} | 0)`); continue;
             }
             // double boxing: raw double bits + 2^49 is the JS number itself
             if (m === 'add' && F[rk(a)] && F[rk(a)].k === 'rt' && F[rk(a)].t === 'fb') {
@@ -2109,7 +2128,7 @@ export class Raiser {
               const sa = F[rk(a)];
               setRt(d, 'v', usedLocal(rk(a)));
               if (m === 'lsr') { F[d].cptr = true; F[d].lsrOf = rk(a); }
-              for (const key of ['shape', 'coll', 'isStr']) if (sa[key] !== undefined) F[d][key] = sa[key];
+              for (const key of ['shape', 'coll', 'isStr', 'deferredMethod']) if (sa[key] !== undefined) F[d][key] = sa[key];
               continue;
             }
             const ea = this.intExpr(a, F, usedLocal, w || m === 'sxtw'), eb = b ? this.intExpr(b, F, usedLocal, w) : null;
@@ -2563,10 +2582,12 @@ export class Raiser {
     const ra = rk(o[0]), fa = F[ra];
     const fbE = o[1] && o[1].t === 'reg' ? F[rk(o[1])] : null;
     // The double slot's reserved NaN word represents a missing value, distinct from an ordinary NaN.
-    if (m === 'cmp' && !isW(o[0]) && fa?.t === 'fb' && fa.optionalDouble && fbE?.k === 'c'
-        && fbE.v === BigInt(this.desc.programTables.layoutReps.doubleEmpty)) {
+    const emptyDouble = this.desc.programTables?.layoutReps?.doubleEmpty;
+    if (emptyDouble && m === 'cmp' && !isW(o[0]) && fa?.t === 'fb' && fbE?.k === 'c'
+        && fbE.v === BigInt(emptyDouble)) {
       const v = usedLocal(ra);
-      return { kind: 'bool', cc: { ge: `${v} === undefined`, lt: `${v} !== undefined` } };
+      const empty = fa.optionalDouble ? `${v} === undefined` : `$atDoubleSentinel(${v}, ${Number(fbE.v >> 32n)})`;
+      return { kind: 'bool', cc: { ge: empty, lt: `!(${empty})` } };
     }
     // a JS value against an empty cache row's key (0, never a JS value's word): the cache misses
     if (m === 'cmp' && fa && fbE && ((fa.k === 'rt' && fa.t === 'v' && fbE.k === 'c' && fbE.emptyCache) || (fbE.k === 'rt' && fbE.t === 'v' && fa.k === 'c' && fa.emptyCache))) return { kind: 'const', eq: false };
@@ -2721,6 +2742,7 @@ export class Raiser {
     if (m === 'cbz' || m === 'cbnz') {
       const r = rk(i.ops[0]), sf = F[r];
       if (sf && sf.k === 'c') return (sf.v === 0n) === (m === 'cbz');
+      if (sf?.deferredMethod && sf.cptr && isW(i.ops[0])) return `${m === 'cbz' ? '!' : ''}$isCell(${usedLocal(r)})`;
       // a 32-bit slot read (rep 2/3): 0 is the empty word (a field not defined yet), never in a raised object
       if (sf && sf.k === 'rt' && sf.cptr && isW(i.ops[0])) return m === 'cbnz';
       // a boolean byte field (rep 13): 0 is the byte before the field was made (false 6, true 7, undefined 10,
@@ -3594,6 +3616,9 @@ export class Raiser {
       }
       if (f === 'internal') { plan.push(null); continue; }                       // an engine word of the new cell: not JS-visible
       const r = regs[k], fp = r.startsWith('d');
+      if (isLoad && f.rep === 18 && ws[k] && !fp && this.methodSlot(shape, off)?.at === 'word') {
+        plan.push({ r, t: 'cv', name: f.name, off, deferredMethod: true }); continue;
+      }
       // an integer slot that also holds undefined / null (rep 5, 32-bit: 0x80000002 / 0x80000003; rep 8, a whole
       // word: 0x4000 / 0x4001 << 48, 0x4002 << 48 being the not-defined marker): those words are the JS values
       // (`o.x = undefined` into a field the literal made with an integer; m21-singleton)
@@ -3651,7 +3676,7 @@ export class Raiser {
         else if (!isLoad) this.noteField(shape + ':' + p.off, p.sf);
       }
       if (isLoad) {
-        if (p.t === 'cv') { setRt(p.r, 'v', acc); F[p.r].cptr = true; if (p.c3) F[p.r].c3 = true; }
+        if (p.t === 'cv') { setRt(p.r, 'v', acc); F[p.r].cptr = true; if (p.c3) F[p.r].c3 = true; if (p.deferredMethod) F[p.r].deferredMethod = true; }
         else setRt(p.r, p.t, p.sent ? `$isent${p.sent}(${acc})` : acc);
         if (p.shape !== undefined) F[p.r].shape = p.shape;
         if (p.coll) F[p.r].coll = true;
@@ -4449,6 +4474,14 @@ export class Raiser {
       const c = val('x1'), k = val('x2'), f = val('x3'), fl = F.x4 && F.x4.k === 'c' ? Number(F.x4.v & 0xfn) : null;
       if (c === null || k === null || f === null || fl === null) return fail('stub:DefineMethod-args');
       if (emitting) st(`$defMethod(${c}, ${k}, ${f}, ${fl});`);
+      return;
+    }
+    // Object literal getter: object, key, and function in x1 through x3. The literal form uses
+    // attributes 3 for the enumerable and configurable getter.
+    if (/->DefineAccessor$/.test(name)) {
+      const o = val('x1'), k = val('x2'), getter = val('x3');
+      if (o === null || k === null || getter === null || F.x4?.k !== 'c' || F.x4.v !== 3n) return fail('stub:DefineAccessor-args');
+      if (emitting) st(`Object.defineProperty(${o}, ${k}, { get: ${getter}, enumerable: true, configurable: true });`);
       return;
     }
     if (/->DefineOwnProperty$/.test(name)) {
@@ -5514,6 +5547,18 @@ export class Raiser {
       if (els.includes(null)) return fail('stub:ArrayLiteral-args');
       return set('x0', 'v', `[${els.join(', ')}]`);
     }
+    // The native miss path materializes a layout method. The raised scope store already installed
+    // that closure, so read the same function from the receiver.
+    if (name === 'MakeClosureOfField.Plain.n2') {
+      const fe = F.x9, obj = val('x2');
+      if (fe?.k !== 'c' || obj === null) return fail('stub:MakeClosureOfField-args');
+      const off = Number(fe.v >> 32n & 0xffffn), cid = Number(fe.v & 0xffffffffn);
+      const method = this.methodSlot(F.x2?.shape, off);
+      if (method?.at !== 'word' || method.closure !== cid) return fail('stub:MakeClosureOfField-layout');
+      set('x0', 'v', `$materializedMethod(${obj}, ${JSON.stringify(method.name)})`);
+      F0.x0.deferredMethod = true;
+      return;
+    }
     if ((m = /^NewSlimClosure(?:InFrame)?\.\w+\.n(\d+)(?:\.\w+)?$/.exec(name)) && +m[1] > 0) {
       const fe = F.x9; if (!fe || fe.k !== 'c') return fail('stub:NewSlimClosure-runtime');
       const caps = Array.from({ length: +m[1] }, (_, k) => val('x' + (k + 2)));
@@ -5707,8 +5752,13 @@ export class Raiser {
     const ex = this.moduleExports(m); if (!ex) return null;
     const val = (x) => {
       if (x.closure !== undefined && this.closureEntry.has(x.closure)) return `$closure(${x.closure})`;
-      if (x.static && x.init !== undefined && this.raisedSet && this.raisedSet.has(x.init)) { this.statics.add(x.static); return `(${x.static} === 0 || ${x.static} === undefined ? (f${x.init}(), ${x.static}) : ${x.static})`; }
-      if (x.static) { this.statics.add(x.static); return x.lazy !== undefined && this.closureEntry.has(x.lazy) ? `(${x.static} === 0 ? (${x.static} = $closure(${x.lazy})) : ${x.static})` : x.static; }
+      if (x.static) {
+        this.statics.add(x.static);
+        const slot = '$S.' + x.static;
+        if (x.init !== undefined && this.raisedSet && this.raisedSet.has(x.init)) return `(${slot} === 0 || ${slot} === undefined ? (f${x.init}(), ${slot}) : ${slot})`;
+        if (x.lazy !== undefined && this.closureEntry.has(x.lazy)) return `(${slot} === 0 ? (${slot} = $closure(${x.lazy})) : ${slot})`;
+        return slot;
+      }
       return `$fb(${JSON.stringify(`namespace export ${x.name} of module ${m} (kind ${x.kind}, slot ${x.rep.toString(16)}:${x.slot.toString(16)})`)})`; };
     // [name, () => value]: a closure is made once, on the first read; a static is read each time (a live binding)
     return `[${ex.filter((x) => x.name !== null).map((x) => `[${x.name}, () => ${val(x)}, ${x.static ? 1 : 0}]`).join(', ')}]`;
@@ -5948,17 +5998,10 @@ export class Raiser {
     // named imports of Node builtins: statics the loader fills (builtinImportStatics)
     const bis = this.statics.size ? this.builtinImports() : null;
     const statics = [...this.statics].map((s) => { const m = /^Sm([0-9a-f]+)$/.exec(s), b = m && bis ? bis.get(-parseInt(m[1], 16)) : null;
-      return b ? `${s} = $imp(${JSON.stringify('node:' + b.module)}, ${JSON.stringify(b.name)})` : `${s} = ${this.staticStart(s)}`; });
-    // QuickJS allots at most 65535 locals to a function: statics and function declarations past that (2.1.339
-    // --help reach: 42,064 statics + 48,078 functions) put the statics one function scope further out; the
-    // imports among them become assignments where their declaration was
-    const split = !this.opts.lib && statics.length + fns.length > (+ENV.RAISE_SPLIT_AT || 60000);   // RAISE_SPLIT_AT / RAISE_FN_SCOPE: lower, to test
-    const outerStatics = split ? `  let ${[...this.statics].map((v) => `${v} = ${this.staticStart(v)}`).join(', ')};\n  return ` : '';
-    const innerStatics = !statics.length ? '' : split ? statics.filter((d) => !/ = (0|undefined)$/.test(d)).map((d) => d + ';').join(' ') : 'let ' + statics.join(', ') + ';';
-    // QuickJS also allots at most 65535 locals and 65535 closure variables to one function, so functions past
-    // FN_SCOPE (2.1.339 --help reach with class members: 82,764) are no declarations: they are the elements of
-    // one array $O, assigned at the top of the body before anything (the closure table) reads them, and their
-    // calls and table entries (f<N>(), <n>: f<N>) name $O[N]. Nothing else names a function
+      return b ? `${s}: $imp(${JSON.stringify('node:' + b.module)}, ${JSON.stringify(b.name)})` : `${s}: ${this.staticStart(s)}`; });
+    this.stats.staticSlots = statics.length;
+    // The static store uses one binding. QuickJS still limits function declarations, so overflow functions
+    // go into $O before the closure table reads them. Their call sites and table entries use the same array.
     const FN_SCOPE = +ENV.RAISE_FN_SCOPE || 60000;
     let srcs = O.reach ? fns.map((t) => t.replace(/^(  (?:async )?function f(\d+)\(\) \{)/, '$1 if ($PF) $PF($2);')) : fns;
     // keep-going (AOT_KEEP_GOING=1 at run time, a measuring mode): every body in a try whose catch takes a
@@ -5968,16 +6011,19 @@ export class Raiser {
       return m ? m[0] + ' try {' + t.slice(m[0].length).replace(/\}\n?$/, `} catch ($e) { return $kgc(${m[1]}, $e); } }\n`) : t; });
     const ovSet = new Set();
     let overflow = [];
-    if (split && srcs.length > FN_SCOPE) {
+    if (srcs.length > FN_SCOPE) {
       overflow = srcs.slice(FN_SCOPE).map((t) => t.replace(/^  (async )?function f(\d+)\(/, (m, as, n) => { ovSet.add(n); return `  $O[${n}] = ${as || ''}function f${n}(`; }));
       srcs = srcs.slice(0, FN_SCOPE);
     }
     const ovFix = (t) => (ovSet.size ? t.replace(/(?<!function )\bf(\d+)\(\)/g, (m, n) => (ovSet.has(n) ? `$O[${n}]()` : m)).replace(/(\d+): f(\d+)\b/g, (m, k, n) => (ovSet.has(n) ? `${k}: $O[${n}]` : m)) : t);
     if (ovSet.size) { srcs = srcs.map(ovFix); overflow = overflow.map(ovFix); this.stats.fnArray = ovSet.size; }
+    const cw = this.img.sections.ClosureWords;
+    const codeWords = cw && fns.some((src) => src.includes('$codeIdentity(')) ?
+      Array.from({ length: cw[1] / 8 }, (_, n) => this.img.u32(this.img.off + cw[0] + n * 8 + 4)) : [];
     return `"use strict";
 // raised by tools/bun-aot/raise.mjs
 ${this.opts.lib ? '' : '('}function () {
-${outerStatics}${split ? '(function () {\n' : ''}${ovSet.size ? '  const $O = [];\n' : ''}${overflow.join('')}  const K = ${JSON.stringify(this.K)};
+${ovSet.size ? '  const $O = [];\n' : ''}${overflow.join('')}  const K = ${JSON.stringify(this.K)};
 ${this.heap.prelude()}  const G = {};
   const $glob = globalThis;
   // host intrinsics with no global path, named as Bun's builtin table names them (%X%.prototype...)
@@ -6082,6 +6128,7 @@ ${this.heap.prelude()}  const G = {};
       const e = $CL[t[0]]; if (!e) $fb("constructor of class " + cls);
       G.x10 = c; G.x8 = undefined; G.x9 = a.length + 1; G.x0 = new.target; for (let i = 0; i < 7; i++) G["x" + (i + 1)] = a[i]; G.$sa = a.slice(7); e(); return G.x0; };
     if (proto !== null && typeof proto === "object" && Object.prototype.hasOwnProperty.call(proto, "$c")) { c.$c = proto.$c; delete proto.$c; }
+    $markCode(c, t[0]);
     Object.defineProperty(c, "prototype", { value: proto, writable: false }); Object.defineProperty(proto, "constructor", { value: c, writable: true, configurable: true });
     $classProto[cls] = proto; $protoCls.set(proto, cls);
     if (typeof parent === "function" || parent === null) { if (parent !== null) Object.setPrototypeOf(c, parent); Object.setPrototypeOf(proto, parent === null ? null : parent.prototype); }
@@ -6092,6 +6139,13 @@ ${this.heap.prelude()}  const G = {};
   // a capture word stored into a cell that becomes a class (see fieldAccess): kept as the cell's $c
   const $isent5 = (v) => (v === undefined ? -2147483646 : v === null ? -2147483645 : v);
   const $isent8 = (v) => (v === undefined ? 4611686018427387904 : v === null ? 4611967493404098560 : v);
+  const $doubleBits = new DataView(new ArrayBuffer(8));
+  const $atDoubleSentinel = (v, high) => {
+    if (v === undefined) return true;
+    if (!Number.isNaN(v)) return false;
+    $doubleBits.setFloat64(0, v);
+    return $doubleBits.getInt32(0) >= high;
+  };
   const $capw = (o, k, v) => { if (!Object.prototype.hasOwnProperty.call(o, "$c")) Object.defineProperty(o, "$c", { value: [], writable: true, configurable: true }); o.$c[k] = v; };
   const $defMethod = (c, k, f, fl) => { const o = fl & 1 ? c : c.prototype, d = Object.getOwnPropertyDescriptor(o, k) || { configurable: true, enumerable: false };
     if (fl & 2) { delete d.value; delete d.writable; d.get = f; } else if (fl & 4) { delete d.value; delete d.writable; d.set = f; } else { delete d.get; delete d.set; d.value = f; d.writable = true; }
@@ -6139,8 +6193,16 @@ ${this.heap.prelude()}  const G = {};
   // a closure is a host function that enters its generic call entry: x10 callee, x8 this, x9 count, x0.. arguments
   const $CL = { ${ovFix(closures)} };
   const $MF = { ${this.startModule !== undefined ? [...new Set([...entries, ...(this.modulesUsed ? [...this.modulesUsed].flatMap((m) => this.modulePrograms().prog(m).filter(([op]) => op === 2).map(([, a]) => a)) : [])])].filter((g) => srcOf.has(g)).map((g) => ovFix(`${g}: f${g}`)).join(', ') : ''} };
-  const $closure = (n, caps) => { const e = $CL[n]; if (!e) return function () { if ($PF) $PF("c" + n); $fb("generic call of closure " + n); };
-    const fn = function (...a) { G.x10 = fn; G.x8 = this; G.x9 = a.length; for (let i = 0; i < 8; i++) G["x" + i] = a[i]; G.$sa = a.slice(8); e(); return G.x0; }; fn.$c = caps; fn.$n = n; $raisedFns.add(fn); return fn; };
+  const $codeWords = ${JSON.stringify(codeWords)}, $codeIDs = new WeakMap();
+  const $markCode = (fn, n) => { const word = $codeWords[n]; if (word !== undefined) $codeIDs.set(fn, word); return fn; };
+  const $codeIdentity = (fn) => $codeIDs.get(fn) ?? -1;
+  const $closure = (n, caps) => { const e = $CL[n]; if (!e) return $markCode(function () { if ($PF) $PF("c" + n); $fb("generic call of closure " + n); }, n);
+    const fn = function (...a) { G.x10 = fn; G.x8 = this; G.x9 = a.length; for (let i = 0; i < 8; i++) G["x" + i] = a[i]; G.$sa = a.slice(8); e(); return G.x0; }; fn.$c = caps; fn.$n = n; $raisedFns.add(fn); return $markCode(fn, n); };
+  const $materializedMethod = (obj, key) => {
+    const f = Object.getOwnPropertyDescriptor(obj, key)?.value;
+    if (typeof f !== "function") $fb("missing materialized layout method");
+    return f;
+  };
   // a closure table word (a unit's function objects, made once on first use): the same function object every time
   // (canary m17-protoof: a hidden constructor whose .prototype is set once, then used by a later allocation)
   // a builtin's fast form from the direct-function table (descriptor directFunctions)
@@ -6209,9 +6271,9 @@ const $proxies = new WeakSet();   // proxies made by raised code (a JSType test 
   const $settler = (p, k) => (v) => { const r = $settlers.get(p); if (r) r[k](v); };
   const $reject = (p, e) => { const r = p !== undefined && p !== null && $settlers.get(p); if (r) r[1](e); };
   const $then = (p, f, r, d) => { const q = Promise.resolve(p).then(f, r); if (d) q.then((v) => $settle(d, v), (e) => $reject(d, e)); };
-  ${innerStatics}
+  const $S = { ${statics.join(', ')} };
 ${srcs.join('')}
-  ${this.opts.lib ? `return f${entry};\n}` : `${this.startModule !== undefined ? `$startModule(${this.startModule});` : entries.map((e) => ovFix(`f${e}();`)).join(' ')}\n${split ? '})();\n' : ''}})();`}
+  ${this.opts.lib ? `return ${ovSet.has(entry) ? `$O[${entry}]` : `f${entry}`};\n}` : `${this.startModule !== undefined ? `$startModule(${this.startModule});` : entries.map((e) => ovFix(`f${e}();`)).join(' ')}\n})();`}
 `;
   }
 }

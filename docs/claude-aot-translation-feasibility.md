@@ -2051,6 +2051,63 @@ Next:
 - Check the sensitivity of cross-function facts to reach order and the scope limits on an unrestricted raise.
 - Then `-p` with a user-provided credential, followed by the interactive TUI.
 
+### 7.z23 Round 25 — function identity, static storage, and field reads
+
+**Method.** The capped tries use a 9,000-function reach limit and a budget of 1,800 seconds. The comparable round-23 baseline and the later capped tries run the cross-function passes after hitting the cap. Strict and keep-going runs use the same raise and a clean home. Both-runs sites are the intersection of the native executed-path table and the keep-going function profile.
+
+| Try | Rules | Strict / keep-going module bodies | Strict stop | Keep-going events / distinct stops | Executed sites / functions | Both-runs sites / functions | Raise / try |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Round 23 baseline, single reach pass | Round 23 | 8 / 1,002 | Heap store | 161 / 57 | 1,306 / 220 | 148 / 49 | 36 s / 40 s |
+| Round 23 baseline, cross-function passes | Round 23 | 210 / 1,002 | Multiple handlers after a function identity guard throws | 128 / 46 | 1,263 / 212 | 96 / 39 | 64 s / 69 s |
+| Capped identity | Closure identity words | 299 / 1,007 | `CompareStrings` | 108 / 34 | 883 / 185 | 55 / 29 | 105 s / 111 s |
+| Capped field reads | Static store, compressed reads, string comparison | 299 / 1,007 | `DefineAccessor` | 105 / 33 | 757 / 179 | 54 / 28 | 81 s / 85 s |
+| Capped copy and boxing | Layout-copy guard and signed int32 boxing | 299 / 1,007 | `DefineAccessor` | 87 / 32 | 751 / 177 | 51 / 27 | 99 s / 105 s |
+| Capped accessor and methods | Literal getter and deferred method reads | 316 / 1,007 | Untyped branch at the double sentinel | 87 / 32 | 736 / 175 | 41 / 26 | 285 s / 340 s |
+| Capped compressed join | Method capture facts through the fast and miss paths | 316 / 1,007 | Untyped branch at the double sentinel | 85 / 30 | 730 / 173 | 37 / 25 | 220 s / 228 s |
+| Original reach order | Static double sentinel | 377 / 1,007 | Boxed `Object.setPrototypeOf` call | 84 / 29 | 729 / 172 | 36 / 24 | 116 s / 121 s |
+| Reversed reach order | Same rules and hot entries in reverse order | 377 / 1,007 | Boxed `Object.setPrototypeOf` call | 82 / 27 | 729 / 172 | 36 / 24 | 122 s / 129 s |
+| Uncapped default size guard | Identity and static storage | — | Raise stopped after 125,803 functions under disk pressure | — | — | — | — |
+| Uncapped, 24,000 instructions per body | Identity through deferred method reads | — | Constant-table serialization exceeded the generator's string limit | — | — | — | — |
+| Uncapped first pass | Original hot list, one reach pass | 8 / 1,002 | Heap store | 82 / 38 | 747 / 178 | 52 / 28 | 2,263 s / 2,277 s |
+| Capped, bounded strings | String-constant bounds, original reach order | 377 / 1,007 | Boxed `Object.setPrototypeOf` call | 84 / 29 | 729 / 172 | 36 / 24 | 66 s / 70 s |
+| Uncapped, bounded strings | String-constant bounds, one reach pass | 8 / 1,002 | Heap store | 82 / 38 | 747 / 178 | 52 / 28 | 1,317 s / 1,346 s |
+
+**Rules.**
+
+- **Function identity.** The high 32 bits of each ClosureWords entry hold the identity word read from the native function cell. The raise uses those words to mark closures with image-wide closure numbers and reads the word at the guard. The one-function raise emits the lookup and the strict run passes the guard. The public `m25-closure-identity` exercises separate instances of the same closure body. Its compiler folds the test into a different form.
+- **Static storage.** One object holds the image's statics, including the initial values, named host imports, and the slots read through a namespace. The overflow function array still bounds the number of declarations. A generated test with 70,000 statics checks the scope limit on QuickJS. `m25-static-store` checks shared writes and reads between functions.
+- **Compressed reads.** A word load with a subsequent cell-base add proves the compressed representation. When the raiser lacks a layout fact, the raised read looks up the field on the receiver's recorded shape. The one-function check clears two loads and their corresponding address arithmetic. The capped pass learns a layout with deferred methods at those offsets, which calls for the layout method rule. `m25-compressed-read` checks cell and null values through the same field.
+- **String ordering.** `CompareStrings` compares UTF-16 strings in its two operand registers and returns a signed comparison word. The int32 boxing path sign-extends the payload. `m25-string-order` checks both orders, equality, prefixes, and non-ASCII characters.
+- **Layout copy.** An inline copy that guards on the native layout flags uses its existing property-copy path. `m25-copy-layout` checks own fields and an inherited field.
+- **Accessors.** The literal getter entry supplies the object, key, and getter in three registers. The raised operation defines an enumerable, configurable getter. `m25-accessors` checks literal accessors and the descriptor attributes.
+- **Deferred methods.** A layout's compressed method slot reads the closure installed by the scope store. The miss stub uses the same closure once its slot and closure number agree with the layout. The pointer fact survives the merge of the two paths. `m25-layout-methods` checks that repeated reads share an identity and that different instances and sibling methods have separate identities.
+- **Double sentinel.** The compiler compares both optional fields and static doubles against a reserved NaN word. For a static double, the raised check tests the relevant bits of a NaN. `m25-static-double` checks a number, ordinary NaN, and undefined.
+- **String constant bounds.** The string-constant section also stores payload used by placed constants. The decoder checks the count of indexable entries before reading a word. Out-of-range cache probes fall through to other load rules, and an invalid explicit constant stops if executed. A scan of the valid constant entries stayed within the text section. `m25-string-table` checks a long literal alongside a short one.
+
+The first-pass diagnostics omitted the reach cap and used `reachPasses: 1` with the same 1,800-second budget. The first hit the budget at 51,107 raised bodies. With bounded strings the reach queue emptied and the raise emitted 128,490 bodies and 68,848 static slots. The QuickJS run loaded the 346 MiB script and reached startup. The strict first-pass runs stop at the same heap-store category. The capped comparison also reflects the cross-function passes that run at the cap.
+
+Reversing the hot list changed which functions fit under the cap. Of the 9,000 raised in each run, 4,168 were shared. The fallback sites of those shared functions changed at three sites in three functions. The strict stop and module count stayed the same. Keep-going entered 58 additional functions and recorded two fewer distinct stops.
+
+**Statistics.**
+
+| | Round 24 (t12) | Round 25 (capped, bounded strings) |
+| --- | --- | --- |
+| Strict stop | Multiple handlers after a function identity guard throws | Boxed `Object.setPrototypeOf` call |
+| Module bodies entered, strict (of 1,046) | 210 | 377 |
+| Module bodies entered, keep-going | 1,007 | 1,007 |
+| Keep-going fallback events / distinct stops | 109 / 35 | 84 / 29 |
+| Executed-path sites / functions | 883 / 185 | 729 / 172 |
+| Both-runs sites / functions | 55 / 29 | 36 / 24 |
+| Both-runs heap loads | 13 | 7 |
+| Corpus | 98/98 | 107/107 |
+| `--help` | Pending | Pending |
+
+Next:
+
+- Trace the boxed `Object.setPrototypeOf` call's second argument through its caller and the summary cache.
+- Continue with the seven both-runs heap loads. The largest group is the structure-table and property-cache reads of one function.
+- After strict `--help`, test `-p` with a user-provided credential, then the interactive TUI.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
@@ -2070,7 +2127,7 @@ Next:
   9. Reach-limited raise (7.z8): `node --max-old-space-size=12000 raise.mjs BIN --map M --builtins T.json --out OUT --stats --reach [FN,...] [--reach-max K] [--budget SEC] [--progress] [--no-records]`; `RAISE_SUMM_CACHE=FILE` keeps the use/def summaries between runs (90 MB for 2.1.339). Run the output with `TMPDIR=<scratch> ./runprog.sh cq OUT --version` (runprog copies the program to `$TMPDIR`). OUT, the cache and the logs describe the binary: keep them in a scratch directory.
   10. Standalone graph and other modules (7.z9): `node bunfs.mjs BIN DIR` extracts the `/$bunfs/` files, and `BUNAOT_BUNFS=DIR` makes raised code read them. Add `--start-module N` to step 9 to start module N instead of the one the header names. `zstd` on PATH lets the host decompress zstd assets. DIR describes the binary: keep it in a scratch directory.
   11. Builtin function names (7.z10): `node fnmatch.mjs refs REFS.json REF...` over canary builds with maps, `node fnmatch.mjs check REF REFS.json` (held-out image), `node fnmatch.mjs match BIN REFS.json NAMES.json`, then add `--fnames NAMES.json` to step 9. NAMES.json describes the binary: keep it in a scratch directory.
-  12. Profile-guided tries (7.z17): run the raised program with `BUNAOT_PROFILE=FILE` (the functions it entered, `cN` for an unraised closure it called) and `BUNAOT_TRACE=1` (each exception a raised catch takes, each module start; stderr), merge the profiles, then raise with `--reach-hot FILE --budget 120`. `RAISE_SPLIT_AT=N` and `RAISE_FN_SCOPE=N` lower the statics-scope and `$O` thresholds (QuickJS's 65,535 locals) to test them on a small program. The profile names the binary's functions: keep it in a scratch directory.
+  12. Profile-guided tries (7.z17): run the raised program with `BUNAOT_PROFILE=FILE` (the functions it entered, `cN` for an unraised closure it called) and `BUNAOT_TRACE=1` (each exception a raised catch takes, each module start; stderr), merge the profiles, then raise with `--reach-hot FILE --budget 120`. Set `RAISE_FN_SCOPE=N` to test the function array on a small program. Statics share one object binding. The profile names the binary's functions and belongs in a scratch directory.
   13. Module yardstick (7.z19): trace the real binary under qemu-user with `aotcalltrace.c` and `execmin=N` (the first executable mapping of at least N bytes is the code), then `node modcount.mjs BIN ENTRIES [OUT]` counts the module bodies entered; the same script takes a raised run's `BUNAOT_PROFILE` file. Both outputs name the binary's functions: keep them in a scratch directory.
   14. Keep-going tries and the executed-path table (7.z20): add `--sites FILE` to step 9 (writes FILE, FILE.reach, FILE.host); run the raised program with `AOT_KEEP_GOING=1 AOT_KG_OUT=KG.json [AOT_KG_MAX=N]` for the stop list (measuring only; raise with `RAISE_KG=0` for a raise without the wrapper); then `node fbsites.mjs BIN FILE TRACE_PREFIX --out TABLE.tsv` with the step-13 trace of the real binary on the same arguments. All three outputs name the binary's functions: keep them in a scratch directory.
   15. Both-runs split (7.z21): `node fbsites.mjs BIN FILE TRACE_PREFIX --ran KG.kprof` keeps only the sites in functions the raised run entered (KG.kprof = the keep-going run's profile). One-function check of a rule: step 9 with `--reach-hot F --reach-max 1 --no-records --sites ONE.sites`.
