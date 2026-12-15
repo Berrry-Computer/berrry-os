@@ -69,31 +69,44 @@ export class HeapRules {
    *  through the select so the virtual extension can use that same value for a
    *  missing field, with only the selected granule represented in the bitmap. */
   extensionRead(ins, k, end, shape) {
-    const first = ins[k], cage = ins[k + 1], branch = ins[k + 4], next = ins[k + 14];
-    if (end !== k + 4 || !next || cage.mnemonic !== 'add' || rk(cage.ops[1]) !== 'x25' ||
+    const vector = end === k + 5, load = vector ? k + 10 : k + 8;
+    const first = ins[k], cage = ins[k + 1], branch = ins[end], next = ins[load + 6];
+    if ((!vector && end !== k + 4) || !next || cage.mnemonic !== 'add' || rk(cage.ops[1]) !== 'x25' ||
         cage.ops[2].t !== 'imm' || immShift(cage.ops[2]) !== 12 || branch.mnemonic !== 'tbz') return null;
     const layout = this.extensionLayout(shape);
     if (layout?.rep !== 2 || layout.slot !== first.ops[1].disp) return null;
     const word = rk(first.ops[0]), address = rk(cage.ops[0]), object = rk(first.ops[1].base);
-    const bit = Number(branch.ops[1].v), mask = (1 << bit) - 1;
-    if (bit > 2 || word === address || object === word || object === address ||
-        rk(branch.ops[0]) !== word || branch.sem.br.target !== ins[k + 10].addr) return null;
+    if (word === address || object === word || object === address ||
+        rk(branch.ops[0]) !== word || branch.sem.br.target !== ins[load + 2].addr) return null;
+    const text = j => format(ins[j]).replace(/, /g, ',');
+    if (text(k + 2) !== `add ${address},${address},${word},lsl #3` ||
+        text(k + 3) !== `ldur ${word},[${address}]`) return null;
+    let bit = Number(branch.ops[1].v);
+    if (vector) {
+      const shift = ins[k + 4], fp = rk(ins[k + 6].ops[0]), vectorReg = `v${fp?.slice(1)}.16b`;
+      if (bit !== 63 || shift.mnemonic !== 'lsl' || rk(shift.ops[0]) !== word || rk(shift.ops[1]) !== word ||
+          shift.ops[2].t !== 'imm' || !fp?.startsWith('d') ||
+          text(k + 6) !== `fmov ${fp},${word}` || text(k + 7) !== `cnt ${vectorReg},${vectorReg}` ||
+          text(k + 8) !== `addv b${fp.slice(1)},${vectorReg}` || text(k + 9) !== `fmov ${word},${fp}` ||
+          text(load) !== `ldr ${address},[${address},${word},lsl #3]`) return null;
+      bit -= Number(shift.ops[2].v);
+    } else {
+      const mask = (1 << bit) - 1;
+      if (bit > 2 || text(k + 5) !== `and ${word},${word},#${mask}` ||
+          text(k + 6) !== `sub ${word},${word},${word},lsr #1` ||
+          text(k + 7) !== `add ${address},${address},${word},lsl #3` ||
+          text(load) !== `ldur ${address},[${address},#8]`) return null;
+    }
     const field = layout.fields.get((bit + 1) * 8);
     if (field?.rep !== 0 || field.flags & 0x4040) return null;
-    const test = ins[k + 12], select = ins[k + 13], missing = rk(select.ops[2]);
-    const text = j => format(ins[k + j]).replace(/, /g, ',');
-    if (text(2) !== `add ${address},${address},${word},lsl #3` ||
-        text(3) !== `ldur ${word},[${address}]` ||
-        text(5) !== `and ${word},${word},#${mask}` ||
-        text(6) !== `sub ${word},${word},${word},lsr #1` ||
-        text(7) !== `add ${address},${address},${word},lsl #3` ||
-        text(8) !== `ldur ${address},[${address},#8]` ||
-        ins[k + 9].mnemonic !== 'b' || ins[k + 9].sem.br.target !== ins[k + 11].addr ||
-        text(10) !== `mov ${address},#0` || text(11) !== `mov ${missing},#0xa` ||
-        test.mnemonic !== 'tst' || text(12) !== `tst ${address},${address}` ||
+    const jump = ins[load + 1], select = ins[load + 5], missing = rk(select.ops[2]);
+    if (jump.mnemonic !== 'b' || jump.sem.br.target !== ins[load + 3].addr ||
+        text(load + 2) !== `mov ${address},#0` || text(load + 3) !== `mov ${missing},#0xa` ||
+        text(load + 4) !== `tst ${address},${address}` ||
         select.mnemonic !== 'csel' || select.cc !== 'ne' || rk(select.ops[1]) !== address ||
         !next.sem.writes.includes(word) || next.sem.reads.includes(word)) return null;
-    return { k: 'extensionSlot', address, word, object, field: field.name, bitmap: 1n << BigInt(bit) };
+    return { k: 'extensionSlot', address, word, object, field: field.name, bitmap: 1n << BigInt(bit),
+      loadAt: ins[load].addr, countAt: vector ? ins[k + 6].addr : undefined };
   }
   /** a JS-value word at a fixed offset of an object whose shape is not known here: when some layout
    *  of the image has a value field at that offset, the read / write is `$heapGet(o, off)` /

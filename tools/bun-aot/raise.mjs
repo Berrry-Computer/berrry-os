@@ -1512,9 +1512,11 @@ export class Raiser {
                 continue;
               }
             }
-            if (base?.k === 'extensionSlot' && m === 'ldur' && !isW(o[0]) && !mem.index) {
-              if (!mem.disp && d === base.word) { F[d] = { k: 'c', v: base.bitmap }; continue; }
-              if (mem.disp === 8 && d === br) {
+            if (base?.k === 'extensionSlot' && !isW(o[0])) {
+              if (m === 'ldur' && !mem.index && !mem.disp && d === base.word) {
+                F[d] = { k: 'c', v: base.bitmap }; continue;
+              }
+              if (i.addr === base.loadAt) {
                 setRt(d, 'v', `Object.getOwnPropertyDescriptor(${usedLocal(base.object)}, ${JSON.stringify(base.field)})?.value`);
                 continue;
               }
@@ -1923,6 +1925,17 @@ export class Raiser {
             continue;
           }
           if (m === 'fmov') {
+            const load = c.ins[k + 4];
+            if (k + 4 <= B.e && load?.mnemonic === 'ldr') {
+              const extension = F[rk(load.ops[1].base)];
+              if (extension?.k === 'extensionSlot' && extension.countAt === i.addr) {
+                // The modeled bitmap has a single bit, so its truncated popcount is one.
+                delete F[d];
+                F[extension.word] = { k: 'c', v: 1n };
+                k += 3;
+                continue;
+              }
+            }
             if (o[1].t === 'imm' || o[1].t === 'fp') { const x = Number(o[1].v); F[d] = RT('f'); if (emitting) { usedLocal(d); st(`${d} = ${numText(x)};`); } continue; }
             const s = rk(o[1]); const sf = F[s];
             if (d.startsWith('d') && s.startsWith('d')) {
