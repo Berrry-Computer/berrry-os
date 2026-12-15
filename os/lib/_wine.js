@@ -693,7 +693,13 @@ function create(opts) {
       // The template's caption (wine-assembly renderer.js createDialog):
       // Calculator is a dialog, and the phone header showed "dialog".
       if (!w.title && e.dlg_get_title_wa) w.title = readStr(e.dlg_get_title_wa(hwnd) >>> 0, 256);
-      w.isDialog = true; w.owner = parent | 0;
+      // Child dialogs paint into their ancestor's surface. Giving one a
+      // desktop layer of its own covers that paint with an empty rectangle.
+      var child = !!(parent && e.dlg_get_style && (e.dlg_get_style(hwnd) & 0x40000000));
+      w.child = child;
+      w.parent = child ? parent | 0 : 0;
+      w.owner = child ? 0 : parent | 0;
+      w.isDialog = true;
       touchWin(hwnd);
     },
     // A dialog the WAT builds itself (MessageBox, the common dialogs, a
