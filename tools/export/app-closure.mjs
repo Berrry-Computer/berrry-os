@@ -19,12 +19,14 @@ const USAGE = `usage: app-closure.mjs <spec> [options]
   --widgets-dir NAME  subdir for --stage (default widgets; the web uses app)
   --no-optional-fonts leave the symbol/emoji fallback faces out of --stage
   --exclude PATH      extra exclude (module-root path or spec), repeatable
+  --include PATH      extra module-root file or dir, as export.json files
+                      (scanned if JS), repeatable
   --no-manifest       ignore the app's export.json
   --module-root DIR   widget tree (default os)
   --fonts-dir DIR     font source (default vibe/fonts)`;
 
 function parseArgs(argv) {
-  const o = { exclude: [] };
+  const o = { exclude: [], include: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const val = () => { if (i + 1 >= argv.length) throw new Error(`${a} needs a value`); return argv[++i]; };
@@ -37,6 +39,7 @@ function parseArgs(argv) {
     else if (a === '--widgets-dir') o.widgetsDir = val();
     else if (a === '--no-optional-fonts') o.noOptionalFonts = true;
     else if (a === '--exclude') o.exclude.push(val());
+    else if (a === '--include') o.include.push(val());
     else if (a === '--no-manifest') o.noManifest = true;
     else if (a === '--module-root') o.moduleRoot = val();
     else if (a === '--fonts-dir') o.fontsDir = val();

@@ -257,6 +257,11 @@ targets:
         CFBundleDisplayName: Berrry
         CFBundleShortVersionString: '0.1.0'
         CFBundleVersion: '$(CURRENT_PROJECT_VERSION)'
+        # Saves the export-compliance question on every TestFlight upload.
+        # Caveat (docs/standalone-apps.md, "Store readiness"): this flavor
+        # also links OpenSSL/libssh2 (native curl, ssh), which may need the
+        # owner's own export-compliance answer instead.
+        ITSAppUsesNonExemptEncryption: false
         # Opaque white with the berry, matching the first frame; the system
         # default follows dark mode and would flash black before a white canvas.
         UILaunchScreen:

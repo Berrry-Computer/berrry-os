@@ -174,7 +174,7 @@ export function buildClosure(spec, opts = {}) {
     }
   }
   for (const ef of opts.extraFiles || []) addFile(ef.path, 'dynamic', ef.by);
-  for (const f of manifest?.files || []) {
+  for (const f of [...(manifest?.files || []), ...(opts.include || [])]) {
     const r = f.replace(/\/+$/, '');
     const abs = path.join(moduleRoot, r);
     if (isDir(abs)) addDirFiles(r, 'export.json files', 'export.json');

@@ -91,11 +91,13 @@ xcodegen generate --spec hosts/ios/project.yml
 # generic simulator build also links x86_64 and fails on missing ios_system symbols.
 arch_args=()
 [[ "$sdk" == iphonesimulator ]] && arch_args=(ARCHS=arm64)
-xcodebuild -project hosts/ios/Berrry.xcodeproj -scheme Berrry -configuration Debug \
+# BERRRY_IOS_CONFIG / BERRRY_IOS_ACTION (default Debug / build):
+# scripts/release-ios-testflight.sh os archives with Release / archive.
+xcodebuild -project hosts/ios/Berrry.xcodeproj -scheme Berrry -configuration "${BERRRY_IOS_CONFIG:-Debug}" \
   -sdk "$sdk" -derivedDataPath "${BERRRY_IOS_DERIVED_DATA:-build/ios}" ${arch_args[@]+"${arch_args[@]}"} \
   ${wine_args[@]+"${wine_args[@]}"} \
   ${store_args[@]+"${store_args[@]}"} \
   ${group_args[@]+"${group_args[@]}"} \
   ${linuxkit_args[@]+"${linuxkit_args[@]}"} \
   ${curl_args[@]+"${curl_args[@]}"} \
-  CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD 2>/dev/null || echo 1)" "$@" build
+  CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD 2>/dev/null || echo 1)" "$@" "${BERRRY_IOS_ACTION:-build}"

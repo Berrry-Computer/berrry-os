@@ -404,6 +404,22 @@ static void set_widget_root(char *root) {
 }
 static char *resources_dir, *documents_dir;
 static int from_checkout;
+/* A single app (docs/standalone-apps.md): Resources/berrry-app.json, written
+ * by scripts/build-app.sh (iOS, Mac) and scripts/export-mac-app.sh. Its
+ * "entry" is the root screen instead of the launcher. "standalone": true
+ * also runs only the bundled widgets (no Documents checkout, no hot reload),
+ * skips the boot guard and the control protocol (unless "bridge": true),
+ * sets env.system.standalone and applies "capabilities" ({key: bool}) last.
+ * No file = the OS app, unchanged. */
+static NSDictionary *bundled_app;
+static void load_bundled_app(const char *resources) {
+    NSString *path = [[NSString stringWithUTF8String:resources] stringByAppendingPathComponent:@"berrry-app.json"];
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    id app = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    bundled_app = [app isKindOfClass:NSDictionary.class] && [app[@"entry"] isKindOfClass:NSString.class] ? app : nil;
+    if (bundled_app) berrry_set_root_widget([bundled_app[@"entry"] fileSystemRepresentation]);
+}
+static int app_standalone(void) { return bundled_app && [bundled_app[@"standalone"] boolValue]; }
 // Widgets come from the workdir checkout when there is one (Android runs
 // /sdcard/berry-os/vibe/... the same way), so edits there hot-reload; the
 // bundled copy is the fallback. BERRRY_BUNDLED_WIDGETS=1 forces it.
@@ -420,7 +436,7 @@ static void choose_widget_root(void) {
         checkout = join_path(documents_dir, "berry-os/vibe/android/eink/minimal_phone");
         checkout_stdlib = join_path(checkout, "lib/_stdlib.js");
     }
-    from_checkout = !getenv("BERRRY_BUNDLED_WIDGETS") && access(checkout_stdlib, R_OK) == 0;
+    from_checkout = !getenv("BERRRY_BUNDLED_WIDGETS") && !app_standalone() && access(checkout_stdlib, R_OK) == 0;
     free(checkout_stdlib);
     if (from_checkout) set_widget_root(checkout);
     else { free(checkout); set_widget_root(join_path(resources_dir, "widgets")); }
@@ -536,7 +552,8 @@ static int start_impl(const char *resources, const char *documents, int width, i
     }
     // A cold start (this is the only call per process) counts against the
     // boot guard; berrry://rescue may already be waiting.
-    irh_cold_start((long long)time(NULL));
+    load_bundled_app(resources);
+    if (!app_standalone()) irh_cold_start((long long)time(NULL));
     if (atomic_exchange(&rescue_link, 0)) {
         irh_request_rescue("manual");
         (void)irh_take_restart();   // nothing to restart yet
@@ -570,7 +587,7 @@ static int start_impl(const char *resources, const char *documents, int width, i
     // token goes to Library/Application Support/berrry (no other app, and
     // not the Files app, can read it); a paired Mac fetches it with a
     // bridge.info query through Documents/data (vibe-data --ios does).
-    {
+    if (!app_standalone() || [bundled_app[@"bridge"] boolValue]) {
         int started = berrry_bridge_net_start(options.data_root_path, privateDir.fileSystemRepresentation, 1);
         if (started == 0) {
             setenv("BERRRY_BRIDGE_PORT", "8765", 0);
@@ -1744,6 +1761,35 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
     JS_FreeValue(ctx, caps);
 }
 
+/* The services, then what a single app's berrry-app.json says about itself
+ * (load_bundled_app): env.system.standalone/appName/appRoot and its capability
+ * overrides, applied after every service has set its own. */
+static void install_env(JSContext *ctx, JSValue env) {
+    berrry_ios_install_services(ctx, env);
+    if (!bundled_app) return;
+    JSValue system = JS_GetPropertyStr(ctx, env, "system");
+    if (JS_IsObject(system)) {
+        JS_SetPropertyStr(ctx, system, "standalone", JS_NewBool(ctx, app_standalone()));
+        NSString *name = bundled_app[@"name"];
+        if ([name isKindOfClass:NSString.class])
+            JS_SetPropertyStr(ctx, system, "appName", JS_NewString(ctx, name.UTF8String));
+        NSString *root = bundled_app[@"root"];   // lib/_stdlib.js: no floating Back on it
+        if ([root isKindOfClass:NSString.class])
+            JS_SetPropertyStr(ctx, system, "appRoot", JS_NewString(ctx, root.UTF8String));
+    }
+    JS_FreeValue(ctx, system);
+    NSDictionary *overrides = bundled_app[@"capabilities"];
+    JSValue caps = JS_GetPropertyStr(ctx, env, "capabilities");
+    if (JS_IsObject(caps) && [overrides isKindOfClass:NSDictionary.class]) {
+        for (NSString *key in overrides) {
+            id value = overrides[key];
+            if ([key isKindOfClass:NSString.class] && [value isKindOfClass:NSNumber.class])
+                JS_SetPropertyStr(ctx, caps, key.UTF8String, JS_NewBool(ctx, [value boolValue]));
+        }
+    }
+    JS_FreeValue(ctx, caps);
+}
+
 /* ---- BerrryHost (engine/berrry_host.h) ---- */
 
 static void ios_frame_begin(Runner *r) { (void)r; berrry_ios_frame_boundary(1); }
@@ -1966,7 +2012,7 @@ static const BerrryHost *ios_host(void) {
 #if BERRRY_MAC
         .cpu_busy = mac_cpu_busy,
 #endif
-        .install_env = berrry_ios_install_services,
+        .install_env = install_env,
         .env_layers = 1, // retained layers: Core Animation, software fallback
         .layer_cadence = LAYER_CADENCE_VSYNC, // an LCD: animate at the display link
         .layers_present = ios_layers_present, // Mac too: CALayers on the NSView (M2)

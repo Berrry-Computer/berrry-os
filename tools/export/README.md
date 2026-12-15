@@ -42,6 +42,15 @@ id, version, window, category and runtime for `Info.plist` /
 `manifest.window`, ...). `--no-optional-fonts` leaves the symbol/emoji faces
 out (about 3.4 MB).
 
+`scripts/export-mac-app.sh` also takes:
+- `--runtime APP`: use that runtime binary instead of building one.
+- `--angle`: bundle ANGLE.
+- `--include PATH`: extra closure roots; `app-closure.mjs` takes the same flag.
+- `--app-json FILE`: fields merged into `berrry-app.json`.
+
+`scripts/build-app.sh` drives all four from `release/apps/<id>.json`
+(`app-manifest.mjs`; see `docs/standalone-apps.md`).
+
 ## Resolution rules (the engine's, ported)
 
 `lib/engine-resolve.mjs` is a line-for-line port of `engine/modules.c`; change

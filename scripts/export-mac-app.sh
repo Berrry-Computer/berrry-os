@@ -13,13 +13,24 @@
 # the faces it needs, AppIcon.icns its icon.js rendered by the engine.
 #
 # --dev (the default and the only flavor here): ad-hoc signed, runs on this
-# Mac. --devid (Developer ID + notarization) and --appstore (sandbox,
-# provisioning, .pkg) need the owner's Apple accounts: see the doc, section 4.
+# Mac. Developer ID + notarization is scripts/release-mac.sh, which builds
+# through scripts/build-app.sh (docs/standalone-apps.md); --appstore (sandbox,
+# provisioning, .pkg) needs the owner's Apple accounts: see the doc, section 4.
+#
+# For scripts/build-app.sh (a release/apps/<id>.json manifest):
+#   --runtime APP     copy this runtime instead of building build/mac/Berrry.app
+#                     (a BERRRY_WINE=1 build, say)
+#   --angle           bundle ANGLE even when the closure does not use env.layers.gl
+#                     (the wine guest's GPU executor runs on it)
+#   --include PATH    extra module-root file or dir for the closure (repeatable)
+#   --app-json FILE   keys merged into Resources/berrry-app.json (capabilities,
+#                     standalone, bridge: hosts/ios/Runtime.m load_bundled_app)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 
 spec="" name="" bundle_id="" version="" out="build/export" open_app=0
+runtime_app="" force_angle=0 app_json="" includes=()
 while (( $# )); do
   case "$1" in
     --dev) ;;
@@ -33,6 +44,10 @@ while (( $# )); do
     --version) version=$2; shift ;;
     --out) out=$2; shift ;;
     --open) open_app=1 ;;
+    --runtime) runtime_app=$2; shift ;;
+    --angle) force_angle=1 ;;
+    --include) includes+=(--include "$2"); shift ;;
+    --app-json) app_json=$2; shift ;;
     -*) echo "unknown flag $1" >&2; exit 2 ;;
     *) spec=$1 ;;
   esac
@@ -41,13 +56,16 @@ done
 [[ -n $spec ]] || { echo "usage: $0 <spec> [--dev] [--name N] [--bundle-id ID] [--version V] [--out DIR] [--open]" >&2; exit 2; }
 
 # 1. The runtime (rebuilt only when its sources changed, by build-mac.sh).
-bash scripts/build-mac.sh >&2
-runtime=build/mac/Berrry.app/Contents/MacOS/Berrry
+if [[ -z $runtime_app ]]; then
+  bash scripts/build-mac.sh >&2
+  runtime_app=build/mac/Berrry.app
+fi
+runtime=$runtime_app/Contents/MacOS/Berrry
 
 # 2. The closure, staged into a scratch dir first.
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/berrry-export.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-node tools/export/app-closure.mjs "$spec" --strict --stage "$tmp/stage" >&2
+node tools/export/app-closure.mjs "$spec" --strict --stage "$tmp/stage" ${includes[@]+"${includes[@]}"} >&2
 closure="$tmp/stage/closure.json"
 field() { node -e 'const c=require(process.argv[1]); const v=process.argv[2].split(".").reduce((o,k)=>o==null?o:o[k],c); process.stdout.write(v==null?"":String(v))' "$closure" "$1"; }
 [[ -n $name ]] || name=$(field name)
@@ -66,6 +84,7 @@ exe=$(echo "$name" | tr -cd 'A-Za-z0-9 ._-'); [[ -n $exe ]] || exe=App
 #    sees appGl false and draws its fallback.
 node tools/export/caps-scan.mjs "$spec" --json --flavor diy > "$tmp/caps.json"
 uses_gl=$(node -e 'process.stdout.write(require(process.argv[1]).flags.gl ? "1" : "")' "$tmp/caps.json")
+(( force_angle )) && uses_gl=1
 
 # 4. The bundle.
 app="$out/$exe.app"
@@ -73,9 +92,9 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$runtime" "$app/Contents/MacOS/$exe"
 if [[ -n $uses_gl ]]; then
-  if [[ -f build/mac/Berrry.app/Contents/Frameworks/libGLESv2.dylib ]]; then
+  if [[ -f $runtime_app/Contents/Frameworks/libGLESv2.dylib ]]; then
     mkdir -p "$app/Contents/Frameworks"
-    cp build/mac/Berrry.app/Contents/Frameworks/lib{EGL,GLESv2}.dylib "$app/Contents/Frameworks/"
+    cp "$runtime_app"/Contents/Frameworks/lib{EGL,GLESv2}.dylib "$app/Contents/Frameworks/"
   else
     echo "export: $spec uses env.layers.gl but there is no ANGLE (scripts/build-angle.sh): appGl false" >&2
   fi
@@ -90,8 +109,9 @@ const w = (c.manifest && c.manifest.window) || {};
 const out = { root: c.spec, entry: c.entry, standalone: true, name: process.argv[2],
               window: { w: w.w || 600, h: w.h || 800, minW: w.minW || 360, minH: w.minH || 480 } };
 if (c.manifest && c.manifest.projects) out.projects = true;   // Berrry Agent: one window per project folder
+if (process.argv[4]) Object.assign(out, JSON.parse(require("fs").readFileSync(process.argv[4], "utf8")));
 require("fs").writeFileSync(process.argv[3], JSON.stringify(out, null, 2) + "\n");
-' "$closure" "$name" "$app/Contents/Resources/berrry-app.json"
+' "$closure" "$name" "$app/Contents/Resources/berrry-app.json" "$app_json"
 
 plist="$app/Contents/Info.plist"
 cat > "$plist" <<'EOF'

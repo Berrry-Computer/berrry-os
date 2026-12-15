@@ -2,7 +2,7 @@
 // icon.mjs -- an app's icon.js rendered through the real engine (host
 // runner), then packed for each exporter. render-icon.sh is the CLI.
 //
-//   icon.mjs png  <spec> <size...> [--out DIR]     square PNGs, white ground
+//   icon.mjs png  <spec> <size...> [--out DIR] [--inset F]  square PNGs, white ground
 //   icon.mjs icns <spec> <out.icns> [--iconset DIR] macOS grid + iconutil
 //   icon.mjs web  <spec> <outdir> [--name N]        favicons, PWA icons, manifest
 //
@@ -146,11 +146,12 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
     const tag = spec.replace(/\(\)$/, '').replace(/[^A-Za-z0-9._@+-]/g, '_');
     if (cmd === 'png') {
       const out = flag('--out') || '.';
+      const inset = Number(flag('--inset') || 0);   // white margin per side, a fraction of the size
       fs.mkdirSync(out, { recursive: true });
       const sizes = rest.map(Number).filter((n) => n > 0);
       if (!sizes.length) throw new Error('give at least one size');
       const runner = findRunner();
-      for (const s of sizes) console.log(renderIcon(spec, s, path.resolve(out, `${tag}-${s}.png`), { runner }));
+      for (const s of sizes) console.log(renderIcon(spec, s, path.resolve(out, `${tag}-${s}.png`), { runner, inset }));
     } else if (cmd === 'icns') {
       const iconset = flag('--iconset');
       const out = rest[0];

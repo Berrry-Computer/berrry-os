@@ -2386,12 +2386,23 @@ function uiHeaderSlots(env, title, opts) {
 // gets it drawn after the frame (the engine calls __berrryBackFallback).
 // `backFallback: false` in module.exports opts a root-like screen out.
 // tools/audit-back.sh lists the apps that still lean on it.
+// A standalone app (docs/standalone-apps.md) is its own root: nothing sits
+// under it on the nav stack, so its Back keys are not drawn.
+function atStandaloneRoot(env) {
+  var sys = env.system || {};
+  if (!sys.standalone || !sys.appRoot) return false;
+  var strip = function (x) { return String(x || '').replace(/\(\)$/, ''); };
+  return strip(env.spec) === strip(sys.appRoot);
+}
+
 var _backFallbackLogged = {};
 function _backFallbackWanted(env, mod) {
   if (isEmbedded(env)) return false;
   var spec = String(env.spec || '');
   if (spec.indexOf('app.') !== 0 || spec.indexOf('app.home.launcher@') === 0) return false;
   if (mod && mod.backFallback === false) return false;
+  // A standalone app's own root: Back there goes nowhere, so no key.
+  if (atStandaloneRoot(env)) return false;
   // Once per spec and context: the line tools/audit-back.sh looks for.
   if (!_backFallbackLogged[spec]) { _backFallbackLogged[spec] = true; env.log('back fallback: ' + spec); }
   return true;
@@ -2489,18 +2500,20 @@ function drawHeader(ctx, env, title, opts) {
   // it can only recognise one by id — a geometric-only back button is invisible
   // to it, so tapping it would do nothing at all. Registered first, so a widget
   // that puts its own zone over this corner still wins (last match wins).
-  env.hitZone(bz.x, bz.y, bz.w, bz.h, 'back_btn');
-  // Back button
-  ctx.setColor(THEME.ink);
-  ctx.setFont(FONT.back);
-  var backIsPressed = pressing(env, bz.x, bz.y, bz.w, bz.h);
-  if (backIsPressed) {
-    ctx.fillRect(bz.x, bz.y, bz.w, bz.h);
-    ctx.setColor(THEME.bg);
+  if (!atStandaloneRoot(env)) {
+    env.hitZone(bz.x, bz.y, bz.w, bz.h, 'back_btn');
+    // Back button
+    ctx.setColor(THEME.ink);
+    ctx.setFont(FONT.back);
+    var backIsPressed = pressing(env, bz.x, bz.y, bz.w, bz.h);
+    if (backIsPressed) {
+      ctx.fillRect(bz.x, bz.y, bz.w, bz.h);
+      ctx.setColor(THEME.bg);
+    }
+    drawIcon(ctx, 'back', PAD, g.backIconY, g.iconSz, g.iconSz);
+    ctx.fillText('Back', g.backTextX, g.backTextY);
+    if (backIsPressed) ctx.setColor(THEME.ink);
   }
-  drawIcon(ctx, 'back', PAD, g.backIconY, g.iconSz, g.iconSz);
-  ctx.fillText('Back', g.backTextX, g.backTextY);
-  if (backIsPressed) ctx.setColor(THEME.ink);
 
   // Optional right-side action buttons. act.icon renders a square vector-icon
   // button (e.g. 'menu'); otherwise act.label renders a text button.

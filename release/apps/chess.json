@@ -1,0 +1,9 @@
+{
+  "_comment": "A second, plain app: proves that a new app is one JSON file. Format: docs/standalone-apps.md.",
+  "id": "chess",
+  "name": "Berrry Chess",
+  "bundleId": "com.berrry.chess",
+  "root": "app.chess@full()",
+  "version": "0.1.0",
+  "mac": { "category": "public.app-category.board-games" }
+}
