@@ -1519,6 +1519,11 @@ export class Raiser {
                 continue;
               }
             }
+            if (m === 'ldur' && isW(o[0]) && !mem.index && !mem.disp && base?.k === 'rt' &&
+                B.e === k + 3 && this.applyStructureGuard(c, k, br)) {
+              F[d] = { k: 'applyStructureGuard' };
+              continue;
+            }
             // a named VM word (descriptor vm.fields): the iteration-done marker etc.
             if (base && base.k === 'ifld' && base.name === 'vm' && m.startsWith('ld') && this.desc.vm && this.desc.vm.fields) {
               const ix = mem.index ? F[rk(mem.index)] : null, at = (mem.disp || 0) + (ix && ix.k === 'c' && !mem.amt ? Number(ix.v) : 0);
@@ -2615,6 +2620,7 @@ export class Raiser {
     }
     // a JS value against an empty cache row's key (0, never a JS value's word): the cache misses
     if (m === 'cmp' && fa && fbE && ((fa.k === 'rt' && fa.t === 'v' && fbE.k === 'c' && fbE.emptyCache) || (fbE.k === 'rt' && fbE.t === 'v' && fa.k === 'c' && fa.emptyCache))) return { kind: 'const', eq: false };
+    if (m === 'cmp' && fa?.k === 'applyStructureGuard') return { kind: 'const', eq: false };
     if ((fa && fa.k === 'structw') || (o[1] && o[1].t === 'reg' && F[rk(o[1])] && F[rk(o[1])].k === 'structw')) return { kind: 'structw' };
     // an array's storage pointer against a literal's shared copy-on-write storage (a static + 16): the guard of
     // an inlined `literal.includes(v)`; a JS array has no storage identity, so taken as different and the
@@ -3087,6 +3093,31 @@ export class Raiser {
   builtinMethodName(form) {
     const m = /^(Array|String|RegExp|Object|Map|Set|Number|Math|JSON|Promise|Function)([A-Z]\w*)$/.exec(form);
     return m ? m[2][0].toLowerCase() + m[2].slice(1) : null;
+  }
+
+  /** A constructor specialization checks the parent function's structure before
+   *  inlining its work. The other edge gets that function's apply and invokes it
+   *  with the receiver and the constructed arguments object. */
+  applyStructureGuard(c, k, receiver) {
+    const [read, expected, compare, miss] = c.ins.slice(k, k + 4);
+    if (expected.mnemonic !== 'ldr' || !isW(expected.ops[0]) || expected.ops[1].t !== 'mem' ||
+        rk(expected.ops[1].base) !== 'x26' || expected.ops[1].index || rk(expected.ops[0]) === rk(read.ops[0]) ||
+        compare.mnemonic !== 'cmp' || !isW(compare.ops[0]) ||
+        rk(compare.ops[0]) !== rk(read.ops[0]) || rk(compare.ops[1]) !== rk(expected.ops[0]) ||
+        miss.mnemonic !== 'b.ne') return false;
+    const slow = c.idx.get(miss.sem.br.target);
+    if (slow === undefined) return false;
+    const calls = [];
+    for (const ins of c.ins.slice(slow, slow + 18)) {
+      if (ins.mnemonic === 'bl') calls.push(ins.sem.br.target);
+      else if (ins.sem.br || ins.mnemonic === 'ret') break;
+      if (calls.length === 3) break;
+    }
+    if (calls.length !== 3) return false;
+    const [get, args, call] = calls;
+    return this.stubName(get) === 'GetById' && this.thunkMov(get, 'x0') === receiver &&
+      this.ident(this.thunkImm(get)) === 'apply' && this.stubName(args) === 'CreateArguments' &&
+      /^CallValue\.Ordinary\.n2$/.test(refineStub(this, this.stubName(call), call));
   }
 
   /** a branch on what the code read from a Structure: is its taken edge the nearer one to a generic
@@ -4489,6 +4520,11 @@ export class Raiser {
     // 8|16 enumerable, 32|64 configurable, 128 get, 256 set; read off a canary build of every combination)
     // a rest parameter, made by a generic entry from its arguments: it saves x0..x7 below the caller's outgoing
     // words, x14 = the first word of the rest, w9 = how many (canary m21-classmethods `debug(...args)`)
+    // The zero-count unmapped arguments form produces a fresh strict arguments object.
+    if (name === 'CreateArguments' && F.x1?.k === 'c' && F.x1.v === 0n &&
+        F.x4?.k === 'c' && F.x4.v === 0n && F.x3?.k === 'sp') {
+      return set('x0', 'v', '(function () { return arguments; })()');
+    }
     if (name === 'NewArrayFromBuffer') {
       const b = F.x14, n = F.x9 === undefined ? usedLocal('x9') : val('x9');   // (the entry's own w9: the argument count)
       if (!b || b.k !== 'sp' || n === null || b.off % 8 || b.off < -64) return fail('stub:NewArrayFromBuffer-args');
