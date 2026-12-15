@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Get Berrry OS</title>
+<meta name="theme-color" content="#05050f">
+<link rel="icon" href="berrry.png">
+<link rel="preload" href="space-grotesk.ttf" as="font" type="font/ttf" crossorigin>
+<style>
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("space-grotesk.ttf") format("truetype");
+  font-weight: 300 700;
+  font-display: swap;
+}
+:root {
+  color-scheme: dark;
+  --night: #05050f;
+  --cyan: #00ced1;
+  --berry: linear-gradient(135deg, #ff1493, #ff6347);
+}
+* { box-sizing: border-box }
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: radial-gradient(ellipse 32rem 24rem at 42% 0, #ff14931c, transparent),
+              radial-gradient(ellipse 28rem 26rem at 68% 12%, #00ced114, transparent), var(--night);
+  color: white;
+  font: 17px/1.5 "Space Grotesk", system-ui, sans-serif;
+}
+main { width: min(100%, 32rem); margin: auto; padding: clamp(18px, 5vh, 64px) 20px 36px }
+header { text-align: center }
+img { width: clamp(100px, 18vh, 168px); height: auto; filter: drop-shadow(0 8px 32px #9370db33) }
+h1 { margin: 0 0 16px; font-size: clamp(36px, 10vw, 56px); line-height: 1.1; letter-spacing: -.055em }
+p { margin: 0 0 1.5em; color: #d6d6e5 }
+#info { text-align: center; text-wrap: pretty }
+a { color: inherit; text-underline-offset: 4px }
+.action, button, summary {
+  display: block;
+  width: 100%;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  padding: 15px 12px;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 700;
+}
+.action, button { background: var(--berry) border-box; color: var(--night) }
+.action:hover, button:hover { box-shadow: 0 6px 26px #ff149342 }
+summary { list-style: none; border-color: var(--cyan); background: #00ced108 }
+summary::-webkit-details-marker { display: none }
+summary:hover, details[open] summary { background: #00ced120 }
+details { margin-top: 14px }
+details p { margin: 1em 0 .6em }
+textarea, select { font: inherit; color: inherit; background: #0a0a1f; border: 1px solid #686881; border-radius: 8px; padding: 10px }
+textarea { width: 100%; font-size: 16px; resize: vertical; margin-bottom: 8px }
+small { display: block; margin-top: 30px; font-size: 14px; text-align: center; color: #b7b7cd }
+small a:hover { color: var(--cyan) }
+footer { margin-top: 28px; padding-top: 20px; border-top: 1px solid #343448; gap: 10px; flex-wrap: wrap; align-items: center; justify-content: space-between; font-size: 16px }
+:focus-visible { outline: 3px solid #ff69b4; outline-offset: 4px }
+</style>
+<main>
+<header>
+<img src="berrry.png" width="812" height="851" alt="">
+<h1>Get Berrry OS</h1>
+</header>
+<p id="info">Choose your platform in the setup guide, or ask an agent to help with a custom install.</p>
+<a class="action" id="guide" href="https://github.com/Berrry-Computer/berrry-os#targets">Open setup guides</a>
+<details>
+<summary>Custom install with an agent</summary>
+<p>Paste this into your agent. Tell it about the device, apps and changes you have in mind.</p>
+<textarea id="prompt" aria-label="Custom installation prompt" rows="7">Help me set up Berrry OS. Ask which device I want to use and what I want to customize. Read https://github.com/Berrry-Computer/berrry-os/tree/main/install and check the requirements for that device. Show me your plan and ask before making changes. Verify that Berrry opens.</textarea>
+<button id="copy" type="button" aria-live="polite">Copy prompt</button>
+</details>
+<footer hidden id="picker" style="display:none"><label for="device">Change device</label>
+<select id="device">
+<option value="android" data-guide="build-for-the-phone">Android</option>
+<option value="ios" data-guide="build-for-ipad--iphone">iPhone / iPad</option>
+<option value="mac" data-guide="run-on-the-mac">Mac</option>
+<option value="kindle" data-guide="build-for-the-kindle">Kindle</option>
+<option value="pc" data-guide="boot-on-a-pc-with-no-os">PC / Raspberry Pi</option>
+<option value="web" data-guide="in-the-browser">Web</option>
+</select></footer>
+<small><a href="https://github.com/Berrry-Computer/berrry-os/tree/main/install">All guides</a> &nbsp; · &nbsp; <a href="https://github.com/Berrry-Computer/berrry-os">Source on GitHub</a></small>
+</main>
+<script>
+const el = id => document.getElementById(id)
+const descriptions = {
+  android:'Build Berrry for an ARM64 Android phone using a computer with the Android SDK and NDK. Connect the phone by USB to install.',
+  ios:'Build for iPhone or iPad using a Mac with Xcode, XcodeGen and device signing.',
+  mac:'Build the Mac app from source and keep the checkout for its widgets.',
+  kindle:'Use a computer and a compatible jailbroken Kindle with KUAL and USBNetLite.',
+  pc:'Build a boot image for your hardware and try it in QEMU first.',
+  web:'Try the browser preview from a local checkout with Node.js.'
+}
+function detect(ua,touch){
+  if (/Kindle/i.test(ua)) return 'kindle'
+  if (/Android/i.test(ua)) return 'android'
+  if (/iPad|iPhone|iPod/i.test(ua)||(/Macintosh/.test(ua)&&touch>1)) return 'ios'
+  if (/Macintosh|Mac OS X/.test(ua)) return 'mac'
+  return 'web'
+}
+const picker=el('device'), url=new URL(location.href)
+const requested=url.searchParams.get('target')
+picker.value=Object.prototype.hasOwnProperty.call(descriptions,requested)?requested:detect(navigator.userAgent,navigator.maxTouchPoints)
+function update(){
+  const option=picker.selectedOptions[0]
+  el('info').textContent=descriptions[picker.value]
+  el('guide').textContent=picker.value==='web'?'Web preview setup':'Set up for '+option.textContent
+  el('guide').hash=option.dataset.guide
+}
+update()
+el('picker').hidden=false
+el('picker').style.display='flex'
+picker.onchange=()=>{
+  update()
+  url.searchParams.set('target',picker.value)
+  if(location.protocol.startsWith('http')) history.replaceState(null,'',url)
+}
+el('copy').onclick=async()=>{
+  const field=el('prompt')
+  try {await navigator.clipboard.writeText(field.value);el('copy').textContent='Prompt copied'}
+  catch {field.focus();field.select();el('copy').textContent='Selected — use Copy'}
+}
+el('prompt').oninput=()=>{el('copy').textContent='Copy prompt'}
+</script>
+</html>

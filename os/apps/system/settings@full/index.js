@@ -369,6 +369,7 @@ var GH_LOGIN = "gh auth login -h github.com -p https -w && gh auth setup-git" +
 var APP_LINKS = [
   { spec: 'app.wifi@full()', label: 'Wi-Fi & connectivity', requires: ['networkStatus'] },
   { spec: 'app.sound@full()', label: 'Sound', requires: ['volumeStatus'] },
+  { spec: 'app.shareberry@full()', label: 'Share Berrry' },
   { spec: 'app.sysinfo@full()', label: 'System info' },
   { spec: 'app.manual@full()', label: 'Help', devTree: true },
 ];

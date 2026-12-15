@@ -37,6 +37,11 @@ Components are grouped by how they reach you:
 Copyright notices are preserved in the vendored files; `ws` ships its own
 `LICENSE` alongside the source.
 
+### Install page
+
+- `install/berrry.png` is the Berrry Computer logo from [strawberry.computer](https://strawberry.computer/api/images/cef3525bfa89a427d8a9e56e562bb96db0e3a5e136a0e9fa1b9c8c0a73921d55).
+- [Space Grotesk](https://github.com/google/fonts/tree/main/ofl/spacegrotesk) (`install/space-grotesk.ttf`) is by the Space Grotesk Project Authors, under the [SIL Open Font License 1.1](install/OFL.txt).
+
 ### Fonts vendored under `testbed/fonts/`
 
 | File | Font | License | Upstream |

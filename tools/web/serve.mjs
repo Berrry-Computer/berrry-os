@@ -60,6 +60,8 @@ function moduleFile(rel) {
 }
 
 function mapUrl(pathname) {
+  if (pathname === '/install/') return path.join(ROOT, 'install/index.html');
+  if (pathname.startsWith('/install/')) return inside(path.join(ROOT, 'install'), pathname.slice(9));
   if (pathname === '/' || pathname === '/index.html') return path.join(ROOT, 'hosts/web/index.html');
   if (pathname.startsWith('/hosts/web/')) return inside(path.join(ROOT, 'hosts/web'), pathname.slice(11));
   if (pathname.startsWith('/m/')) return moduleFile(pathname.slice(3));
@@ -112,6 +114,7 @@ function send(res, code, type, body) {
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = decodeURIComponent(url.pathname);
+  if (p === '/install') { res.writeHead(302, { Location: '/install/' + url.search }); return res.end(); }
   if (p === '/__tree') return send(res, 200, MIME['.json'], tree());
   if (p === '/__ls' || p === '/__stat') {
     const f = moduleFile(url.searchParams.get('p') || '');

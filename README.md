@@ -1,5 +1,7 @@
 # Berrry OS
 
+[Set up Berrry OS or plan a custom install with an agent](https://berrry-computer.github.io/berrry-os/)
+
 A hobby computer whose entire UI is a folder of JavaScript files you can edit
 while it's running — and the coding agent lives on the device.
 
