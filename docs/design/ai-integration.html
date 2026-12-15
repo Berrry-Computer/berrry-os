@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI integration points</title>
+<meta name="claude:search" content="A design doc for adding AI integration points to a canvas widget operating system that runs on e-ink and LCD Android phones, iPads, iPhones and the Mac. It recommends an MCP endpoint on the existing control bridge with an Agent access settings screen, an on-device language model hook, and App Intents and AppFunctions adapters. Drawn on warm paper with ink diagrams, phone and tablet mockups, a fit matrix and a roadmap; an architecture proposal or RFC.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#F5F0E6,#1A1815);--ink:light-dark(#2E2A25,#EDE6D8);--mute:light-dark(#655E54,#A99F8F);--sheet:light-dark(#FBF8F1,#24211D);--line:light-dark(#CFC6B5,#3E3932);--acc:light-dark(#1F4AA8,#93B2FF);--accbg:light-dark(#DCE4F5,#23314E);--code:light-dark(#EDE6D8,#211E1A)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.58 "Atkinson Hyperlegible",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Archivo,"Helvetica Neue",Arial,sans-serif;line-height:1.08;margin:0 0 .5em}
+h1{font-size:clamp(36px,5.4vw,54px);font-weight:800;letter-spacing:-.01em}
+h2{font-size:clamp(27px,3.4vw,38px);font-weight:800}
+h3{font-size:20px;font-weight:700;margin-top:1.4em}
+p{margin:0 0 1em;max-width:68ch}
+a{color:var(--acc)}
+code{font:14px/1.4 "JetBrains Mono",ui-monospace,monospace;overflow-wrap:anywhere;background:var(--code);padding:1px 4px;border-radius:3px}
+pre{overflow-x:auto;background:var(--code);padding:14px 16px;border-radius:6px;margin:0;font:13.5px/1.5 "JetBrains Mono",ui-monospace,monospace}
+pre code{background:none;padding:0;overflow-wrap:normal}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px));border-top:2px solid var(--ink)}
+.in{max-width:1240px;margin:0 auto}
+.hero{border-top:0;padding-top:clamp(20px,3vw,44px)}
+.hero .in{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:clamp(20px,4vw,56px);align-items:center}
+.dek{font-size:18px}
+ol.rec{list-style:none;padding:0;margin:18px 0;display:grid;gap:10px;counter-reset:r}
+ol.rec li{counter-increment:r;display:grid;grid-template-columns:40px minmax(0,1fr);gap:12px;align-items:start}
+ol.rec li::before{content:counter(r);font:800 22px/40px Archivo,sans-serif;width:40px;height:40px;text-align:center;border:2px solid var(--ink);border-radius:50%}
+ol.rec li:first-child::before{background:var(--acc);border-color:var(--acc);color:var(--bg)}
+ol.rec b{display:block}
+.meta{color:var(--mute);font-size:14px}
+.phones{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.78fr);gap:clamp(12px,2vw,28px);align-items:end}
+.phones figure{margin:0}
+.phones figcaption,figcaption{font-size:14px;color:var(--mute);margin-top:8px}
+svg{display:block;max-width:100%;height:auto}
+.nav{display:flex;gap:6px 18px;flex-wrap:wrap;padding:12px max(5vw,16px);border-top:2px solid var(--ink);font-size:15px;background:var(--sheet)}
+.nav a{color:var(--ink);text-decoration:none;border-bottom:2px solid transparent;padding:6px 0}
+.nav a:hover,.nav a:focus-visible{border-color:var(--acc);outline:none}
+@media(min-width:900px){.nav{position:sticky;top:0;z-index:5}}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(18px,3vw,40px)}
+.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(14px,2.4vw,28px);align-items:end}
+.dia{margin:22px 0 6px}
+.dia .scroll svg{min-width:680px}
+.scroll{overflow-x:auto}
+.copyb{display:flex;justify-content:space-between;align-items:center;font-size:14px;color:var(--mute);margin:18px 0 6px}
+button{font:600 15px/1 "Atkinson Hyperlegible",sans-serif;color:var(--ink);background:var(--sheet);border:2px solid var(--ink);border-radius:6px;min-height:44px;padding:0 16px;cursor:pointer}
+button:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.big{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;background:var(--ink);border:2px solid var(--ink);margin:22px 0}
+.big div{background:var(--bg);padding:14px 16px}
+.big b{display:block;font:800 clamp(26px,3.4vw,40px)/1 Archivo,sans-serif}
+.big span{font-size:14px;color:var(--mute)}
+.big .a b{color:var(--acc)}
+.off{display:grid;gap:0;border-top:2px solid var(--ink)}
+.off div{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,2fr) 110px;gap:14px;padding:12px 0;border-bottom:1px solid var(--line);align-items:start}
+.off b{font-family:Archivo,sans-serif}
+.v{font:700 13px/1 "Atkinson Hyperlegible",sans-serif;padding:6px 8px;border:2px solid var(--ink);border-radius:20px;text-align:center;justify-self:start}
+.v.build{background:var(--acc);border-color:var(--acc);color:var(--bg)}
+.v.skip{border-color:var(--line);color:var(--mute)}
+table{border-collapse:collapse;width:100%;font-size:14.5px}
+th,td{padding:9px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+thead th{border-bottom:2px solid var(--ink);font-family:Archivo,sans-serif}
+.fit{min-width:800px}
+.fit td.y{background:var(--accbg);font-weight:700}
+.fit td.n{color:var(--mute)}
+.road{display:grid;gap:10px;margin-top:18px}
+.road .r{display:grid;grid-template-columns:minmax(0,15em) minmax(0,1fr);gap:14px;align-items:center}
+.road .t b{font-family:Archivo,sans-serif}
+.road .t span{display:block;font-size:14px;color:var(--mute)}
+.bw{display:flex;align-items:center;gap:10px}
+.bw span{font-size:14px;white-space:nowrap}
+.bar{height:26px;background:var(--ink);border-radius:3px;flex:none}
+.bar.a{background:var(--acc)}
+.bar.l{background:transparent;border:2px dashed var(--ink)}
+.ph{font:800 14px/1 Archivo,sans-serif;margin:20px 0 4px;color:var(--mute)}
+.risk{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 40px}
+.risk div{border-top:1px solid var(--line);padding:12px 0}
+.risk b{font-family:Archivo,sans-serif;display:block}
+ul{padding-left:1.2em;margin:0 0 1em}
+li{margin:.2em 0}
+.note{font-size:14px;color:var(--mute)}
+@media(max-width:900px){.hero .in,.two{grid-template-columns:minmax(0,1fr)}.three{grid-template-columns:repeat(2,minmax(0,1fr))}.big{grid-template-columns:repeat(2,minmax(0,1fr))}.risk{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.off div{grid-template-columns:minmax(0,1fr)}.road .r{grid-template-columns:minmax(0,1fr);gap:4px}.three{grid-template-columns:minmax(0,1fr)}table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<!-- Device screens: SVG symbols reused across the page -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+</defs>
+</svg>
+
+<header class="band hero">
+<div class="in">
+<div>
+<p class="meta">Berrry OS design doc · Android, iOS, iPadOS, Mac · December 2026</p>
+<h1>AI integration points</h1>
+<p class="dek">Agents already run on the devices and already reach every provider through the control bridge. The gap is that nothing outside our own CLI can speak to that bridge, and no widget can call a model. Build in this order:</p>
+<ol class="rec">
+<li><span><b>MCP on the bridge, plus an Agent access screen.</b>POST /mcp on the existing TCP bridge, tools generated from the 17 providers. Off by default, token as QR, per-provider grants. About 900 LOC, 3 agent runs.</span></li>
+<li><span><b>env.llm, one contract on every host.</b>Apple Foundation Models on the M1 iPads, LiteRT-LM C++ on the A142 and the Mac, none on Kindle. About 1,100 LOC, 5 to 6 runs.</span></li>
+<li><span><b>App Intents and AppFunctions, later.</b>Two thin adapters over the same provider table. AppFunctions waits for an Android 16 device and a targetSdk move.</span></li>
+</ol>
+<p class="meta">Skip: Firebase AI Logic (Claude and Codex cover cloud), Computer Control (OEM-only). Optional: ML Kit GenAI, A2UI renderer.</p>
+</div>
+<div class="phones">
+<figure>
+<svg viewBox="0 0 680 1250" role="img" aria-label="Minimal Phone, e-ink, showing the Agent access settings screen: allow agents on, loopback only, pairing QR, six grants, one connected client">
+<rect x="4" y="4" width="672" height="1242" rx="54" fill="#1E1D1B"/>
+<rect x="14" y="14" width="652" height="1222" rx="46" fill="none" stroke="#3A3936" stroke-width="3"/>
+<rect x="40" y="60" width="600" height="800" fill="#fff"/>
+<g transform="translate(40 60)" font-family="Atkinson Hyperlegible, sans-serif" fill="#000">
+<text x="16" y="24" font-size="17">12:41</text><text x="584" y="24" font-size="17" text-anchor="end">87%</text>
+<rect x="16" y="38" width="64" height="50" fill="none" stroke="#000" stroke-width="2"/><text x="48" y="72" font-size="26" text-anchor="middle">‹</text>
+<text x="300" y="73" font-size="26" font-weight="700" text-anchor="middle">Agent access</text>
+<rect x="0" y="100" width="600" height="2"/>
+<text x="16" y="140" font-size="22" font-weight="700">Allow agents</text>
+<text x="16" y="166" font-size="16">MCP and BCP over the bridge</text>
+<rect x="476" y="124" width="108" height="46" fill="#000"/><text x="530" y="155" font-size="19" font-weight="700" fill="#fff" text-anchor="middle">ON</text>
+<rect x="0" y="186" width="600" height="2"/>
+<text x="16" y="216" font-size="17" font-weight="700">Listen on</text>
+<rect x="16" y="228" width="568" height="52" fill="none" stroke="#000" stroke-width="2"/><rect x="16" y="228" width="284" height="52"/>
+<text x="158" y="261" font-size="19" fill="#fff" text-anchor="middle">Loopback</text><text x="442" y="261" font-size="19" text-anchor="middle">LAN (Wi-Fi)</text>
+<g class="qr" data-x="16" data-y="298" data-s="156" data-seed="7"></g>
+<text x="192" y="320" font-size="20" font-weight="700">Pair a client</text>
+<text x="192" y="348" font-size="16" font-family="JetBrains Mono, monospace">127.0.0.1:8765/mcp</text>
+<text x="192" y="374" font-size="16" font-family="JetBrains Mono, monospace">token K7Q4-M2XD</text>
+<rect x="192" y="394" width="170" height="50" fill="none" stroke="#000" stroke-width="2"/><text x="277" y="426" font-size="18" text-anchor="middle">New token</text>
+<rect x="0" y="470" width="600" height="2"/>
+<text x="16" y="502" font-size="19" font-weight="700">Grants</text><text x="584" y="502" font-size="15" text-anchor="end">6 of 9</text>
+<g font-size="18">
+<rect x="16" y="516" width="24" height="24" fill="#000"/><text x="54" y="535">location</text><text x="584" y="535" font-size="15" text-anchor="end">read</text>
+<rect x="16" y="554" width="24" height="24" fill="#000"/><text x="54" y="573">calendar · office · fs</text><text x="584" y="573" font-size="15" text-anchor="end">read, write</text>
+<rect x="16" y="592" width="24" height="24" fill="#000"/><text x="54" y="611">wine · testbed.render</text><text x="584" y="611" font-size="15" text-anchor="end">images</text>
+<rect x="16" y="630" width="24" height="24" fill="none" stroke="#000" stroke-width="2"/><text x="54" y="649">contacts · sms · calllog</text><text x="584" y="649" font-size="15" text-anchor="end">off</text>
+<rect x="16" y="668" width="24" height="24" fill="none" stroke="#000" stroke-width="2"/><text x="54" y="687">terminal.run</text><text x="584" y="687" font-size="15" text-anchor="end">runs a shell</text>
+</g>
+<rect x="0" y="716" width="600" height="2"/>
+<circle cx="28" cy="752" r="9"/><text x="48" y="759" font-size="18">claude-code · 127.0.0.1 · 12 s ago</text>
+<text x="16" y="788" font-size="15">2 calls this minute · Revoke</text>
+</g>
+<g fill="#2A2927" stroke="#4A4946" stroke-width="2">
+<rect x="250" y="884" width="180" height="40" rx="20"/>
+</g>
+<g class="kbd" data-y="950"></g>
+</svg>
+<figcaption>MP01, 600×800 e-ink. Loopback only: reached through <code>adb forward</code> or on-device agents.</figcaption>
+</figure>
+<figure>
+<svg viewBox="0 0 430 880" role="img" aria-label="iPhone, LCD paper palette, Agent access screen with LAN chosen, a clear-text warning, pairing QR and one connected client">
+<rect x="2" y="2" width="426" height="876" rx="64" fill="#2B2926"/>
+<rect x="14" y="14" width="402" height="852" rx="52" fill="#F5F0E6"/>
+<rect x="160" y="26" width="110" height="32" rx="16" fill="#111"/>
+<g transform="translate(14 14)" font-family="Atkinson Hyperlegible, sans-serif" fill="#2E2A25">
+<text x="40" y="34" font-size="16" font-weight="700">9:41</text><text x="362" y="34" font-size="15" text-anchor="end">100%</text>
+<text x="22" y="88" font-size="17">‹ Settings</text>
+<text x="22" y="132" font-size="32" font-weight="800" font-family="Archivo, sans-serif">Agent access</text>
+<rect x="16" y="150" width="370" height="104" rx="14" fill="#FBF8F1" stroke="#DED6C6"/>
+<text x="32" y="186" font-size="18">Allow agents</text>
+<rect x="306" y="166" width="62" height="32" rx="16" fill="#2E2A25"/><circle cx="352" cy="182" r="13" fill="#F5F0E6"/>
+<line x1="32" y1="204" x2="370" y2="204" stroke="#DED6C6"/>
+<text x="32" y="236" font-size="18">Listen on</text>
+<rect x="204" y="214" width="164" height="32" rx="8" fill="#E7E0D2"/><rect x="286" y="216" width="80" height="28" rx="7" fill="#2E2A25"/>
+<text x="245" y="235" font-size="14" text-anchor="middle">Loopback</text><text x="326" y="235" font-size="14" fill="#F5F0E6" text-anchor="middle">LAN</text>
+<text x="26" y="278" font-size="13.5" fill="#6B645A">Anyone on this Wi-Fi can reach port 8765.</text>
+<text x="26" y="296" font-size="13.5" fill="#6B645A">Clear text: trusted networks only.</text>
+<rect x="16" y="312" width="370" height="178" rx="14" fill="#FBF8F1" stroke="#DED6C6"/>
+<g class="qr" data-x="30" data-y="326" data-s="150" data-seed="3" data-c="#2E2A25"></g>
+<text x="194" y="350" font-size="17" font-weight="700">Pair a client</text>
+<text x="194" y="374" font-size="13" font-family="JetBrains Mono, monospace">192.168.1.42</text>
+<text x="194" y="392" font-size="13" font-family="JetBrains Mono, monospace">:8765/mcp</text>
+<rect x="194" y="420" width="120" height="36" rx="10" fill="none" stroke="#2E2A25" stroke-width="1.5"/><text x="254" y="443" font-size="15" text-anchor="middle">Copy token</text>
+<rect x="16" y="506" width="370" height="150" rx="14" fill="#FBF8F1" stroke="#DED6C6"/>
+<text x="32" y="540" font-size="18">Grants</text><text x="352" y="540" font-size="16" fill="#6B645A" text-anchor="end">6 of 9 ›</text>
+<line x1="32" y1="556" x2="370" y2="556" stroke="#DED6C6"/>
+<text x="32" y="586" font-size="18">terminal.run</text><text x="352" y="586" font-size="16" fill="#6B645A" text-anchor="end">Off ›</text>
+<line x1="32" y1="602" x2="370" y2="602" stroke="#DED6C6"/>
+<text x="32" y="634" font-size="18">Activity log</text><text x="352" y="634" font-size="16" fill="#6B645A" text-anchor="end">41 ›</text>
+<text x="26" y="690" font-size="14" fill="#6B645A">CONNECTED</text>
+<rect x="16" y="700" width="370" height="64" rx="14" fill="#FBF8F1" stroke="#DED6C6"/>
+<circle cx="38" cy="732" r="7" fill="#1F4AA8"/>
+<text x="54" y="728" font-size="16">claude-code · 192.168.1.20</text>
+<text x="54" y="748" font-size="13.5" fill="#6B645A">now · wine.shot, wine.key</text>
+<text x="200" y="806" font-size="13" fill="#6B645A" text-anchor="middle">Answers only while Berrry is open</text>
+<rect x="136" y="828" width="130" height="5" rx="3" fill="#2E2A25"/>
+</g>
+</svg>
+<figcaption>iPhone, LCD paper palette. LAN on, with the warning.</figcaption>
+</figure>
+</div>
+</div>
+</header>
+
+<nav class="nav scroll" aria-label="Sections">
+<a href="#today">What ships</a><a href="#offerings">Platform offerings</a><a href="#mcp">MCP on the bridge</a><a href="#llm">env.llm</a><a href="#adapters">Intents and AppFunctions</a><a href="#speech">Speech and OCR</a><a href="#a2ui">A2UI</a><a href="#fit">Fit matrix</a><a href="#roadmap">Roadmap</a><a href="#risks">Risks</a>
+</nav>
+
+<section class="band" id="today">
+<div class="in">
+<h2>Agents already reach 17 providers; only our own CLI can call them</h2>
+<p>Claude Code and Codex run in the terminal on every Android and iOS device (bionic Node or the musl binary on Android, the JavaScriptCore host in <code>ClaudeHost.m</code> on iOS). They call the OS through <code>vibe-data</code>, which speaks BCP (NDJSON <code>{id, method, params}</code>) to <code>engine/bcp.c</code> over the abstract unix socket, or through <code>engine/bridge_net.c</code> over token-authed TCP. Answers flow back as text, or as widgets: an agent prints the box DSL, the terminal renders a real widget, and the user's tap goes back to the agent's stdin.</p>
+<div class="big">
+<div class="a"><b>17</b><span>providers in <code>claude_bridge</code></span></div>
+<div><b>10</b><span>built-in BCP methods</span></div>
+<div><b>891</b><span>lines in <code>bridge_net.c</code>, HTTP parser included</span></div>
+<div><b>5</b><span>devices: MP01, A142, iPhone 13 mini, iPad Air 5, iPad Pro</span></div>
+</div>
+<figure class="dia">
+<div class="scroll">
+<svg viewBox="0 0 960 360" role="img" aria-label="Today: Mac agents reach BCP through adb forward or token TCP; on-device agents through the unix socket; both land in bcp.c dispatch and the 17 providers; inline widgets reply to the agent's stdin" font-family="Atkinson Hyperlegible, sans-serif" font-size="13" fill="none" stroke="currentColor" stroke-width="2">
+<g fill="currentColor" stroke="none" font-family="Archivo, sans-serif" font-weight="700" font-size="14"><text x="20" y="22">Callers</text><text x="300" y="22">Transport</text><text x="560" y="22">Engine</text><text x="780" y="22">Providers</text></g>
+<rect x="20" y="40" width="210" height="110" rx="6"/>
+<g fill="currentColor" stroke="none"><text x="34" y="66" font-weight="700">Mac or dev box</text><text x="34" y="90">Claude Code, Codex</text><text x="34" y="110">shell out to vibe-data</text><text x="34" y="130">needs repo + node + adb</text></g>
+<rect x="20" y="200" width="210" height="140" rx="6"/>
+<g fill="currentColor" stroke="none"><text x="34" y="226" font-weight="700">On the phone: terminal</text><text x="34" y="250">Claude Code / Codex</text><text x="34" y="270">vibe-data</text><text x="34" y="292">box DSL in, answer to stdin</text></g>
+<rect x="40" y="306" width="170" height="24" rx="3" stroke-dasharray="5 4"/><text x="125" y="323" fill="currentColor" stroke="none" text-anchor="middle">inline widget</text>
+
+<rect x="300" y="40" width="190" height="110" rx="6"/>
+<g fill="currentColor" stroke="none"><text x="314" y="66" font-weight="700">TCP :8765</text><text x="314" y="90">bridge_net.c</text><text x="314" y="110">auth line with token</text><text x="314" y="130">loopback or LAN</text></g>
+<rect x="300" y="200" width="190" height="110" rx="6"/>
+<g fill="currentColor" stroke="none"><text x="314" y="226" font-weight="700">unix socket</text><text x="314" y="250">@berrry.com.vibe.os</text><text x="314" y="270">peer uid decides</text><text x="314" y="290">no token</text></g>
+<rect x="560" y="110" width="170" height="130" rx="6" stroke-width="3"/>
+<g fill="currentColor" stroke="none"><text x="574" y="138" font-weight="700">bcp.c dispatch</text><text x="574" y="162">JSON.parse, never eval</text><text x="574" y="182">host methods first</text><text x="574" y="202">then claude_bridge</text><text x="574" y="222">several in flight</text></g>
+<rect x="780" y="40" width="160" height="300" rx="6"/>
+<g fill="currentColor" stroke="none" font-size="13"><text x="794" y="66">location · contacts</text><text x="794" y="88">sms · calllog · calls</text><text x="794" y="110">calendar · fs · office</text><text x="794" y="132">wine · jobs · audio</text><text x="794" y="154">system · updater</text><text x="794" y="176">clipboard · vibrate</text><text x="794" y="198">food · venues</text><line x1="794" y1="214" x2="926" y2="214" stroke="currentColor" stroke-width="1"/><text x="794" y="238">testbed.render (PNG)</text><text x="794" y="260">terminal.run</text><text x="794" y="282">terminal.dump</text><text x="794" y="304">terminal.handoff</text></g>
+<path d="M230 95 H296" marker-end="url(#ar)"/><text x="263" y="88" fill="currentColor" stroke="none" font-size="12" text-anchor="middle">--adb</text>
+<path d="M230 255 H296" marker-end="url(#ar)"/>
+<path d="M490 95 C525 95 525 150 556 160" marker-end="url(#ar)"/>
+<path d="M490 255 C525 255 525 200 556 190" marker-end="url(#ar)"/>
+<path d="M730 175 H776" marker-end="url(#ar)"/><text x="753" y="166" fill="currentColor" stroke="none" font-size="12" text-anchor="middle">require</text>
+</svg>
+</div>
+<figcaption>Every caller ends in the same dispatcher. A new transport is a new arrow into <code>bcp.c</code>, not a new provider.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band" id="offerings">
+<div class="in">
+<h2>Of 14 platform offerings, 3 are worth building on now</h2>
+<p>Android findings are from developer.android.com/ai as of December 2026. iOS items are from platform knowledge; lines marked "unverified" need a check against the iPadOS 27 SDK before work starts.</p>
+<div class="two">
+<div>
+<h3>Android</h3>
+<div class="off">
+<div><b>LiteRT-LM / MediaPipe LLM</b><span>On-device Gemma models with a C++ API that runs without Play services. 1B to 4B models need about 1 to 3 GB RAM.</span><span class="v build">build</span></div>
+<div><b>AppFunctions</b><span>Typed functions an app declares (platform API on Android 16 / API 36, plus androidx.appfunctions). Assistants such as Gemini call them: an on-device MCP. Calling other apps needs EXECUTE_APP_FUNCTIONS, which only system assistants get. Our providers map 1:1. One AppFunctionService forwarding to BCP, 300 to 500 lines Java plus a hand-written XML index, no Gradle. Blocked: no Android 16 device, targetSdk 28.</span><span class="v">adapter later</span></div>
+<div><b>ML Kit GenAI, Gemini Nano on AICore</b><span>Summarize, proofread, rewrite, image description, speech, Prompt API, Agent API. Flagship devices only, Play services, Kotlin AARs.</span><span class="v">optional</span></div>
+<div><b>Remote MCP servers</b><span>Android guidance for agents reaching app data over MCP. Same idea as proposal 1.</span><span class="v build">build</span></div>
+<div><b>A2UI Compose renderer</b><span>Agent-to-UI JSON protocol. Our box DSL already plays this role; a ctx renderer is possible.</span><span class="v">optional</span></div>
+<div><b>Computer Control</b><span>OEM-preloaded assistants drive apps by screenshots and taps on a virtual display. Our hit zones already appear as accessibility nodes, which helps.</span><span class="v skip">nothing to build</span></div>
+<div><b>Firebase AI Logic</b><span>Cloud Gemini from the app. Claude and Codex already cover cloud.</span><span class="v skip">skip</span></div>
+<div><b>Android skills, Android CLI for agents</b><span>Dev tooling for coding agents building Android apps. Useful to us as developers, not a runtime surface.</span><span class="v skip">dev only</span></div>
+</div>
+</div>
+<div>
+<h3>iOS, iPadOS, Mac</h3>
+<div class="off">
+<div><b>Foundation Models</b><span>iOS / iPadOS / macOS 26+, an on-device model of about 3B parameters, Swift API with guided generation and tool calling. Needs Apple Intelligence hardware: both M1 iPads qualify, the iPhone 13 mini (A15) does not, this Mac (macOS 14.8) only after upgrading. Context about 4K tokens (unverified).</span><span class="v build">build</span></div>
+<div><b>App Intents, App Shortcuts</b><span>The iOS counterpart of AppFunctions: Siri, Shortcuts, Spotlight and Apple Intelligence actions call typed intents. iOS 16+, so the iPhone 13 mini gets the Shortcuts part. Swift only, metadata extracted at build time.</span><span class="v">adapter later</span></div>
+<div><b>Writing Tools</b><span>Free only inside system text views. Our canvas fields do not get them. A hidden UITextView / UITextInput bridge might expose them (unverified); env.llm on the iPads is the reliable path.</span><span class="v">optional</span></div>
+<div><b>Speech</b><span>SpeechAnalyzer (26+) and SFSpeechRecognizer (on-device for many locales) back an env.speech hook.</span><span class="v build">build</span></div>
+<div><b>Vision OCR</b><span>VNRecognizeTextRequest, on-device on every iOS device we have, backs env.ocr.</span><span class="v build">build</span></div>
+<div><b>Core ML, MLX, llama.cpp Metal</b><span>Custom models. llama.cpp Metal is the env.llm fallback where Foundation Models is missing (iPhone 13 mini, Mac on 14.8).</span><span class="v">fallback</span></div>
+</div>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="mcp">
+<div class="in">
+<h2>1. MCP on the bridge removes the repo, Node and adb from the agent's path</h2>
+<p>Today a Mac agent needs this checkout, Node and adb to shell out to <code>vibe-data</code>. With POST /mcp on the port <code>bridge_net.c</code> already serves, any MCP client connects directly: <code>initialize</code>, <code>tools/list</code>, <code>tools/call</code>, answered with JSON (no SSE stream needed for request/response). It reuses the HTTP parser that still serves POST /query, the token from <code>bridge.info</code>, and BCP dispatch unchanged.</p>
+<figure class="dia">
+<div class="scroll">
+<svg viewBox="0 0 960 330" role="img" aria-label="Before: agent shells out to vibe-data, which needs repo, node and adb, then reaches BCP. After: any MCP client posts to /mcp with a bearer token; a 400-line shim translates to BCP dispatch" font-family="Atkinson Hyperlegible, sans-serif" font-size="13" fill="none" stroke="currentColor" stroke-width="2">
+<g fill="currentColor" stroke="none" font-family="Archivo, sans-serif" font-weight="700" font-size="16"><text x="20" y="24">Before</text><text x="500" y="24">After</text></g>
+<line x1="478" y1="10" x2="478" y2="320" stroke-width="1" stroke-dasharray="3 5"/>
+<rect x="20" y="44" width="420" height="56" rx="6"/><text x="36" y="77" fill="currentColor" stroke="none" font-weight="700">Claude Code on the Mac</text>
+<path d="M230 100 V138" marker-end="url(#ar)"/><text x="240" y="124" fill="currentColor" stroke="none" font-size="12">Bash tool</text>
+<rect x="20" y="142" width="420" height="70" rx="6"/>
+<g fill="currentColor" stroke="none"><text x="36" y="168" font-weight="700">node scripts/vibe-data --adb wine shot --pull</text><text x="36" y="192">needs this checkout + node + adb on the caller</text></g>
+<path d="M230 212 V250" marker-end="url(#ar)"/><text x="240" y="236" fill="currentColor" stroke="none" font-size="12">adb forward, BCP NDJSON</text>
+<rect x="20" y="254" width="420" height="56" rx="6"/><text x="36" y="287" fill="currentColor" stroke="none">bcp.c dispatch · image comes back as a file path</text>
+<rect x="500" y="44" width="440" height="56" rx="6"/><text x="516" y="70" fill="currentColor" stroke="none" font-weight="700">Any MCP client</text><text x="516" y="90" fill="currentColor" stroke="none">Claude Code, Codex, Claude Desktop, IDEs</text>
+<path d="M720 100 V138" stroke="var(--acc)" stroke-width="3" marker-end="url(#ar)"/><text x="732" y="124" fill="var(--acc)" stroke="none" font-size="12.5" font-weight="700">POST /mcp · Authorization: Bearer</text>
+<rect x="500" y="142" width="440" height="70" rx="6" stroke="var(--acc)" stroke-width="3"/>
+<g fill="currentColor" stroke="none"><text x="516" y="168" font-weight="700">MCP shim in bridge_net.c + claude_bridge</text><text x="516" y="192">JSON-RPC ↔ BCP · grants · tools from descriptors</text></g>
+<path d="M720 212 V250" marker-end="url(#ar)"/><text x="732" y="236" fill="currentColor" stroke="none" font-size="12">same in-process call</text>
+<rect x="500" y="254" width="440" height="56" rx="6"/><text x="516" y="287" fill="currentColor" stroke="none">bcp.c dispatch · PNG returned as MCP image content</text>
+</svg>
+</div>
+<figcaption>The change is one edge: the caller speaks MCP to the device instead of running our CLI. Providers and dispatch do not move.</figcaption>
+</figure>
+
+<div class="two">
+<div>
+<h3>Wire format</h3>
+<ul>
+<li><code>tools/list</code> is generated from provider descriptors: each method exports <code>{name, description, input: JSONSchema}</code> next to its function. Tool names use the BCP method: <code>wine.shot</code>, <code>office.edit</code>, <code>location.get</code>.</li>
+<li><code>tools/call</code> becomes one BCP request; <code>result</code> maps to text content, BCP <code>error</code> to <code>isError: true</code>.</li>
+<li><code>wine.shot</code> and <code>testbed.render</code> return <code>{type: "image", mimeType: "image/png", data: base64}</code>, so a remote agent sees the widget it just changed.</li>
+<li>Grants filter <code>tools/list</code>, and <code>tools/call</code> re-checks them: a tool the user turned off is absent, not just refused.</li>
+<li>No SSE in v1: every call is request/response. Push events (<code>subscribe</code>) stay on BCP.</li>
+</ul>
+</div>
+<div>
+<div class="copyb"><span>Connect from the Mac</span><button type="button" data-copy="c1">Copy</button></div>
+<pre id="c1"><code>claude mcp add --transport http berrry-wine \
+  http://192.168.1.42:8765/mcp \
+  --header "Authorization: Bearer $BERRRY_TOKEN"</code></pre>
+<div class="copyb"><span>Standalone app manifest: what its bridge exposes</span><button type="button" data-copy="c2">Copy</button></div>
+<pre id="c2"><code>{
+  "name": "Berrry Wine",
+  "entry": "app.wine@full",
+  "bridge": {
+    "tools": ["wine.*", "testbed.render"],
+    "default": "off"
+  }
+}</code></pre>
+<p class="note">A standalone app (one Berrry app packaged as its own Mac or iOS app) exposes only the globs listed; the full OS build exposes every provider the user grants.</p>
+</div>
+</div>
+
+<h3>Agent access screen: visible, off by default</h3>
+<div class="three">
+<div><p><b>Off until the user turns it on.</b> The port is not opened while off. Loopback is the default; LAN is an explicit second switch with a clear-text warning, since the bridge has no TLS.</p></div>
+<div><p><b>Pairing is a QR.</b> It encodes <code>{url, token}</code>. "New token" rotates it and drops every connected client. On-device agents keep using the unix socket and the peer-uid check, no token.</p></div>
+<div><p><b>Grants per provider.</b> contacts, sms and calllog start off. <code>terminal.run</code> is its own grant because it runs a shell as the app. A status dot and an activity log show who called what.</p></div>
+</div>
+<p class="note">Both mockups at the top of the page show this screen. In Normal mode the LAN switch is hidden and the screen is loopback only, matching the existing gate.</p>
+</div>
+</section>
+
+<section class="band" id="llm">
+<div class="in">
+<h2>2. env.llm gives widgets one model contract, backed by whatever the host has</h2>
+<p>Agents in the terminal cover cloud work. What widgets lack is a local model for small, private, offline jobs: summarize a note, propose three SMS replies, rewrite a paragraph in Office, rank search results. One engine API, one BerrryHost hook with a NULL default, a capability that says which backend answered.</p>
+<div class="two">
+<div>
+<div class="copyb"><span>Contract sketch</span><button type="button" data-copy="c3">Copy</button></div>
+<pre id="c3"><code>// env.capabilities.llm, absent = no model
+{ backend: "foundation" | "litert" | "llamacpp",
+  model: "gemma-3-1b-it-int4", ctx: 4096 }
+
+const job = env.llm.generate(prompt, {
+  system: "Reply in one short sentence.",
+  schema: { type: "array", items: { type: "string" },
+            maxItems: 3 },        // guided output
+  maxTokens: 120,
+  onToken(t) { draft += t; return true },  // repaint
+  done(res) { /* {text, json, tokens, ms, error} */ }
+});
+job.cancel();</code></pre>
+<p class="note">Same rules as <code>env.http</code>: callbacks land on the JS thread, never main; a widget gone before <code>done</code> gets nothing. <code>schema</code> maps to @Generable on Foundation Models and to constrained decoding on LiteRT-LM / llama.cpp.</p>
+</div>
+<figure class="dia" style="margin-top:18px">
+<svg viewBox="0 0 520 470" role="img" aria-label="env.llm data flow: widget calls engine llm.c, which calls the BerrryHost llm hook; four backends by device; tokens stream back to the widget on the JS thread" font-family="Atkinson Hyperlegible, sans-serif" font-size="13" fill="none" stroke="currentColor" stroke-width="2">
+<rect x="10" y="10" width="220" height="64" rx="6"/><g fill="currentColor" stroke="none"><text x="24" y="36" font-weight="700">Widget JS</text><text x="24" y="58">Notes, Messages, Office</text></g>
+<path d="M90 74 V112" marker-end="url(#ar)"/><text x="100" y="98" fill="currentColor" stroke="none" font-size="12">generate()</text>
+<path d="M170 112 V78" marker-end="url(#ar)" stroke-dasharray="5 4"/><text x="180" y="98" fill="currentColor" stroke="none" font-size="12">onToken</text>
+<rect x="10" y="116" width="220" height="86" rx="6" stroke-width="3"/><g fill="currentColor" stroke="none"><text x="24" y="142" font-weight="700">engine/llm.c</text><text x="24" y="164">queue, cancel, one job</text><text x="24" y="184">tokens to JS thread</text></g>
+<path d="M120 202 V238" marker-end="url(#ar)"/><text x="130" y="226" fill="currentColor" stroke="none" font-size="12">BerrryHost.llm_* (NULL = absent)</text>
+<rect x="10" y="242" width="500" height="50" rx="6" stroke="var(--acc)" stroke-width="3"/><g fill="currentColor" stroke="none"><text x="24" y="264" font-weight="700">Foundation Models · Swift shim</text><text x="24" y="283">iPad Air 5, iPad Pro M1 · iPadOS 26+</text></g>
+<rect x="10" y="300" width="500" height="50" rx="6" stroke="var(--acc)" stroke-width="3"/><g fill="currentColor" stroke="none"><text x="24" y="322" font-weight="700">LiteRT-LM C++</text><text x="24" y="341">A142, Mac · Gemma 3 1B or 3n E2B</text></g>
+<rect x="10" y="358" width="500" height="50" rx="6"/><g fill="currentColor" stroke="none"><text x="24" y="380" font-weight="700">llama.cpp Metal (fallback)</text><text x="24" y="399">iPhone 13 mini, Mac before macOS 26</text></g>
+<rect x="10" y="416" width="500" height="50" rx="6" stroke-dasharray="6 5"/><g fill="currentColor" stroke="none"><text x="24" y="438" font-weight="700">none</text><text x="24" y="457">Kindle; MP01 unless a 1B int4 model fits</text></g>
+</svg>
+<figcaption>One contract, four answers. Bold blue backends are the first two to build.</figcaption>
+</figure>
+</div>
+
+<h3>Where widgets use it</h3>
+<div class="two">
+<figure style="margin:0">
+<svg viewBox="0 0 860 1180" role="img" aria-label="iPad in paper palette: a note with a Summarize sheet from the bottom, three bullet summary, marked on device with Foundation Models, Insert, Replace and Copy buttons">
+<rect x="2" y="2" width="856" height="1176" rx="46" fill="#2B2926"/>
+<rect x="30" y="30" width="800" height="1120" rx="20" fill="#F5F0E6"/>
+<g transform="translate(30 30)" font-family="Atkinson Hyperlegible, sans-serif" fill="#2E2A25">
+<text x="28" y="40" font-size="17" font-weight="700">9:41</text><text x="772" y="40" font-size="16" text-anchor="end">82%</text>
+<text x="28" y="96" font-size="20">‹ Notes</text><text x="772" y="96" font-size="20" text-anchor="end">Summarize</text>
+<text x="28" y="160" font-size="38" font-weight="800" font-family="Archivo, sans-serif">Kindle port sync</text>
+<text x="28" y="192" font-size="17" fill="#6B645A">Dec 9 · 1,140 words</text>
+<g font-size="21">
+<text x="28" y="246">Runner builds again after the QuickJS bump. Touch</text>
+<text x="28" y="278">input still drops the second tap in a double tap on the</text>
+<text x="28" y="310">PW5; the fix is in the kernel threshold table, not in</text>
+<text x="28" y="342">C. Layer test passes at INK cadence. Partial refresh</text>
+<text x="28" y="374">regions are wired but off by default until ghosting is</text>
+<text x="28" y="406">measured on the 1236×1648 panel. 34 apps render;</text>
+<text x="28" y="438">the remaining gap list is in kindle-design-needed.</text>
+<text x="28" y="470">Next: USBNet installer, keyboard overlay polish,</text>
+<text x="28" y="502">and a contact sheet of all apps at three sizes.</text>
+</g>
+<rect x="0" y="560" width="800" height="560" rx="26" fill="#FBF8F1" stroke="#D3CABA" stroke-width="2"/>
+<rect x="370" y="576" width="60" height="6" rx="3" fill="#B8AE9C"/>
+<text x="32" y="632" font-size="26" font-weight="800" font-family="Archivo, sans-serif">Summary</text>
+<rect x="560" y="606" width="210" height="36" rx="18" fill="none" stroke="#1F4AA8" stroke-width="2"/><text x="665" y="630" font-size="15" fill="#1F4AA8" text-anchor="middle">on device · Foundation</text>
+<g font-size="21">
+<circle cx="44" cy="686" r="5"/><text x="62" y="693">Runner builds; double-tap fix goes in the kernel</text><text x="62" y="723">threshold table.</text>
+<circle cx="44" cy="764" r="5"/><text x="62" y="771">Partial refresh stays off until ghosting is</text><text x="62" y="801">measured. 34 apps render.</text>
+<circle cx="44" cy="842" r="5"/><text x="62" y="849">Next: installer, keyboard overlay, contact sheet.</text>
+</g>
+<rect x="32" y="902" width="230" height="60" rx="14" fill="#2E2A25"/><text x="147" y="940" font-size="20" fill="#F5F0E6" text-anchor="middle">Insert below</text>
+<rect x="278" y="902" width="170" height="60" rx="14" fill="none" stroke="#2E2A25" stroke-width="2"/><text x="363" y="940" font-size="20" text-anchor="middle">Replace</text>
+<rect x="464" y="902" width="140" height="60" rx="14" fill="none" stroke="#2E2A25" stroke-width="2"/><text x="534" y="940" font-size="20" text-anchor="middle">Copy</text>
+<text x="32" y="1010" font-size="16" fill="#6B645A">3 bullets · 74 tokens · nothing left the device</text>
+<text x="32" y="1040" font-size="16" fill="#6B645A">Longer than the context? Summarized in 2 chunks.</text>
+</g>
+</svg>
+<figcaption>Notes on iPad Pro M1: Summarize as a bottom sheet. Guided output (array of strings, maxItems 3).</figcaption>
+</figure>
+<figure style="margin:0">
+<svg viewBox="0 0 680 1250" role="img" aria-label="Minimal Phone e-ink Messages thread: last message asks about the time; a row of three suggested replies outlined in black above the text field">
+<rect x="4" y="4" width="672" height="1242" rx="54" fill="#1E1D1B"/>
+<rect x="14" y="14" width="652" height="1222" rx="46" fill="none" stroke="#3A3936" stroke-width="3"/>
+<rect x="40" y="60" width="600" height="800" fill="#fff"/>
+<g transform="translate(40 60)" font-family="Atkinson Hyperlegible, sans-serif" fill="#000">
+<text x="16" y="24" font-size="17">18:52</text><text x="584" y="24" font-size="17" text-anchor="end">64%</text>
+<rect x="16" y="38" width="64" height="50" fill="none" stroke="#000" stroke-width="2"/><text x="48" y="72" font-size="26" text-anchor="middle">‹</text>
+<text x="300" y="73" font-size="26" font-weight="700" text-anchor="middle">Sam</text>
+<rect x="0" y="100" width="600" height="2"/>
+<rect x="16" y="126" width="380" height="84" fill="none" stroke="#000" stroke-width="2"/><text x="32" y="160" font-size="20">Booked the table for 7:30.</text><text x="32" y="190" font-size="20">Window side.</text>
+<rect x="250" y="228" width="334" height="54" fill="#000"/><text x="268" y="262" font-size="20" fill="#fff">Perfect, see you there</text>
+<rect x="16" y="300" width="460" height="114" fill="none" stroke="#000" stroke-width="2"/><text x="32" y="334" font-size="20">Train is stuck at 16th St.</text><text x="32" y="364" font-size="20">Still ok for 7:30 or push</text><text x="32" y="394" font-size="20">to 8?</text>
+<text x="16" y="434" font-size="15">18:49</text>
+<rect x="0" y="560" width="600" height="2"/>
+<text x="16" y="592" font-size="16" font-weight="700">Suggested</text><text x="584" y="592" font-size="15" text-anchor="end">on device · 1B</text>
+<rect x="16" y="606" width="176" height="76" fill="none" stroke="#000" stroke-width="3"/><text x="104" y="652" font-size="19" text-anchor="middle">7:30 is fine</text>
+<rect x="208" y="606" width="176" height="76" fill="none" stroke="#000" stroke-width="3"/><text x="296" y="652" font-size="19" text-anchor="middle">Let's do 8</text>
+<rect x="400" y="606" width="184" height="76" fill="none" stroke="#000" stroke-width="3"/><text x="492" y="640" font-size="19" text-anchor="middle">No rush, text</text><text x="492" y="664" font-size="19" text-anchor="middle">me from there</text>
+<rect x="16" y="710" width="568" height="72" fill="none" stroke="#000" stroke-width="2"/><text x="32" y="754" font-size="20">Message</text><rect x="118" y="734" width="2" height="28"/>
+</g>
+<g fill="#2A2927" stroke="#4A4946" stroke-width="2"><rect x="250" y="884" width="180" height="40" rx="20"/></g>
+<g class="kbd" data-y="950"></g>
+</svg>
+<figcaption>Messages on MP01: three 76px reply chips, drawn once, no animation. Tap fills the field; Enter sends. Shown only if a model is present.</figcaption>
+</figure>
+</div>
+<p class="note">Screens show sample content. Token counts and chunking on the iPad sheet are illustrative, not measured.</p>
+<div class="off" style="margin-top:12px">
+<div><b>Notes, Mail, Office</b><span>Summarize, rewrite in a tone, proofread. Office: agent-style edits already land as tracked changes in .docx, so a local rewrite can use the same path.</span><span class="v build">first</span></div>
+<div><b>Messages (SMS)</b><span>Three suggested replies from the last 6 messages, computed when the thread opens, cached per thread.</span><span class="v build">first</span></div>
+<div><b>Offline search</b><span>Rewrite a query, rank results from fs / office / contacts without network. Needs embeddings later (open question).</span><span class="v">later</span></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="adapters">
+<div class="in">
+<h2>3. One provider table, three doors: MCP now, App Intents and AppFunctions later</h2>
+<p>Each provider method already has a name, arguments and a result. Add a schema once and three adapters fall out. Only MCP runs on every host; the other two are platform-shaped wrappers that forward into BCP dispatch, so grants and logging stay in one place.</p>
+<figure class="dia">
+<div class="scroll">
+<svg viewBox="0 0 960 400" role="img" aria-label="Provider table with schemas feeds BCP dispatch and grants, which three adapters wrap: MCP shim for all hosts used by Claude Code and Codex; AppFunctionService on Android 16 used by Gemini; App Intents on iOS 16 and later used by Siri, Shortcuts and Spotlight" font-family="Atkinson Hyperlegible, sans-serif" font-size="13" fill="none" stroke="currentColor" stroke-width="2">
+<rect x="10" y="100" width="200" height="200" rx="6"/>
+<g fill="currentColor" stroke="none"><text x="24" y="126" font-weight="700">Provider table</text><text x="24" y="150">17 providers</text><text x="24" y="170">+ testbed.render</text><text x="24" y="190">+ terminal.run</text><text x="24" y="218">each method:</text><text x="24" y="238">name, description,</text><text x="24" y="258">JSON schema in/out</text></g>
+<path d="M210 200 H256" marker-end="url(#ar)"/>
+<rect x="260" y="150" width="190" height="100" rx="6" stroke-width="3"/>
+<g fill="currentColor" stroke="none"><text x="274" y="178" font-weight="700">BCP dispatch</text><text x="274" y="200">grants checked here</text><text x="274" y="220">activity log</text><text x="274" y="240">one place</text></g>
+<path d="M500 70 H454 V160" marker-start="url(#ar)" stroke="var(--acc)" stroke-width="3"/>
+<path d="M500 200 H454" marker-end="url(#ar)"/>
+<path d="M500 330 H454 V240" marker-end="url(#ar)"/>
+<rect x="500" y="30" width="220" height="80" rx="6" stroke="var(--acc)" stroke-width="3"/>
+<g fill="currentColor" stroke="none"><text x="514" y="56" font-weight="700">MCP shim, POST /mcp</text><text x="514" y="78">Android, iOS, Mac, Kindle</text><text x="514" y="98" fill="var(--acc)" font-weight="700">now · ~900 LOC</text></g>
+<rect x="500" y="160" width="220" height="80" rx="6" stroke-dasharray="6 5"/>
+<g fill="currentColor" stroke="none"><text x="514" y="186" font-weight="700">AppFunctionService</text><text x="514" y="208">Java + XML index</text><text x="514" y="228">Android 16+ · later</text></g>
+<rect x="500" y="290" width="220" height="80" rx="6" stroke-dasharray="6 5"/>
+<g fill="currentColor" stroke="none"><text x="514" y="316" font-weight="700">App Intents (Swift)</text><text x="514" y="338">intents per method</text><text x="514" y="358">iOS 16+ · later</text></g>
+<path d="M770 70 H724" marker-end="url(#ar)" stroke="var(--acc)" stroke-width="3"/>
+<path d="M770 200 H724" marker-end="url(#ar)"/>
+<path d="M770 330 H724" marker-end="url(#ar)"/>
+<rect x="770" y="30" width="180" height="80" rx="6"/><g fill="currentColor" stroke="none"><text x="784" y="56" font-weight="700">Claude Code, Codex</text><text x="784" y="78">any MCP client</text><text x="784" y="98">on device or LAN</text></g>
+<rect x="770" y="160" width="180" height="80" rx="6"/><g fill="currentColor" stroke="none"><text x="784" y="186" font-weight="700">Gemini</text><text x="784" y="208">Connected Apps</text><text x="784" y="228">developer preview</text></g>
+<rect x="770" y="290" width="180" height="80" rx="6"/><g fill="currentColor" stroke="none"><text x="784" y="316" font-weight="700">Siri, Shortcuts</text><text x="784" y="338">Spotlight, Apple</text><text x="784" y="358">Intelligence actions</text></g>
+<g fill="currentColor" stroke="none" font-size="12"><text x="740" y="62" text-anchor="middle">calls</text><text x="740" y="192" text-anchor="middle">calls</text><text x="740" y="322" text-anchor="middle">calls</text></g>
+</svg>
+</div>
+<figcaption>Schemas are written once beside each provider method. Adapters translate envelope only; none adds a provider.</figcaption>
+</figure>
+<div class="two">
+<div>
+<h3>AppFunctions on Android</h3>
+<ul>
+<li>One <code>AppFunctionService</code> subclass in <code>hosts/android/java/</code>: receives a function id and arguments, writes a BCP request to the in-process dispatcher, returns the result. 300 to 500 lines.</li>
+<li>The XML function index is generated from the same schemas by a script at <code>make apk</code> time, since there is no Gradle and no KSP to run <code>@AppFunctionDeclaration</code>.</li>
+<li>Needs compileSdk 36 and, likely, a targetSdk move from 28 (unverified whether the platform binds the service for an app targeting 28).</li>
+<li>Only system assistants hold EXECUTE_APP_FUNCTIONS. The user value is Gemini calling us, through the Connected Apps developer preview.</li>
+</ul>
+</div>
+<div>
+<h3>App Intents on iOS</h3>
+<ul>
+<li>A Swift file per provider group (<code>OfficeIntents.swift</code>, <code>WineIntents.swift</code>), each <code>perform()</code> forwarding to BCP. About 400 Swift LOC for 10 to 12 intents, not all 60 methods.</li>
+<li>App Intents metadata is extracted at build time from Swift source, so intents cannot be generated at runtime from JS schemas; a codegen script writes the Swift.</li>
+<li>Intents run in the app process; when the app is suspended, iOS launches it in the background for the intent, which also briefly revives the bridge.</li>
+<li>Works on the iPhone 13 mini for Shortcuts and Siri phrases; Apple Intelligence action surfaces only on the iPads.</li>
+</ul>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="speech">
+<div class="in">
+<h2>4. env.speech and env.ocr: two small hooks with system backends on 5 of 6 targets</h2>
+<p>Both are BerrryHost hooks with NULL defaults and a capability key, like every other platform feature. Widgets get text back; they never touch the recognizer.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Hook</th><th>Android</th><th>iOS / iPadOS</th><th>Mac</th><th>Kindle</th><th>LOC</th></tr></thead>
+<tbody>
+<tr><td><code>env.speech.listen({lang, partial}, cb)</code></td><td>SpeechRecognizer via Java, on-device where offered; MP01 depends on the installed recognizer</td><td>SpeechAnalyzer on 26+, SFSpeechRecognizer with requiresOnDeviceRecognition below</td><td>Same as iOS</td><td>none</td><td>~450</td></tr>
+<tr><td><code>env.ocr.read(image, {lang})</code></td><td>ML Kit text recognition, bundled model AAR unpacked by hand (no Gradle), or skip</td><td>Vision VNRecognizeTextRequest</td><td>Vision</td><td>none</td><td>~350</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note" style="margin-top:12px">Uses: dictation into any managed <code>drawTextField</code>; camera-to-text in Notes; reading a photographed receipt into Sheets. Both feed env.llm well: OCR, then summarize.</p>
+</div>
+</section>
+
+<section class="band" id="a2ui">
+<div class="in">
+<h2>5. A2UI renderer: optional, because the box DSL already does the job</h2>
+<div class="two">
+<div>
+<p>A2UI lets an agent describe UI as JSON (components, data model, actions) and a client render it natively. Our inline-widget loop is the same idea with real widgets: the agent prints a box, the terminal renders <code>app.ask@full</code> or a custom widget, the answer returns on stdin.</p>
+<p>An <code>app.a2ui@full</code> widget would draw the A2UI component set with <code>ctx</code> (text, button, text field, list, card, image) and send actions back the same way. Value: agents that already emit A2UI for other clients work here without learning our DSL. Cost: about 600 JS LOC, 2 runs. Build only if an agent we run starts emitting A2UI.</p>
+</div>
+<figure class="dia" style="margin:0">
+<svg viewBox="0 0 520 250" role="img" aria-label="Two paths from agent to widget: box DSL to an inline Berrry widget today, A2UI JSON to an a2ui ctx renderer optionally; both reply to the agent's stdin" font-family="Atkinson Hyperlegible, sans-serif" font-size="13" fill="none" stroke="currentColor" stroke-width="2">
+<rect x="10" y="90" width="120" height="70" rx="6"/><g fill="currentColor" stroke="none"><text x="24" y="120" font-weight="700">Agent</text><text x="24" y="142">in the terminal</text></g>
+<path d="M130 110 C170 110 170 50 206 50" marker-end="url(#ar)"/><text x="138" y="70" fill="currentColor" stroke="none" font-size="12">box DSL</text>
+<path d="M130 140 C170 140 170 200 206 200" marker-end="url(#ar)" stroke-dasharray="5 4"/><text x="136" y="196" fill="currentColor" stroke="none" font-size="12">A2UI JSON</text>
+<rect x="210" y="20" width="170" height="60" rx="6"/><g fill="currentColor" stroke="none"><text x="224" y="46" font-weight="700">Berrry widget</text><text x="224" y="66">today</text></g>
+<rect x="210" y="170" width="170" height="60" rx="6" stroke-dasharray="6 5"/><g fill="currentColor" stroke="none"><text x="224" y="196" font-weight="700">app.a2ui@full</text><text x="224" y="216">ctx renderer, optional</text></g>
+<rect x="420" y="95" width="90" height="60" rx="6"/><g fill="currentColor" stroke="none"><text x="434" y="122" font-weight="700">stdin</text><text x="434" y="142">answer\r</text></g>
+<path d="M380 50 C410 50 420 80 440 92" marker-end="url(#ar)"/>
+<path d="M380 200 C410 200 420 170 440 158" marker-end="url(#ar)" stroke-dasharray="5 4"/>
+</svg>
+<figcaption>Same reply channel either way; only the description language differs.</figcaption>
+</figure>
+</div>
+</div>
+</section>
+
+<section class="band" id="fit">
+<div class="in">
+<h2>Fit matrix: the A142 and the M1 iPads carry everything; MP01 gets MCP and maybe a 1B model</h2>
+<div class="scroll">
+<table class="fit">
+<thead><tr><th>Offering</th><th>MP01<br><span class="note">Android 8.1, e-ink</span></th><th>A142<br><span class="note">Android 15, LCD</span></th><th>iPhone 13 mini<br><span class="note">iOS 17.6.1, A15</span></th><th>iPad Air 5<br><span class="note">M1, iPadOS 27</span></th><th>iPad Pro 12.9<br><span class="note">M1, iPadOS 27</span></th><th>Mac<br><span class="note">arm64, macOS 14.8</span></th></tr></thead>
+<tbody id="fitb"></tbody>
+</table>
+</div>
+<p class="note" style="margin-top:10px">"foreground" = iOS answers only while Berrry is open plus about 30 s of background time. "test" = possible, needs a measurement on the device first.</p>
+</div>
+</section>
+
+<section class="band" id="roadmap">
+<div class="in">
+<h2>Roadmap: 3 runs to a working MCP endpoint, 12 to the full first wave</h2>
+<p>Bar length is estimated lines of code; the label carries agent runs. Solid blue is the first wave, solid ink the second, dashed is blocked or optional.</p>
+<div class="road" id="road"></div>
+<p class="note" style="margin-top:14px">Estimates, not measurements. Schemas for about 60 provider methods are counted inside step 1 (about 15 lines each).</p>
+</div>
+</section>
+
+<section class="band" id="risks">
+<div class="in">
+<h2>Open questions and risks</h2>
+<div class="risk">
+<div><b>LAN without TLS</b>The bridge is clear text. MCP makes LAN use more likely; sms and contacts must stay off by default, the token rotates on demand, and LAN shows its warning every time it is turned on. A TLS listener with a pinned self-signed cert is a later option.</div>
+<div><b>terminal.run is remote code execution</b>Behind its own grant, Dev mode only (as today), never on a LAN bind without a second confirmation on the device.</div>
+<div><b>APP_STL := none vs LiteRT-LM C++</b>The APK links no C++ runtime. LiteRT-LM needs one: link it as a separate .so with <code>c++_static</code>, loaded with dlopen only when a model exists, so the base APK is unchanged.</div>
+<div><b>Model distribution and size</b>A 1B int4 model is about 0.5 to 0.6 GB on disk, 3n E2B about 2 to 3 GB. Not in the APK or payload: downloaded on request into app-private storage. Gemma terms and each model go into NOTICE.md.</div>
+<div><b>MP01 memory</b>Android 8.1 low-memory killer, 3 to 4 GB class. A 1B model at about 1 GB resident may evict the terminal's Node. Measure before promising smart replies there.</div>
+<div><b>targetSdk 28 vs AppFunctions</b>Needs compileSdk 36; whether Android 16 binds an AppFunctionService for a targetSdk 28 app is unverified. A targetSdk move touches storage and background rules on every Android host.</div>
+<div><b>Foundation Models limits</b>About 4K token context (unverified for iPadOS 27), Swift-only API in an Objective-C host (adds one Swift file and a bridging header in <code>project.yml</code>), availability can be "model not ready" right after an OS update.</div>
+<div><b>iOS background</b>The bridge answers only in the foreground plus about 30 s. For MCP that means the iPad must show Berrry while an agent works; the Agent access screen says so. The Mac host has no such limit.</div>
+<div><b>Protocol churn</b>MCP and A2UI revise often. Pin the MCP protocolVersion we answer and reject unknown majors; keep the shim small so a revision is a 1-run change.</div>
+<div><b>Writing Tools via a hidden text view</b>Unverified whether the system panel works for an off-screen UITextView; worth one spike run, not a commitment.</div>
+</div>
+<h3>Questions to settle before step 1</h3>
+<ul>
+<li>Does MCP live in C (<code>bridge_net.c</code>) or in JS (<code>claude_bridge</code>)? Proposal: C frames HTTP and auth, JS does JSON-RPC and schemas, so Kindle and iOS get it unchanged.</li>
+<li>Do on-device agents switch from <code>vibe-data</code> to MCP over loopback, or keep the CLI? Proposal: keep both; MCP is for clients that are not our shell.</li>
+<li>Where do grants live: <code>env.state</code> of the settings widget, or a host file read by C before dispatch? Proposal: host file, so a broken JS tree cannot widen access.</li>
+</ul>
+<p class="note">Sources: developer.android.com/ai (read December 2026) for AppFunctions, ML Kit GenAI, LiteRT-LM, Firebase AI Logic, Computer Control, remote MCP and A2UI. Apple items from platform documentation as known; unverified points are marked in place. Repo facts from <code>engine/bridge_net.c</code>, <code>engine/bcp.c</code> and <code>os/services/claude_bridge/index.js</code>.</p>
+</div>
+</section>
+
+<script>
+{
+  // Pseudo QR codes: deterministic pattern with three finder squares
+  const NS = 'http://www.w3.org/2000/svg';
+  const rect = (g, x, y, w, h, c) => { const r = document.createElementNS(NS, 'rect'); r.setAttribute('x', x); r.setAttribute('y', y); r.setAttribute('width', w); r.setAttribute('height', h); r.setAttribute('fill', c); g.appendChild(r); };
+  for (const g of document.querySelectorAll('g.qr')) {
+    const X = +g.dataset.x, Y = +g.dataset.y, S = +g.dataset.s, c = g.dataset.c || '#000', bg = c === '#000' ? '#fff' : '#FBF8F1';
+    let seed = +g.dataset.seed;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    const n = 25, m = S / n;
+    rect(g, X, Y, S, S, bg);
+    const finder = (i, j) => (i < 8 && j < 8) || (i < 8 && j >= n - 8) || (i >= n - 8 && j < 8);
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      if (finder(i, j)) continue;
+      if (rnd() < 0.48) rect(g, X + j * m, Y + i * m, m + 0.3, m + 0.3, c);
+    }
+    for (const [i, j] of [[0, 0], [0, n - 7], [n - 7, 0]]) {
+      rect(g, X + j * m, Y + i * m, 7 * m, 7 * m, c);
+      rect(g, X + (j + 1) * m, Y + (i + 1) * m, 5 * m, 5 * m, bg);
+      rect(g, X + (j + 2) * m, Y + (i + 2) * m, 3 * m, 3 * m, c);
+    }
+  }
+
+  // Minimal Phone QWERTY keyboard under the screen
+  const rows = [['Q','W','E','R','T','Y','U','I','O','P'], ['A','S','D','F','G','H','J','K','L','⌫'], ['alt','Z','X','C','V','B','N','M','.','↵'], ['⇧','sym','0','space','⇧']];
+  for (const g of document.querySelectorAll('g.kbd')) {
+    const y0 = +g.dataset.y;
+    let out = '';
+    rows.forEach((row, ri) => {
+      const y = y0 + ri * 66;
+      if (ri < 3) {
+        row.forEach((k, ki) => {
+          const x = 46 + ki * 59.5;
+          out += `<rect x="${x}" y="${y}" width="52" height="54" rx="10" fill="#2E2D2A" stroke="#4B4A46" stroke-width="2"/><text x="${x + 26}" y="${y + 35}" font-family="Atkinson Hyperlegible, sans-serif" font-size="${k.length > 1 ? 15 : 21}" fill="#E8E4DA" text-anchor="middle">${k}</text>`;
+        });
+      } else {
+        const ws = [86, 86, 66, 220, 86]; let x = 46;
+        row.forEach((k, ki) => {
+          out += `<rect x="${x}" y="${y}" width="${ws[ki]}" height="54" rx="10" fill="#2E2D2A" stroke="#4B4A46" stroke-width="2"/><text x="${x + ws[ki] / 2}" y="${y + 35}" font-family="Atkinson Hyperlegible, sans-serif" font-size="17" fill="#E8E4DA" text-anchor="middle">${k}</text>`;
+          x += ws[ki] + 7.5;
+        });
+      }
+    });
+    g.innerHTML = out;
+  }
+
+  // Fit matrix
+  const fit = [
+    ['MCP on the bridge (ours)', 'y:yes, loopback', 'y:yes', 'foreground', 'foreground', 'foreground', 'y:yes'],
+    ['env.llm via LiteRT-LM', 'test: 1B int4', 'y:yes', 'n:no, llama.cpp instead', 'llama.cpp or FM', 'llama.cpp or FM', 'y:yes'],
+    ['Apple Foundation Models', 'n:—', 'n:—', 'n:no, A15', 'y:yes, 26+', 'y:yes, 26+', 'after macOS 26'],
+    ['ML Kit GenAI / Gemini Nano', 'n:no, 8.1', 'test: AICore list', 'n:—', 'n:—', 'n:—', 'n:—'],
+    ['AppFunctions', 'n:no, 8.1', 'n:no, 15', 'n:—', 'n:—', 'n:—', 'n:—'],
+    ['App Intents, Shortcuts', 'n:—', 'n:—', 'y:Shortcuts, Siri', 'y:yes + AI actions', 'y:yes + AI actions', 'y:yes'],
+    ['Writing Tools', 'n:—', 'n:—', 'n:no', 'test: hidden view', 'test: hidden view', 'test: hidden view'],
+    ['Computer Control', 'n:OEM only', 'n:OEM only', 'n:—', 'n:—', 'n:—', 'n:—'],
+    ['env.speech', 'test: recognizer', 'y:yes', 'y:yes', 'y:yes', 'y:yes', 'y:yes'],
+    ['env.ocr', 'ML Kit AAR', 'ML Kit AAR', 'y:Vision', 'y:Vision', 'y:Vision', 'y:Vision'],
+    ['A2UI renderer (ctx)', 'y:yes', 'y:yes', 'y:yes', 'y:yes', 'y:yes', 'y:yes']
+  ];
+  const esc = s => s.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  document.getElementById('fitb').innerHTML = fit.map(r => '<tr><th scope="row">' + esc(r[0]) + '</th>' + r.slice(1).map(c => {
+    const m = /^([yn]):(.*)$/.exec(c);
+    return m ? `<td class="${m[1]}">${esc(m[2])}</td>` : `<td>${esc(c)}</td>`;
+  }).join('') + '</tr>').join('');
+
+  // Roadmap bars: [step, detail, loc, runs, kind]
+  const road = [
+    ['MCP on /mcp', 'C framing + JS JSON-RPC + schemas', 900, '2 runs', 'a'],
+    ['Agent access screen', 'grants, QR, log, enforcement in C', 620, '1 to 2 runs', 'a'],
+    ['Standalone bridge.tools', 'manifest field + glob filter', 80, '1 run', 'a'],
+    ['env.llm core + Foundation Models', 'engine/llm.c, Swift shim, iPads', 470, '2 runs', 'a'],
+    ['Notes summarize, SMS replies', 'first two env.llm users', 300, '1 to 2 runs', 'a'],
+    ['env.llm via LiteRT-LM', 'A142 + Mac, separate .so, model fetch', 600, '3 to 4 runs', ''],
+    ['env.speech, env.ocr', 'four backends', 800, '2 to 3 runs', ''],
+    ['App Intents', 'codegen + 10 to 12 intents', 400, '2 runs', ''],
+    ['AppFunctions', 'blocked: Android 16 device, targetSdk', 500, '2 runs', 'l'],
+    ['A2UI widget', 'only if an agent emits A2UI', 600, '2 runs', 'l']
+  ];
+  const max = 900;
+  document.getElementById('road').innerHTML = road.map(([t, d, loc, runs, k]) => `<div class="r"><div class="t"><b>${esc(t)}</b><span>${esc(d)}</span></div><div class="bw"><div class="bar ${k}" style="width:${Math.max(4, loc / max * 62)}%"></div><span>~${loc} LOC · ${esc(runs)}</span></div></div>`).join('');
+
+  // Copy buttons
+  for (const b of document.querySelectorAll('button[data-copy]')) {
+    b.addEventListener('click', async () => {
+      const t = document.getElementById(b.dataset.copy).textContent;
+      try { await navigator.clipboard.writeText(t); b.textContent = 'Copied'; } catch (e) { b.textContent = 'Select and copy'; }
+      setTimeout(() => { b.textContent = 'Copy'; }, 1600);
+    });
+  }
+}
+</script>
+</body>
+</html>
