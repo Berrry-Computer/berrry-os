@@ -202,6 +202,16 @@ function create(opts) {
 
   // ---- windows ----------------------------------------------------------
   function win(h) { return self.windows[h | 0]; }
+  var foreground = null;
+  function foregroundWindow() {
+    if (foreground && foreground.visible) return foreground;
+    var best = null;
+    for (var k in self.windows) {
+      var w = self.windows[k];
+      if (!w.child && !w.isPopup && w.visible && (!best || w.z > best.z)) best = w;
+    }
+    return best;
+  }
 
   // ---- what changed, per top-level window (layered hosts) ----------------
   // self.dirty stays the one "something changed" flag compose() and the
@@ -483,6 +493,7 @@ function create(opts) {
         visible: !!(style & 0x10000000), child: !top, z: self.nextZ++, surface: 0,
       };
       self.windows[hwnd] = w;
+      updateDiKeyboardForeground();
       touchWin(hwnd);
       log('[wine] CreateWindow 0x' + (hwnd >>> 0).toString(16) + ' "' + w.title + '" ' +
         w.x + ',' + w.y + ' ' + w.w + 'x' + w.h + (top ? '' : ' child'));
@@ -502,6 +513,8 @@ function create(opts) {
         w.x = w.restore.x; w.y = w.restore.y; w.w = w.restore.w; w.h = w.restore.h; w.restore = null;
       }
       if (w.visible) w.z = self.nextZ++;
+      else if (foreground === w) foreground = null;
+      updateDiKeyboardForeground();
       touchWin(hwnd);
       // The guest takes its client size from this answer (src/01-header.wat:
       // "packed client size (w | h<<16) after resize"). It was 0, so a
@@ -527,7 +540,9 @@ function create(opts) {
           if (w.isPopup && !(flags & 4)) w.z = self.nextZ++ + 1000000;
         } else {
           w.style &= ~0x10000000;
+          if (foreground === w) foreground = null;
         }
+        updateDiKeyboardForeground();
         touchWin(hwnd);
       }
       self.dirty = true;
@@ -535,13 +550,22 @@ function create(opts) {
       // program's full-screen window now, before it paints (fitDisplayMode).
       if (displayMode()) fitDisplayMode();
     },
-    set_window_zorder: function (hwnd) { var w = win(hwnd); if (w) w.z = self.nextZ++; self.dirty = true; },
+    set_window_zorder: function (hwnd) {
+      var w = win(hwnd);
+      if (w) {
+        w.z = self.nextZ++;
+        updateDiKeyboardForeground();
+        self.dirty = true;
+      }
+    },
     sync_window_client: function (hwnd, x, y, cw, ch) {
       var w = win(hwnd); if (w) w.client = { x: x, y: y, w: cw, h: ch };
     },
     destroy_window: function (hwnd) {
       if (self.exports.wnd_lookup_retire) self.exports.wnd_lookup_retire(hwnd);
+      if (foreground === win(hwnd)) foreground = null;
       touchWin(hwnd); delete self.windows[hwnd | 0];
+      updateDiKeyboardForeground();
       if (G) G.gpsForget(hwnd >>> 0);   // its GPU frame goes with it
       return 1;
     },
@@ -647,15 +671,21 @@ function create(opts) {
       if (prop === 0) return w.style | 0;
       if (prop === 1) return w.visible ? 1 : 0;
       if (prop === 2 || prop === 4) return 1;
+      if (prop === 3) return self.exports.get_process_id();
       return 0;
     },
     set_window_text: function (hwnd, p) { var w = win(hwnd); if (w) w.title = readStr(p); },
     set_parent: function (hwnd, parent) { var w = win(hwnd); if (w) w.parent = parent; },
-    activate_window: function () { return 1; },
+    activate_window: function (hwnd) {
+      var w = topOf(hwnd);
+      if (!w) return 0;
+      foreground = w;
+      updateDiKeyboardForeground();
+      return 1;
+    },
     foreground_window: function () {
-      var best = null;
-      for (var k in self.windows) { var w = self.windows[k]; if (!w.child && w.visible && (!best || w.z > best.z)) best = w; }
-      return best ? best.hwnd : 0;
+      var w = foregroundWindow();
+      return w ? w.hwnd : 0;
     },
     invalidate: function (hwnd) { touchWin(hwnd); },
     invalidate_frame: function (hwnd) { touchWin(hwnd); },
@@ -709,6 +739,7 @@ function create(opts) {
       // Calculator is a dialog, and the phone header showed "dialog".
       if (!w.title && e.dlg_get_title_wa) w.title = readStr(e.dlg_get_title_wa(hwnd) >>> 0, 256);
       w.isDialog = true; w.owner = parent | 0;
+      updateDiKeyboardForeground();
       touchWin(hwnd);
     },
     // A dialog the WAT builds itself (MessageBox, the common dialogs, a
@@ -729,6 +760,7 @@ function create(opts) {
       w.x = px + 40; w.y = py + 40; w.w = cw; w.h = ch;
       w.visible = !popup; w.child = false; w.isDialog = !popup; w.isPopup = popup; w.owner = owner | 0;
       w.z = self.nextZ++ + (popup ? 1000000 : 0);
+      updateDiKeyboardForeground();
       touchWin(hwnd);
       log('[wine] dialog 0x' + (hwnd >>> 0).toString(16) + ' "' + w.title + '" ' + cw + 'x' + ch);
     },
@@ -2364,7 +2396,80 @@ function create(opts) {
   // aim and buttons from here only.
   var DI_BASE = REGIONS.DI_MOUSE_INPUT_STATE, DI_SIZE = 0x120, DI_CAP = 64, DI_RESERVE = 4;
   var AT = typeof Atomics !== 'undefined' ? Atomics : null;
-  var di = { point: null, events: {}, words: null };
+  var di = { point: null, events: {}, words: null, keys: {}, keyboards: new Map(), keySequence: 0 };
+
+  function updateDiKeyboardForeground() {
+    if (!di.keyboards.size) return;
+    var active = foregroundWindow();
+    di.keyboards.forEach(function (b, id) {
+      if (b.foreground && b.foreground !== active) di.keyboards.set(id, { lost: true });
+    });
+  }
+
+  // wine-assembly's di_keyboard_buffer ABI (renderer-input.js). Berrry's
+  // input API carries VKs, so use the guest's numeric mapping for keys whose
+  // physical identity (e.g. left/right Shift or numpad Enter) is ambiguous.
+  imports.di_keyboard_buffer = function (device, op, value) {
+    var devices = di.keyboards, b = devices.get(device);
+    value >>>= 0;
+    if (op === 14) return -1; // immediate state: use the guest's VK fallback
+    if (op === 1 || (op === 0 && !value)) { devices.delete(device); return 0; }
+    if (op === 0 || op === 8 || op === 12) {
+      if (value > 4096) return 1;
+      var capacity = Math.max(0, value - 1), slots = capacity;
+      devices.forEach(function (other, id) {
+        if (id !== device) slots += other.capacity || 0;
+      });
+      if (slots > 65536) return 1;
+      devices.set(device, { capacity: capacity, events: new Array(capacity),
+        head: 0, length: 0, overflow: false, active: op === 0,
+        selected: op === 0 ? null : new Set() });
+      return 0;
+    }
+    if (op === 11) return b && b.lost ? 1 : 0;
+    if (op === 10) {
+      if (!b || !b.selected || b.active) return 1;
+      var active = foregroundWindow();
+      if (value && (!active || active.hwnd !== value)) return 2; // other app has priority
+      b.foreground = value ? active : null;
+      b.active = true;
+      return 0;
+    }
+    if (!b || b.lost) return 0;
+    if (op === 9) {
+      if (b.selected && !b.active && value > 0 && value < 256) b.selected.add(value);
+      return 0;
+    }
+    if (op === 13) return 0; // exact DIK filter only applies to tagged physical edges
+    if (op === 2) return b.length;
+    if (op === 7) return b.overflow ? 1 : 0;
+    if (op === 6) {
+      var n = Math.min(value, b.length);
+      if (b.capacity) b.head = (b.head + n) % b.capacity;
+      b.length -= n;
+      b.overflow = false;
+      return 0;
+    }
+    if (value >= b.length) return 0;
+    var event = b.events[(b.head + value) % b.capacity];
+    if (op === 3) return event.key;
+    if (op === 4) return event.stamp;
+    if (op === 5) return event.sequence;
+    return 0;
+  };
+
+  function diKey(vk, down) {
+    if (!!di.keys[vk] === down) return; // ignore host auto-repeat for DirectInput
+    di.keys[vk] = down;
+    if (!di.keyboards.size) { diSignal(1); return; }
+    var event = { key: vk | (down ? 0x100 : 0), stamp: guestNow(), sequence: ++di.keySequence >>> 0 };
+    di.keyboards.forEach(function (b) {
+      if (!b.active || (b.selected && !b.selected.has(vk))) return;
+      if (b.length === b.capacity) { b.overflow = true; return; }
+      b.events[(b.head + b.length++) % b.capacity] = event;
+    });
+    diSignal(1);
+  }
   function diWords() {
     if (!di.words && self.buffer && self.buffer.byteLength >= DI_BASE + DI_SIZE) di.words = new Int32Array(self.buffer, DI_BASE, DI_SIZE >> 2);
     return di.words;
@@ -2550,7 +2655,7 @@ function create(opts) {
     }
     var w = topWindowAt(x, y);
     if (!w || disabled(w.hwnd)) return;
-    if (w.z !== self.nextZ - 1) { w.z = self.nextZ++; }
+    if (w.z !== self.nextZ - 1) { w.z = self.nextZ++; updateDiKeyboardForeground(); }
     if (!right && (w.style & 0x00C00000) === 0x00C00000 && e.nc_sysbutton_down &&
         (e.nc_sysbutton_down(w.hwnd, x, y) | 0)) { ptr.drag = { kind: 'sys' }; return; }
     var hit = e.hittest_sync ? e.hittest_sync(w.hwnd, x, y) | 0 : 1;
@@ -2684,7 +2789,7 @@ function create(opts) {
     self.inputQ.push({ msg: (down ? 0x100 : 0x101) | (alt ? 4 : 0), wParam: vk, lParam: lp });
     if (down && ch) self.inputQ.push({ msg: alt ? 0x106 : 0x102, wParam: ch & 0xff, lParam: (alt ? 0x20000001 : 1) | scan });
     inputConst();
-    diSignal(1);   // a DirectInput keyboard armed with SetEventNotification
+    diKey(vk, !!down);
     // Win98 DefWindowProc answers WM_SYSKEYDOWN VK_F4 with SC_CLOSE; the WAT
     // one does not (the web host leaves Alt+F4 to the browser), so the host
     // sends the SC_CLOSE behind the key.
