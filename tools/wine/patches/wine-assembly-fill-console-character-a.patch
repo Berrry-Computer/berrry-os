@@ -1,0 +1,48 @@
+diff --git a/src/09a2-handlers-console.wat b/src/09a2-handlers-console.wat
+index 1887bc4d1..b1f42755e 100644
+--- a/src/09a2-handlers-console.wat
++++ b/src/09a2-handlers-console.wat
+@@ -1174,6 +1174,13 @@
+     (call $console_buffer_finish (i32.ne (local.get $limit) (i32.const 0)))
+     (i32.store offset=16 (global.get $reg_base) (i32.add (i32.load offset=16 (global.get $reg_base)) (i32.const 24))))
+ 
++  ;; The byte form stores the same console character byte as
++  ;; WriteConsoleOutputCharacterA; share the wide form's fill and bounds checks.
++  (func $handle_FillConsoleOutputCharacterA (param $arg0 i32) (param $arg1 i32) (param $arg2 i32) (param $arg3 i32) (param $arg4 i32) (param $name_ptr i32)
++    (call $handle_FillConsoleOutputCharacterW
++      (local.get $arg0) (i32.and (local.get $arg1) (i32.const 0xFF))
++      (local.get $arg2) (local.get $arg3) (local.get $arg4) (local.get $name_ptr)))
++
+   ;; FillConsoleOutputAttribute(hConsole, wAttribute, nLength, dwWriteCoord, lpNumberOfAttrsWritten) → BOOL
+   (func $handle_FillConsoleOutputAttribute (param $arg0 i32) (param $arg1 i32) (param $arg2 i32) (param $arg3 i32) (param $arg4 i32) (param $name_ptr i32)
+     (local $x i32) (local $y i32) (local $i i32) (local $off i32) (local $limit i32)
+diff --git a/src/api_table.json b/src/api_table.json
+index c8f1d40ac..788cc454b 100644
+--- a/src/api_table.json
++++ b/src/api_table.json
+@@ -42807,5 +42807,12 @@
+     "convention": "cdecl",
+     "hash": 3999052140,
+     "handler": "iswctype"
++  },
++  {
++    "id": 5038,
++    "name": "FillConsoleOutputCharacterA",
++    "nargs": 5,
++    "convention": "stdcall",
++    "hash": 3011727458
+   }
+ ]
+diff --git a/src/kernel32-exports.json b/src/kernel32-exports.json
+index 41b6ea91f..e738b881b 100644
+--- a/src/kernel32-exports.json
++++ b/src/kernel32-exports.json
+@@ -2377,6 +2377,7 @@
+     { "name": "OpenEventW", "api": "OpenEventW", "ordinal": 658 },
+     { "name": "OpenSemaphoreW", "api": "OpenSemaphoreW", "ordinal": 659 },
+     { "name": "GetHandleInformation", "api": "GetHandleInformation", "ordinal": 660 },
+-    { "name": "SetHandleInformation", "api": "SetHandleInformation", "ordinal": 661 }
++    { "name": "SetHandleInformation", "api": "SetHandleInformation", "ordinal": 661 },
++    { "name": "FillConsoleOutputCharacterA", "api": "FillConsoleOutputCharacterA", "ordinal": 662 }
+   ]
+ }
