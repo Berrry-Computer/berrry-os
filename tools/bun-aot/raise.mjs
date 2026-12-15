@@ -3621,12 +3621,18 @@ export class Raiser {
       // a layout method's two words (methodSlot): the word is 0 when made, the scope slot gives the closure
       const ms = !isLoad && ws[k] ? this.methodSlot(shape, off) : null;
       if (ms && ms.at === 'word' && regs[k] === 'zr') { plan.push(null); continue; }
+      if (ms?.at === 'scope' && (regs[k] === 'zr' || F[regs[k]]?.v === 0n)) {
+        plan.push({ scopeSlot: off }); continue;
+      }
       if (ms && F[regs[k]]?.k === 'rt' && F[regs[k]].cptr) {
         const value = usedLocal(regs[k]);
         if (ms.at === 'word') plan.push({ name: ms.name, e: value });
-        else for (const method of ms.methods || [ms]) plan.push({
-          name: method.name, e: `$closure(${this.closureId(method.closure)}, [${value}])`, ifMissing: !!ms.methods
-        });
+        else {
+          plan.push({ scopeSlot: off, e: value, sf: F[regs[k]] });
+          for (const method of ms.methods || [ms]) plan.push({
+            name: method.name, e: `$closure(${this.closureId(method.closure)}, [${value}])`, ifMissing: !!ms.methods
+          });
+        }
         continue;
       }
       const f = this.fieldAt(off, shape);
@@ -3690,6 +3696,12 @@ export class Raiser {
       if (!p) continue;
       if (p.shapeTo !== undefined) { if (base.shape !== p.shapeTo) st(`$shapes.set(${obj}, ${p.shapeTo});`); F[br] = { ...F[br], shape: p.shapeTo }; continue; }
       if (p.capw !== undefined) { st(`$capw(${obj}, ${p.capw}, ${p.e});`); continue; }
+      if (p.scopeSlot !== undefined) {
+        this.methodScopeStores = true;
+        if (p.sf) this.noteField(shape + ':' + p.scopeSlot, p.sf);
+        st(`$setMethodScope(${obj}, ${p.scopeSlot}, ${p.e ?? 'undefined'});`);
+        continue;
+      }
       const acc = /^[A-Za-z_$][\w$]*$/.test(p.name) ? `${obj}.${p.name}` : `${obj}[${JSON.stringify(p.name)}]`;
       // what every raised store into this field of this layout stored (a lazily made object kept in a field)
       if (typeof shape === 'number' && p.off !== undefined) {
@@ -6195,6 +6207,18 @@ ${this.heap.prelude()}  const G = {};
     case 7: return new TypeError('Right side of assignment cannot be destructured'); default: return new TypeError(q || 'runtime error ' + k); } };
   // objects the compiled code lays out itself carry their shape; the shape word ([cell+12]) is -shape
   const $shapes = new WeakMap();
+${this.methodScopeStores || this.methodScopeLoads ? '  const $methodScopes = new WeakMap();\n' : ''}${this.methodScopeStores ? `  const $setMethodScope = (o, at, scope) => {
+    let slots = $methodScopes.get(o);
+    if (scope === undefined) { if (slots) slots.delete(at); return; }
+    if (!slots) $methodScopes.set(o, slots = new Map());
+    slots.set(at, scope);
+  };
+` : ''}${this.methodScopeLoads ? `  const $methodScope = (o, at) => {
+    const scope = $methodScopes.get(o)?.get(at);
+    if (scope === undefined) $fb("uninitialized method scope");
+    return scope;
+  };
+` : ''}
   const $allocProto = (sh, proto, np) => { const o = Object.create(proto), c = $protoCls.get(proto), s = c !== undefined && $CSH[c] !== undefined ? $CSH[c] : sh; if (!np && !$NOSH.has(s)) $shapes.set(o, s); return o; };
   const $ctorProto = (nt) => { const p = nt.prototype; return p !== null && (typeof p === "object" || typeof p === "function") ? p : Object.prototype; };
   const $alloc = (sh, np) => { const c = $ICLS[sh], o = c !== undefined && $classProto[c] ? Object.create($classProto[c]) : {}; if (!np) $shapes.set(o, sh); return o; };

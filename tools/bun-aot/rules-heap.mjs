@@ -119,19 +119,30 @@ export class HeapRules {
       return this.hit('heap:double');
     }
     if (isLoad && isW(o[0]) && off >= 16 && off % 4 === 0 &&
-        base?.k === 'rt' && ['v', '?'].includes(base.t) && base.shape === undefined && !base.coll && !this.off('heap-compressed')) {
+        base?.k === 'rt' && ['v', '?'].includes(base.t) && !base.coll && !this.off('heap-compressed')) {
       const a = ins[k + 1], b = ins[k + 2], e = ins[k + 3];
       const limit = a?.mnemonic === 'cmp' && rk(a.ops[0]) === d && isW(a.ops[0]) && a.ops[1].t === 'imm' && !immShift(a.ops[1]) &&
         b?.mnemonic === 'b.ls' ? Number(a.ops[1].v) : null;
       const add = limit === null ? a : e;
       if ((limit === null || limit === 1 || limit === 10) && add?.mnemonic === 'add' && !isW(add.ops[0]) &&
           rk(add.ops[1]) === 'x25' && rk(add.ops[2]) === d && add.ops[2].amt === 3 &&
-          (add.ops[2].ext === 'uxtw' || ['uxtw', 'lsl'].includes(add.ops[2].shift)) && this.fieldsAt(off, 'c')) {
-        this.usedOffs.add('c' + off);
-        setRt(d, 'v', `$heapTyped(${usedLocal(br)}, "c${off}", "compressed")`);
-        F[d].cptr = true;
-        if (limit !== null) F[d].compressedLimit = limit;
-        return this.hit('heap:compressed');
+          (add.ops[2].ext === 'uxtw' || ['uxtw', 'lsl'].includes(add.ops[2].shift))) {
+        if (limit === null && this.R.methodSlot(base.shape, off)?.at === 'scope') {
+          this.R.methodScopeLoads = true;
+          setRt(d, 'v', `$methodScope(${usedLocal(br)}, ${off})`);
+          F[d].cptr = true;
+          const key = base.shape + ':' + off;
+          const fact = this.R.dep('F' + key, this.R.fieldFacts?.get(key));
+          if (fact) F[d].shape = fact.shape;
+          return this.hit('heap:method-scope');
+        }
+        if (base.shape === undefined && this.fieldsAt(off, 'c')) {
+          this.usedOffs.add('c' + off);
+          setRt(d, 'v', `$heapTyped(${usedLocal(br)}, "c${off}", "compressed")`);
+          F[d].cptr = true;
+          if (limit !== null) F[d].compressedLimit = limit;
+          return this.hit('heap:compressed');
+        }
       }
     }
     return this.fieldWords(isLoad, [d], [isW(o[0])], br, F, mem.disp || 0, setRt, st, usedLocal);
