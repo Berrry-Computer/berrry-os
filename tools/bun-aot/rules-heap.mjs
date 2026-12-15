@@ -111,6 +111,13 @@ export class HeapRules {
     // The use of the loaded word in a cell-base add proves the representation. The compiler can
     // first compare it with the largest sentinel for the slot and branch around the decode.
     const off = mem.disp || 0;
+    if (isLoad && o[0].k === 'd' && off >= 16 && off % 8 === 0 &&
+        base?.k === 'rt' && ['v', '?'].includes(base.t) && !base.coll && this.fieldsAt(off, 'd')) {
+      this.usedOffs.add('d' + off);
+      setRt(d, 'f', `$heapTyped(${usedLocal(br)}, "d${off}", "double")`);
+      if (this.desc.programTables?.layoutReps?.doubleEmpty) F[d].optionalDouble = true;
+      return this.hit('heap:double');
+    }
     if (isLoad && isW(o[0]) && off >= 16 && off % 4 === 0 &&
         base?.k === 'rt' && ['v', '?'].includes(base.t) && base.shape === undefined && !base.coll && !this.off('heap-compressed')) {
       const a = ins[k + 1], b = ins[k + 2], e = ins[k + 3];
@@ -119,9 +126,9 @@ export class HeapRules {
       const add = limit === null ? a : e;
       if ((limit === null || limit === 1 || limit === 10) && add?.mnemonic === 'add' && !isW(add.ops[0]) &&
           rk(add.ops[1]) === 'x25' && rk(add.ops[2]) === d && add.ops[2].amt === 3 &&
-          (add.ops[2].ext === 'uxtw' || ['uxtw', 'lsl'].includes(add.ops[2].shift)) && this.fieldsAt(off, true)) {
+          (add.ops[2].ext === 'uxtw' || ['uxtw', 'lsl'].includes(add.ops[2].shift)) && this.fieldsAt(off, 'c')) {
         this.usedOffs.add('c' + off);
-        setRt(d, 'v', `$heapCompressed(${usedLocal(br)}, "c${off}")`);
+        setRt(d, 'v', `$heapTyped(${usedLocal(br)}, "c${off}", "compressed")`);
         F[d].cptr = true;
         if (limit !== null) F[d].compressedLimit = limit;
         return this.hit('heap:compressed');
@@ -201,19 +208,20 @@ export class HeapRules {
   /** {t, by: shape -> name} for every layout with a whole-word field at off (reps 0/1 a JS value 'v',
    *  9/10 double bits 'fb', 8 an int64 'i'; layouts with a narrow field there are skipped); t is '?'
    *  when they disagree. Null when no layout has one */
-  fieldsAt(off, compressed = false) {
+  fieldsAt(off, representation = '') {
     this.byOff ||= new Map();
-    const key = compressed ? 'c' + off : off;
+    const key = representation ? representation + off : off;
     if (this.byOff.has(key)) return this.byOff.get(key);
     const T = this.desc.programTables || {}, lays = programTable(this.R.img, T.layoutsIndex);
-    const tOf = compressed ? (rep) => rep === 2 || rep === 3 ? 'v' : null :
-      (rep) => [0, 1].includes(rep) ? 'v' : [9, 10].includes(rep) ? 'fb' : rep === 8 ? 'i' : null;
+    const tOf = representation === 'c' ? (rep) => rep === 2 || rep === 3 ? 'v' : null
+      : representation === 'd' ? (rep) => rep === 9 || rep === 10 ? 'f' : null
+      : (rep) => [0, 1].includes(rep) ? 'v' : [9, 10].includes(rep) ? 'fb' : rep === 8 ? 'i' : null;
     let by = {}, t, n = 0;
     for (let sh = 0; lays && sh < lays.n; sh++) {
       const fs = this.R.layoutFields(sh), f = fs && fs.get(off);
       if (!f) continue;
       const ft = tOf(f.rep);
-      if (!ft || (compressed && this.R.privateLayout(sh))) continue;
+      if (!ft || (representation && this.R.privateLayout(sh))) continue;
       t = t === undefined || t === ft ? ft : "?"; by[sh] = f.name; n++;   // layouts disagree: the word is untyped (the property holds the JS number either way)
     }
     const r = by && n ? { t, by } : null;
@@ -307,11 +315,11 @@ export class HeapRules {
     const tab = {};
     for (const off of [...this.usedOffs].sort((a, b) => String(a).localeCompare(String(b)))) {
       tab[off] = typeof off === 'number' ? this.fieldsAt(off).by :
-        off[0] === 'b' ? this.boolFieldsAt(+off.slice(1)).by : this.fieldsAt(+off.slice(1), true).by;
+        off[0] === 'b' ? this.boolFieldsAt(+off.slice(1)).by : this.fieldsAt(+off.slice(1), off[0]).by;
     }
     // every field name of each candidate layout, to recognise an object the host made by its keys
     const lay = {};
-    for (const [off, by] of Object.entries(tab)) if (off[0] !== 'c') for (const sh of Object.keys(by)) if (!(sh in lay)) { const fs = this.R.layoutFields(+sh); lay[sh] = fs ? [...new Set([...fs.values()].map((f) => f.name))] : []; }
+    for (const [off, by] of Object.entries(tab)) if (!['c', 'd'].includes(off[0])) for (const sh of Object.keys(by)) if (!(sh in lay)) { const fs = this.R.layoutFields(+sh); lay[sh] = fs ? [...new Set([...fs.values()].map((f) => f.name))] : []; }
     return `  // a field word of an object whose shape the code did not know: the name by the object's own shape
   const $FLD = ${JSON.stringify(tab)};
   const $LAYN = ${JSON.stringify(lay)};
@@ -325,9 +333,9 @@ export class HeapRules {
     if (n === undefined) $fb("heap word " + off + " of an object with no field there"); return n; };
   // a closure's captures are words 2.. of its cell (an inlined call of a known closure reads them: 2.1.339's lazy module holders)
   const $heapGet = (o, off) => (typeof o === "function" && o.$c !== undefined && off >= 16 ? o.$c[(off - 16) >> 3] : o[$heapName(o, off)]);
-  const $heapCompressed = (o, key) => {
+  const $heapTyped = (o, key, representation) => {
     const name = $FLD[key][$shapes.get(o)];
-    if (name === undefined) $fb("compressed heap word " + key.slice(1) + " of an object with no field there");
+    if (name === undefined) $fb(representation + " heap word " + key.slice(1) + " of an object with no field there");
     return o[name];
   };
   // and the code that made one may store a capture the closure body left to it (2.1.339 f1826: a four-register
