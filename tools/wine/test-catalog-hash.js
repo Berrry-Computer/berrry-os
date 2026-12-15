@@ -24,7 +24,7 @@ function catalog(badBig, badSmall) {
       { u: 'a/x.exe', p: 'C:\\X.EXE', n: small.length, h: badSmall ? '0'.repeat(64) : sha(small) },
       { u: 'a/big.dat', p: 'C:\\BIG.DAT', n: big.length, k: 3, h: badBig ? '1'.repeat(64) : sha(big) }] }] };
 }
-function load(cat) {
+function load(cat, extras) {
   const orig = Module._resolveFilename;
   global.VIBE_DATA = '/d';
   global.isNetError = r => !r || !!r.error;
@@ -32,7 +32,9 @@ function load(cat) {
   const file = path.join(WT, 'os/lib/_wine_apps.js');
   delete require.cache[file];
   require.cache['/fake/_wine_catalog'] = { id: '/fake/_wine_catalog', filename: '/fake/_wine_catalog', loaded: true, exports: cat };
+  require.cache['/fake/_wine_extras'] = { id: '/fake/_wine_extras', filename: '/fake/_wine_extras', loaded: true, exports: extras || { base: '', apps: [] } };
   Module._resolveFilename = function (r, ...a) {
+    if (r === '_wine_extras') return '/fake/_wine_extras';
     if (r === '_wine_catalog') return '/fake/_wine_catalog';
     if (r === '_wine_licenses') return path.join(WT, 'os/lib/_wine_licenses.js');
     return orig.call(this, r, ...a);
@@ -50,7 +52,7 @@ function fakeEnv() {
       writeBytes: (p, b) => { disk[p] = Buffer.from(b); return b.length; },
       unlink: p => { delete disk[p]; return true; },
     },
-    http: (url, opt, cb) => { const u = url.replace('https://site/', ''); const b = site[decodeURIComponent(u)];
+    http: (url, opt, cb) => { const u = url.replace(/^https:\/\/(site|extras)\//, (m, h) => h === 'extras' ? 'x:' : ''); const b = site[decodeURIComponent(u)];
       cb(b ? { status: 200, bytes: new Uint8Array(b) } : { status: 404 }); },
   };
 }
@@ -84,5 +86,26 @@ run('bad whole-file hash', catalog(false, true), 'wine/apps/t/x.exe');
   const ok2 = p2.queue.length === 1 && !env.disk['wine/apps/t/h.dat'];
   console.log((ok1 && ok2 ? 'PASS' : 'FAIL') + ' old install rechecked: intact -> marked (' + ok1 + '), tampered -> dropped + queued (' + ok2 + ')');
   if (!(ok1 && ok2)) fail++;
+}
+// A store game (lib/_wine_extras.js): fetched from its own base, hashed the
+// same way, marked with its own version, and offered only when a base is known.
+{
+  const e = bad => ({ base: 'https://extras/', apps: [{ id: 'g', label: 'G', exe: 'C:\\G.EXE', v: 'abc',
+    files: [{ u: 'g.exe', p: 'C:\\G.EXE', n: small.length, h: bad ? '2'.repeat(64) : sha(small) }] }] });
+  site['x:g.exe'] = small;
+  const W = load(catalog(false, false), e(false)), env = fakeEnv(); W.configure(env);
+  let last = null; W.download(env, W.app('g'), j => { last = j; });
+  const ok1 = last.done && W.installed(env, W.app('g')) && env.disk['wine/apps/g/.installed'].toString() === 'abc sha256';
+  const W2 = load(catalog(false, false), e(true)), env2 = fakeEnv(); W2.configure(env2);
+  W2.download(env2, W2.app('g'), j => { last = j; });
+  const ok2 = /Checksum mismatch/.test(last.err) && !env2.disk['wine/apps/g/g.exe'];
+  const none = e(false); none.base = '';
+  const W3 = load(catalog(false, false), none), env3 = fakeEnv(); W3.configure(env3);
+  const ok3 = !W3.app('g') && W3.list().length === 1;
+  env3.disk['wine/extras-base.txt'] = Buffer.from('https://extras/\n'); W3.configure(env3);
+  const ok4 = !!W3.app('g') && W3.list().length === 2 && W3.sourceUrl(W3.app('g')) === 'https://extras/source.html';
+  const ok = ok1 && ok2 && ok3 && ok4;
+  console.log((ok ? 'PASS' : 'FAIL') + ' store game: installed from its base (' + ok1 + '), bad hash refused (' + ok2 + '), hidden without a base (' + ok3 + '), extras-base.txt (' + ok4 + ')');
+  if (!ok) fail++;
 }
 process.exit(fail ? 1 : 0);
