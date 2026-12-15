@@ -2,33 +2,35 @@
 
 [Set up Berrry OS or plan a custom install with an agent](https://berrry-computer.github.io/berrry-os/)
 
-A hobby computer whose entire UI is a folder of JavaScript files you can edit
-while it's running — and the coding agent lives on the device.
+**Ask on your screen. Your agent builds the screen you need.**
 
-Berrry OS is a canvas-based widget OS. It started on a 600x800 e-ink phone
-and now runs the same apps on Android phones, iPad and iPhone, a jailbroken
-Kindle, the Mac, a PC with no OS, and (early) the browser. There is no
-Android UI toolkit, no HTML, no React. A C core owns a pixel framebuffer, a JS
-engine runs each widget, and every app is one `index.js` exporting
-`render(ctx, env)`. Save the file and the screen changes — hot reload,
-no build step, no restart.
-
-That property is the point. You can sit in a terminal *on the phone*, with
-Claude Code, Codex, Antigravity or Fx running *on the phone*, and ask it to
-build you an app. It writes a file; the app appears.
+Berrry OS is a hobby computer with the coding agent on the device. Open the
+terminal on an e-ink phone or an iPad and ask for a map, a checklist, a form
+or a game. The agent writes a JavaScript file and the app appears: no build
+step, no restart. For a quick question it can put a
+[widget right in the conversation](docs/inline-widgets.md) and read your
+answer back.
 
 ```
-+-------------------+     write index.js      +-------------------+
-|  agent (on-device |  -------------------->  |  inotify watcher  |
-|  or over adb/ssh) |                         |  reloads widget   |
-+-------------------+                         +---------+---------+
-                                                        |
-                                                        v
-                                              +-------------------+
-                                              |  screen changes   |
-                                              |  (any host)       |
-                                              +-------------------+
+  you ask ----> agent writes index.js ----> the screen changes
+     ^                                             |
+     +-------- you tap, the agent reads it <-------+
 ```
+
+Building with agents usually means copying between an agent app, a terminal
+and GitHub. Here Claude Code or Codex, the shell, git, `gh` and the app being
+built share one screen. Antigravity and Fx run on Android too; see
+[Agents on the device](#agents-on-the-device) for what runs where.
+
+It started on a 600x800 e-ink phone and now runs the same apps on Android
+phones, iPad and iPhone, a jailbroken Kindle, the Mac, a PC with no OS, and
+(early) the browser.
+
+**How it works.** The entire UI is a folder of JavaScript files you can edit
+while it's running. There is no Android UI toolkit, no HTML, no React. A C
+core owns a pixel framebuffer, a JS engine runs each widget, and every app is
+one `index.js` exporting `render(ctx, env)`. Save the file and the screen
+changes.
 
 About 100 apps and 30 widgets ship in-tree: launcher, terminal, phone, SMS,
 contacts, calendar, notes, files, browser, weather, vector maps, camera, music,
@@ -55,6 +57,14 @@ belong to their programs' owners (see NOTICE.md); none are in this repo.</sub>
 
 **Status:** a personal project, used daily on real hardware, being opened up.
 Expect sharp edges and expect to read code. Issues and PRs welcome.
+
+**Where this is going:** Ben Thompson's essay
+["AI Computers"](https://stratechery.com/2026/ai-computers/) puts it as one
+AI with many devices, instead of one device with many apps. We like that idea.
+The apps already run on many devices; the agent does not follow you yet. Today
+each device has its own agent sessions. Next is one session you can pick up
+from any of them, then a board showing what the agent is doing and what needs
+you, and hardware keys for photo, talk and next step.
 
 ---
 
