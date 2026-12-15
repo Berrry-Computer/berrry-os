@@ -515,6 +515,21 @@ function create(opts) {
       var w = win(hwnd); if (!w) return;
       if (!(flags & 2)) { if (!useDefault(x)) w.x = x; if (!useDefault(y)) w.y = y; }
       if (!(flags & 1)) { if (!useDefault(cw)) w.w = Math.max(0, cw); if (!useDefault(ch)) w.h = Math.max(0, ch); }
+      // USER updates WS_VISIBLE and schedules guest paint. Mirror visibility
+      // here for composition, hit testing and the host foreground query.
+      // SetWindowPos commits z-order separately unless SWP_NOZORDER is set.
+      if (flags & 0xC0) {
+        w.visible = !(flags & 0x80); // SWP_HIDEWINDOW wins if both bits are set
+        if (w.visible) {
+          w.style |= 0x10000000;
+          w.minimized = false;
+          // USER can move a reused dropdown directly, with no z-order call.
+          if (w.isPopup && !(flags & 4)) w.z = self.nextZ++ + 1000000;
+        } else {
+          w.style &= ~0x10000000;
+        }
+        touchWin(hwnd);
+      }
       self.dirty = true;
       // ChangeDisplaySettings moves the display's owner here; fit the
       // program's full-screen window now, before it paints (fitDisplayMode).
@@ -712,7 +727,7 @@ function create(opts) {
       w.style = popup ? 0x80000000 : 0x80C80000;
       w.title = readStr(titleP);
       w.x = px + 40; w.y = py + 40; w.w = cw; w.h = ch;
-      w.visible = !popup; w.child = false; w.isDialog = !popup; w.owner = owner | 0;
+      w.visible = !popup; w.child = false; w.isDialog = !popup; w.isPopup = popup; w.owner = owner | 0;
       w.z = self.nextZ++ + (popup ? 1000000 : 0);
       touchWin(hwnd);
       log('[wine] dialog 0x' + (hwnd >>> 0).toString(16) + ' "' + w.title + '" ' + cw + 'x' + ch);
