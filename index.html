@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Get Berrry OS</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f8f6ed;color:#161616;font:17px/1.48 system-ui,sans-serif}
+main{width:min(100%,34rem);margin:auto;padding:clamp(24px,7vh,88px) 22px}
+header{display:flex;align-items:center;gap:10px;font-weight:750;letter-spacing:-.02em}
+svg{width:38px;height:42px;color:#a01c3a}header{padding-bottom:18px;border-bottom:2px solid #173c2b}h1{font-size:clamp(36px,9vw,56px);line-height:1.04;letter-spacing:-.06em;margin:1em 0 .35em}
+p{margin:0 0 1.4em}a{color:inherit;text-underline-offset:4px}
+.action,button,summary{display:block;border:2px solid;border-radius:10px;padding:15px 14px;cursor:pointer;text-align:center;font:inherit;font-weight:680;text-decoration:none;width:100%}
+.action,button,details[open] summary{color:white;background:#173c2b;border-color:#173c2b}
+summary{list-style:none}summary::-webkit-details-marker{display:none}
+details{margin-top:14px}details p{margin:1em 0 .6em}
+textarea,select{font:inherit;color:inherit;background:white;border:1px solid;border-radius:6px;padding:10px}
+textarea{width:100%;font-size:16px;resize:vertical;margin-bottom:8px}
+small{display:block;margin-top:32px;font-size:14px}footer{margin-top:34px;padding-top:18px;border-top:1px solid;display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;font-size:15px}
+:focus-visible{outline:3px solid #7145d9;outline-offset:3px}
+</style>
+<main>
+<header><svg aria-hidden="true" viewBox="0 0 40 44" fill="currentColor"><path d="M19 11Q6 11 7 1Q20 0 19 11M21 11Q22 0 35 2Q32 12 21 11"/><circle cx="12" cy="21" r="9"/><circle cx="28" cy="21" r="9"/><circle cx="20" cy="34" r="9"/></svg>Berrry OS</header>
+<h1>Get Berrry OS</h1>
+<p id="info">Choose your platform in the setup guide, or ask an agent to help with a custom install.</p>
+<a class="action" id="guide" href="https://github.com/Berrry-Computer/berrry-os#targets">Open setup guides</a>
+<details>
+<summary>Custom install with an agent</summary>
+<p>Paste this into your agent. Tell it about the device, apps and changes you have in mind.</p>
+<textarea id="prompt" aria-label="Custom installation prompt" rows="7">Help me set up Berrry OS. Ask which device I want to use and what I want to customize. Read https://github.com/Berrry-Computer/berrry-os/tree/main/install and check the requirements for that device. Show me your plan and ask before making changes. Verify that Berrry opens.</textarea>
+<button id="copy" type="button" aria-live="polite">Copy prompt</button>
+</details>
+<footer hidden id="picker" style="display:none"><label for="device">Change device</label>
+<select id="device">
+<option value="android" data-guide="build-for-the-phone">Android</option>
+<option value="ios" data-guide="build-for-ipad--iphone">iPhone / iPad</option>
+<option value="mac" data-guide="run-on-the-mac">Mac</option>
+<option value="kindle" data-guide="build-for-the-kindle">Kindle</option>
+<option value="pc" data-guide="boot-on-a-pc-with-no-os">PC / Raspberry Pi</option>
+<option value="web" data-guide="in-the-browser">Web</option>
+</select></footer>
+<small><a href="https://github.com/Berrry-Computer/berrry-os/tree/main/install">All guides</a> &nbsp; · &nbsp; <a href="https://github.com/Berrry-Computer/berrry-os">Source on GitHub</a></small>
+</main>
+<script>
+const el = id => document.getElementById(id)
+const descriptions = {
+  android:'Build Berrry for an ARM64 Android phone using a computer with the Android SDK and NDK. Connect the phone by USB to install.',
+  ios:'Build for iPhone or iPad using a Mac with Xcode, XcodeGen and device signing.',
+  mac:'Build the Mac app from source and keep the checkout for its widgets.',
+  kindle:'Use a computer and a compatible jailbroken Kindle with KUAL and USBNetLite.',
+  pc:'Build a boot image for your hardware and try it in QEMU first.',
+  web:'Try the browser preview from a local checkout with Node.js.'
+}
+function detect(ua,touch){
+  if (/Kindle/i.test(ua)) return 'kindle'
+  if (/Android/i.test(ua)) return 'android'
+  if (/iPad|iPhone|iPod/i.test(ua)||(/Macintosh/.test(ua)&&touch>1)) return 'ios'
+  if (/Macintosh|Mac OS X/.test(ua)) return 'mac'
+  return 'web'
+}
+const picker=el('device'), url=new URL(location.href)
+const requested=url.searchParams.get('target')
+picker.value=Object.prototype.hasOwnProperty.call(descriptions,requested)?requested:detect(navigator.userAgent,navigator.maxTouchPoints)
+function update(){
+  const option=picker.selectedOptions[0]
+  el('info').textContent=descriptions[picker.value]
+  el('guide').textContent=picker.value==='web'?'Web preview setup':'Set up for '+option.textContent
+  el('guide').hash=option.dataset.guide
+}
+update()
+el('picker').hidden=false
+el('picker').style.display='flex'
+picker.onchange=()=>{
+  update()
+  url.searchParams.set('target',picker.value)
+  if(location.protocol.startsWith('http')) history.replaceState(null,'',url)
+}
+el('copy').onclick=async()=>{
+  const field=el('prompt')
+  try {await navigator.clipboard.writeText(field.value);el('copy').textContent='Prompt copied'}
+  catch {field.focus();field.select();el('copy').textContent='Selected — use Copy'}
+}
+el('prompt').oninput=()=>{el('copy').textContent='Copy prompt'}
+</script>
+</html>
