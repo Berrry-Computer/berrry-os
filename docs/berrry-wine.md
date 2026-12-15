@@ -356,7 +356,7 @@ the branch:
    The reference-ownership fix above (C borrows `__fns` / `__buffer`) is
    the likely cure; reopen with the program if it comes back.
 
-Imports still stubbed: of the 320 guest imports, 63 have no JS definition
+Imports still stubbed: of the 322 guest imports, 62 have no JS definition
 and are not served in C (gen-bind.py's native sets), so they fall to
 `_wine.js`'s logging stub that returns 0 (78 at the e8e4bd206 merge).
 Implemented since, from wine-assembly's hosts: `beep_*` (the ownership
@@ -364,7 +364,8 @@ protocol; `beep_start` answers ERROR_NOT_SUPPORTED, no tone output),
 `process_ctl` (op 11 = input-ready -> 1; no child processes otherwise),
 `input_pump_idle` (no held hover to complete here), `find_window` (-1, no
 shared desktop: the guest's own table answers; the stub's 0 hid a
-program's own windows), `di_mouse_receipt` (0, unarmed), `menu_*`.
+program's own windows), `di_mouse_receipt` (0, unarmed), `menu_*`, and
+`di_keyboard_buffer` (buffered keyboard input).
 A census of Diablo, Quake II, Half-Life, NFS II SE, Heroes II, SimCity
 2000, DX-Ball, StarCraft and the GDI samples on 2026-12-13 hit only those
 plus `play_sound` (Half-Life; needs a native-mixer one-shot voice, C side).
@@ -373,7 +374,7 @@ audio_mixer_get_peak, bass_music_{control,load},
 broadcast_registered_message, cmos_io, com_{create_instance,
 get_pending_dll,interface_operation,interface_result,is_initialized,
 localserver_information,proxy_stub,register_class_object,
-revoke_class_object}, da_image_{blit,resolve}, di_keyboard_buffer,
+revoke_class_object}, da_image_{blit,resolve},
 draw_animated_rects, draw_rect, draw_text, exit_windows, file_download,
 fs_file_attributes_ex, fs_set_volume_label, fs_volume_{label,serial,size},
 get_dialog_item, getclientrect_foreign, getwindowrect_foreign_retired,
@@ -1593,21 +1594,31 @@ catalog's entry format plus `v` (changes with a program's files; the
 `.installed` mark) and `loadable` (extra DLLs the guest may load). They are
 offered in both modes, but only once the list has a `base` URL. **The base is
 still empty**: nothing is uploaded, so a build shows 1 program in store mode
-and 47 in full mode; with a base it is 5 and 51.
+and 47 in full mode. With a base, it shows 6 in store mode and 52 in full mode.
 
 | Game | Package | Terms (read in the files served) | Download | Runs (Mac, 2026-12-15) |
 | --- | --- | --- | --- | --- |
-| LMarbles 1.0.8 | its Windows zip, its unlicensed DLLs replaced by libsdl.org's SDL 1.2.15 and SDL_mixer 1.2.12 | GPL 2 or later; SDL LGPL 2.1, SDL_mixer zlib licence | 2,744,458 B | gameplay by mouse; keyboard dead, not needed; a 32-pixel white block next to the pointer (the guest cursor's mask is drawn wrong) |
-| Flight of the Amazon Queen | floppy data + ScummVM 0.11.1 | freeware: redistribution allowed with the readme intact, no fee for the game itself; ScummVM GPL 2 | 32,986,340 B | gameplay by mouse; resumes from its autosave (every 7 minutes) |
-| Beneath a Steel Sky | floppy data 1.3 + ScummVM 0.11.1 | same | 19,151,099 B | gameplay by mouse; resumes from its autosave (every minute) |
-| Lure of the Temptress | lure 1.1 + ScummVM 0.11.1 | same | 17,518,374 B | gameplay by mouse; cannot save |
+| LMarbles 1.0.8 | its Windows zip with libsdl.org's SDL 1.2.15 and SDL_mixer 1.2.12 | GPL 2 or later, SDL LGPL 2.1, SDL_mixer zlib licence | 2,744,458 B | keyboard starts the tutorial puzzle. The pinned guest still shows the cursor block. See the local cursor patch below |
+| Flight of the Amazon Queen | floppy data + ScummVM 0.11.1 | freeware with redistribution allowed with the readme intact and no fee for the game itself, ScummVM GPL 2 | 32,986,340 B | named journal saves and 7-minute autosaves |
+| Beneath a Steel Sky | floppy data 1.3 + ScummVM 0.11.1 | same | 19,151,099 B | named saves and 1-minute autosaves |
+| Lure of the Temptress | lure 1.1 + ScummVM 0.11.1 | same | 17,518,374 B | F5 saves by name during gameplay. F7 lists the named save |
+| Tile World 1.3.2 | the Windows CCLPs archive with CCLP1, CCLP2, CCLP3 and the intro set | Tile World GPL 2, SDL LGPL 2.1, CCLP notices permit redistribution with contents intact | 7,192,847 B | keyboard selects a set and plays. Verified Key Pyramid, the first CCLP1-Lynx puzzle |
 
-The keyboard never arrives in ScummVM (`di_keyboard_buffer`, the buffered
-DirectInput keyboard, is a stub here), so a save cannot be given a name. Sound
-was measured in all four (`BERRRY_PCM_CAPTURE`). The
-two autosaving games are started with `-x`, which resumes the autosave and
-plays the intro when there is none. Amazon Queen saves every 7 minutes because
-a save during its intro resumes in the wrong place.
+SDL's DirectX driver ignores Win32 key messages and reads buffered
+DirectInput events. The host's `di_keyboard_buffer` now keeps transitions
+until the guest reads them. File enumeration preserves the spelling of
+new filenames, including the lowercase `.s` prefix that Amazon Queen
+requires to recognize a named save. The two autosaving games start with
+`-x`, which resumes the autosave and plays the intro when there is none.
+Amazon Queen saves every 7 minutes because a save during its intro resumes
+in the wrong place. Sound was measured in the three adventures and LMarbles
+with `BERRRY_PCM_CAPTURE`.
+
+Tile World uses SDL's windowed driver. The guest already updates
+`WS_VISIBLE` and queues paint for `SetWindowPos`. The host now mirrors the
+show and hide flags so the compositor can draw the window. The free level
+sets are the only level data in the package. The generator excludes
+`CHIPS.DAT`.
 
 Tried and held back (`hold` in `gen-extras.js`, `--held` builds them for
 another try; do not commit that list). Their licences are fine:
@@ -1616,7 +1627,6 @@ another try; do not commit that list). Their licences are fine:
 | --- | --- |
 | NetHack 3.4.3 (Win32 GUI) | map, moving and save recovery work; menu and text windows (inventory, help) stay empty. The console exe stops on `FillConsoleOutputCharacterA` |
 | Liquid War 5.6.2 | "Unable to load datafile": finds `data\lw.dat`, cannot open it |
-| Tile World 1.3.2 (free level sets only) | its window stays hidden: SDL shows it with `SetWindowPos(SWP_SHOWWINDOW)`, which `_wine.js` ignores. With the DirectX driver it shows, without a keyboard. With that flag handled (tried in a scratch copy) it plays, keyboard included |
 | WinBoard 4.2.7 + GNU Chess 4 | stops on `_ftime`; also needs child processes and pipes |
 
 **Licence duties.** The readme and licence files of each package are
@@ -1631,12 +1641,12 @@ later.
 
 ```bash
 node tools/wine/gen-extras.js            # stage build/wine-games/site/, write the list (--check: compare)
-python3 -m http.server -b 127.0.0.1 -d build/wine-games/site 8099   # local test:
-echo http://127.0.0.1:8099/ > <data>/wine/extras-base.txt           # overrides the base; hashes still checked
+python3 -m http.server -b 127.0.0.1 -d build/wine-games/site 8101   # local test:
+echo http://127.0.0.1:8101/ > <data>/wine/extras-base.txt           # overrides the base; hashes still checked
 node tools/wine/gen-extras.js --base https://HOST/PATH/   # after the upload: checks every hosted file, records the base
 ```
 
-The archives and the staged site (137 files, 74 MB) stay under `build/`,
+The archives and the staged site (217 files, 83 MB) stay under `build/`,
 which git ignores.
 
 Site v701: 47 programs. On the host runner (`test-events.sh`, catalog

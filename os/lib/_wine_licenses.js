@@ -107,6 +107,9 @@ var L = {
     credit: 'Freeware, (C) Revolution Software Ltd. Runs on ScummVM 0.11.1, free software under the GNU GPL 2.', source: 'https://www.scummvm.org/games/' },
   lmarbles: { license: 'open-source', cat: 'b', store: 'keep', redistributable: true, by: 'Michael Speck', src: 'COPYING.txt (GNU GPL 2) in lmarbles-1.0.8-win32.zip and the "either version 2 of the License, or (at your option) any later version" headers of lmarbles-1.0.8.tar.gz; SDL 1.2.15 LGPL 2.1, SDL_mixer 1.2.12 zlib licence, both from libsdl.org',
     credit: '(C) Michael Speck, free software under the GNU GPL 2. Uses SDL (GNU LGPL) and SDL_mixer (zlib licence).', source: 'https://lgames.sourceforge.io/LMarbles/' },
+  tworld: { license: 'open-source', cat: 'b', store: 'keep', redistributable: true, by: 'Brian Raiter and the CCLP contributors',
+    src: 'COPYING.txt in tworld-1.3.2-win32-CCLPs.zip and the GPL headers in its source; the three CCLP notices permit redistribution with their contents intact. SDL 1.2.15 is LGPL 2.1.',
+    credit: 'Tile World by Brian Raiter (GNU GPL), with the community CCLP1, CCLP2 and CCLP3 level sets and SDL (GNU LGPL).', source: 'https://www.muppetlabs.com/~breadbox/software/tworld/' },
 };
 
 var FREE = { freeware: 1, 'open-source': 1, 'public-domain': 1 };

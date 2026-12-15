@@ -86,11 +86,10 @@ const SVM_SOURCES = ['scummvm-0.11.1.tar.bz2', 'SDL-1.2.13.tar.gz', 'libmad-0.15
 // needs the DirectX video driver named; with windib it never opens a window. -f:
 // in a window its picture is drawn 60 pixels to the left. Steel Sky plays
 // AdLib music because its MIDI start-up ends in midiOutGetErrorText, which the
-// guest lacks too. The keyboard never reaches ScummVM (buffered DirectInput), so
-// a save cannot be named: the autosave runs every minute and -x resumes it (the
-// first start has none and plays the intro). Lure has no autosave.
-const scummvm = (id, label, emoji, target, data, saves, opt, note, period = 60) => ({ id, label, emoji, noIcon: true, exe: 'C:\\scummvm.exe',
-  sources: SVM_SOURCES, partly: 'has no keyboard here, so ' + note,
+// guest lacks too. The host supplies buffered DirectInput keys for the games'
+// save dialogs. Queen and Steel Sky also resume their autosaves with -x.
+const scummvm = (id, label, emoji, target, data, saves, opt, period = 60) => ({ id, label, emoji, noIcon: true, exe: 'C:\\scummvm.exe',
+  sources: SVM_SOURCES,
   args: `-cC:\\scummvm.ini -f${opt} --savepath=C:\\games -pC:\\games\\${target} ${target}`, environment: { SDL_VIDEODRIVER: 'directx' },
   persistFiles: saves.map(s => 'c:\\games\\' + s),
   settings: [['C:\\scummvm.ini', Buffer.from('[scummvm]\r\nautosave_period=' + period + '\r\n')]],
@@ -114,10 +113,10 @@ function lmarblesConf() {
 }
 
 const GAMES = [
-  scummvm('scummvm_fotaq', 'Flight of the Amazon Queen', '👑', 'queen', ['FOTAQ_Floppy.zip', 'FOTAQ_Floppy/'], ['queen.*'], ' -x-1',
-    'it cannot save by name: it saves by itself every 7 minutes and resumes there', 420),   // a save during the intro (over 6 minutes) resumes in the wrong place,
-  scummvm('scummvm_sky', 'Beneath a Steel Sky', '🤖', 'sky', ['BASS-Floppy-1.3.zip', ''], ['sky-vm*'], ' -eadlib -x0', 'it cannot save by name: it saves by itself every minute and resumes there'),
-  scummvm('scummvm_lure', 'Lure of the Temptress', '🏰', 'lure', ['lure-1.1.zip', 'lure/'], ['lure.*'], '', 'it cannot save: each start is a new game'),
+  // Queen resumes in the wrong place if an autosave fires during its intro.
+  scummvm('scummvm_fotaq', 'Flight of the Amazon Queen', '👑', 'queen', ['FOTAQ_Floppy.zip', 'FOTAQ_Floppy/'], ['queen.*'], ' -x-1', 420),
+  scummvm('scummvm_sky', 'Beneath a Steel Sky', '🤖', 'sky', ['BASS-Floppy-1.3.zip', ''], ['sky-vm*'], ' -eadlib -x0'),
+  scummvm('scummvm_lure', 'Lure of the Temptress', '🏰', 'lure', ['lure-1.1.zip', 'lure/'], ['lure.*'], ''),
   { id: 'nethack', hold: 'its menu and text windows (inventory, help) stay empty; the console exe stops on FillConsoleOutputCharacterA', sources: ['nethack-343-src.tgz'], label: 'NetHack', emoji: '🗡', exe: 'C:\\NetHackW.exe', environment: { HACKDIR: 'C:\\', NETHACKOPTIONS: 'name:Player,role:Valkyrie,race:human,gender:female,align:neutral,player_selection:prompts,!splash_screen' },
     persistFiles: ['c:\\user-*', 'c:\\*.nethack-saved-game', 'c:\\record', 'c:\\logfile', 'c:\\bon*'],
     files: [['nethack-343-win.zip', '', 'C:\\']] },
@@ -132,10 +131,11 @@ const GAMES = [
   { id: 'liquidwar', hold: 'finds data\\lw.dat but cannot open it ("Unable to load datafile")', sources: ['liquidwar-5.6.2.tar.gz'], label: 'Liquid War', emoji: '💧', exe: 'C:\\lwwin.exe',
     controls: { dpad: { ways: 8, pos: 'bl' }, buttons: [{ label: 'Enter', vk: [13], char: 13, tap: true, pos: 'tl' }] },
     files: [['lw562w.zip', 'LW5/', 'C:\\', /lwwinsrv|lwwinmap|doc\/(ps|pdf|html)\//]] },
-  { id: 'tworld', hold: 'its SDL window stays hidden (SetWindowPos SWP_SHOWWINDOW is ignored); with the DirectX driver it shows but has no keyboard', sources: ['tworld-1.3.2-CCLPs.tar.gz', 'SDL-1.2.15.tar.gz'], label: 'Tile World', emoji: '🔑', exe: 'C:\\tworld.exe',
+  { id: 'tworld', sources: ['tworld-1.3.2-CCLPs.tar.gz', 'SDL-1.2.15.tar.gz'], label: 'Tile World', emoji: '🔑', exe: 'C:\\tworld.exe',
     controls: { dpad: { ways: 4, repeat: true, pos: 'bl' }, buttons: [{ label: 'Enter', vk: [13], char: 13, tap: true, pos: 'br' }], swipes: true },
     persistFiles: ['c:\\save\\*'],
-    files: [['tworld-1.3.2-win32-CCLPs.zip', '', 'C:\\']] },
+    notices: [['SDL-1.2.15.tar.gz', 'SDL-1.2.15/COPYING', 'C:\\COPYING-SDL.txt']],
+    files: [['tworld-1.3.2-win32-CCLPs.zip', '', 'C:\\', /(?:^|\/)chips\.dat$/i]] },
   { id: 'winboard', hold: 'stops on the missing API _ftime; also needs child processes and pipes', sources: ['xboard-4.2.7.tar.gz', 'gnuchess-4.0.pl80.tar.gz'], label: 'WinBoard', emoji: '♟', exe: 'C:\\winboard.exe', args: '-cp -fcp GNUChess -scp GNUChess',
     persistFiles: ['c:\\winboard.ini'],
     files: [['winboard-4_2_7.exe', 'Program_Executable_Files/winboard.exe', 'C:\\winboard.exe'],
