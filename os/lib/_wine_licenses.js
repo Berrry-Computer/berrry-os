@@ -94,6 +94,19 @@ var L = {
   cwordzap: { license: 'freeware', cat: 'a', store: 'ask', by: 'Michael Crick, MICA', src: 'wordzap.com/cwordzap.xml (PAD, 2005): Freeware, "May be played without charge but not modified."; classic.asp: given away to recruit players; no explicit redistribution grant', contact: 'mica@crick.com (Michael Crick)' },
   // Freeware with a redistribution grant: the store catalog.
   empipe: { license: 'freeware', cat: 'a', store: 'keep', redistributable: true, by: 'Yutaka Emura, EmSoft (now Emurasoft)', src: 'binaries/wep32-community/EmPipe/EMPIPEE.TXT: "You can freely distribute EmPipe." (freeware since 1.20, 1995)' },
+  // The store games (lib/_wine_extras.js): the terms were read in the files
+  // served. `credit` is shown before the download, `source` is the project's
+  // page (the app prefers source.html next to the files). The three adventures
+  // run on ScummVM 0.11.1 (GPL 2 or later, COPYING.txt; libmad and libmpeg2
+  // linked in are GPL, SDL.dll is LGPL).
+  scummvm_fotaq: { license: 'freeware', cat: 'a', store: 'keep', redistributable: true, by: 'John Passfield and Steven Stamatiadis (Interactive Binary Illusions)', src: 'readme.txt in FOTAQ_Floppy.zip, https://www.scummvm.org/games/: "You may distribute this game for free on any medium, provided this Readme and all associated copyright notices and disclaimers are left intact." and "You may not charge a fee for the game itself."',
+    credit: 'Freeware, (C) John Passfield and Steven Stamatiadis. Runs on ScummVM 0.11.1, free software under the GNU GPL 2.', source: 'https://www.scummvm.org/games/' },
+  scummvm_sky: { license: 'freeware', cat: 'a', store: 'keep', redistributable: true, by: 'Revolution Software Ltd.', src: 'readme.txt in BASS-Floppy-1.3.zip, https://www.scummvm.org/games/: "You may distribute this game for free on any medium, provided this Readme and all associated copyright notices and disclaimers are left intact." and no fee for the game itself',
+    credit: 'Freeware, (C) Revolution Software Ltd. Runs on ScummVM 0.11.1, free software under the GNU GPL 2.', source: 'https://www.scummvm.org/games/' },
+  scummvm_lure: { license: 'freeware', cat: 'a', store: 'keep', redistributable: true, by: 'Revolution Software Ltd.', src: 'LICENSE.txt in lure-1.1.zip, https://www.scummvm.org/games/: "You may distribute this game for free on any medium, provided this license and all associated copyright notices and disclaimers are left intact." and no fee for the game itself',
+    credit: 'Freeware, (C) Revolution Software Ltd. Runs on ScummVM 0.11.1, free software under the GNU GPL 2.', source: 'https://www.scummvm.org/games/' },
+  lmarbles: { license: 'open-source', cat: 'b', store: 'keep', redistributable: true, by: 'Michael Speck', src: 'COPYING.txt (GNU GPL 2) in lmarbles-1.0.8-win32.zip and the "either version 2 of the License, or (at your option) any later version" headers of lmarbles-1.0.8.tar.gz; SDL 1.2.15 LGPL 2.1, SDL_mixer 1.2.12 zlib licence, both from libsdl.org',
+    credit: '(C) Michael Speck, free software under the GNU GPL 2. Uses SDL (GNU LGPL) and SDL_mixer (zlib licence).', source: 'https://lgames.sourceforge.io/LMarbles/' },
 };
 
 var FREE = { freeware: 1, 'open-source': 1, 'public-domain': 1 };
