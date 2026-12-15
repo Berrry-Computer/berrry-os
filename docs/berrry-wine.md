@@ -1558,15 +1558,28 @@ full OS (app.wine inside Berrry OS) stays `full`.
 unclassified id and checks the mode switch, list, `app(id)` and refused
 download.
 
-Site v701, 47 programs: kept 1, excluded 38 by licence, 8 unknown.
+Site v701, 47 programs: kept 1, excluded 46 (reviewed 2026-12-14: every
+shipped readme/licence/about box read, plus the authors' archived pages).
+Each entry in `lib/_wine_licenses.js` also carries `cat` (the class below),
+`store` (keep / archive / ask / exclude) and, where found, `contact`.
 
-| Class | n | Programs | Why |
-| --- | --- | --- | --- |
-| kept: freeware, redistributable | 1 | EmPipe | `EMPIPEE.TXT` (Yutaka Emura, EmSoft): freeware since 1.20, "You can freely distribute EmPipe." |
-| microsoft | 23 | Notepad, Calculator, Paint, WordPad, RegEdit, Task Manager, Sound Recorder, FreeCell, Solitaire, Cruel, Golf, Pegged, Rattler (snake), Rodent's Revenge, JezzBall, Taipei, TicTactics, Reversi, Minesweeper, SkiFree, Pinball, Spider, Marbles | Microsoft programs (Windows accessories, Entertainment Packs, Plus! 98; Pinball by Cinematronics for Microsoft) |
-| commercial | 13 | Winamp, StarCraft demo, Diablo shareware, Heroes II demo, RollerCoaster Tycoon, Quake II demo, Quake III Arena demo, Half-Life: Uplink, NFS II SE demo, NFS III demo, SimCity 2000 demo, Moorhuhn, Hexen II demo | commercial demos, shareware and proprietary freeware: free to try, not ours to redistribute |
-| restricted | 2 | DX-Ball, Blobby Volley | freeware, but copies only as the author's unmodified archive (the site serves loose files); DX-Ball also not in commercial products without permission |
-| unknown | 8 | Screen Savers, Bricks, Funtris, Peaks, Pyramid, FourStones, CWordZap, Blackjack (QuickBlackjack) | no redistribution grant found: Bricks and CWordZap carry a bare copyright, the Funpack four no author, QuickBlackjack a donate link only, the screen savers are the site's own module |
+| Class | n | Programs | Terms | Store |
+| --- | --- | --- | --- | --- |
+| (a) freeware, redistribution granted | 1 | EmPipe | `EMPIPEE.TXT` (Yutaka Emura, EmSoft): freeware since 1.20, "You can freely distribute EmPipe." | keep |
+| (a) freeware, no explicit grant | 1 | CWordZap | Michael Crick's PAD file (wordzap.com, 2005): Freeware, "May be played without charge but not modified."; given away to recruit WordZap Deluxe players | ask (mica@crick.com) |
+| (c) unmodified archive only | 1 | Blobby Volley | `Instructions.txt`: freeware; "blobby.zip is only allowed to be copied in unmodified state" (no commercial clause) | archive: only if the store app fetched the authors' blobby.zip, not loose files |
+| (c) unmodified archive, no commercial products | 1 | DX-Ball | `readme.txt`: "Only the unmodified zipped file may be distributed"; no fee, no donations, not "in commercial products" | ask (Michael P. Welch; readme address dead, try Longbow Games) |
+| (c) free copies, non-commercial | 3 | Heroes II demo, Quake II demo, Quake III Arena demo | 3DO: give copies "to your friends, as long as you don't sell it"; id (Q3 EULA): copies "free of charge for non-commercial purposes", EULA with each copy | exclude (rights now Ubisoft / ZeniMax-Microsoft) |
+| (c) time-limited shareware | 4 | Funtris, Peaks, Pyramid, FourStones | Funpack Software, $35 via BMT Micro; the exes expire ("Your license has expired"); funpack.net allowed copying the installer, the site serves loose files | exclude |
+| (d) personal use only | 1 | Blackjack (QuickBlackjack) | about box: "offered to you for personal use only" (Wesley Steiner) | ask (mail@wesleysteiner.com) |
+| (d) commercial | 10 | Winamp, StarCraft demo, Diablo shareware, RollerCoaster Tycoon demo, Half-Life: Uplink, NFS II SE demo, NFS III demo, SimCity 2000 demo, Moorhuhn (1.0 retail), Hexen II demo | Blizzard, Hasbro ("not intended for duplication, mass distribution"), EA ("may not distribute copies"), Activision: no redistribution without consent; Winamp freeware with no grant | exclude |
+| (e) Microsoft | 24 | Notepad, Calculator, Paint, WordPad, RegEdit, Task Manager, Sound Recorder, FreeCell, Solitaire, Cruel, Golf, Pegged, Rattler (snake), Rodent's Revenge, JezzBall, Taipei, TicTactics, Reversi, Minesweeper, SkiFree, Pinball, Spider, Marbles, Screen Savers (Plus!) | Microsoft programs. SkiFree's `ski32.exe` is Chris Pirih's own 1.04 build from ski.ihoc.net (licensed to Microsoft, no terms on his page) | exclude; SkiFree: ask Chris Pirih |
+| (f) free, no terms | 1 | Bricks | `bricks.exe`: "This game is free, but donations are welcome." No copying terms on bricks-game.de | ask (webmaster@bricks-game.de) |
+
+The `wep32-community` programs (EmPipe, Bricks, the Funpack four,
+CWordZap, QuickBlackjack) come from one archive.org upload (`wep-32bit`),
+not from their authors, so a grant has to be the author's own words
+(EmPipe's readme is).
 
 To move a program in, record the grant (`license`, `redistributable: true`,
 `src`) in `lib/_wine_licenses.js` and add a row here.
