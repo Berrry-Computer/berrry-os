@@ -159,7 +159,7 @@ for the terminal code. That code is compiled in but never reached. Splitting
 
 | | Mac .app | Mac zip / dmg | iOS .app (Release archive) |
 | --- | --- | --- | --- |
-| Berrry OS, full | 61 MB (with wine + ANGLE) | 30 / 34 MB | see "Store readiness" |
+| Berrry OS, full | 61 MB (with wine + ANGLE) | 30 / 34 MB | 486 MB |
 | Berrry Wine | 21 MB | 8.3 / 10 MB | 17 MB |
 | Berrry Chess | 7.4 MB | | |
 
@@ -284,15 +284,15 @@ with its ITMS code and the fix.
 
 | flavor | validation | errors |
 | --- | --- | --- |
-| wine | not run (no key; export stopped at distribution signing) | |
-| os | not run (same) | |
+| wine | not run (no key) | export stopped: `No signing certificate "iOS Distribution" found`, `Team ... does not have permission to create "iOS App Store" provisioning profiles` (same for `--adhoc`: "iOS Ad Hoc") |
+| os | not run (no key) | same, plus `No profiles for 'com.berrry.os.share'` (the share extension needs its own profile) |
 
 Static pass, 2026-12-14, Release archives (`static-scan.txt`):
 
 | flavor | symbols that would likely be flagged |
 | --- | --- |
 | wine | main binary: `_fork _execv _execvp _dlopen _dlsym __NSGetExecutablePath`; strings `/bin/sh`, `/usr/bin/sh`; `ios_system`: `_dlsym` |
-| os | see `build/release/os-ios/static-scan.txt`, listed below once the archive finishes |
+| os | main binary: the same as wine; `shell`: `_fork _vfork`; `curl_ios`: `_execl _fork`; `GhEmbedded`: `_execve _fork`; `CodexEmbedded`, `RipgrepEmbedded`: `_fork`; `openssl`: `_dlopen`; `_dlsym` in 15 frameworks; `#!/bin/sh` strings in lg2, Codex, Fx, Ripgrep |
 
 How to read the table:
 
