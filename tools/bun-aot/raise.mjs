@@ -1193,14 +1193,21 @@ export class Raiser {
   /** registers a function reads before writing (use) and may write (def), callee calls included */
   summaries() {
     // RAISE_SUMM_CACHE=FILE: load the summaries from FILE when it exists, else compute and save them
-    // (debugging loops on a large image; the cache goes stale when summary rules change)
+    // Increment the version when summary rules change, including stub operand reads.
     const cache = ENV.RAISE_SUMM_CACHE;
+    const version = 1;
     if (cache && fs.existsSync(cache)) {
-      for (const [f, S] of JSON.parse(fs.readFileSync(cache, 'utf8'))) this.summ.set(f, { use: new Set(S.use), def: new Set(S.def), calls: [], reads: new Set(S.reads), exp: new Set(S.exp), async: S.async });
-      return;
+      const saved = JSON.parse(fs.readFileSync(cache, 'utf8'));
+      if (saved.version === version && saved.build === this.img.buildId) {
+        for (const [f, S] of saved.functions) this.summ.set(f, { use: new Set(S.use), def: new Set(S.def), calls: [], reads: new Set(S.reads), exp: new Set(S.exp), async: S.async });
+        return;
+      }
     }
     this.summariesCompute();
-    if (cache) fs.writeFileSync(cache, JSON.stringify([...this.summ].map(([f, S]) => [f, { use: [...S.use], def: [...S.def], reads: [...S.reads], exp: [...S.exp], async: S.async }])));
+    if (cache) {
+      const functions = [...this.summ].map(([f, S]) => [f, { use: [...S.use], def: [...S.def], reads: [...S.reads], exp: [...S.exp], async: S.async }]);
+      fs.writeFileSync(cache, JSON.stringify({ version, build: this.img.buildId, functions }));
+    }
   }
 
   summariesCompute() {
