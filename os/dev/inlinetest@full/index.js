@@ -36,7 +36,11 @@ var FAKE_LINES = [
   '',
   '',
   '',
-  '$ done'
+  '$ done',
+  // 52-column terminal, with the modal flag on the continuation row.
+  '  berrry://app.map@full?to=37.7881035,-122.4054688&n',
+  '  ame=Homebrew%20Club&_rows=full',
+  '$ after map'
 ];
 
 module.exports = {
@@ -71,7 +75,7 @@ module.exports = {
     }
 
     // Real detection + inline render (tab:0 — no live PTY, reply is a no-op here).
-    var geom = { x: x, y: y, w: w, h: h, cellH: cellH, tab: 0 };
+    var geom = { x: x, y: y, w: w, h: h, cellH: cellH, tab: 0, cols: 52 };
     var n = inlineW.renderInlineWidgets(ctx, env, FAKE_LINES, geom);
     inlineW.renderModalChips(ctx, env, FAKE_LINES, geom);  // modal boxes -> chips
 

@@ -141,7 +141,7 @@ function parseWidgetBox(lines, i) {
 
 // Scan a screen into placements: {kind, row, rows, spec, params, full}.
 // Boxes win over single lines and consume their whole span.
-function scanWidgets(lines) {
+function scanWidgets(lines, cols) {
     var out = [];
     if (!lines) return out;
     for (var r = 0; r < lines.length; r++) {
@@ -151,7 +151,23 @@ function scanWidgets(lines) {
             r = box.bottom;
             continue;
         }
-        var url = parseWidgetUrl(lines[r]);
+        // A TUI may wrap the query (including _rows=full) and repeat
+        // its indent. Join before decoding, even across a split % escape.
+        var token = trim(lines[r]);
+        var end = r;
+        if (cols && URL_RE.test(token) && token.indexOf('?') >= 0) {
+            var indent = lines[r].indexOf(token);
+            while (end + 1 < lines.length &&
+                   Array.from(lines[end].replace(/\s+$/, '')).length >= cols - 1) {
+                var next = /^( *)(\S+)\s*$/.exec(lines[end + 1] || '');
+                if (/[?&]_rows=full$/.test(token) && next && next[2].charAt(0) !== "&") break;
+                if (!next || (next[1].length && next[1].length !== indent) ||
+                    !/^[a-z0-9._~%&=+,/:-]+$/i.test(next[2]) || next[2].indexOf('://') >= 0) break;
+                token += next[2];
+                end++;
+            }
+        }
+        var url = parseWidgetUrl(token);
         if (url) {
             // Reserved height belongs on the placement, not in the renderer:
             // the terminal's focus test reads it too, and when only the
@@ -159,14 +175,15 @@ function scanWidgets(lines) {
             // height comparison against a url-form widget was NaN -- so a
             // url-form widget could never take the keyboard, only taps.
             // A modal url reserves nothing (it draws as a launch chip).
-            var urows = 1;  // the url row itself
+            var urows = end - r + 1;
             if (!url.full) {
-                for (var ur = r + 1; ur < lines.length; ur++) {
+                for (var ur = end + 1; ur < lines.length; ur++) {
                     if (lines[ur] && trim(lines[ur]) !== '') break;
                     urows++;
                 }
             }
             out.push({ kind: 'url', row: r, rows: urows, spec: url.spec, params: url.params, modal: url.full });
+            r = end;
         }
     }
     return out;
@@ -175,7 +192,7 @@ function scanWidgets(lines) {
 // lines: array of screen-row strings. geom: {x, y, w, h, cellH, tab}.
 // Renders every detected widget inline; returns the count rendered.
 function renderInlineWidgets(ctx, env, lines, geom) {
-    var places = scanWidgets(lines);
+    var places = scanWidgets(lines, geom.cols);
     var count = 0;
 
     // Focus is not the terminal's business at all (step 6). Tapping an inline
@@ -239,7 +256,7 @@ function shortSpec(spec) {
 // the chip registers a 'berrry_modal_<row>' hitZone and the terminal's
 // onInput (openModalHit) opens the modal when that zone is tapped.
 function renderModalChips(ctx, env, lines, geom) {
-    var places = scanWidgets(lines);
+    var places = scanWidgets(lines, geom.cols);
     for (var pi = 0; pi < places.length; pi++) {
         var p = places[pi];
         if (!p.modal) continue;

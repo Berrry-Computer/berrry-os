@@ -173,7 +173,7 @@ function isTermLinkHit(hit) {
 function termLinksOf(urls, screen, tab) {
     var out = { tab: tab, rows: {}, urls: {} };
     var covered = {};
-    var places = inlineW.scanWidgets(screen && screen.lines ? screen.lines : []);
+    var places = inlineW.scanWidgets(screen && screen.lines, screen && screen.cols);
     for (var pi = 0; pi < places.length; pi++) {
         var p = places[pi], n = p.modal ? (p.rows || 3) : p.rows;
         for (var cr = p.row; cr < p.row + n; cr++) covered[cr] = true;
@@ -228,7 +228,7 @@ function drawInlineWidgets(ctx, env, x, y, w, h, tab, screen) {
     ctx.setFont(TERM_FONT, 'mono');
     var m = ctx.measureText('M');
     var cellH = m.height + TERM_CELL_LEAD;
-    var geom = { x: x, y: y, w: w, h: h, cellH: cellH, tab: tab };
+    var geom = { x: x, y: y, w: w, h: h, cellH: cellH, tab: tab, cols: screen.cols };
 
     inlineW.renderInlineWidgets(ctx, env, screen.lines, geom);
     inlineW.renderModalChips(ctx, env, screen.lines, geom);
@@ -1831,7 +1831,7 @@ function openModalHit(env, tab, hit, frame) {
     var row = parseInt(hit.slice('berrry_modal_'.length), 10);
     if (isNaN(row)) return false;
     var screen = frameTermScreen(frame, env, tab);
-    var places = inlineW.scanWidgets(screen && screen.lines ? screen.lines : []);
+    var places = inlineW.scanWidgets(screen && screen.lines, screen && screen.cols);
     for (var i = 0; i < places.length; i++) {
         var p = places[i];
         if (p.modal && p.row === row) {
@@ -2499,8 +2499,8 @@ function termTree(env, t) {
 // they cover (no row cards there) and hands each widget's submitted result to
 // its PTY, as renderInlineWidgets does on the painted path.
 function termInline(env, screen, tab, W, headerY, termH, cellH, covered, nodes, bodyNodes) {
-    var places = inlineW.scanWidgets(screen.lines);
-    var geom = { x: GAP, y: headerY, w: W - GAP * 2, h: termH, cellH: cellH, tab: tab };
+    var places = inlineW.scanWidgets(screen.lines, screen.cols);
+    var geom = { x: GAP, y: headerY, w: W - GAP * 2, h: termH, cellH: cellH, tab: tab, cols: screen.cols };
     var line = uiLine(env, 2);
     for (var pi = 0; pi < places.length; pi++) {
         var p = places[pi];
