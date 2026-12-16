@@ -460,8 +460,20 @@ function create(opts) {
     input_validate: function () { return 0; },
     input_consumed: function () { return 0; },
     wall_clock: function (out, kind) {
-      out >>>= 0; if (!out || kind > 4) return 0;
+      out >>>= 0; if (!out || kind > 5) return 0;
       mem(); var dv = self.dv, d = new Date();
+      if (kind === 5) {
+        // MSVCRT's 32-bit _timeb. Date exposes the current offset, so
+        // compare winter and summer offsets to recover standard time.
+        var year = d.getFullYear(), current = d.getTimezoneOffset();
+        var standard = Math.max(current, new Date(year, 0, 1).getTimezoneOffset(),
+          new Date(year, 6, 1).getTimezoneOffset());
+        dv.setInt32(out, Math.floor(d.getTime() / 1000), true);
+        dv.setUint16(out + 4, d.getMilliseconds(), true);
+        dv.setInt16(out + 6, standard, true);
+        dv.setInt16(out + 8, current !== standard ? 1 : 0, true);
+        return 1;
+      }
       if (kind === 4) return 0;
       if (kind === 3) { dv.setInt32(out, d.getTimezoneOffset(), true); return 1; }
       if (kind === 2) {
@@ -738,7 +750,13 @@ function create(opts) {
       // The template's caption (wine-assembly renderer.js createDialog):
       // Calculator is a dialog, and the phone header showed "dialog".
       if (!w.title && e.dlg_get_title_wa) w.title = readStr(e.dlg_get_title_wa(hwnd) >>> 0, 256);
-      w.isDialog = true; w.owner = parent | 0;
+      // Child dialogs paint into their ancestor's surface. Giving one a
+      // desktop layer of its own covers that paint with an empty rectangle.
+      var child = !!(parent && e.dlg_get_style && (e.dlg_get_style(hwnd) & 0x40000000));
+      w.child = child;
+      w.parent = child ? parent | 0 : 0;
+      w.owner = child ? 0 : parent | 0;
+      w.isDialog = true;
       updateDiKeyboardForeground();
       touchWin(hwnd);
     },

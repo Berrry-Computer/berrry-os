@@ -110,6 +110,10 @@ var L = {
   tworld: { license: 'open-source', cat: 'b', store: 'keep', redistributable: true, by: 'Brian Raiter and the CCLP contributors',
     src: 'COPYING.txt in tworld-1.3.2-win32-CCLPs.zip and the GPL headers in its source; the three CCLP notices permit redistribution with their contents intact. SDL 1.2.15 is LGPL 2.1.',
     credit: 'Tile World by Brian Raiter (GNU GPL), with the community CCLP1, CCLP2 and CCLP3 level sets and SDL (GNU LGPL).', source: 'https://www.muppetlabs.com/~breadbox/software/tworld/' },
+  nethack: { license: 'open-source', cat: 'b', store: 'keep', redistributable: true, by: 'Stichting Mathematisch Centrum and M. Stephenson', src: 'NetHack General Public License, LICENSE in nethack-343-win.zip. Section 3(a) allows executable distribution accompanied by the complete machine-readable source.',
+    credit: '(C) Stichting Mathematisch Centrum and M. Stephenson. NetHack General Public License. Matching 3.4.3 source is offered with the Windows release.', source: 'https://www.nethack.org/v343/downloads.html' },
+  liquidwar: { license: 'open-source', cat: 'b', store: 'keep', redistributable: true, by: 'Christian Mauduit', src: 'license.txt in lw562w.zip and the GPL 2 or later headers in liquidwar-5.6.2.tar.gz. Linked Allegro 4.1.12 uses the giftware licence in its readme.txt.',
+    credit: '(C) Christian Mauduit. Free software under the GNU GPL 2 or later. Uses Allegro 4.1.12 by Shawn Hargreaves and contributors.', source: 'https://download.savannah.gnu.org/releases/liquidwar/' },
 };
 
 var FREE = { freeware: 1, 'open-source': 1, 'public-domain': 1 };
