@@ -8,7 +8,7 @@
 //   node tools/wine/gen-gps-header.js <gpu-stream.generated.js | URL>
 //   node tools/wine/gen-gps-header.js --check [source]
 //
-// Without a source the pinned guest is used: build/wa-<WINE_ASSEMBLY_REV>/lib/...
+// Without a source the pinned guest is used: build/wa-<WINE_ASSEMBLY_REV><WINE_ASSEMBLY_TAG>/lib/...
 // (or build/wa-src/lib/...) when that
 // clone exists, else the berrry.app site named in tools/wine/wine-assembly.lock.
 // The header records the guest wasm sha256 from the lock; build-wine.sh refuses
@@ -38,7 +38,8 @@ function defaultSource() {
   // A file:// pin (WINE_ASSEMBLY_REV) is built from build/wa-<rev>
   // (build-guest-wasm.sh): the site's version would be the wrong guest.
   const rev = (lock.match(/^WINE_ASSEMBLY_REV=([0-9a-f]+)/m) || [])[1];
-  for (const dir of [rev && 'build/wa-' + rev, 'build/wa-src']) {
+  const tag = (lock.match(/^WINE_ASSEMBLY_TAG=(\S*)/m) || [])[1] || '';
+  for (const dir of [rev && 'build/wa-' + rev + tag, 'build/wa-src']) {
     const local = dir && path.join(ROOT, dir, 'lib/gpu-stream.generated.js');
     if (local && fs.existsSync(local)) return local;
   }

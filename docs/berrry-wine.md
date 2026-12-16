@@ -1594,16 +1594,17 @@ Entries use the catalog format plus `v` (changes with a program's files; the
 `.installed` mark) and `loadable` (extra DLLs the guest may load). They are
 offered in both modes, but only once the list has a `base` URL. **The base is
 still empty**: nothing is uploaded, so a build shows 1 program in store mode
-and 47 in full mode. With a base, it shows 7 in store mode and 53 in full mode.
+and 47 in full mode. With a base, it shows 8 in store mode and 54 in full mode.
 
 | Game | Package | Terms (read in the files served) | Download | Runs (Mac, 2026-12-15) |
 | --- | --- | --- | --- | --- |
-| LMarbles 1.0.8 | its Windows zip with libsdl.org's SDL 1.2.15 and SDL_mixer 1.2.12 | GPL 2 or later, SDL LGPL 2.1, SDL_mixer zlib licence | 2,744,458 B | keyboard starts the tutorial puzzle. The pinned guest still shows the cursor block. See the local cursor patch below |
+| LMarbles 1.0.8 | its Windows zip with libsdl.org's SDL 1.2.15 and SDL_mixer 1.2.12 | GPL 2 or later, SDL LGPL 2.1, SDL_mixer zlib licence | 2,744,458 B | keyboard starts the tutorial puzzle. The cursor patch is in the pinned guest |
 | Flight of the Amazon Queen | floppy data + ScummVM 0.11.1 | freeware with redistribution allowed with the readme intact and no fee for the game itself, ScummVM GPL 2 | 32,986,340 B | named journal saves and 7-minute autosaves |
 | Beneath a Steel Sky | floppy data 1.3 + ScummVM 0.11.1 | same | 19,151,099 B | named saves and 1-minute autosaves |
 | Lure of the Temptress | lure 1.1 + ScummVM 0.11.1 | same | 17,518,374 B | F5 saves by name during gameplay. F7 lists the named save |
 | Tile World 1.3.2 | the Windows CCLPs archive with CCLP1, CCLP2, CCLP3 and the intro set | Tile World GPL 2, SDL LGPL 2.1, CCLP notices permit redistribution with contents intact | 7,192,847 B | keyboard selects a set and plays. Verified Key Pyramid, the first CCLP1-Lynx puzzle |
 | NetHack 3.4.3 | official Windows zip, GUI launcher | NetHack General Public License; the matching full source accompanies the binary | 4,894,931 B | dungeon, inventory and command help on the Mac host runner |
+| Liquid War 5.6.2 | official Windows zip with Allegro 4.1.12 | GPL 2 or later; Allegro giftware | 5,532,611 B | local match with mouse steering |
 
 SDL's DirectX driver ignores Win32 key messages and reads buffered
 DirectInput events. The host's `di_keyboard_buffer` now keeps transitions
@@ -1627,7 +1628,6 @@ another try; do not commit that list). Their licences are fine:
 | Game | What happens |
 | --- | --- |
 | WinBoard 4.2.7 + GNU Chess 4 | The local guest patch implements `_ftime`. WinBoard then creates its anonymous pipes and fails when the Berrry host cannot start GNU Chess through `process_spawn`. |
-| Liquid War 5.6.2 | plays a local match with mouse steering on a guest with `wine-assembly-crt-finddata-normal.patch`; the pinned guest cannot load its data file. Offer it once the pin includes the patch |
 
 **Licence duties.** The readme and licence files of each package are
 installed with it, plus the notices of the libraries linked into ScummVM
@@ -2295,17 +2295,15 @@ objects depend on `wa.h`, because `sizeof(w2c_wa)` changes with the module.
 The local cursor fix in `tools/wine/patches/wine-assembly-cursor-planes.patch`
 applies to `3fdef0cc2`. In this revision CreateCursor stacks the XOR plane
 first even though CreateBitmap stores rows top-down. The guest interprets
-the transparent padding of SDL's cursor as opaque white. To try the fix on
-the Mac, run these commands from the Berrry OS checkout with
-`WINE_ASSEMBLY_REPO` set to the local wine-assembly checkout:
+the transparent padding of SDL's cursor as opaque white.
 
-```sh
-git clone --no-checkout "$WINE_ASSEMBLY_REPO" build/wa-cursor
-git -C build/wa-cursor checkout --detach 3fdef0cc2
-git -C build/wa-cursor apply "$PWD/tools/wine/patches/wine-assembly-cursor-planes.patch"
-(cd build/wa-cursor && bash tools/build.sh)
-WINE_WASM="$PWD/build/wa-cursor/build/wine-assembly.compat.wasm" scripts/build-app.sh wine mac
-```
+**Patches on the pin.** The lock's `WINE_ASSEMBLY_PATCHES` (files in
+`tools/wine/patches/`, applied in order) and `WINE_ASSEMBLY_TAG` (its own
+`build/wa-<rev><tag>` directory) put our fixes on top of the pinned revision;
+`build-guest-wasm.sh` applies them, regenerates the API tables, runs only the
+compile step, and checks the sha256. Since 2026-12-15 the pin carries four:
+cursor planes, `FillConsoleOutputCharacterA`, CRT find attributes, `_ftime`.
+Drop them once wine-assembly has them.
 
 Pin-bump checklist (from the e8e4bd206 move, where a changed meaning of an
 existing import, not a new one, broke Minesweeper):
@@ -2360,35 +2358,15 @@ and command help draw into the main window's surface, which the host
 composites as a single layer.
 
 Liquid War's Allegro 4.1.12 calls CRT `_findfirst` before opening
-`data\lw.dat`. The pinned guest passes through Win32's
-`FILE_ATTRIBUTE_NORMAL` bit, which Allegro excludes. The local
+`data\lw.dat`. The guest used to pass through Win32's
+`FILE_ATTRIBUTE_NORMAL` bit, which Allegro excludes. The
 `crt-finddata-normal` patch converts that bit to CRT `_A_NORMAL` (zero),
-so the original datafile opens. Use a guest with that fix when offering
-Liquid War. Its catalog configuration uses mouse directions for the
-default human team because the buffered DirectInput keyboard is absent.
+so the original datafile opens. Its catalog configuration uses mouse
+directions for the default human team; it was written before the buffered
+DirectInput keyboard worked, and the keyboard has not been tried since.
 
-The optional patches below target the guest at `3fdef0cc2`. The console
+These patches are applied to the pin ("Patches on the pin" above). The console
 patch shares the existing wide character fill, using the same byte
 representation as the ANSI console writer. The WinBoard patch writes the
 legacy 32-bit `_timeb` record from one wall-clock sample. It infers the
 standard timezone offset from the host's January and July offsets.
-
-Use a separate checkout under `build/` to try the patched guest.
-
-```sh
-repo="$PWD"
-git clone /path/to/wine-assembly build/wa-game-patches
-git -C build/wa-game-patches checkout --detach 3fdef0cc2
-(
-  cd build/wa-game-patches
-  git apply "$repo/tools/wine/patches/wine-assembly-fill-console-character-a.patch"
-  git apply "$repo/tools/wine/patches/wine-assembly-crt-finddata-normal.patch"
-  git apply "$repo/tools/wine/patches/wine-assembly-ftime.patch"
-  node tools/gen_dispatch.js
-  node tools/gen_api_table.js
-  node tools/gen-kernel32-image.js
-  node --max-old-space-size=384 --max-semi-space-size=8 tools/build-compile-wat.js
-)
-WINE_WASM="$repo/build/wa-game-patches/build/wine-assembly.compat.wasm" \
-  BERRRY_WINE=1 sh hosts/kindle/build-berrry-js-runner.sh host
-```

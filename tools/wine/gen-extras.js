@@ -129,7 +129,7 @@ const GAMES = [
       ['SDL-1.2.15-win32.zip', '', 'C:\\lmarbles\\'],
       ['SDL_mixer-1.2.12-win32.zip', 'SDL_mixer.dll', 'C:\\lmarbles\\SDL_mixer.dll'],
       ['SDL_mixer-1.2.12-win32.zip', 'README.txt', 'C:\\lmarbles\\README-SDL_mixer.txt']] },
-  { id: 'liquidwar', hold: 'needs tools/wine/patches/wine-assembly-crt-finddata-normal.patch in the pinned guest', sources: ['liquidwar-5.6.2.tar.gz', 'allegro-4.1.12.tar.gz'], label: 'Liquid War', emoji: '💧', exe: 'C:\\lwwin.exe',
+  { id: 'liquidwar', sources: ['liquidwar-5.6.2.tar.gz', 'allegro-4.1.12.tar.gz'], label: 'Liquid War', emoji: '💧', exe: 'C:\\lwwin.exe',
     // The config.c version marker enables the mouse.h direction bindings
     // for the default human team while DirectInput keyboard is unavailable.
     settings: [['C:\\data\\lwwin.cfg', Buffer.from(
