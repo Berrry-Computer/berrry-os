@@ -11,67 +11,89 @@
 //           commercial    a commercial demo, shareware or proprietary freeware
 //           restricted    freeware whose terms allow copying only as the
 //                         author's unmodified archive (the site serves loose
-//                         files) or exclude commercial products
-//           freeware      free, with a written grant to redistribute
+//                         files), or exclude commercial products / allow
+//                         personal use only
+//           freeware      free of charge; `redistributable: true` only with a
+//                         written grant to redistribute
 //           open-source   an OSI licence
 //           public-domain
 //           unknown       no licence statement found (conservative: out)
+// cat:      the review's class (2026-12-14): a freeware with a redistribution
+//           grant, b open source, c shareware/freeware allowing copies of the
+//           unmodified package (with conditions), d commercial or restricted,
+//           e Microsoft, f unknown
+// store:    keep | archive (keep only as the author's unmodified archive in a
+//           free app) | ask (needs the author's written OK) | exclude
 // by:       the rights holder, as the program or its readme names it
-// src:      where the licence statement was read (berrry-wine repo paths)
+// src:      where the terms were read (berrry-wine repo paths, or a URL)
+// contact:  who to ask, where one was found
 var L = {
   // Microsoft Windows 98 / NT accessories.
-  notepad: { license: 'microsoft', by: 'Microsoft', src: 'binaries/notepad.exe version info' },
-  calc: { license: 'microsoft', by: 'Microsoft', src: 'binaries/calc.exe version info' },
-  mspaint98: { license: 'microsoft', by: 'Microsoft', src: 'binaries/mspaint.exe version info' },
-  wordpad: { license: 'microsoft', by: 'Microsoft' },
-  regedit: { license: 'microsoft', by: 'Microsoft' },
-  taskman: { license: 'microsoft', by: 'Microsoft' },
-  sndrec32_98: { license: 'microsoft', by: 'Microsoft' },
+  notepad: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft', src: 'binaries/notepad.exe version info' },
+  calc: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft', src: 'binaries/calc.exe version info' },
+  mspaint98: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft', src: 'binaries/mspaint.exe version info' },
+  wordpad: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft' },
+  regedit: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft' },
+  taskman: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft' },
+  sndrec32_98: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft' },
   // Microsoft Entertainment Packs and Windows games.
-  freecell: { license: 'microsoft', by: 'Microsoft' },
-  sol: { license: 'microsoft', by: 'Microsoft' },
-  cruel: { license: 'microsoft', by: 'Microsoft (Entertainment Pack)' },
-  golf: { license: 'microsoft', by: 'Microsoft (Entertainment Pack)' },
-  pegged: { license: 'microsoft', by: 'Microsoft (Entertainment Pack)' },
-  snake: { license: 'microsoft', by: 'Microsoft (Entertainment Pack: Rattler Race)' },
-  wep16_rodent: { license: 'microsoft', by: 'Microsoft (Entertainment Pack)' },
-  wep16_jezzball: { license: 'microsoft', by: 'Microsoft (Entertainment Pack)' },
-  taipei: { license: 'microsoft', by: 'Microsoft (Entertainment Pack)' },
-  tictac: { license: 'microsoft', by: 'Microsoft (Entertainment Pack)' },
-  reversi: { license: 'microsoft', by: 'Microsoft' },
-  winmine_wep: { license: 'microsoft', by: 'Microsoft' },
-  ski32: { license: 'microsoft', by: 'Microsoft (Entertainment Pack 3; SkiFree by Chris Pirih)' },
-  pinball: { license: 'microsoft', by: 'Cinematronics / Microsoft', src: 'binaries/pinball/pinball.exe version info' },
-  spider: { license: 'microsoft', by: 'Microsoft (Plus! 98)', src: 'binaries/plus98/SPIDER.EXE version info' },
-  marbles: { license: 'microsoft', by: 'Microsoft (Plus! 98)' },
+  freecell: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft' },
+  sol: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft' },
+  cruel: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft (Entertainment Pack)' },
+  golf: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft (Entertainment Pack)' },
+  pegged: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft (Entertainment Pack)' },
+  snake: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft (Entertainment Pack: Rattler Race)' },
+  wep16_rodent: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft (Entertainment Pack)' },
+  wep16_jezzball: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft (Entertainment Pack)' },
+  taipei: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft (Entertainment Pack)' },
+  tictac: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft (Entertainment Pack)' },
+  reversi: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft' },
+  winmine_wep: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft' },
+  // The 118,784-byte ski32.exe is Chris Pirih's own 1.04 rebuild from
+  // ski.ihoc.net (same size as his download). He wrote SkiFree and licensed
+  // it to Microsoft for the Entertainment Pack; his page offers the exe with
+  // no licence or redistribution terms.
+  ski32: { license: 'microsoft', cat: 'e', store: 'ask', by: 'Chris Pirih (licensed to Microsoft, Entertainment Pack 3)', src: 'https://ski.ihoc.net/: history and download, no terms', contact: 'Chris Pirih, contact link on https://ski.ihoc.net/' },
+  pinball: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Cinematronics / Microsoft', src: 'binaries/pinball/pinball.exe version info' },
+  spider: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft (Plus! 98)', src: 'binaries/plus98/SPIDER.EXE version info' },
+  marbles: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft (Plus! 98)' },
+  // The site's screen-saver module plays the Microsoft Plus! screen savers
+  // (binaries/screensavers: Plus! themes, Organic Art scenes). Not a Windows
+  // program in this catalog (no files), but Microsoft content all the same.
+  screensavers: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Microsoft (Plus!; Organic Art by Computer Artworks)', note: 'not a Windows program (the site\'s screen-saver module)' },
   // Commercial demos, shareware and proprietary freeware.
-  winamp: { license: 'commercial', by: 'Nullsoft', src: 'binaries/winamp.exe version info' },
-  starcraft_shareware: { license: 'commercial', by: 'Blizzard (demo)' },
-  diablo_shareware: { license: 'commercial', by: 'Blizzard (shareware)' },
-  heroes2_demo: { license: 'commercial', by: 'New World Computing / 3DO (demo)' },
-  rct: { license: 'commercial', by: 'Chris Sawyer / Hasbro Interactive (demo)' },
-  quake2_demo: { license: 'commercial', by: 'id Software (demo)' },
-  quake3_demo: { license: 'commercial', by: 'id Software (demo)' },
-  halflife_uplink: { license: 'commercial', by: 'Valve (demo)' },
-  nfs2se_glide_demo: { license: 'commercial', by: 'Electronic Arts (demo)' },
-  nfs3_glide_demo: { license: 'commercial', by: 'Electronic Arts (demo)' },
-  simcity2000_demo: { license: 'commercial', by: 'Maxis (demo)' },
-  moorhuhn: { license: 'commercial', by: 'Phenomedia / Art Department' },
-  hexen2_demo: { license: 'commercial', by: 'Raven Software / id Software (demo)' },
-  // Freeware, but only as the author's unmodified archive.
-  dxball: { license: 'restricted', by: 'Michael P. Welch', src: 'packages/freeware/dxball/readme.txt: only the unmodified zipped file; not in commercial products without permission' },
-  blobby_volley: { license: 'restricted', by: 'Daniel Skoraszewsky, Silvio Mummert', src: 'packages/freeware/blobby-volley/Instructions.txt: only the unmodified blobby.zip' },
+  winamp: { license: 'commercial', cat: 'd', store: 'exclude', by: 'Nullsoft (now Llama Group)', src: 'binaries/whatsnew.txt: "Winamp is now freeware!" (2.50), no redistribution grant; the vis plug-ins are Winamp 5.666 / MilkDrop' },
+  starcraft_shareware: { license: 'commercial', cat: 'd', store: 'exclude', by: 'Blizzard (demo)', src: 'starcraft-demo-official/installed/license.txt: no redistribution "without the express written consent" of Blizzard' },
+  diablo_shareware: { license: 'commercial', cat: 'd', store: 'exclude', by: 'Blizzard (shareware)', src: 'diablo-shareware/installed/readme.txt: copyright only' },
+  heroes2_demo: { license: 'commercial', cat: 'c', store: 'exclude', by: 'New World Computing / 3DO (demo; rights now Ubisoft)', src: 'heroes-2-demo/files/license.txt: "Feel free to give copies of this demonstration version ... to your friends, as long as you don\'t sell it."' },
+  rct: { license: 'commercial', cat: 'd', store: 'exclude', by: 'Chris Sawyer / Hasbro Interactive (demo)', src: 'shareware/rct/English/license.txt: "not intended for duplication, mass distribution or as a magazine covermount without the prior written permission of Hasbro Interactive"' },
+  quake2_demo: { license: 'commercial', cat: 'c', store: 'exclude', by: 'id Software (demo; rights now ZeniMax / Microsoft)', src: 'Jason2Brownlee/Quake2OfficialArchive; the demo licence was not read (not in the staged files), id\'s demo terms of the time allowed free non-commercial copies only, as Quake III' },
+  quake3_demo: { license: 'commercial', cat: 'c', store: 'exclude', by: 'id Software (demo; rights now ZeniMax / Microsoft)', src: 'extras/help/q3a eula.htm: copies "free of charge for non-commercial purposes", EULA must accompany each copy, no commercial exploitation' },
+  halflife_uplink: { license: 'commercial', cat: 'd', store: 'exclude', by: 'Valve / Sierra (demo)', src: 'installed/readme.txt: copyright only' },
+  nfs2se_glide_demo: { license: 'commercial', cat: 'd', store: 'exclude', by: 'Electronic Arts (demo)', src: 'no terms in the staged files (the NFS III demo licence forbids distribution to third parties)' },
+  nfs3_glide_demo: { license: 'commercial', cat: 'd', store: 'exclude', by: 'Electronic Arts (demo)', src: 'Setup/english/license.txt: "You may not distribute copies of the Software to third parties."' },
+  simcity2000_demo: { license: 'commercial', cat: 'd', store: 'exclude', by: 'Maxis (demo; rights now Electronic Arts)', src: 'no terms in the staged files' },
+  moorhuhn: { license: 'commercial', cat: 'd', store: 'exclude', by: 'Phenomedia / Art Department', src: 'candidates/moorhuhn/.candidate-source.json: 1.0 retail (archive.org moorhuhn_1__2_with_addins)' },
+  hexen2_demo: { license: 'commercial', cat: 'd', store: 'exclude', by: 'Raven Software / Activision (demo)', src: 'HEXEN II SUBLICENSE.doc: may not "distribute or otherwise transfer this Program ... without the express prior written consent of Activision"' },
+  // Funpack Software shareware (1999-2000): the four exes time out ("Your
+  // license has expired. Please read the release notes for registration
+  // information.") and were sold through BMT Micro for $35. funpack.net:
+  // "you can download and distribute the installation program for free";
+  // the site serves loose trial files, not that installer.
+  funtris: { license: 'commercial', cat: 'c', store: 'exclude', by: 'Funpack Software', src: 'Funtris.exe strings; web.archive.org/web/2001/http://www.funpack.net/download.html' },
+  peaks: { license: 'commercial', cat: 'c', store: 'exclude', by: 'Funpack Software', src: 'Peaks.exe strings; funpack.net download page (2001)' },
+  pyramid: { license: 'commercial', cat: 'c', store: 'exclude', by: 'Funpack Software', src: 'Pyramid.exe strings; funpack.net download page (2001)' },
+  fourstones: { license: 'commercial', cat: 'c', store: 'exclude', by: 'Funpack Software', src: 'FourStones.exe strings (online registration via www.funpack.net); funpack.net download page (2001)' },
+  // Freeware, but only as the author's unmodified archive, not in commercial
+  // products, or for personal use only.
+  dxball: { license: 'restricted', cat: 'c', store: 'ask', by: 'Michael P. Welch', src: 'packages/freeware/dxball/readme.txt: "Only the unmodified \\"zipped\\" file may be distributed"; prohibited from "distributing/including the package in commercial products"', contact: 'Michael P. Welch (readme address mwelch1@stny.lrun.com is dead); via Longbow Games, longbowgames.com' },
+  blobby_volley: { license: 'restricted', cat: 'c', store: 'archive', by: 'Daniel Skoraszewsky, Silvio Mummert', src: 'packages/freeware/blobby-volley/Instructions.txt: "Blobby Volley is freeware ... The archive \\"blobby.zip\\" is only allowed to be copied in unmodified state."', contact: 'Blobby Volley 2 project (blobby.sourceforge.net), which the original authors started' },
+  qblackjack: { license: 'restricted', cat: 'd', store: 'ask', by: 'Wesley Steiner', src: 'QuickBlackjack.exe about box: "offered to you for personal use only"; wesleysteiner.com/quickgames/blackjack.html: "free game"', contact: 'mail@wesleysteiner.com' },
+  // Freeware without a redistribution grant.
+  bricks: { license: 'freeware', cat: 'f', store: 'ask', by: 'Andreas Rottler, Nolan Pflug', src: 'bricks.exe: "This game is free, but donations are welcome."; bricks-game.de: "kostenloses Logikspiel"; no copying terms', contact: 'webmaster@bricks-game.de (Andreas Rottler)' },
+  cwordzap: { license: 'freeware', cat: 'a', store: 'ask', by: 'Michael Crick, MICA', src: 'wordzap.com/cwordzap.xml (PAD, 2005): Freeware, "May be played without charge but not modified."; classic.asp: given away to recruit players; no explicit redistribution grant', contact: 'mica@crick.com (Michael Crick)' },
   // Freeware with a redistribution grant: the store catalog.
-  empipe: { license: 'freeware', redistributable: true, by: 'Yutaka Emura, EmSoft', src: 'binaries/wep32-community/EmPipe/EMPIPEE.TXT: "You can freely distribute EmPipe." (freeware since 1.20, 1995)' },
-  // No licence statement found.
-  screensavers: { license: 'unknown', note: 'not a Windows program (the site\'s screen-saver module)' },
-  bricks: { license: 'unknown', by: 'Andreas Rottler, Nolan Pflug', src: 'bricks.exe: "(c) 2004", no terms' },
-  funtris: { license: 'unknown', src: 'wep32-community/Funpack: no author or terms' },
-  peaks: { license: 'unknown', src: 'wep32-community/Funpack: no author or terms' },
-  pyramid: { license: 'unknown', src: 'wep32-community/Funpack: no author or terms' },
-  fourstones: { license: 'unknown', src: 'wep32-community/Funpack: no author or terms' },
-  cwordzap: { license: 'unknown', by: 'MICA', src: 'CWordZap.exe: "Copyright 1997-2004", no terms' },
-  qblackjack: { license: 'unknown', by: 'Wesley Steiner', src: 'QuickBlackjack.exe: copyright and a donate link, no redistribution terms' },
+  empipe: { license: 'freeware', cat: 'a', store: 'keep', redistributable: true, by: 'Yutaka Emura, EmSoft (now Emurasoft)', src: 'binaries/wep32-community/EmPipe/EMPIPEE.TXT: "You can freely distribute EmPipe." (freeware since 1.20, 1995)' },
 };
 
 var FREE = { freeware: 1, 'open-source': 1, 'public-domain': 1 };
