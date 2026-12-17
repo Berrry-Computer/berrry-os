@@ -42,8 +42,9 @@ function install(self, imports, k) {
     self.deleted[at] = 1;
     k.persistMark({ path: at }, true);
   }
-  function place(f, at) {
+  function place(f, at, path) {
     self.files[at] = f; f.path = at;
+    f.name = nameOf(k.fullPath(path));
     delete self.deleted[at];
     k.ensureDirs(k.parentOf(at));
     k.persistMark(f);
@@ -133,26 +134,27 @@ function install(self, imports, k) {
       var old = self.files[to];
       if (old && old !== f) unlink(old, to);
       unlink(f, from);
-      place(f, to);
-    }
+      place(f, to, d);
+    } else f.name = nameOf(k.fullPath(d));
     k.persistFlush();
     notify(s, 1); notify(d, 1);
     return 1;
   };
-  function copyEntry(f, to) {
+  function copyEntry(f, path) {
+    var to = abs(path);
     var c = { bytes: f.bytes.lazy ? f.bytes : f.bytes.slice(), attrs: f.attrs };
     var t = k.times(f);
     c.ct = t[0]; c.at = t[1]; c.wt = t[2];
     var old = self.files[to];
     if (old) unlink(old, to);
-    place(c, to);
+    place(c, to, path);
     return c;
   }
   imports.fs_copy_file = function (srcWA, dstWA, failIfExists, wide) {
     var s = str(srcWA, wide), d = str(dstWA, wide), f = s && fileAt(s);
     if (!f || !d) return 0;
     if (failIfExists && fileAt(d)) return 0;
-    copyEntry(f, abs(d));
+    copyEntry(f, d);
     k.persistFlush();
     notify(d, 1 | 0x10);
     return 1;
@@ -171,7 +173,7 @@ function install(self, imports, k) {
     if (n) name = dir + '\\' + (prefix || 'tmp') + n.toString(16) + '.tmp';
     else {
       do { n = tempCounter++; name = dir + '\\' + (prefix || 'tmp') + n.toString(16) + '.tmp'; } while (fileAt(name));
-      place(k.newEntry(abs(name)), abs(name));
+      place(k.newEntry(k.fullPath(name)), abs(name), name);
       notify(name, 1 | 0x10);
     }
     writeStr(bufGA, name, wide);
@@ -405,7 +407,7 @@ function install(self, imports, k) {
     var sk = kind(src), dk = kind(dst);
     if (sk === 'file') {
       if (dk === 'dir') return 0x80;                     // DE_FILEDESTISFLD
-      copyEntry(fileAt(src), abs(dst)); return 0;
+      copyEntry(fileAt(src), dst); return 0;
     }
     if (sk !== 'dir') return 0x7C;                       // DE_INVALIDFILES
     if (dk === 'file') return 0x7E;                      // DE_FLDDESTISFILE
@@ -440,7 +442,7 @@ function install(self, imports, k) {
       if (dk === 'dir') return 0x80;
       var f = fileAt(src), old = self.files[abs(dst)];
       if (old && old !== f) unlink(old, abs(dst));
-      unlink(f, abs(src)); place(f, abs(dst));
+      unlink(f, abs(src)); place(f, abs(dst), dst);
       return 0;
     }
     if (sk !== 'dir') return 0x7C;

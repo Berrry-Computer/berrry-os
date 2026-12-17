@@ -6,5 +6,9 @@ WINE_SITE_VERSION=701 # build-info: 05dcbecfa+ 2026-11-14 02:19 (site data: comp
 # until a berrry.app version >= 3fdef0cc2 exists -- then point the URL
 # there and keep the sha if it matches.
 WINE_ASSEMBLY_REV=3fdef0cc2
-WINE_WASM_URL=file://${ROOT}/build/wa-3fdef0cc2/build/wine-assembly.compat.wasm
-WINE_WASM_SHA256=6bd3371acd541ba6301fda2a32bb25ed8f6c971e46ce75f7cdefb8b1a1060955
+# Our fixes on top, until wine-assembly has them (then drop both lines):
+# cursor masks, console fill, CRT find attributes (Liquid War), _ftime.
+WINE_ASSEMBLY_PATCHES="wine-assembly-fill-console-character-a.patch wine-assembly-crt-finddata-normal.patch wine-assembly-ftime.patch wine-assembly-cursor-planes.patch"
+WINE_ASSEMBLY_TAG=-p1
+WINE_WASM_URL=file://${ROOT}/build/wa-3fdef0cc2-p1/build/wine-assembly.compat.wasm
+WINE_WASM_SHA256=5aa94784b5287c174cc586380594c5b27dd9c19fc19d3eaf7c3719ef93281796

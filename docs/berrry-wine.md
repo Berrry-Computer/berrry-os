@@ -356,7 +356,7 @@ the branch:
    The reference-ownership fix above (C borrows `__fns` / `__buffer`) is
    the likely cure; reopen with the program if it comes back.
 
-Imports still stubbed: of the 320 guest imports, 63 have no JS definition
+Imports still stubbed: of the 322 guest imports, 62 have no JS definition
 and are not served in C (gen-bind.py's native sets), so they fall to
 `_wine.js`'s logging stub that returns 0 (78 at the e8e4bd206 merge).
 Implemented since, from wine-assembly's hosts: `beep_*` (the ownership
@@ -364,7 +364,8 @@ protocol; `beep_start` answers ERROR_NOT_SUPPORTED, no tone output),
 `process_ctl` (op 11 = input-ready -> 1; no child processes otherwise),
 `input_pump_idle` (no held hover to complete here), `find_window` (-1, no
 shared desktop: the guest's own table answers; the stub's 0 hid a
-program's own windows), `di_mouse_receipt` (0, unarmed), `menu_*`.
+program's own windows), `di_mouse_receipt` (0, unarmed), `menu_*`, and
+`di_keyboard_buffer` (buffered keyboard input).
 A census of Diablo, Quake II, Half-Life, NFS II SE, Heroes II, SimCity
 2000, DX-Ball, StarCraft and the GDI samples on 2026-12-13 hit only those
 plus `play_sound` (Half-Life; needs a native-mixer one-shot voice, C side).
@@ -373,7 +374,7 @@ audio_mixer_get_peak, bass_music_{control,load},
 broadcast_registered_message, cmos_io, com_{create_instance,
 get_pending_dll,interface_operation,interface_result,is_initialized,
 localserver_information,proxy_stub,register_class_object,
-revoke_class_object}, da_image_{blit,resolve}, di_keyboard_buffer,
+revoke_class_object}, da_image_{blit,resolve},
 draw_animated_rects, draw_rect, draw_text, exit_windows, file_download,
 fs_file_attributes_ex, fs_set_volume_label, fs_volume_{label,serial,size},
 get_dialog_item, getclientrect_foreign, getwindowrect_foreign_retired,
@@ -1584,6 +1585,71 @@ not from their authors, so a grant has to be the author's own words
 To move a program in, record the grant (`license`, `redistributable: true`,
 `src`) in `lib/_wine_licenses.js` and add a row here.
 
+#### Store games
+
+Six free games from releases outside the wine-assembly site are listed in
+`lib/_wine_extras.js`. The generator `tools/wine/gen-extras.js` stages the
+projects' original release archives (URL + sha256 pinned in the script).
+Entries use the catalog format plus `v` (changes with a program's files; the
+`.installed` mark) and `loadable` (extra DLLs the guest may load). They are
+offered in both modes, but only once the list has a `base` URL. **The base is
+still empty**: nothing is uploaded, so a build shows 1 program in store mode
+and 47 in full mode. With a base, it shows 8 in store mode and 54 in full mode.
+
+| Game | Package | Terms (read in the files served) | Download | Runs (Mac, 2026-12-15) |
+| --- | --- | --- | --- | --- |
+| LMarbles 1.0.8 | its Windows zip with libsdl.org's SDL 1.2.15 and SDL_mixer 1.2.12 | GPL 2 or later, SDL LGPL 2.1, SDL_mixer zlib licence | 2,744,458 B | keyboard starts the tutorial puzzle. The cursor patch is in the pinned guest |
+| Flight of the Amazon Queen | floppy data + ScummVM 0.11.1 | freeware with redistribution allowed with the readme intact and no fee for the game itself, ScummVM GPL 2 | 32,986,340 B | named journal saves and 7-minute autosaves |
+| Beneath a Steel Sky | floppy data 1.3 + ScummVM 0.11.1 | same | 19,151,099 B | named saves and 1-minute autosaves |
+| Lure of the Temptress | lure 1.1 + ScummVM 0.11.1 | same | 17,518,374 B | F5 saves by name during gameplay. F7 lists the named save |
+| Tile World 1.3.2 | the Windows CCLPs archive with CCLP1, CCLP2, CCLP3 and the intro set | Tile World GPL 2, SDL LGPL 2.1, CCLP notices permit redistribution with contents intact | 7,192,847 B | keyboard selects a set and plays. Verified Key Pyramid, the first CCLP1-Lynx puzzle |
+| NetHack 3.4.3 | official Windows zip, GUI launcher | NetHack General Public License; the matching full source accompanies the binary | 4,894,931 B | dungeon, inventory and command help on the Mac host runner |
+| Liquid War 5.6.2 | official Windows zip with Allegro 4.1.12 | GPL 2 or later; Allegro giftware | 5,532,611 B | local match with mouse steering |
+
+SDL's DirectX driver ignores Win32 key messages and reads buffered
+DirectInput events. The host's `di_keyboard_buffer` now keeps transitions
+until the guest reads them. File enumeration preserves the spelling of
+new filenames, including the lowercase `.s` prefix that Amazon Queen
+requires to recognize a named save. The two autosaving games start with
+`-x`, which resumes the autosave and plays the intro when there is none.
+Amazon Queen saves every 7 minutes because a save during its intro resumes
+in the wrong place. Sound was measured in the three adventures and LMarbles
+with `BERRRY_PCM_CAPTURE`.
+
+Tile World uses SDL's windowed driver. The guest already updates
+`WS_VISIBLE` and queues paint for `SetWindowPos`. The host now mirrors the
+show and hide flags so the compositor can draw the window. The free level
+sets are the only level data in the package. The generator excludes
+`CHIPS.DAT`.
+
+Tried and held back (`hold` in `gen-extras.js`, `--held` builds them for
+another try; do not commit that list). Their licences are fine:
+
+| Game | What happens |
+| --- | --- |
+| WinBoard 4.2.7 + GNU Chess 4 | The local guest patch implements `_ftime`. WinBoard then creates its anonymous pipes and fails when the Berrry host cannot start GNU Chess through `process_spawn`. |
+
+**Licence duties.** The readme and licence files of each package are
+installed with it, plus the notices of the libraries linked into ScummVM
+(`C:\licences\`). The source archives are staged next to the binaries
+(`src/`, listed in `source.html`): GPL 2 section 3 accepts source offered from
+the same place as the binary, so upload both and keep both up. ScummVM's exe
+has libmad 0.15.1b and libmpeg2 0.4.1 (both GPL) linked in; how the versions
+were found is in the script. For NetHack, keep the complete matching
+3.4.3 source archive alongside its binary package under section 3(a) of
+the NetHack General Public License. The download box shows the credit and
+the address of `source.html` with a Source button. A long press on the icon
+opens the same information later.
+
+```bash
+node tools/wine/gen-extras.js            # stage build/wine-games/site/, write the list (--check: compare)
+python3 -m http.server -b 127.0.0.1 -d build/wine-games/site 8101   # local test:
+echo http://127.0.0.1:8101/ > <data>/wine/extras-base.txt           # overrides the base; hashes still checked
+node tools/wine/gen-extras.js --base https://HOST/PATH/   # after the upload: checks every hosted file, records the base
+```
+
+The archives and the staged site stay under `build/`, which git ignores.
+
 Site v701: 47 programs. On the host runner (`test-events.sh`, catalog
 scenario):
 
@@ -2226,6 +2292,19 @@ the wine-assembly checkout is still where `stage-data.py` gets fonts, icons
 and programs. `build-wine.sh` writes `wa.c`/`wa.h` atomically, and the glue
 objects depend on `wa.h`, because `sizeof(w2c_wa)` changes with the module.
 
+The local cursor fix in `tools/wine/patches/wine-assembly-cursor-planes.patch`
+applies to `3fdef0cc2`. In this revision CreateCursor stacks the XOR plane
+first even though CreateBitmap stores rows top-down. The guest interprets
+the transparent padding of SDL's cursor as opaque white.
+
+**Patches on the pin.** The lock's `WINE_ASSEMBLY_PATCHES` (files in
+`tools/wine/patches/`, applied in order) and `WINE_ASSEMBLY_TAG` (its own
+`build/wa-<rev><tag>` directory) put our fixes on top of the pinned revision;
+`build-guest-wasm.sh` applies them, regenerates the API tables, runs only the
+compile step, and checks the sha256. Since 2026-12-15 the pin carries four:
+cursor planes, `FillConsoleOutputCharacterA`, CRT find attributes, `_ftime`.
+Drop them once wine-assembly has them.
+
 Pin-bump checklist (from the e8e4bd206 move, where a changed meaning of an
 existing import, not a new one, broke Minesweeper):
 
@@ -2271,3 +2350,23 @@ objects apart), `BERRRY_WINE_SUFFIX` (runner name suffix);
 Tools needed: cmake + ninja (wabt), python3, clang; per target the NDK, Xcode +
 xcodegen, zig (Kindle). Nothing is installed
 globally; wabt and SIMDe are cloned into `build/third_party/`.
+
+#### Local game patches
+
+The pinned guest runs the NetHack GUI. Child dialogs such as inventory
+and command help draw into the main window's surface, which the host
+composites as a single layer.
+
+Liquid War's Allegro 4.1.12 calls CRT `_findfirst` before opening
+`data\lw.dat`. The guest used to pass through Win32's
+`FILE_ATTRIBUTE_NORMAL` bit, which Allegro excludes. The
+`crt-finddata-normal` patch converts that bit to CRT `_A_NORMAL` (zero),
+so the original datafile opens. Its catalog configuration uses mouse
+directions for the default human team; it was written before the buffered
+DirectInput keyboard worked, and the keyboard has not been tried since.
+
+These patches are applied to the pin ("Patches on the pin" above). The console
+patch shares the existing wide character fill, using the same byte
+representation as the ANSI console writer. The WinBoard patch writes the
+legacy 32-bit `_timeb` record from one wall-clock sample. It infers the
+standard timezone offset from the host's January and July offsets.

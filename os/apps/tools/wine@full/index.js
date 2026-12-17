@@ -307,7 +307,7 @@ function boot(env, exe, L) {
   try {
     guest = Wine.create({
       benchClock: !!bench,
-      loadable: app ? WineApps.catalog.loadable : null,
+      loadable: app ? WineApps.catalog.loadable.concat(app.loadable || []) : null,
       dlls: app ? WineApps.dlls(app) : null,
       importNames: env.wine.importNames(),
       importStats: !!(env.params && env.params.importStats),
@@ -487,7 +487,8 @@ function openApp(env, id) {
   var p = WineApps.plan(env, a);
   if (!p.queue.length) { launch(env, a.id); return; }
   if (netUnavailable(env)) { s.dialog = { kind: 'error', app: a, text: NET_OFFLINE_MSG }; return; }
-  if (p.total > ASK_BYTES) { s.dialog = { kind: 'confirm', app: a, bytes: p.total }; return; }
+  // A program with terms to show (the store games) always asks first.
+  if (p.total > ASK_BYTES || WineApps.license(id).credit) { s.dialog = { kind: 'confirm', app: a, bytes: p.total }; return; }
   fetchApp(env, a);
 }
 function fetchApp(env, a) {
@@ -1165,9 +1166,17 @@ function drawStartMenu(ctx, env, L) {
 
 // A Win98 message box over the desktop: why a program cannot run, asking
 // before a big download, the download's progress, or why it failed.
-function dialogContent(d) {
+function creditText(a, lic) {
+  return (a.partly ? 'Note: it ' + a.partly + '.\n' : '') + lic.credit + '\nLicences and source code: ' + WineApps.sourceUrl(a).replace(/^https?:\/\//, '');
+}
+function dialogContent(env, d) {
   var a = d.app, j = ui.job;
   if (d.kind === 'why') return { title: a.label, text: a.label + ' cannot run here: ' + a.why + '.', buttons: [['wine_dlg_cancel', 'OK']] };
+  var lic = WineApps.license(a.id), src = env.openUrl ? [['wine_dlg_src', 'Source']] : [];
+  if (d.kind === 'about') return { title: 'About ' + a.label, text: creditText(a, lic), buttons: src.concat([['wine_dlg_cancel', 'OK']]) };
+  if (d.kind === 'confirm' && lic.credit) return { title: 'Download ' + a.label,
+    text: a.label + ' needs ' + mb(d.bytes) + '. It is kept on this device and runs offline afterwards.\n' + creditText(a, lic),
+    buttons: [['wine_dlg_go', 'Download']].concat(src, [['wine_dlg_cancel', 'Cancel']]) };
   if (d.kind === 'confirm') return { title: 'Download ' + a.label,
     text: a.label + ' needs ' + mb(d.bytes) + ' from berrry.app (site v' + WineApps.catalog.version + '). It is kept on this device and runs offline afterwards.' +
       (a.partly ? ' Note: it ' + a.partly + '.' : '') + '\n' + SOURCES_NOTE,
@@ -1179,7 +1188,7 @@ function dialogContent(d) {
     buttons: [['wine_dlg_go', 'Retry'], ['wine_dlg_cancel', 'Cancel']] };
 }
 function drawDialog(ctx, env, L) {
-  var c = dialogContent(ui.dialog), z = L.z, fpx = fontPx(env, z, 11);
+  var c = dialogContent(env, ui.dialog), z = L.z, fpx = fontPx(env, z, 11);
   var w = Math.min(env.w - 2 * GAP, Math.max(320 * z, Math.round(env.w * 0.5)));
   var titleH = Math.max(18 * z, fpx + 8), btnH = Math.max(23 * z, L.phone ? 56 : 0), pad = Math.max(10 * z, GAP);
   ctx.setFont(fpx);
@@ -1459,8 +1468,14 @@ module.exports = {
       if (s.dialog) {
         if (kind !== 'tap') return kind === 'key' ? claimed() : false;
         if (hit === 'wine_dlg_cancel') { cancelFetch(); return claimed(); }
+        if (hit === 'wine_dlg_src') { WineApps.openSource(env, s.dialog.app); return claimed(); }
         if (hit === 'wine_dlg_go') { fetchApp(env, s.dialog.app); return claimed(); }
         return claimed();   // modal
+      }
+      // A long press on a store game's icon: its licence, credit and source.
+      if (kind === 'hold' && hit.indexOf('wine_app_') === 0) {
+        var held = WineApps.app(hit.slice('wine_app_'.length));
+        if (held && WineApps.license(held.id).credit) { s.dialog = { kind: 'about', app: held }; return claimed(); }
       }
       if (kind === 'tap') {
         if (hit.indexOf('wine_app_') === 0) { iconTap(env, hit.slice('wine_app_'.length)); return claimed(); }
@@ -1910,7 +1925,7 @@ function wineTree(env, F) {
   }
   if (s.dialog) {
     nodes.push(cut(T.canvas({ key: 'dialog', x: 0, y: 0, w: W, h: H, z: 64000, origin: 'widget', zones: true, transition: WIN_CUT,
-      deps: [W, H, L.tbY, L.z, JSON.stringify(dialogContent(s.dialog))],
+      deps: [W, H, L.tbY, L.z, JSON.stringify(dialogContent(env, s.dialog))],
       draw: function (c) { paper(c, !!F.single); drawDialog(c, env, L); } })));
   }
   return T.zstack({ key: 'wine' }, nodes);
