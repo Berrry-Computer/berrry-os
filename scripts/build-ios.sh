@@ -9,7 +9,13 @@ sdk="${1:-iphonesimulator}"
 shift || true
 bash tools/ios/build-command-frameworks.sh "$sdk"
 bash tools/ios/build-fx-framework.sh "$sdk"
-bash tools/ios/build-codex-framework.sh "$sdk"
+# BERRRY_IOS_SLIM=1: a phone-sized app (about 80 MB instead of 520): no
+# Codex (347 MB), no gh (37 MB), one Fx copy (one fx run at a time) and its
+# own derived data, so no test bundles left over from test runs. Each part
+# reports "not bundled" at run time when it is missing.
+slim="${BERRRY_IOS_SLIM:-0}"
+[[ "$slim" == 1 ]] && export BERRRY_GH=0
+[[ "$slim" == 1 ]] || bash tools/ios/build-codex-framework.sh "$sdk"
 [[ "${BERRRY_RG:-1}" == 0 ]] || bash tools/ios/build-ripgrep-framework.sh "$sdk"
 [[ "${BERRRY_LG2:-1}" == 0 ]] || bash tools/ios/build-lg2-framework.sh "$sdk"
 [[ "${BERRRY_GH:-1}" == 0 ]] || bash tools/ios/build-gh-framework.sh "$sdk"
@@ -86,7 +92,14 @@ store_args=()
 # pasteboard instead.
 group_args=()
 [[ "${BERRRY_APP_GROUP:-0}" == 1 ]] || group_args=("CODE_SIGN_ENTITLEMENTS=")
-xcodegen generate --spec hosts/ios/project.yml
+spec=hosts/ios/project.yml
+if [[ "$slim" == 1 ]]; then
+  # The same spec minus the frameworks slim leaves out (each a 3-line entry).
+  spec=hosts/ios/project.slim.yml
+  awk '/- framework: .*\/(CodexEmbedded|GhEmbedded|FxEmbedded[2-9])\.framework/ { skip = 3 }
+       skip > 0 { skip--; next } { print }' hosts/ios/project.yml > "$spec"
+fi
+xcodegen generate --spec "$spec"
 # The command frameworks are built arm64-only for the simulator; without this a
 # generic simulator build also links x86_64 and fails on missing ios_system symbols.
 arch_args=()
@@ -94,7 +107,7 @@ arch_args=()
 # BERRRY_IOS_CONFIG / BERRRY_IOS_ACTION (default Debug / build):
 # scripts/release-ios-testflight.sh os archives with Release / archive.
 xcodebuild -project hosts/ios/Berrry.xcodeproj -scheme Berrry -configuration "${BERRRY_IOS_CONFIG:-Debug}" \
-  -sdk "$sdk" -derivedDataPath "${BERRRY_IOS_DERIVED_DATA:-build/ios}" ${arch_args[@]+"${arch_args[@]}"} \
+  -sdk "$sdk" -derivedDataPath "${BERRRY_IOS_DERIVED_DATA:-build/ios$([[ "$slim" == 1 ]] && echo -slim)}" ${arch_args[@]+"${arch_args[@]}"} \
   ${wine_args[@]+"${wine_args[@]}"} \
   ${store_args[@]+"${store_args[@]}"} \
   ${group_args[@]+"${group_args[@]}"} \

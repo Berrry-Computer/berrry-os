@@ -95,6 +95,7 @@ os/data/.agent-handoff.json
 
 # Generated iOS project (source is hosts/ios/project.yml)
 hosts/ios/Berrry.xcodeproj/
+hosts/ios/project.slim.yml
 hosts/ios/JSBench/JSBench.xcodeproj/
 hosts/ios/Info.plist
 hosts/ios/Berrry.entitlements

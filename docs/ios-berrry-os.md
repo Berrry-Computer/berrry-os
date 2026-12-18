@@ -1180,6 +1180,13 @@ Choose the connected iPad in Xcode and Run. For a different signing team, pass
 The generated project and Info.plist are ignored; edit `project.yml` instead.
 Signing and installing do not require uninstalling an existing app.
 
+`BERRRY_IOS_SLIM=1` builds a phone-sized app: 87 MB instead of 523 MB (iPhone,
+Debug, with Wine). It leaves out Codex (347 MB), `gh` (37 MB) and Fx's three
+extra copies (one `fx` run at a time), and uses its own derived data
+(`build/ios-slim`), so test bundles from earlier test runs are not embedded.
+Each missing part reports "not bundled" when run. Install it with
+`xcrun devicectl device install app --device <udid> build/ios-slim/Build/Products/Debug-iphoneos/Berrry.app`.
+
 ### New device checklist
 
 Installing the app is not the whole setup. Without a workdir checkout the app
