@@ -800,6 +800,7 @@ function desktopIcons(env) {
   return WineApps.list().map(function (a) { return a.id; });
 }
 // Start menu: catalog programs already fetched, then the staged ones.
+var START_MIN = 8;
 function startItems(env) {
   var out = [];
   WineApps.list().forEach(function (a) { if (WineApps.installed(env, a)) out.push({ key: a.id, id: 'wine_sm_' + a.id }); });
@@ -808,6 +809,11 @@ function startItems(env) {
     for (var i = 0; i < all.length; i++) if (baseName(all[i]) === b) out.push({ key: all[i], id: 'wine_open_' + all[i] });
   });
   all.forEach(function (e) { if (FEATURED.indexOf(baseName(e)) < 0) out.push({ key: e, id: 'wine_open_' + e }); });
+  // Little or nothing downloaded yet: the desktop's first programs fill the
+  // menu up; a tap offers the download, as on their icons.
+  WineApps.list().forEach(function (a) {
+    if (out.length < START_MIN && !a.why && !WineApps.installed(env, a)) out.push({ key: a.id, id: 'wine_sm_' + a.id });
+  });
   return out;
 }
 
@@ -1119,6 +1125,12 @@ function drawStartMenu(ctx, env, L) {
   var w = 2 * inner + band + colW * cols;
   if (w > env.w - 4 * z) { colW = Math.floor((env.w - 4 * z - 2 * inner - band) / cols); w = 2 * inner + band + colW * cols; }
   var h = 2 * inner + 4 * z + perCol * rowH + (cols === 1 ? sepH : 0);
+  // Never shorter than the banner's name; the slack goes above Shut Down.
+  var bf = fontPx(env, z, 18);
+  ctx.setFont(bf, 'bold');
+  var slack = Math.max(0, Math.ceil(ctx.measureText('Berrry98').width) + 20 * z + 2 * inner - h);
+  ctx.setFont(fpx);
+  h += slack;
   var x = Math.max(0, Math.min(4 * z, env.w - w)), y = L.tbY - h;
   // box-shadow: 2px 2px 4px rgba(0,0,0,.3), as two soft bands
   ctx.setColor('#000000');
@@ -1136,14 +1148,13 @@ function drawStartMenu(ctx, env, L) {
       ctx.fillRect(bx, by + g, band, Math.min(z, bh - g));
     }
   }
-  var bf = fontPx(env, z, 18);
   ctx.setColor(HILITE); ctx.setFont(bf, 'bold');
   ctx.fillTextRotated('Berrry98', bx + band / 2 - bf / 2, by + bh - 10 * z, -Math.PI / 2);
   ctx.setFont(fpx);
   for (var j = 0; j < items; j++) {
     var c = Math.floor(j / perCol), r = j % perCol;
     var isShut = j === all.length;
-    var ix = bx + band + c * colW, iy = by + 2 * z + r * rowH + (isShut && cols === 1 ? sepH : 0);
+    var ix = bx + band + c * colW, iy = by + 2 * z + r * rowH + (isShut && cols === 1 ? sepH + slack : 0);
     var id = isShut ? 'wine_shutdown' : all[j].id;
     if (isShut && cols === 1) {
       ctx.setColor(SHADOW); ctx.fillRect(ix + 4 * z, iy - sepH + 3 * z, colW - 8 * z, z);
