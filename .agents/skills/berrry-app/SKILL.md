@@ -1,6 +1,6 @@
 ---
 name: berrry-app
-description: Build a new Berrry OS app/widget in QuickJS under os/apps/user/. Use whenever the user asks to create or prototype an app in this repository.
+description: Build a new Berrry OS app/widget in QuickJS. Use whenever the user asks to create or prototype an app in this repository, either a personal app (os/apps/user/) or one that ships with Berrry OS.
 ---
 
 # Building a Berrry OS User App
@@ -9,7 +9,9 @@ Berrry OS apps are **QuickJS CommonJS modules** rendered onto a native 2D pixel 
 
 ## 1. Where to put the app
 
-Put user apps under `os/apps/user/<name>@full/`:
+**Personal apps** (for this user's own device, the usual case when working on the phone) go under `os/apps/user/<name>@full/`. Apps that **ship with Berrry OS** go in the matching category instead (`os/apps/<category>/<name>@full/`, e.g. `os/apps/tools/`) and are listed in `home_launcher`'s `s.apps`. If it isn't clear which is meant, ask.
+
+For a personal app:
 
 - `os/apps/user/<name>@full/index.js` — the widget module
 - `os/apps/user/<name>@full/app.json` — optional launcher metadata:

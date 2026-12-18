@@ -4,7 +4,7 @@ Read `CLAUDE.md` first. It is the main project instruction file and the source o
 
 ## Building Berrry OS apps
 
-When the user asks to build an app in this repository, they mean a **Berrry OS QuickJS canvas widget** under `os/apps/user/<name>@full/index.js` — **never** a standalone web app, Node/Python server, or SQLite database app. Read `.agents/skills/berrry-app/SKILL.md` before writing a new app.
+When the user asks to build an app in this repository, they mean a **Berrry OS QuickJS canvas widget** — **never** a standalone web app, Node/Python server, or SQLite database app. Personal apps go under `os/apps/user/<name>@full/index.js`; apps that ship with Berrry OS go in their category under `os/apps/`. Read `.agents/skills/berrry-app/SKILL.md` before writing a new app.
 
 ## Local recommendations and live music
 

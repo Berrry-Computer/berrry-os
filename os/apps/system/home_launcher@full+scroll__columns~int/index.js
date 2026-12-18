@@ -1212,7 +1212,8 @@ module.exports = {
     // Android's VibeNativeActivity shows the system status bar while the soft
     // keyboard is up (so Gboard won't paint a #F0F0F7 strip over the cutout
     // row). Suppress Berrry's status text in that row so the two don't collide.
-    var showText = !(env.system && env.system.keyboardInset > 0);
+    // Other hosts (Kindle, iOS, desktop) show no second bar: keep it there.
+    var showText = !(env.system && env.system.platform === 'android' && env.system.keyboardInset > 0);
     var nodes = [{
       key: 'status', x: 0, y: 0, w: W, h: st.ruleY + 3, z: 10,
       deps: [W, showText, st.dateStr, st.dateX, st.timeStr, st.timeX, st.batStr, st.batX, st.y, st.ruleY],

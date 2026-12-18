@@ -136,7 +136,10 @@ function detectLocation(env) {
 
   var ls = _locState.get(st);
   if (ls) {
-    if (ls.gotFix || ls.fallbackStarted || c0.lat != null || c0.error) return;
+    if (ls.gotFix || ls.fallbackStarted) return;
+    // A saved location must not stop the wait for the grant dialog: the live
+    // fix starts only once the permission is seen here.
+    if (!(ls.permWaitUntil > 0) && (c0.lat != null || c0.error)) return;
     var now = Date.now();
     if (ls.permWaitUntil > 0) {
       if (now >= ls.permWaitUntil) {
@@ -262,6 +265,7 @@ function detectLocation(env) {
         prov.askPermission(env);
         ls.permWaitUntil = Date.now() + PERM_WAIT_MS;
         ls.permCheckAt = Date.now() + 500;
+        env.timeout(500);
       } else {
         ipFallback();
       }
