@@ -338,7 +338,7 @@ function _boxPathTail(path) {
 }
 
 // Jobs strip under the status line: what is running in the background
-// (playback, downloads, agents, a countdown), one row each. Hidden when empty.
+// (playback, downloads, a countdown), one row each. Hidden when empty.
 var JOBS_STRIP_MAX_ROWS = 3;
 
 function _jobDetail(j) {
@@ -347,10 +347,9 @@ function _jobDetail(j) {
 }
 
 // Rows the strip will draw: up to JOBS_STRIP_MAX_ROWS jobs, plus one "+N more".
-// skipKind drops one kind (the Claude page already lists live agent tabs).
-function _jobsStripRows(env, skipKind) {
-  var act = jobs.active(env);
-  if (skipKind) act = act.filter(function(j) { return j.kind !== skipKind; });
+// The dashboard already summarizes agent activity. Exclude it before counting overflow.
+function _jobsStripRows(env) {
+  var act = jobs.active(env).filter(function(j) { return j.kind !== "agent"; });
   if (!act.length) return { jobs: [], more: 0 };
   var shown = act.length > JOBS_STRIP_MAX_ROWS ? act.slice(0, JOBS_STRIP_MAX_ROWS) : act;
   return { jobs: shown, more: act.length - shown.length };
@@ -1046,8 +1045,7 @@ module.exports = {
     var contentY = statusRuleY + 3 + GAP;
     // Background jobs strip sits between the status rule and the page content
     // on every page; the grid row budget below shrinks by its height.
-    // The Claude page marks live agent tabs in its own session list.
-    var jobRows = _jobsStripRows(env, s.page === -1 ? 'agent' : null);
+    var jobRows = _jobsStripRows(env);
     var jobsStripH = _jobsStripHeight(env, jobRows);
     var jobsStripY = contentY;
     contentY += jobsStripH;
