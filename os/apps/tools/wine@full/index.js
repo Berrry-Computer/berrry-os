@@ -417,6 +417,14 @@ function loadRegistry(env, app) {
     var key = lowerKey(data, kv[0]), vals = key && data[key].values, name = vals && lowerKey(vals, kv[1]);
     if (name) { delete vals[name]; env.log('[wine] registry: ' + kv[1] + ' was saved without a MIDI device, dropped'); }
   });
+  // WordPad saved the 112x27 stub it used to open as (the smallest frame a
+  // window can have) and came back that size each time: forget it.
+  var wk = lowerKey(data, 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Applets\\Wordpad\\Options');
+  var wv = wk && data[wk].values, wn = wv && lowerKey(wv, 'FrameRect'), b = wn && wv[wn].data;
+  if (b && b.length === 16) {
+    var i32 = function (o) { return b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24; };
+    if (i32(8) - i32(0) <= 112 && i32(12) - i32(4) <= 27) { delete wv[wn]; env.log('[wine] registry: WordPad stub FrameRect dropped'); }
+  }
   WineApps.windowMin(app).forEach(function (kv) {
     var key = lowerKey(data, kv[0]);
     if (!key) data[key = kv[0]] = { values: {} };
