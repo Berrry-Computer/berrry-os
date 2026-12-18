@@ -281,7 +281,7 @@ function drawReply(ctx, env, s, n) {
   var fh = c ? 88 : 120;
   ctx.setFont(FONT.body);
   inputField(ctx, env, s, 'draft', { id: 'draft', managed: true, focused: true,
-    x: PAD, y: y, w: W, h: fh, multiline: true, maxLines: 4, placeholder: 'Write a reply' });
+    x: PAD, y: y, w: W, h: fh, multiline: true, prose: true, maxLines: 4, placeholder: 'Write a reply' });
   y += fh + 12;
 
   var bh = c ? 48 : 56, bw = 150;
@@ -403,7 +403,7 @@ module.exports = {
       if (s.view === 'reply') {
         if (hit && hit.indexOf('q:') === 0) { s.draft = QUICK[+hit.slice(2)] || ''; return true; }
         if (hit === 'send') return send(env, s, n);
-        var f = fieldInput(env, s, 'draft', { id: 'draft', focused: true, multiline: true });
+        var f = fieldInput(env, s, 'draft', { id: 'draft', focused: true, multiline: true, prose: true });
         if (f.submitted) return send(env, s, n);
         return f;
       }
