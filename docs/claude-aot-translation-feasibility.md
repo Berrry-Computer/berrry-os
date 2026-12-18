@@ -2108,6 +2108,55 @@ Next:
 - Continue with the seven both-runs heap loads. The largest group is the structure-table and property-cache reads of one function.
 - After strict `--help`, test `-p` with a user-provided credential, then the interactive TUI.
 
+### 7.z24 Round 26 — boxed arguments, cross-function passes, and extension fields
+
+**Method.** The round-23 control uses its original hot profile and a 9,000-body cap with cross-function passes. The round-26 capped comparison uses the extended profile from round 25. Each try has a budget of 1,800 seconds and runs strict and keep-going against the same raise in QuickJS with an empty home. Both-runs counts intersect the native executed-path sites with the keep-going function profile. During disk pressure, the generated program and QuickJS input were kept on a RAM disk mounted inside the private output directory.
+
+| Try | Strict / keep-going module bodies | Strict stop | Keep-going events / distinct stops | Executed sites / functions | Both-runs sites / functions | Raise / try |
+| --- | --- | --- | --- | --- | --- | --- |
+| Round 23 control, capped with cross-function passes | 210 / 1,002 | Multiple handlers after `ThrowAtSite.WordInRegister` | 128 / 46 | 1,263 / 212 | 96 / 39 | 304 s / 312 s |
+| Boxed arguments, capped | 377 / 1,007 | Heap load | 83 / 28 | 728 / 171 | 35 / 23 | 89 s / 94 s |
+| Boxed arguments, uncapped with cross-function passes | 377 / 1,007 | Heap load | 81 / 26 | 728 / 171 | 35 / 23 | 1,359 s / 1,389 s |
+| Extension fields, double loads, indexed refinement, uncapped | 377 / 1,007 | Heap load | 80 / 25 | 762 / 168 | 34 / 21 | 950 s / 985 s |
+| Constructor fallback and method scope, capped | 377 / 1,007 | Direct call beyond the reach cap | 82 / 27 | 758 / 166 | 30 / 19 | 80 s / 84 s |
+| Constructor fallback, method scope, and both extension read forms, uncapped | 377 / 1,007 | Runtime layout lookup finds no field at byte 24 | 79 / 24 | 750 / 165 | 22 / 18 | 1,073 s / 1,102 s |
+
+**Rules.**
+
+- **Boxed arguments.** The second argument of the boxed `Object.setPrototypeOf` call arrives in `x1` at a closure entry and passes straight through to the stub. The older use summary omitted `x1`, so the emitted closure left it out. The summary now takes the boxed stub's arity and includes its argument registers and receiver. The cache format carries a version so an older summary gets rebuilt. The one-function check emits the call with both arguments and no fallback. `m26-boxed-prototype` sets a prototype, reads an inherited value, then clears the prototype.
+- **Uncapped heap store.** The static slot supplying the heap-store receiver is filled by an initializer in the same body. The first pass sees an unknown layout when it reads the slot. In a one-function raise with the cross-function passes enabled, the recorded write supplies the layout and the reraised body clears the heap-store fallback.
+- **Object extensions.** The layout record describes fields stored in the extension separately from fields stored in the object cell. The boxed out-of-line store resolves the slot key against those fields. The corresponding guarded read uses the object's own data property and yields undefined for a missing slot. The original property-cache probe then sees a JS value and can use its generic path. The store probe clears the boxed stores and the read probe clears all seven fallbacks in its function, including four heap loads. The public canaries exercise optional field creation, replacement, and reads of absent, null, and zero values. The instruction forms were checked on the target image. [Extension layout](https://github.com/oven-sh/WebKit/blob/2a55c697/Source/JavaScriptCore/aot/object/AOTLayoutData.h), [packed storage](https://github.com/oven-sh/WebKit/blob/2a55c697/Source/JavaScriptCore/aot/object/AOTObject.h), [out-of-line stores](https://github.com/oven-sh/WebKit/blob/2a55c697/Source/JavaScriptCore/aot/stubs/AOTStubsFieldCreation.cpp)
+- **Double fields.** When a load goes into a double register and the receiver layout is unknown at compile time, the receiver's runtime layout resolves the field from the double slots at that offset. An unrecognized layout raises a fallback. The one-function check clears the floating-point load. `m26-double-field` covers whole, fractional, and missing values.
+- **Incremental pass indexing.** The uncapped comparison raised 129,175 bodies after refinement. Its first cross-function pass revisited 40,223 bodies. The raiser now looks up source and statistics by function and keeps their output order. On a 4,000-body comparison, the emitted JavaScript and fallback-site files were byte-identical. Wall time fell from 79.5 to 71.3 seconds and peak resident memory from 1.47 to 1.45 GiB.
+- **Method scope reads.** The scope written when several deferred methods are installed stays attached to their object and slot. A compressed scope read retrieves that cell independently of which methods are still installed. The one-function check clears the remaining compressed load. `m26-method-scope` checks saved methods and per-instance captures after a method is replaced.
+- **Constructor apply fallback.** A parent-function structure check leads to a generic call through `apply` on a miss. The raise takes that existing edge. The zero-count `CreateArguments` thunk produces an empty Arguments object for the call. The one-function check clears both fallbacks and the capped strict run continues into the next direct call. `m26-empty-apply` checks the same receiver with empty and populated arguments. [Arguments object implementation](https://github.com/oven-sh/WebKit/blob/2a55c697/Source/JavaScriptCore/aot/runtime/AOTCallOperations.cpp)
+- **Vector extension reads.** The second packed-field reader uses a byte-wise population count followed by a sum to locate a field farther into the extension. Both read forms use the logical field offset from the layout. The one-function check clears the heap loads and population-count fallbacks. `m26-extension-tail` covers reads after several optional fields have been added.
+
+The uncapped fields try reached a fixed point after raising 129,329 bodies and emitted 349 MiB. Its peak resident memory was 5.13 GiB, up from 4.08 GiB for the uncapped boxed-arguments try. The lower wall time also reflects the shared machine's changing load and the different rules. Its four both-runs heap loads were the constructor guard, the shared method scope, and the two reads in the vector extension sequence.
+
+**Statistics.**
+
+| | Round 25 capped | Round 25 uncapped first pass | Round 26 final uncapped |
+| --- | --- | --- | --- |
+| Strict stop | Boxed `Object.setPrototypeOf` | Heap store | Runtime layout lookup finds no field at byte 24 |
+| Module bodies entered, strict (of 1,046) | 377 | 8 | 377 |
+| Module bodies entered, keep-going | 1,007 | 1,002 | 1,007 |
+| Keep-going fallback events / distinct stops | 84 / 29 | 82 / 38 | 79 / 24 |
+| Executed-path fallback sites / functions | 729 / 172 | 747 / 178 | 750 / 165 |
+| Both-runs fallback sites / functions | 36 / 24 | 52 / 28 | 22 / 18 |
+| Both-runs `mem:heap-load` sites | 7 | 11 | 0 |
+| Uncapped bodies / generated size | — | 128,490 / 346 MiB | 129,338 / 349 MiB |
+| Corpus | 107/107 | 107/107 | 114/114 |
+| `--help` | Pending | Pending | Pending |
+
+The final uncapped run entered the direct callee missing from the capped run. Its strict stop is inside the callee's generated runtime field lookup. The final raise drained the reach queue, settled its cross-function passes, emitted 69,266 static slots, and peaked at 4.66 GiB resident memory. All seven added corpus programs passed on the bundled QuickJS runtime.
+
+Next:
+
+- Trace the receiver of the runtime field lookup through the direct caller and the callee's entry. The raised code reaches the lookup with a receiver that has no matching layout field at byte 24.
+- Re-rank the remaining both-runs sites after that stop. Untyped branches, direct calls with frames, and literal RegExp matches are two sites each in the final try.
+- After strict `--help`, test `-p` with a user-provided credential, then the interactive TUI.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
@@ -2131,3 +2180,4 @@ Next:
   13. Module yardstick (7.z19): trace the real binary under qemu-user with `aotcalltrace.c` and `execmin=N` (the first executable mapping of at least N bytes is the code), then `node modcount.mjs BIN ENTRIES [OUT]` counts the module bodies entered; the same script takes a raised run's `BUNAOT_PROFILE` file. Both outputs name the binary's functions: keep them in a scratch directory.
   14. Keep-going tries and the executed-path table (7.z20): add `--sites FILE` to step 9 (writes FILE, FILE.reach, FILE.host); run the raised program with `AOT_KEEP_GOING=1 AOT_KG_OUT=KG.json [AOT_KG_MAX=N]` for the stop list (measuring only; raise with `RAISE_KG=0` for a raise without the wrapper); then `node fbsites.mjs BIN FILE TRACE_PREFIX --out TABLE.tsv` with the step-13 trace of the real binary on the same arguments. All three outputs name the binary's functions: keep them in a scratch directory.
   15. Both-runs split (7.z21): `node fbsites.mjs BIN FILE TRACE_PREFIX --ran KG.kprof` keeps only the sites in functions the raised run entered (KG.kprof = the keep-going run's profile). One-function check of a rule: step 9 with `--reach-hot F --reach-max 1 --no-records --sites ONE.sites`.
+  16. Default full measurement (7.z24). Use step 9 with `--reach --reach-hot FILE --budget 1800 --no-records --sites SITES` and let the cross-function passes run. Use steps 13–15 to measure both runs. A capped comparison adds `--reach-max 9000` and sets `RAISE_MAX_PASSES=1`.
