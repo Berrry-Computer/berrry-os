@@ -2685,7 +2685,9 @@ function create(opts) {
     var w = topWindowAt(x, y);
     if (!w || disabled(w.hwnd)) return;
     if (w.z !== self.nextZ - 1) { w.z = self.nextZ++; updateDiKeyboardForeground(); }
-    if (!right && (w.style & 0x00C00000) === 0x00C00000 && e.nc_sysbutton_down &&
+    // A dialog's create call brings no style here (Calculator's main window is
+    // one): the guest's own hit test says whether its title buttons were hit.
+    if (!right && (w.isDialog || (w.style & 0x00C00000) === 0x00C00000) && e.nc_sysbutton_down &&
         (e.nc_sysbutton_down(w.hwnd, x, y) | 0)) { ptr.drag = { kind: 'sys' }; return; }
     var hit = e.hittest_sync ? e.hittest_sync(w.hwnd, x, y) | 0 : 1;
     if (!right && hit === 2) { ptr.drag = { kind: 'move', w: w, ox: x - w.x, oy: y - w.y, x0: w.x, y0: w.y }; return; }

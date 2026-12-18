@@ -192,8 +192,12 @@ var SCENARIOS = {
     tapAt(m.w - 60, m.h - 60); yield 400;
     check('notepad.menu.dismiss', !guest().menuOpen(), 'tap outside closes it');
     tapAt(20, 31); yield 400;
-    tapAt(36, 212); yield 300;
-    check('notepad.menu.exit', yield* gone(3000), 'File > Exit closes Notepad');
+    tapAt(36, 212); yield 1000;
+    // The text typed above is unsaved: Notepad asks first (Yes / No / Cancel).
+    var ask = guest() && guest().visibleRects().filter(function (r) { return r.dialog; }).pop();
+    check('notepad.menu.ask', !!ask, 'File > Exit asks to save');
+    if (ask) { var front = mainWin(); tapAt(ask.x + (ask.w >> 1) - front.x, ask.y + ask.h - 24 - front.y); yield 300; }
+    check('notepad.menu.exit', yield* gone(3000), 'No closes Notepad');
     yield* closeAny();
   },
 
@@ -750,6 +754,16 @@ SCENARIOS.catalog = function* () {
     check(name, !!how, '"' + title + '" ' + (how || 'still running'));
     if (!how) yield* closeAny();
   }
+};
+SCENARIOS.dialogx = function* () {
+  // Calculator's main window is a dialog: its title buttons must work too.
+  if (!(yield* launch('calc', null, 15000))) return check('dialogx', false, 'calc: no window (tools/wine/fetch-apps.js calc)');
+  yield 600; tapAt(mainWin().w - 48, 13); yield 800;
+  check('dialogx.min', guest() && mainWin() && mainWin().minimized, 'minimize');
+  yield* closeAny();
+  if (!(yield* launch('calc', null, 15000))) return check('dialogx', false, 'no second window');
+  yield 600; tapAt(mainWin().w - 14, 13);
+  check('dialogx.close', yield* gone(3000), 'the X closes Calculator');
 };
 // A command button (the web's touch-controls `command:`): a press posts one
 // WM_COMMAND with that id to the program's window. No v701 app has one
@@ -2061,7 +2075,7 @@ SCENARIOS.nfsaudio = function* () {
   }
 };
 
-var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'pad', 'command', 'mouse', 'touch2', 'cursor', 'audio', 'icons', 'desktop', 'calc', 'gpu', 'catalog'];
+var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'pad', 'command', 'mouse', 'touch2', 'cursor', 'audio', 'icons', 'desktop', 'calc', 'dialogx', 'gpu', 'catalog'];
 
 function* all(list) {
   for (var i = 0; i < list.length; i++) {
