@@ -46,7 +46,7 @@ A new app needs only this one file:
 | `features` | all false | `wine` (link the wasm2c guest), `angle` (bundle ANGLE on the Mac), `claudeHost`, `curlNative`, `linuxkit`, `bridge` (BCP socket stays on), `terminal` (default: on for `os`, off for a standalone app; see "Without the terminal"), `wineCatalog` (`"full"` default, or `"store"`: only redistributable programs, `docs/berrry-wine.md` "Store catalog"; `BERRRY_WINE_CATALOG=full` overrides it at build time) |
 | `capabilities` | see below | `{key: bool}` overrides applied to `env.capabilities` |
 | `mac` | `{}` | `category` (LSApplicationCategoryType), `window` (w, h, minW, minH) |
-| `ios` | `{}` | `displayName`, `orientations` |
+| `ios` | `{}` | `displayName`, `orientations`, `ipadToBottom` (on iPad the canvas runs under the home indicator, which hides itself; the app reads `env.screen.safeInsetBottom`) |
 | `description` | `""` | one line, for listings |
 | `_comment` | | ignored |
 

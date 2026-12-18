@@ -211,6 +211,11 @@ function layout(env) {
   var z = phone ? Math.max(1, Math.round(scale))
     : Math.max(1, Math.min(Math.floor(env.w / 640), Math.floor(env.h / 520)));
   var tbH = Math.max(28 * z, phone ? 44 : 0);
+  // A canvas that runs to a tablet's real bottom edge (safeInsetBottom): the
+  // taskbar stands on it, its buttons kept off the screen's rounded corners.
+  var edge = !phone && env.screen && env.screen.safeInsetBottom || 0;
+  var tbSide = Math.max(2 * z, Math.round(edge * 0.4)), tbFoot = Math.round(edge * 0.1);
+  tbH += tbFoot;
   // At least 640x480 on a phone too: programs assume it (Solitaire, a
   // 640x480 DirectDraw game), and the guest screen cannot grow later. A phone
   // fits the program's window to its width, so a wider desktop costs nothing.
@@ -220,7 +225,7 @@ function layout(env) {
   // change): the taskbar sits on top of it, so its keyboard toggle stays in
   // reach to put the keyboard away. The guest desktop keeps its size.
   var kb = !phone && env.system && env.system.keyboardInset > 0 ? Math.min(env.system.keyboardInset, Math.round(env.h / 2)) : 0;
-  return { phone: phone, z: z, tbH: tbH, gw: gw, gh: gh, tbY: env.h - kb - tbH };
+  return { phone: phone, z: z, tbH: tbH, tbSide: tbSide, tbFoot: tbFoot, gw: gw, gh: gh, tbY: env.h - kb - tbH };
 }
 
 // ---- on-screen controls ------------------------------------------------------
@@ -923,33 +928,33 @@ function drawDesktop(ctx, env, L) {
 }
 
 function drawTaskbar(ctx, env, L, s) {
-  var z = L.z, y = L.tbY, h = L.tbH, pad = 2 * z;
+  var z = L.z, y = L.tbY, h = L.tbH, pad = 2 * z, side = L.tbSide;
   ctx.setColor(FACE); ctx.fillRect(0, y, env.w, h);
   ctx.setColor(HILITE); ctx.fillRect(0, y + z, env.w, z);
-  var bh = h - 2 * pad - z, by = y + pad + z;
+  var bh = h - L.tbFoot - 2 * pad - z, by = y + pad + z;
   var fpx = fontPx(env, z, 11);
   ctx.setFont(fpx);
   // Start
   ctx.measureText('Start');
   var sw = Math.round(54 * z * Math.max(1, fpx / (11 * z)));
-  bevel(ctx, pad, by, sw, bh, z, !!s.startOpen);
-  drawWinLogo(ctx, pad + 4 * z, by + (bh - 11 * z) / 2, z);
+  bevel(ctx, side, by, sw, bh, z, !!s.startOpen);
+  drawWinLogo(ctx, side + 4 * z, by + (bh - 11 * z) / 2, z);
   ctx.setColor('#000000');
-  ctx.fillText('Start', pad + 19 * z, by + (bh - fpx) / 2);
-  ctx.fillText('Start', pad + 19 * z + 1, by + (bh - fpx) / 2);  // bold
-  env.hitZone(pad, by, sw, bh, 'wine_start');
+  ctx.fillText('Start', side + 19 * z, by + (bh - fpx) / 2);
+  ctx.fillText('Start', side + 19 * z + 1, by + (bh - fpx) / 2);  // bold
+  env.hitZone(0, by, side + sw, bh + L.tbFoot, 'wine_start');
   // Tray: clock, right-click, keyboard, fps
   var now = new Date();
   var clock = pad2(now.getHours()) + ':' + pad2(now.getMinutes());
   var cw = ctx.measureText(clock).width + 16 * z;
   var padBtn = !!guest;
   var trayW = cw + (padBtn ? 3 : 2) * bh + (s.showFps && guest ? 116 * z : 0);
-  var tx = env.w - pad - trayW;
+  var tx = env.w - side - trayW;
   ctx.setColor(SHADOW); ctx.fillRect(tx, by, trayW, z); ctx.fillRect(tx, by, z, bh);
   ctx.setColor(HILITE); ctx.fillRect(tx, by + bh - z, trayW, z); ctx.fillRect(tx + trayW - z, by, z, bh);
   ctx.setColor('#000000');
-  ctx.fillText(clock, env.w - pad - cw + 8 * z, by + (bh - fpx) / 2);
-  env.hitZone(env.w - pad - cw, by, cw, bh, 'wine_clock');
+  ctx.fillText(clock, env.w - side - cw + 8 * z, by + (bh - fpx) / 2);
+  env.hitZone(env.w - side - cw, by, cw, bh, 'wine_clock');
   var kx = tx + 2 * z;
   bevel(ctx, kx, by + z, bh - 2 * z, bh - 2 * z, z, !!s.kbd);
   drawKeyboardGlyph(ctx, kx + 4 * z, by + z + (bh - 2 * z - 10 * z) / 2, bh - 10 * z, 10 * z, z);
@@ -976,7 +981,7 @@ function drawTaskbar(ctx, env, L, s) {
   }
   // The running program
   if (guest && guestExe) {
-    var bx = pad + sw + 4 * z, bw = Math.min(160 * z, tx - bx - 4 * z);
+    var bx = side + sw + 4 * z, bw = Math.min(160 * z, tx - bx - 4 * z);
     if (bw > 40 * z) {
       var main = guest.mainWindow();
       bevel(ctx, bx, by, bw, bh, z, !(main && main.minimized));

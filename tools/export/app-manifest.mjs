@@ -98,6 +98,7 @@ export function appJson(m) {
   if (m.features.bridge) out.bridge = true;
   if (m.features.wine) out.wineCatalog = m.features.wineCatalog;
   if (m.mac.window) out.window = m.mac.window;
+  if (m.ios.ipadToBottom) out.ipadToBottom = true;
   return out;
 }
 

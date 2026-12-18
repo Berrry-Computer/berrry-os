@@ -279,6 +279,10 @@ static void trace_step(int kind, double ms) {
     // A placeholder until the engine reports back, so a second layout pass
     // does not start it twice.
     self.startErrorLabel = [[UILabel alloc] initWithFrame:self.bounds];
+    // Zero unless the canvas runs under the home indicator (berrry_canvas_to_bottom).
+    int bottomInset = (int)lround(self.safeAreaInsets.bottom * scale);
+    if (bottomInset > 0)
+        setenv("BERRRY_SCREEN_SAFE_INSETS", [NSString stringWithFormat:@"0,0,0,%d", bottomInset].UTF8String, 1);
     berrry_start(NSBundle.mainBundle.resourcePath.UTF8String, documents.UTF8String,
                  self.pixelWidth, self.pixelHeight, scale, ^(int ok) { [weak engineStarted:ok]; });
 }
@@ -549,6 +553,20 @@ static uint32_t berrry_edge_over(BerrryEdge e, uint32_t under) {
     if (unhandled.count) [super pressesBegan:unhandled withEvent:event];
 }
 @end
+// berrry-app.json "ipadToBottom" (docs/standalone-apps.md): on iPad the canvas
+// runs under the home indicator, to the screen's bottom edge; the app reads
+// env.screen.safeInsetBottom.
+static BOOL berrry_canvas_to_bottom(void) {
+    static BOOL on;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad) return;
+        NSData *data = [NSData dataWithContentsOfFile:[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"berrry-app.json"]];
+        NSDictionary *app = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        on = [app isKindOfClass:NSDictionary.class] && [app[@"ipadToBottom"] isEqual:@YES];
+    });
+    return on;
+}
 @interface BerrryController : UIViewController
 @property(nonatomic,strong) BerrryView *canvas;
 @property(nonatomic,strong) UIView *bottomFill;
@@ -589,9 +607,10 @@ static uint32_t berrry_edge_over(BerrryEdge e, uint32_t under) {
         [canvas.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
         [canvas.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
         [canvas.topAnchor constraintEqualToAnchor:safe.topAnchor],
-        [canvas.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor]]];
+        [canvas.bottomAnchor constraintEqualToAnchor:berrry_canvas_to_bottom() ? self.view.bottomAnchor : safe.bottomAnchor]]];
 }
 - (UIStatusBarStyle)preferredStatusBarStyle { return self.barStyle; }
+- (BOOL)prefersHomeIndicatorAutoHidden { return berrry_canvas_to_bottom(); }
 // iPad keyboards (Magic Keyboard, Smart Keyboard Folio) have no Escape key.
 // Command-[ is the iPadOS Back shortcut; it sends Escape, which blurs a
 // focused field or closes a sub-view before it pops the screen.
