@@ -2,6 +2,10 @@
 
 Read `CLAUDE.md` first. It is the main project instruction file and the source of truth for repository conventions, workflows, and current design notes.
 
+## Building Berrry OS apps
+
+When the user asks to build an app in this repository, they mean a **Berrry OS QuickJS canvas widget** under `os/apps/user/<name>@full/index.js` — **never** a standalone web app, Node/Python server, or SQLite database app. Read `.agents/skills/berrry-app/SKILL.md` before writing a new app.
+
 ## Local recommendations and live music
 
 User preference: present local recommendations in the existing full-screen widget, with a short prose answer and a terminal modal launcher. For live music, use the existing venue-fetch / build-schedule-day workflow in `data/source-registry/README.md`: fill venue data, inspect REGRESSED results, check aggregator leads, then build with `--write`. Fix missing or incorrect venue registry entries/handlers and rebuild; do not hand-patch schedule summaries. Use `app.schedule@full` with `combo=` (not `slug=`). Follow `docs/data-organization.md` for location, local date, captures, provenance, and verification. This preference applies to brief queries such as "live music today" too.
