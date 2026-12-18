@@ -755,6 +755,31 @@ SCENARIOS.catalog = function* () {
     if (!how) yield* closeAny();
   }
 };
+SCENARIOS.gametap = function* () {
+  // A tap on a DirectDraw game: the pointer arrives, the game runs, then the
+  // press and, later, the release (Caesar III's menu needs all three apart).
+  var Mouse = require('../../apps/tools/wine@full/_mouse.js'), M = Mouse._state, clock = M.clock, t = 1000, seen = [];
+  function fake(dd) {
+    return { mouseX: 0, mouseY: 0, exports: {}, windows: {},
+      visibleRects: function () { return [{ x: 0, y: 0, w: 800, h: 600, dd: dd }]; },
+      pointerMove: function (x, y) { this.mouseX = x; this.mouseY = y; seen.push('move'); },
+      pointerDown: function (x, y) { this.mouseX = x; this.mouseY = y; seen.push('down'); },
+      pointerUp: function () { seen.push('up'); } };
+  }
+  var v = { x: 0, y: 0, w: 800, h: 600, s: 1, src: { x: 0, y: 0, w: 800, h: 600 } }, cfg = { mode: 'direct' };
+  function tapOn(g, id) { Mouse.input(g, cfg, v, { kind: 'tap', hit: 'wine_win', touch: { x: 400, y: 175, gestureId: id } }, {}, {}, null); }
+  function frames(g, n) { for (var i = 0; i < n; i++) { t += 16; Mouse.tick(g, cfg, v, null, 1); seen.push('.'); } }
+  M.clock = function () { return t; };
+  try {
+    var g = fake(true);
+    Mouse.reset(); tapOn(g, 1); frames(g, 14);
+    check('gametap.order', /^move\.{2,}down\.{4,}up\.*$/.test(seen.join('')), seen.join(''));
+    seen = []; tapOn(g, 2); tapOn(g, 3); frames(g, 14);
+    check('gametap.twice', seen.join('').replace(/\./g, '') === 'downupdownup', seen.join(''));
+    seen = []; Mouse.reset(); tapOn(fake(false), 4);
+    check('gametap.window', seen.join('') === 'downup', 'an ordinary window gets it at once: ' + seen.join(''));
+  } finally { M.clock = clock; Mouse.reset(); }
+};
 SCENARIOS.keytap = function* () {
   // A typed key stays down long enough for a game that polls the key state.
   if (!(yield* launch('NOTEPAD.EXE'))) return;
@@ -2092,7 +2117,7 @@ SCENARIOS.nfsaudio = function* () {
   }
 };
 
-var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'pad', 'command', 'mouse', 'touch2', 'cursor', 'audio', 'icons', 'desktop', 'calc', 'dialogx', 'keytap', 'gpu', 'catalog'];
+var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'pad', 'command', 'mouse', 'touch2', 'cursor', 'audio', 'icons', 'desktop', 'calc', 'dialogx', 'keytap', 'gametap', 'gpu', 'catalog'];
 
 function* all(list) {
   for (var i = 0; i < list.length; i++) {

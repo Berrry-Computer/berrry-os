@@ -50,6 +50,10 @@
 'use strict';
 
 var TAP_SLOP = 10, DRAG_TAP_MS = 400, LONG_PRESS_MS = 550, LONG_PRESS_SLOP = 10;
+// A tap on a DirectDraw game, as a mouse does it: the pointer arrives, the
+// game sees it there (AIM), then the button goes down and stays down (HOLD).
+// Caesar III's menu ignores a press on a button it had not seen hovered.
+var AIM_MS = 40, HOLD_MS = 80, SLICES = 2;
 var TWO_TAP_MS = 350, WHEEL_STEP = 24;
 
 var Cursors = require('./_cursors.js');
@@ -60,6 +64,8 @@ var M = {
   lastTapAt: 0, longGid: -1, seenGid: -1, seenAt: 0, pendingUp: 0, last: null,
   hint: false, hintAt: 0,
   two: null,        // the two-finger gesture (observe())
+  tap: null,        // a game tap under way (gameTap())
+  aimGid: -1,       // the finger whose landing already moved the pointer
   spentGid: -1,     // the kernel gesture a second finger took over
 };
 
@@ -69,6 +75,7 @@ function now() { return M.clock ? M.clock() : Date.now(); }
 function reset() {
   M.gid = -1; M.mode = ''; M.down = false; M.lastTapAt = 0; M.longGid = -1;
   M.seenGid = -1; M.pendingUp = 0; M.last = null; M.remX = M.remY = 0; M.two = null;
+  M.tap = null; M.aimGid = -1;
 }
 
 // Ours, for programs the web gives no touch rule (merged under the
@@ -131,10 +138,45 @@ function moveBy(guest, cfg, v, dx, dy) {
   guest.pointerMove(nx, ny, { dx: ix, dy: iy });
 }
 
-function click(guest, p, button, holdMs) {
+// Is a DirectDraw game's window what shows at guest point p?
+function onGame(guest, p) {
+  var rs = guest.visibleRects ? guest.visibleRects() : [];
+  for (var i = rs.length - 1; i >= 0; i--) {
+    var r = rs[i];
+    if (p.x >= r.x && p.y >= r.y && p.x < r.x + r.w && p.y < r.y + r.h) return !!(r.dd || r.exclusive);
+  }
+  return false;
+}
+function gameTap(guest, p, button, holdMs, after) {
+  var c = cursor(guest), aim = c.x !== p.x || c.y !== p.y;
+  M.tap = { p: p, button: button, hold: Math.max(HOLD_MS, holdMs), after: after, down: !aim, at: now(), n: 0 };
+  if (aim) guest.pointerMove(p.x, p.y, null, true);   // an appearance, not travel
+  else guest.pointerDown(p.x, p.y, button);
+}
+// Once per render, before the guest's slice; `all` finishes it at once (the
+// next gesture has begun).
+function tapStep(guest, all) {
+  var t = M.tap;
+  if (!t) return;
+  t.n++;
+  if (!t.down && (all || t.n > SLICES && now() - t.at >= AIM_MS)) {
+    t.down = true; t.at = now(); t.n = 0;
+    guest.pointerDown(t.p.x, t.p.y, t.button);
+    if (!all) return;
+  }
+  if (!t.down || !all && (t.n < SLICES || now() - t.at < t.hold)) return;
+  M.tap = null;
+  guest.pointerUp(t.p.x, t.p.y, t.button);
+  if (t.after) t.after();
+}
+
+function click(guest, p, button, holdMs, after) {
+  tapStep(guest, true);
+  if (onGame(guest, p)) { gameTap(guest, p, button, Math.min(holdMs, 500), after); return; }
   guest.pointerDown(p.x, p.y, button);
   if (holdMs > 0) M.pendingUp = now() + Math.min(holdMs, 500);
   else guest.pointerUp(p.x, p.y, button);
+  if (after) after();
 }
 function flushUp(guest) {
   if (!M.pendingUp) return;
@@ -160,8 +202,16 @@ function edgeRelease(guest, cfg, v) {
 // off the live finger).
 function tick(guest, cfg, v, finger, scale) {
   if (M.pendingUp && now() >= M.pendingUp) flushUp(guest);
+  tapStep(guest, false);
   if (!finger || !v || finger.hit !== 'wine_win' || M.two || M.spentGid === finger.id) return;
   if (M.seenGid !== finger.id) { M.seenGid = finger.id; M.seenAt = now(); }
+  // A finger landing on a game moves the pointer there first, so a press
+  // that turns into a drag has been seen hovering too.
+  if (M.aimGid !== finger.id && !M.tap && !M.down) {
+    M.aimGid = finger.id;
+    var at = toGuest(v, finger.x0, finger.y0);
+    if (pick(guest, cfg, v) === 'direct' && onGame(guest, at)) guest.pointerMove(at.x, at.y, null, true);
+  }
   if (M.longGid === finger.id || (M.gid === finger.id && M.down)) return;
   var slop = LONG_PRESS_SLOP * (scale || 1);   // the web's CSS pixels
   if (Math.abs(finger.x - finger.x0) > slop || Math.abs(finger.y - finger.y0) > slop) {
@@ -191,6 +241,7 @@ function input(guest, cfg, v, ev, inp, s, finger) {
   // The first finger of a two-finger gesture: observe() owns it.
   if (gid === M.spentGid && gid !== -2) return true;
   if (M.pendingUp) flushUp(guest);
+  tapStep(guest, true);
   var p;
 
   if (kind === 'drag' || kind === 'dragend') {
@@ -251,8 +302,7 @@ function input(guest, cfg, v, ev, inp, s, finger) {
       return true;
     }
     p = toGuest(v, touch.x, touch.y);
-    click(guest, p, right ? 2 : 1, 0);
-    edgeRelease(guest, cfg, v);
+    click(guest, p, right ? 2 : 1, 0, function () { edgeRelease(guest, cfg, v); });
     return true;
   }
   return false;
@@ -316,8 +366,8 @@ function observe(guest, cfg, v, list, finger, scale) {
   var mode = pick(guest, cfg, v);
   if (mode === 'trackpad' && cfg.aimOnly) return;
   M.lastTapAt = 0;
-  click(guest, mode === 'trackpad' ? cursor(guest) : toGuest(v, T.ax, T.ay), 2, 0);
-  if (mode === 'direct') edgeRelease(guest, cfg, v);
+  click(guest, mode === 'trackpad' ? cursor(guest) : toGuest(v, T.ax, T.ay), 2, 0,
+    mode === 'direct' ? function () { edgeRelease(guest, cfg, v); } : null);
 }
 
 function end(guest, cfg, v) {
