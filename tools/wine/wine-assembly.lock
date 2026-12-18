@@ -1,5 +1,5 @@
-WINE_SITE_VERSION=701 # build-info: 05dcbecfa+ 2026-11-14 02:19 (site data: compat, registry seed, catalog)
-# Guest wasm: newer than any deployed site (newest site v701 = 05dcbecfa).
+WINE_SITE_VERSION=779 # site data: compat, registry seed, catalog (berrry.wine on 2026-12-18)
+# Guest wasm: newer than any deployed site (v701 = 05dcbecfa; guest not moved with v779).
 # Built from wine-assembly WINE_ASSEMBLY_REV (origin/main 2026-12-13) by
 # tools/wine/build-guest-wasm.sh (clone into build/wa-<rev> + its
 # tools/build.sh; build-wine.sh runs it when the file is missing). file://

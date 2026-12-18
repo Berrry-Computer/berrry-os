@@ -83,7 +83,11 @@ static void trace_step(int kind, double ms) {
     memset(g_trace_sum, 0, sizeof g_trace_sum); memset(g_trace_n, 0, sizeof g_trace_n);
     g_trace_slow = 0; g_trace_t0 = now;
 }
-@implementation BerrryView
+@implementation BerrryView {
+    uint32_t _rasterTop, _rasterBottom;      // the raster's left edge, first and last row
+    BerrryEdge _layerTop, _layerBottom;      // the layers over it (LayerPresenter.h)
+    BOOL _hasRaster;
+}
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
         self.backgroundColor = UIColor.whiteColor;
@@ -296,6 +300,14 @@ static void trace_step(int kind, double ms) {
     // env.layers draws through Core Animation: one CALayer per layer above the raster.
     self.layerPresenter = [[BerrryLayerPresenter alloc] initWithView:self];
     self.layerPresenter.pixelsPerPoint = scale;
+    _layerTop = _layerBottom = (BerrryEdge){ 0, 0, 0, 1 };
+    __weak typeof(self) weak = self;
+    self.layerPresenter.edgesChanged = ^(BerrryEdge top, BerrryEdge bottom) {
+        typeof(self) me = weak;
+        if (!me) return;
+        me->_layerTop = top; me->_layerBottom = bottom;
+        [me updateEdgeColors];
+    };
     berrry_set_layer_presenter(self.layerPresenter);
 #if DEBUG
     // UI tests open a screen without the simulator's deep-link prompt, which
@@ -439,9 +451,26 @@ static UIColor *berrry_rgba_color(uint32_t p) {
     return [UIColor colorWithRed:b[0]/255.0 green:b[1]/255.0 blue:b[2]/255.0 alpha:1];
 }
 - (void)reportEdgeColors:(const uint32_t *)pixels width:(int)width height:(int)height {
-    if (!self.edgeColorsChanged || width < 1 || height < 1) return;
+    if (width < 1 || height < 1) return;
     // Leftmost column: headers and footers draw inside PAD, the edge is background.
-    uint32_t top = pixels[0] | 0xFF000000u, bottom = pixels[(size_t)(height-1)*width] | 0xFF000000u;
+    _rasterTop = pixels[0]; _rasterBottom = pixels[(size_t)(height-1)*width];
+    _hasRaster = YES;
+    [self updateEdgeColors];
+}
+static uint32_t berrry_edge_over(BerrryEdge e, uint32_t under) {
+    const unsigned char *u = (const unsigned char *)&under;
+    uint32_t out = 0; unsigned char *o = (unsigned char *)&out;
+    o[0] = (unsigned char)lroundf(fminf(255, e.r + u[0] * e.through));
+    o[1] = (unsigned char)lroundf(fminf(255, e.g + u[1] * e.through));
+    o[2] = (unsigned char)lroundf(fminf(255, e.b + u[2] * e.through));
+    o[3] = 255;
+    return out;
+}
+// The raster's edge with the layers above it: an app drawn as layers leaves
+// the raster white (Berrry Wine's desktop had white strips around it).
+- (void)updateEdgeColors {
+    if (!self.edgeColorsChanged || !_hasRaster) return;
+    uint32_t top = berrry_edge_over(_layerTop, _rasterTop), bottom = berrry_edge_over(_layerBottom, _rasterBottom);
     if (top == self.topEdge && bottom == self.bottomEdge) return;
     self.topEdge = top; self.bottomEdge = bottom;
     self.edgeColorsChanged(berrry_rgba_color(top), berrry_rgba_color(bottom));

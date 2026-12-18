@@ -1650,6 +1650,17 @@ node tools/wine/gen-extras.js --base https://HOST/PATH/   # after the upload: ch
 
 The archives and the staged site stay under `build/`, which git ignores.
 
+**Site data v779 (2026-12-18), 53 programs**; the guest wasm was not moved.
+New: Heroes III, Caesar III, Age of Empires, Red Alert, Elasto Mania, GTA 2.
+On the Mac host runner the first five open and reach a title screen or menu
+(play, sound and saving not tried); GTA 2 exits with code 8 while
+`d3ddll.dll` loads and is noted in `tools/wine/catalog-notes.json`. The
+older programs were not rerun against the v779 data. Two generator rules came
+with it: a name with spaces may be published with underscores
+(`gta2_manager.exe`), and `vfsPaths` lists one file under several guest
+paths (Heroes III's LODs, stored once per path). The six have no licence
+review yet, so a store build leaves them out.
+
 Site v701: 47 programs. On the host runner (`test-events.sh`, catalog
 scenario):
 
@@ -2284,7 +2295,7 @@ on 2026-12-13); `build-wine.sh` runs it when the file is missing.
 `WINE_ASSEMBLY_REPO=/path/to/wine-assembly` clones a local checkout
 instead of GitHub. Once a berrry.app version >= 3fdef0cc2 is deployed, point
 the URL there and keep the sha256 if it matches. Site data (catalog,
-compat, registry seed) stays v701 (build `05dcbecfa+`, 2026-11-14).
+compat, registry seed) stayed v701 (build `05dcbecfa+`, 2026-11-14) until 2026-12-18, then v779.
 To move, put another version's URL and sha256 in the lock
 (`curl -sI <url>` shows it as the etag), rebuild and rerun the programs.
 `WINE_WASM=/path/to/x.compat.wasm` builds a local wine-assembly build instead;

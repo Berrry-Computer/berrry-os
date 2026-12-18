@@ -166,6 +166,36 @@ static CGImageRef image_from_item(const LayerSceneItem *it) {
     [self.images removeAllObjects];
 }
 
+/* The layers' color over the raster at one screen pixel. GL surfaces are not
+ * read back; they count as see-through. */
+static BerrryEdge edge_at(const LayerSceneItem *items, int count, float x, float y) {
+    BerrryEdge e = { 0, 0, 0, 1 };
+    for (int i = 0; i < count; i++) {
+        const LayerSceneItem *it = &items[i];
+        if (it->gl_surface > 0 || !it->pixels || it->tex_w <= 0 || it->tex_h <= 0) continue;
+        if (it->clipped && (x < it->clip[0] || y < it->clip[1] || x >= it->clip[2] || y >= it->clip[3])) continue;
+        float det = it->a * it->d - it->b * it->c;
+        if (fabsf(det) < 1e-6f) continue;
+        float dx = x - it->tx, dy = y - it->ty;
+        float u = (it->d * dx - it->c * dy) / det, v = (it->a * dy - it->b * dx) / det;
+        if (!(u >= 0 && v >= 0 && u < it->tex_w && v < it->tex_h)) continue;
+        const uint8_t *p = (const uint8_t *)it->pixels + ((size_t)v * it->tex_w + (size_t)u) * 4;
+        float alpha = p[3] / 255.0f * it->opacity, keep = 1 - alpha;
+        e.r = e.r * keep + p[0] * alpha;
+        e.g = e.g * keep + p[1] * alpha;
+        e.b = e.b * keep + p[2] * alpha;
+        e.through *= keep;
+    }
+    return e;
+}
+
+- (void)reportEdges:(const LayerSceneItem *)items count:(int)count {
+    if (!self.edgesChanged) return;
+    for (int i = 0; i < count; i++) if (items[i].slot < 0) return;  // page swipe
+    float bottom = (float)floor(self.view.bounds.size.height * self.pixelsPerPoint) - 0.5f;
+    self.edgesChanged(edge_at(items, count, 0.5f, 0.5f), edge_at(items, count, 0.5f, bottom));
+}
+
 - (int)present:(const LayerSceneItem *)items count:(int)count {
     BerrryLayerHostView *view = self.view;
     if (!view) return 0;
@@ -173,6 +203,7 @@ static CGImageRef image_from_item(const LayerSceneItem *it) {
     // The engine's clock drives every in-between frame; CA must not tween.
     [CATransaction setDisableActions:YES];
     if (!CGRectEqualToRect(self.container.frame, view.bounds)) self.container.frame = view.bounds;
+    [self reportEdges:items count:items ? count : 0];
     if (!items || count <= 0) {
         [self takeDown];
         [CATransaction commit];

@@ -25,9 +25,15 @@ typedef NSView BerrryLayerHostView;
 #endif
 #include "../../engine/layers/layer_engine.h"
 
+typedef struct { float r, g, b, through; } BerrryEdge;
 @interface BerrryLayerPresenter : NSObject
 /* Layers go into a container at the bottom of `view`'s layer, under any
  * native subviews. `view` must be the canvas showing the engine's raster. */
+// What the layers show at the canvas's top-left and bottom-left pixel: their
+// color (premultiplied 0..255) and how much of the raster below comes through
+// (1 = no layer there). The iOS host colors the strips outside the safe area
+// with it. Not called while a page swipe's bands are up.
+@property(nonatomic,copy) void (^edgesChanged)(BerrryEdge top, BerrryEdge bottom);
 - (instancetype)initWithView:(BerrryLayerHostView *)view;
 /* How many raster pixels one point holds (the screen scale). */
 @property(nonatomic) CGFloat pixelsPerPoint;

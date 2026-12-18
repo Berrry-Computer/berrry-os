@@ -111,6 +111,14 @@ async function published(rel) {
   }
   return parts ? { size: SIZES[rel] || size, parts } : null;
 }
+// The path the site serves a file at. Some file names with spaces are
+// published with underscores (v779: "gta2 manager.exe" is gta2_manager.exe)
+// while lib/apps.js keeps the original name; the guest path keeps it too.
+async function served(rel) {
+  if (!/ /.test(rel) || await head(rel) || await head(rel + '.part000')) return rel;
+  const u = rel.replace(/ /g, '_');
+  return await head(u) || await head(u + '.part000') ? u : rel;
+}
 // sha256 of a published file as the app receives it (parts joined in order),
 // or undefined for .html (never byte-stable, see above).
 const shaFile = path.join(CACHE, 'sha256.json');
@@ -459,12 +467,13 @@ async function main() {
     for (const d of a.dlls || []) add(d.includes('/') ? d : (reg.dllPath(d) || `${exeDir}/${d}`));
     for (const f of a.files || []) {
       if (typeof f === 'string') add(f);
-      else if (f && f.url) add(f.url, f.vfsPath);
+      // vfsPaths: one file the program opens under several names (Heroes III's LODs)
+      else if (f && f.url) for (const p of f.vfsPaths || [f.vfsPath]) add(f.url, p);
     }
     let seedReg = null;
     if (a.localFileManifest) {
       try {
-        const m = JSON.parse(await get(a.localFileManifest));
+        const m = JSON.parse(await get(await served(a.localFileManifest)));
         const dir = path.posix.dirname(a.localFileManifest);
         for (const f of m.files || []) add(`${dir}/${f.url}`, f.vfsPath);
         // The manifest's registry block is what the program's installer would
@@ -485,7 +494,7 @@ async function main() {
     while (queue.length) {
       const [url] = queue.shift();
       let info;
-      try { info = peInfo(await get(url, { binary: true })); } catch (e) { info = null; }
+      try { info = peInfo(await get(await served(url), { binary: true })); } catch (e) { info = null; }
       if (!info) continue;
       if (url === a.exe) exeKind = info.kind;
       if (info.kind === 'ne') { neNames.push(...info.imports); continue; }
@@ -520,8 +529,8 @@ async function main() {
     }
     // publish check + sizes
     const files = await pool(list, 8, async ([url, g]) => {
-      const pub = await published(url);
-      return pub ? { u: url, p: g, n: pub.size, k: pub.parts || undefined, h: await sha(url, pub.parts, pub.size) }
+      const u = await served(url), pub = await published(u);
+      return pub ? { u, p: g, n: pub.size, k: pub.parts || undefined, h: await sha(u, pub.parts, pub.size) }
         : { u: url, p: g, missing: true };
     });
     // Shortcuts, docs and DOS batch files in an installed tree (Hexen II's

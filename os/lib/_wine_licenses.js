@@ -73,6 +73,12 @@ var L = {
   nfs2se_glide_demo: { license: 'commercial', cat: 'd', store: 'exclude', by: 'Electronic Arts (demo)', src: 'no terms in the staged files (the NFS III demo licence forbids distribution to third parties)' },
   nfs3_glide_demo: { license: 'commercial', cat: 'd', store: 'exclude', by: 'Electronic Arts (demo)', src: 'Setup/english/license.txt: "You may not distribute copies of the Software to third parties."' },
   simcity2000_demo: { license: 'commercial', cat: 'd', store: 'exclude', by: 'Maxis (demo; rights now Electronic Arts)', src: 'no terms in the staged files' },
+  heroes3_demo: { license: 'commercial', cat: 'd', store: 'exclude', by: 'New World Computing / 3DO (demo; rights now Ubisoft)', src: 'terms not reviewed (added with site v779, 2026-12-18)' },
+  caesar3_demo: { license: 'commercial', cat: 'd', store: 'exclude', by: 'Impressions Games / Sierra (demo)', src: 'terms not reviewed (added with site v779, 2026-12-18)' },
+  red_alert_95_demo: { license: 'commercial', cat: 'd', store: 'exclude', by: 'Westwood Studios (demo; rights now Electronic Arts)', src: 'terms not reviewed (added with site v779, 2026-12-18)' },
+  gta2_demo: { license: 'commercial', cat: 'd', store: 'exclude', by: 'DMA Design / Rockstar Games (demo)', src: 'terms not reviewed (added with site v779, 2026-12-18)' },
+  elasto_mania_sw: { license: 'commercial', cat: 'd', store: 'exclude', by: 'Balazs Rozsa (shareware)', src: 'terms not reviewed (added with site v779, 2026-12-18)' },
+  aoe1: { license: 'microsoft', cat: 'e', store: 'exclude', by: 'Ensemble Studios / Microsoft (trial)', src: 'terms not reviewed (added with site v779, 2026-12-18)' },
   moorhuhn: { license: 'commercial', cat: 'd', store: 'exclude', by: 'Phenomedia / Art Department', src: 'candidates/moorhuhn/.candidate-source.json: 1.0 retail (archive.org moorhuhn_1__2_with_addins)' },
   hexen2_demo: { license: 'commercial', cat: 'd', store: 'exclude', by: 'Raven Software / Activision (demo)', src: 'HEXEN II SUBLICENSE.doc: may not "distribute or otherwise transfer this Program ... without the express prior written consent of Activision"' },
   // Funpack Software shareware (1999-2000): the four exes time out ("Your
