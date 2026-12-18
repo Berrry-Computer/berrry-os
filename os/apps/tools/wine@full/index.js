@@ -598,6 +598,27 @@ function keyOf(input) {
   return { key: key, text: text, alt: !!input.alt };
 }
 
+// A soft keyboard reports a typed key, not a press and a release. The key
+// stays down for a finger's length, and for two guest slices: a game that
+// polls the key state (Elasto Mania, DirectInput) never saw a key that went
+// down and up at once. The held keys live on the guest, so they end with it.
+var KEY_TAP_MS = 100, KEY_TAP_STEPS = 2;
+function tapKey(vk, ch, alt) {
+  releaseTaps(vk);   // the same key again: its first press ends here
+  guest.key(vk, true, ch, alt);
+  (guest.tapKeys = guest.tapKeys || []).push({ vk: vk, alt: alt, at: Date.now(), steps: 0 });
+}
+// Let go of the typed keys whose time is up; with a vk, of that key now.
+function releaseTaps(vk) {
+  if (!guest || !guest.tapKeys || !guest.tapKeys.length) return;
+  var now = Date.now();
+  guest.tapKeys = guest.tapKeys.filter(function (k) {
+    if (vk ? k.vk !== vk : k.steps++ < KEY_TAP_STEPS || now - k.at < KEY_TAP_MS) return true;
+    guest.key(k.vk, false, 0, k.alt);
+    return false;
+  });
+}
+
 function sendKey(k) {
   // One event can carry several characters: keys injected faster than a
   // frame coalesce, and an IME commits a whole word at once. Type each one
@@ -630,7 +651,7 @@ function sendKey(k) {
   // character already went through the Alt layer (the Minimal Phone types
   // digits as Alt+letter), so it stays a plain WM_CHAR.
   var alt = !!k.alt && !ch;
-  if (vk) { guest.key(vk, true, ch, alt); guest.key(vk, false, 0, alt); return true; }
+  if (vk) { tapKey(vk, ch, alt); return true; }
   if (ch) { guest.typeChar(ch); return true; }
   return false;
 }
@@ -1627,6 +1648,7 @@ function step(env) {
     mark(F, JsProf.PH.TICK, 0);
     // Keys the pad holds, repeats or lets go reach the guest before its slice.
     Pad.tick(guest, padSpec() || Pad.DEFAULT, band, band ? padFingers(env, band) : null);
+    releaseTaps();
     observeMouse(env);
     Mouse.tick(guest, mouseCfg(env), guest.view, padFinger(env), env.scale || 1);
     deskPump(env);

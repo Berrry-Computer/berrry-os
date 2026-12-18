@@ -755,6 +755,23 @@ SCENARIOS.catalog = function* () {
     if (!how) yield* closeAny();
   }
 };
+SCENARIOS.keytap = function* () {
+  // A typed key stays down long enough for a game that polls the key state.
+  if (!(yield* launch('NOTEPAD.EXE'))) return;
+  yield 400;
+  var t0 = Date.now(), down = 0, up = 0;
+  key('h', 'h');
+  while (Date.now() - t0 < 1500 && !up) {
+    yield 10;
+    var on = !!guest().keys[0x48];
+    if (on) down = Date.now() - t0; else if (down) up = Date.now() - t0;
+  }
+  check('keytap.held', down >= 80, 'down until ' + down + ' ms');
+  check('keytap.released', up > 0 && up < 1000, 'up by ' + up + ' ms');
+  key('l', 'lle'); yield 400;
+  check('keytap.repeat', textLen() === 4, 'h + lle typed: ' + textLen() + ' characters');
+  yield* closeAny();
+};
 SCENARIOS.dialogx = function* () {
   // Calculator's main window is a dialog: its title buttons must work too.
   if (!(yield* launch('calc', null, 15000))) return check('dialogx', false, 'calc: no window (tools/wine/fetch-apps.js calc)');
@@ -2075,7 +2092,7 @@ SCENARIOS.nfsaudio = function* () {
   }
 };
 
-var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'pad', 'command', 'mouse', 'touch2', 'cursor', 'audio', 'icons', 'desktop', 'calc', 'dialogx', 'gpu', 'catalog'];
+var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'pad', 'command', 'mouse', 'touch2', 'cursor', 'audio', 'icons', 'desktop', 'calc', 'dialogx', 'keytap', 'gpu', 'catalog'];
 
 function* all(list) {
   for (var i = 0; i < list.length; i++) {
