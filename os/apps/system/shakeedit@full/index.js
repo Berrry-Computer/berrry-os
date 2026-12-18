@@ -244,18 +244,45 @@ function snapshot(ctx, env, p) {
   var sourceParams = p.sourceParams || {};
   var key = p.spec + '|' + JSON.stringify(sourceParams) + '|' + env.w + 'x' + env.h;
   if (_snap && _snap.key === key) return;
+  var captured = env.cacheShared && env.cacheShared('_shakeSnapshot');
+  if (captured && captured.spec === p.spec && captured.img &&
+      captured.img.width === env.w && captured.img.height === env.h) {
+    env.cacheShared('_shakeSnapshot', null);
+    _snap = { key: key, img: captured.img, mode: 'live screen capture with annotations' };
+    return;
+  }
   ctx.clear(THEME.bg);
   if (p.spec && !/^app\.shakeedit@/.test(p.spec)) {
     try { env.render(p.spec, { x: 0, y: 0, w: env.w, h: env.h, embedded: true, params: sourceParams }); }
     catch (e) { env.log('shakeedit: snapshot ' + e); }
   }
-  _snap = { key: key, img: ctx.getImageData(0, 0, env.w, env.h) };
+  _snap = { key: key, img: ctx.getImageData(0, 0, env.w, env.h), mode: 'embedded app render with annotations' };
 }
 
 function drawScreen(ctx, env, s, sel) {
   if (_snap) ctx.putImageData(_snap.img, 0, 0);
   else ctx.clear(THEME.bg);
   for (var i = 0; i < s.marks.length; i++) drawMark(ctx, s.marks[i], i + 1, i === sel);
+}
+
+function drawPreview(ctx, env, s, maxH) {
+  ctx.clear(THEME.bg);
+  if (!_snap || !_snap.img || !ctx.drawImage) { drawScreen(ctx, env, s, -1); return; }
+  var img = _snap.img, iw = img.width || env.w, ih = img.height || env.h;
+  var pad = 8, aw = Math.max(1, env.w - pad * 2), ah = Math.max(1, maxH - pad * 2);
+  var scale = Math.min(aw / iw, ah / ih);
+  var pw = Math.round(iw * scale), ph = Math.round(ih * scale);
+  var px = Math.round((env.w - pw) / 2), py = Math.round((maxH - ph) / 2);
+  ctx.drawImage(img, px, py, pw, ph);
+  ctx.setColor(THEME.ink); ctx.setLineWidth(1);
+  ctx.strokeRect(px, py, pw, ph);
+  if (s.marks && s.marks.length && ctx.save && ctx.translate && ctx.scale && ctx.restore) {
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.scale(pw / iw, ph / ih);
+    for (var i = 0; i < s.marks.length; i++) drawMark(ctx, s.marks[i], i + 1, false);
+    ctx.restore();
+  }
 }
 
 // ---- hand-off --------------------------------------------------------------
@@ -271,7 +298,7 @@ function saveContext(env, base, screenshot) {
     navigation: p.sourceNavigation || null,
     viewport: { width: env.w, height: env.h },
     screenshot: screenshot ? VIBE_DATA + '/' + screenshot : null,
-    screenshotMode: 'embedded app render with annotations',
+    screenshotMode: (_snap && _snap.mode) || 'embedded app render with annotations',
     request: String(s.note || '').trim(),
     annotations: s.marks
   };
@@ -524,8 +551,8 @@ function renderMark(ctx, env, s) {
 }
 
 function renderConfirm(ctx, env, s, p) {
-  drawScreen(ctx, env, s, -1);
   var top = sheetTop(env), W = env.w, H = env.h;
+  drawPreview(ctx, env, s, top);
   ctx.setColor(THEME.bg); ctx.fillRect(0, top, W, H - top);
   ctx.setColor(THEME.ink); ctx.fillRect(0, top, W, RULE * 2);
   env.hitZone(0, 0, W, top, 'peek');                      // the app above is a picture

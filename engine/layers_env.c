@@ -1887,6 +1887,34 @@ static int nav_transition_held(Runner *r, int direction) {
     return started;
 }
 
+int berrry_capture_screen_pixels(Runner *r, uint32_t **out_pixels, int *out_w, int *out_h) {
+    if (!r || !r->base || r->width <= 0 || r->height <= 0 || !out_pixels) return 0;
+    size_t npix = (size_t)r->width * (size_t)r->height;
+    uint32_t *copy = (uint32_t *)malloc(npix * sizeof(uint32_t));
+    if (!copy) return 0;
+    if (r->layers_external && r->layers) {
+        uint32_t *saved = (uint32_t *)malloc(npix * sizeof(uint32_t));
+        if (!saved) { free(copy); return 0; }
+        memcpy(saved, r->base, npix * sizeof(uint32_t));
+        LayerEngine *e = r->layers;
+        layers_lock();
+        int locked = lock_outside_frame(e);
+        layers_sync_fb(r);
+        layer_engine_bake_cards(e, berrry_engine_host()->app_gl_read);
+        if (locked) app_leave(e);
+        layers_unlock();
+        memcpy(copy, r->base, npix * sizeof(uint32_t));
+        memcpy(r->base, saved, npix * sizeof(uint32_t));
+        free(saved);
+    } else {
+        memcpy(copy, r->base, npix * sizeof(uint32_t));
+    }
+    *out_pixels = copy;
+    if (out_w) *out_w = r->width;
+    if (out_h) *out_h = r->height;
+    return 1;
+}
+
 static int wait_ms_held(Runner *r) {
     LayerEngine *e = r ? r->layers : NULL;
     if (!e) return -1;
