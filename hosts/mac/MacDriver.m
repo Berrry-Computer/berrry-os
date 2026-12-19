@@ -17,6 +17,7 @@
  *                           it); NAME as for key, or F1-F12, Space, a letter
  *   keyhold NAME MS         press, auto-repeat every 50 ms, release after MS
  *   move X Y                the pointer moves there, no button (hover)
+ *   cursor X Y              print whether the Mac pointer is hidden there
  *   rclick X Y [MS]         right button down, up after MS (default 120)
  *   scroll X Y DX DY [N]    a trackpad scroll gesture of N steps (default 8)
  *   pinch X Y SCALE [N]     trackpad magnify to SCALE over N steps
@@ -307,6 +308,12 @@ static void swap_iosurfaces(CALayer *layer, NSMutableArray *swapped) {
                 context:nil eventNumber:0 clickCount:0 pressure:0];
             [self.view mouseMoved:event];
             [self after:30]; return;
+        }
+        if ([cmd isEqual:@"cursor"]) {
+            NSPoint p = [self.view convertPoint:window_point(self.window, v[0], v[1]) fromView:nil];
+            printf("cursor %g %g: %s\n", v[0], v[1], [self.view hidesCursorAt:p] ? "hidden" : "shown");
+            fflush(stdout);
+            continue;
         }
         if ([cmd isEqual:@"rclick"]) {
             double rx = v[0], ry = v[1], ms = a.count > 2 ? v[2] : 120;

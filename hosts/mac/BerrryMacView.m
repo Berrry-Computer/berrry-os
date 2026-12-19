@@ -24,6 +24,7 @@
  * the other buttons, next to the taps the engine already gets. */
 void berrry_mac_desk_key(int down, int repeat, int mods, const char *code, const char *key, const char *text);
 void berrry_mac_desk_pointer(int type, int button, int down, int x, int y, int mods);
+double berrry_mac_desk_age(void);
 static int desk_mods(NSEventModifierFlags f) {
     return ((f & NSEventModifierFlagShift) ? 1 : 0) | ((f & NSEventModifierFlagControl) ? 2 : 0) |
            ((f & NSEventModifierFlagOption) ? 4 : 0) | ((f & NSEventModifierFlagCommand) ? 8 : 0);
@@ -66,6 +67,12 @@ void berrry_mac_background(uint32_t abgr) {
         g_view.layer.backgroundColor = color.CGColor;
         g_view.window.backgroundColor = color;
     });
+}
+
+/* env.hideCursorIn, on the JS thread each frame: main hears changes only. */
+void berrry_mac_hide_cursor(int x, int y, int w, int h) {
+    NSRect r = w > 0 && h > 0 ? NSMakeRect(x, y, w, h) : NSZeroRect;
+    dispatch_async(dispatch_get_main_queue(), ^{ g_view.hiddenCursorPixels = r; });
 }
 
 @implementation BerrryMacView
@@ -209,6 +216,8 @@ void berrry_mac_background(uint32_t abgr) {
 - (void)tick:(CADisplayLink *)link {
     self.lastTick = CACurrentMediaTime();
     if (self.resizePending) [self applyResize];
+    // The widget that hid the pointer is gone, or stopped drawing.
+    if (!NSIsEmptyRect(self.hiddenCursorPixels) && berrry_mac_desk_age() > 1) self.hiddenCursorPixels = NSZeroRect;
     int wants = 0;
     (void)berrry_host_frame(&wants);
     berrry_tick();
@@ -264,6 +273,27 @@ void berrry_mac_background(uint32_t abgr) {
     for (NSTrackingArea *area in self.trackingAreas) [self removeTrackingArea:area];
     [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
         options:NSTrackingMouseMoved | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect owner:self userInfo:nil]];
+}
+/* A cursor rect, so AppKit shows the pointer again outside it, over other
+ * windows and when the window is not key. */
+- (void)setHiddenCursorPixels:(NSRect)r {
+    if (NSEqualRects(r, _hiddenCursorPixels)) return;
+    _hiddenCursorPixels = r;
+    [self.window invalidateCursorRectsForView:self];
+}
+- (NSRect)hiddenCursorRect {
+    NSRect r = self.hiddenCursorPixels;
+    if (NSIsEmptyRect(r) || self.pixelWidth <= 0 || self.pixelHeight <= 0) return NSZeroRect;
+    double sx = self.bounds.size.width / self.pixelWidth, sy = self.bounds.size.height / self.pixelHeight;
+    return NSIntersectionRect(self.bounds, NSMakeRect(r.origin.x * sx, r.origin.y * sy, r.size.width * sx, r.size.height * sy));
+}
+- (BOOL)hidesCursorAt:(NSPoint)p { return NSPointInRect(p, [self hiddenCursorRect]); }
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    static NSCursor *none;
+    if (!none) none = [[NSCursor alloc] initWithImage:[[NSImage alloc] initWithSize:NSMakeSize(16, 16)] hotSpot:NSZeroPoint];
+    NSRect r = [self hiddenCursorRect];
+    if (!NSIsEmptyRect(r)) [self addCursorRect:r cursor:none];
 }
 /* Hover and the right/middle buttons go to env.desktopInput only. */
 - (void)deskPointer:(NSEvent *)event type:(int)type button:(int)button down:(int)down {

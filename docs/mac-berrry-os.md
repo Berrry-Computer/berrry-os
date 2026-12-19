@@ -456,7 +456,10 @@ moves with no button, and right/middle buttons, which the tap model
 drained within the last second. `wine@full` drains it each render
 (`deskPump`): keys become WM_KEYDOWN/UP/CHAR (Escape goes to the program;
 the Back button still quits), hover becomes WM_MOUSEMOVE, the right button
-WM_RBUTTON*. The left button keeps the touch path (drags, Mouse.js).
+WM_RBUTTON*. A program that hides the Windows pointer (ShowCursor(FALSE),
+SetCursor(NULL), or the catalog's `hideCursor`) gets no Mac pointer over its
+picture either: `deskCursor` calls `env.hideCursorIn(x, y, w, h)` each frame,
+an AppKit cursor rect that goes away when the widget stops. The left button keeps the touch path (drags, Mouse.js).
 Verified with the driver: SkiFree held Down accelerates, F3 pauses, the
 mouse steers; Solitaire card drags to the foundations; Notepad types; DONUT,
 BOIDS and FLIP3DTL animate (ANGLE, and FLIP3DTL on `gps_soft`); DX-Ball's

@@ -680,8 +680,19 @@ function codeVk(code) {
   return 0;
 }
 function deskOn(env) { return !!(env.desktopInput && hostSupports(env, 'desktopInput')); }
+// A program that hides the Windows pointer paints its own (Heroes III) or
+// wants none: the Mac's goes too, over the picture. Our buttons, menus and
+// dialogs keep it.
+function deskCursor(env) {
+  if (!env.hideCursorIn) return;
+  var v = guest && guest.view, s = ui;
+  if (v && (v.desktop || !overChips(env, s.deskLast)) && !guest.fatal && !s.dialog && !s.startOpen && !s.taskMenu && (mouseCfg(env).hideCursor || Mouse.guestHidden(guest))) {
+    env.hideCursorIn(Math.round(v.x), Math.round(v.y), Math.round(v.w), Math.round(v.h));
+  } else env.hideCursorIn();
+}
 function deskPump(env) {
   if (!deskOn(env)) return;
+  deskCursor(env);
   var evs = env.desktopInput();   // drained every frame: the host queues only while polled
   if (!guest || ui.dialog || !evs.length) return;
   var v = guest.view, cfg = mouseCfg(env);
@@ -1068,18 +1079,25 @@ function drawTaskMenu(ctx, env, L, s) {
 // taskbar, and ended if it has not gone in CLOSE_GRACE_MS.
 // With the taskbar gone the keyboard and pad toggles ride along beside it,
 // as the web's chip row does.
+var CHIP_STEP = 48;
+function chipBox(env, dx) {
+  var u = env.scale || 1, scr = env.screen || {}, land = env.w > env.h, d = Math.round(40 * u);
+  return { d: d, x: env.w - (scr.safeInsetRight || 0) - Math.round((land ? 8 : 18) * u) - d - dx,
+    y: (scr.safeInsetTop || 0) + Math.round((land ? 8 : 16) * u) };
+}
+function overChips(env, p) {
+  var b = chipBox(env, 2 * Math.round(CHIP_STEP * (env.scale || 1)));   // the leftmost
+  return !!p && p.x >= b.x && p.y >= b.y && p.y < b.y + b.d;
+}
 function drawFullChips(ctx, env, finger, s) {
-  var u = env.scale || 1, step = Math.round(48 * u);
+  var u = env.scale || 1, step = Math.round(CHIP_STEP * u);
   drawChip(ctx, env, finger, 0, 'wine_close', false);
   drawChip(ctx, env, finger, step, 'wine_kbd', !!s.kbd);
   drawChip(ctx, env, finger, 2 * step, 'wine_pad', padShown(env));
 }
 function drawChip(ctx, env, finger, dx, id, lit) {
-  var u = env.scale || 1, scr = env.screen || {};
-  var d = Math.round(40 * u), slop = Math.round(4 * u);
-  var land = env.w > env.h;
-  var x = env.w - (scr.safeInsetRight || 0) - Math.round((land ? 8 : 18) * u) - d - dx;
-  var y = (scr.safeInsetTop || 0) + Math.round((land ? 8 : 16) * u);
+  var u = env.scale || 1, slop = Math.round(4 * u);
+  var box = chipBox(env, dx), d = box.d, x = box.x, y = box.y;
   var on = lit || !!(finger && finger.hit === id);
   ctx.setAntialias(true);
   ctx.setColor(on ? '#ffffff' : '#12141a'); ctx.setAlpha(0.28);

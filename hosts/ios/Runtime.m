@@ -1239,6 +1239,19 @@ void berrry_mac_desk_pointer(int type, int button, int down, int x, int y, int m
     e.type = type; e.button = button; e.down = down; e.x = x; e.y = y; e.mods = mods;
     desk_push(&e);
 }
+/* Seconds since a widget last drained the queue. */
+double berrry_mac_desk_age(void) { return desk_now() - atomic_load(&desk_polled); }
+/* env.hideCursorIn(x, y, w, h), in screen pixels: no Mac pointer over that
+ * rectangle (a game there paints its own); no arguments shows it again. It
+ * lasts while the widget keeps draining desktopInput() (BerrryMacView tick). */
+void berrry_mac_hide_cursor(int x, int y, int w, int h);
+static JSValue js_hide_cursor_in(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int r[4] = {0};
+    for (int i = 0; i < 4 && argc >= 4; i++) if (JS_ToInt32(ctx, &r[i], argv[i])) return JS_EXCEPTION;
+    berrry_mac_hide_cursor(r[0], r[1], r[2], r[3]);
+    return JS_UNDEFINED;
+}
 static JSValue js_desktop_input(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val; (void)argc; (void)argv;
     atomic_store(&desk_polled, desk_now());
@@ -1596,6 +1609,7 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
         native_method(ctx, apps, "open", @"apps.open");
         JS_SetPropertyStr(ctx, env, "apps", apps);
         JS_SetPropertyStr(ctx, env, "desktopInput", JS_NewCFunction(ctx, js_desktop_input, "desktopInput", 0));
+        JS_SetPropertyStr(ctx, env, "hideCursorIn", JS_NewCFunction(ctx, js_hide_cursor_in, "hideCursorIn", 4));
         // Agent support (hosts/mac/MacAgents.m): the login-shell probe's
         // CLIs, Codex threads, this window's project. lib/_agents.js and
         // lib/_projects.js are the only callers.

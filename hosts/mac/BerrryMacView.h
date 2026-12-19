@@ -21,4 +21,8 @@
  * began, 1 changed (magnification = this step's delta), 2 ended,
  * 3 cancelled; p in view points from the top left. */
 - (void)pinchPhase:(int)phase magnification:(double)magnification at:(NSPoint)p;
+/* Where the Mac pointer is hidden (env.hideCursorIn), in frame pixels, and
+ * whether that covers p (view points; the test driver). */
+@property(nonatomic) NSRect hiddenCursorPixels;
+- (BOOL)hidesCursorAt:(NSPoint)p;
 @end
