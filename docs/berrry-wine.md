@@ -1336,11 +1336,10 @@ otherwise.
   `rgba(18,20,26,.30)` with a `rgba(220,220,215,.16)` hairline and
   `rgba(220,220,215,.72)` text with a dark 1 px shadow; arrows 56 px with
   radius 14 in a 168 px cross (glyphs ▲ ◀ ▶ ▼, 20 px); buttons 58 px pills,
-  18 px side padding, 15 px semibold; the joystick (`dpad` without the
-  cross style, Blobby) a 140 px disc at `.26` with a 54 px nub that follows
-  the finger; the edge pad (`dpad.edge`) four 50 px arrows on a 150 px plate,
+  18 px side padding, 15 px semibold; Blobby's two arrows
+  72 px; the edge pad (`dpad.edge`) four 50 px arrows on a 150 px plate,
   brighter because it lies on the map. Held: `rgba(255,255,255,.30)` with a `.55` edge, scaled to
-  92 % (arrows) / 94 % (buttons); the held nub `.52`. Drawn with
+  92 % (arrows) / 94 % (buttons). Drawn with
   `ctx.setAlpha` and antialiased round rects; no blur (the web's
   backdrop-filter).
 - **Placement**: four corner clusters inset 18 px (16 at the top), 12 px
@@ -1358,31 +1357,32 @@ otherwise.
   played on the pad (a direction control, or buttons in both bottom corners)
   are 1.2 times bigger, 28 px from the edge and centred at 60 % of the height
   in landscape, 72 % in portrait, there never over a picture that fits the
-  full width. A mouse game's spare keys (Diablo's Esc / Map / Items) and the
+  full width. A mouse game's spare keys (Diablo's Map / Items) and the
   in-place buttons stay where they are. Native only so far: the web still
   uses the phone's places. Tests: winetest `padplace`.
-- **The joystick** holds keys, all or nothing, so its feel is in where they
-  start: its middle is where the thumb landed, a direction starts 23 px away
-  and stops at 15 (times 1.2 on a tablet), past 43 px the middle follows the
-  thumb, and a turn needs to pass the line between two directions a little.
-  A tap on it does nothing. `dpad.sideways` (Blobby) makes left and right
-  win up to 63 degrees from level. The web's is the same
-  (`stickKeys`). Tests: winetest `joystick`.
+- **Keys get arrows, not a joystick.** A game that reads keys sees all or
+  nothing, so a round stick only pretended to be analog (dropped 2026-12-18);
+  the disc is left to `stick`, which moves the mouse at a speed. The finger
+  slides from arrow to arrow; with 8 ways it holds two only between them, level
+  with an arrow is that arrow alone. `ways: 2` is a big left and a big right
+  arrow (Blobby). The web's `dpadKeys` is the same. Tests: winetest `arrows`.
+- **Esc** is a 40 px chip at the top left in every game, in line with the
+  close / keyboard chips, whatever corner the catalog names.
 - **The edge pad** (`dpad.edge`, the web's `style: 'edge'`) sends no keys: it
   holds the guest's cursor on that side of the picture, and puts it back when
   the finger lifts. Caesar III has no scroll keys, so its map moves only that
-  way. The pinned site data (v779) still says joystick; `LOCAL` in
+  way. The pinned site data (v779) still says plain arrows; `LOCAL` in
   `_controls.js` corrects it until the next pin.
 - **What a program gets** comes from the web's per-app `touchControls`
   (site `lib/apps.js`), carried into the catalog as `controls` by
-  `gen-catalog.js`: `dpad` `{ways: 4|8, repeat?, joystick?, edge?, pos?, row?,
+  `gen-catalog.js`: `dpad` `{ways: 2|4|8, repeat?, edge?, pos?, row?,
   up/down/left/right?: [vk]}`, `buttons` `[{label, vk: [vk], char?, tap?,
   mouse?, command?, pos?, lpos?, row?, w?, h?, size?, icon?, chip?, board?,
   fit?}]`,
   `stick` `{pos?, maxSpeed, exp}`, `zones` `[{rect, vk | mouse, label?,
   caption?, captionX?}]`, `crop` and `swipes`. Kept: the arrow pad (cross =
-  4-way and repeating unless `hold: true`; any other style = 8-way held
-  keys, the web's joystick), key buttons (several vks are held together,
+  4-way and repeating unless `hold: true`; any other style = held
+  arrows, 8-way unless `ways` says), key buttons (several vks are held together,
   `char` also sends that WM_CHAR, `hold: false` or `char` makes a one-shot),
   mouse buttons (`mouseButton` 0/2 -> `mouse` 1/2, held at the guest's
   cursor), command buttons (`command: id`: each press posts one WM_COMMAND,
@@ -1438,7 +1438,7 @@ otherwise.
   end of the gesture (tap, dragend, swipe, cancel) and a tap shorter than a
   frame, which is still one keystroke, and keeps pad gestures from the
   guest's mouse. Each arrow is its own zone (`wine_pad_up` ... and
-  `wine_pad_dpad` for the corners; the joystick is `wine_pad_dpad`), buttons
+  `wine_pad_dpad` for the corners), buttons
   are `wine_pad_b<i>`.
   The guest's mouse takes a second finger too (two-finger tap / wheel,
   above).

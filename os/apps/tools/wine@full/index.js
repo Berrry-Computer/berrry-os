@@ -1897,9 +1897,7 @@ function padLight(F, band) {
     bits += (p[0] * 0.3 + p[1] * 0.59 + p[2] * 0.11) > 160 ? '1' : '0';
   }
   (band.captions || []).forEach(function (c) { lit(c.x, c.y); });
-  if (band.dpad && !band.dpad.joystick) {
-    [[1, 0], [0, 1], [2, 1], [1, 2]].forEach(function (c) { lit(band.dpad.x + c[0] * band.k + 2, band.dpad.y + c[1] * band.k + 2); });
-  }
+  if (band.dpad) Object.keys(band.dpad.cells).forEach(function (dir) { lit(band.dpad.cells[dir].x + 2, band.dpad.cells[dir].y + 2); });
   band.items.forEach(function (b) { lit(b.x + b.w / 2, b.y + 1); });
   return bits;
 }

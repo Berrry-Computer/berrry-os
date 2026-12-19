@@ -551,49 +551,56 @@ SCENARIOS.padplace = function* () {
     return b;
   }
   function inside(b, w, h) {
-    return b.items.concat(b.dpad || []).every(function (z) { var zw = z.w || z.s, zh = z.h || z.s; return z.x >= 0 && z.y >= 0 && z.x + zw <= w && z.y + zh <= h; });
+    return b.items.concat(b.dpad || []).every(function (z) { return z.x >= 0 && z.y >= 0 && z.x + z.w <= w && z.y + z.h <= h; });
   }
   var p = place('blobby_volley', 390, 844), ph = place('blobby_volley', 844, 390);
-  check('padplace.phone', p.dpad.s === 140 && p.dpad.y + p.dpad.s === 844 - 18 && ph.dpad.y + ph.dpad.s === 390 - 18,
-    'the joystick stays in the bottom corner, 140 px: ' + p.dpad.y + ', ' + ph.dpad.y);
+  check('padplace.phone', p.dpad.w === 156 && p.dpad.y + p.dpad.h === 844 - 18 && ph.dpad.y + ph.dpad.h === 390 - 18,
+    'the arrows stay in the bottom corner, 156 px: ' + p.dpad.y + ', ' + ph.dpad.y);
   [[1180, 820], [1024, 768], [820, 1180], [768, 1024]].forEach(function (d) {
-    var w = d[0], h = d[1], b = place('blobby_volley', w, h), j = b.items[0], cy = (b.dpad.y + b.dpad.s / 2) / h, jy = (j.y + j.h / 2) / h;
-    check('padplace.tablet.' + w + 'x' + h, b.dpad.s > 140 && cy > 0.5 && cy < 0.8 && Math.abs(cy - jy) < 0.08 && b.dpad.x < 40 && w - j.x - j.w < 40 &&
-      (w > h || b.dpad.y >= b.pic.h) && inside(b, w, h), 'joystick ' + b.dpad.s + ' px at ' + cy.toFixed(2) + ' of the height, Jump at ' + jy.toFixed(2));
+    var w = d[0], h = d[1], b = place('blobby_volley', w, h), j = b.items[0], cy = (b.dpad.y + b.dpad.h / 2) / h, jy = (j.y + j.h / 2) / h;
+    check('padplace.tablet.' + w + 'x' + h, b.dpad.w > 156 && cy > 0.5 && cy < 0.8 && Math.abs(cy - jy) < 0.08 && b.dpad.x < 40 && w - j.x - j.w < 40 &&
+      (w > h || b.dpad.y >= b.pic.h) && inside(b, w, h), 'arrows ' + b.dpad.w + ' px at ' + cy.toFixed(2) + ' of the height, Jump at ' + jy.toFixed(2));
     ['elasto_mania_sw', 'quake3_demo', 'nfs3_glide_demo', 'caesar3_demo', 'wep16_rodent', 'dxball', 'hexen2_demo'].forEach(function (id) {
       var q = place(id, w, h), all = q.items.filter(function (z) { return z.y > 80; });
       check('padplace.fits.' + id + '.' + w, inside(q, w, h) && all.every(function (a, i) {
         return all.every(function (z, k) { return i === k || a.x + a.w <= z.x || z.x + z.w <= a.x || a.y + a.h <= z.y || z.y + z.h <= a.y; });
       }), 'on the screen, no two buttons overlap');
     });
-    var esc = place('diablo_shareware', w, h).items[0];
-    check('padplace.spare.' + w + 'x' + h, esc.y + esc.h === h - 18, "Diablo's Esc stays in the corner");
+    // Esc is a 40 px chip at the top left in every game; what is left of a
+    // mouse game's keys stays in the bottom corner.
+    var dia = place('diablo_shareware', w, h).items, map = dia.filter(function (z) { return z.label === 'Map'; })[0];
+    check('padplace.spare.' + w + 'x' + h, map.y + map.h === h - 18, "Diablo's Map stays in the corner");
+    ['diablo_shareware', 'blobby_volley', 'quake3_demo', 'nfs3_glide_demo', 'starcraft_shareware'].forEach(function (id) {
+      var e = place(id, w, h).items.filter(function (z) { return z.label === 'Esc'; })[0];
+      check('padplace.esc.' + id + '.' + w, !!e && e.x <= 18 && e.y <= 18 && e.h === 40, e ? 'Esc at ' + e.x + ',' + e.y + ' ' + e.w + 'x' + e.h : 'no Esc');
+    });
   });
 };
-// The joystick's feel, from _controls.js alone (a phone, scale 1).
-SCENARIOS.joystick = function* () {
-  var C = require('../../apps/tools/wine@full/_controls.js'), log = [];
-  var g = { key: function (vk, d) { log.push((d ? '+' : '-') + vk); } };
+// What a finger on the arrows holds, from _controls.js alone (scale 1).
+SCENARIOS.arrows = function* () {
+  var C = require('../../apps/tools/wine@full/_controls.js'), id = 900, g = { key: function () {} };
+  var ctx = { setFont: function () {}, measureText: function (t) { return { width: 8 * t.length }; } }, spec, band;
+  function use(s) { spec = s; band = C.layout(ctx, { scale: 1, w: 390, h: 844 }, s, { x: 0, y: 0, w: 390, h: 844 }, null); }
   // What the fingers hold; the guest's own key-up waits out a short press.
   function holding() { var h = C._state.held; return Object.keys(h).filter(function (vk) { return h[vk] > 0; }).join('+'); }
-  var band = { u: 1, c: 1, k: 56, dpad: { x: 0, y: 0, s: 140, cx: 70, cy: 70, joystick: true }, items: [], zones: [] };
-  var eight = { dpad: { ways: 8, joystick: true } }, four = { dpad: { ways: 4, joystick: true } };
-  var blob = C.specOf({ id: 'blobby_volley', controls: { buttons: [] } }), id = 900;
-  function at(spec, x, y) { C.tick(g, spec, band, [{ id: id, multi: true, hit: 'wine_pad_dpad', x: x, y: y, x0: 30, y0: 60 }]); return holding(); }
-  function up(spec) { C.tick(g, spec, band, []); id++; log = []; return holding(); }
-  C.reset();
-  check('joystick.land', at(eight, 30, 60) === '' && at(eight, 50, 60) === '', 'off the middle, and 20 px of drift: nothing');
-  check('joystick.push', at(eight, 54, 60) === '39', '24 px right: Right');
-  for (var i = 0; i < 10; i++) at(eight, 30 + (i % 2 ? 17 : 24), 60);
-  check('joystick.steady', log.join() === '+39', 'a thumb wobbling 17-24 px keeps one press: ' + log);
-  check('joystick.stop', at(eight, 44, 60) === '', '14 px: let go');
-  check('joystick.far', at(eight, 230, 60) === '39' && at(eight, 200, 60) === '' && at(eight, 160, 60) === '37', 'from far right, back 30 px stops and 70 px turns');
-  check('joystick.lift', up(eight) === '', 'lifting lets go');
-  check('joystick.diagonal', at(eight, 60, 90) === '39+40' && at(eight, 70, 82) === '39+40' && at(eight, 73, 62) === '39', 'Right and Down, kept a little past the line, then Right alone');
-  up(eight);
-  check('joystick.four', at(four, 55, 95) === '40', 'four ways: 54 degrees down is Down'); up(four);
-  check('joystick.sideways', at(blob, 50, 94) === '68' && at(blob, 32, 100) === '40', 'Blobby: 59 degrees down is still right, straight down is Down');
-  check('joystick.end', up(blob) === '', 'all up');
+  var x0, y0;
+  function at(dx, dy, land) {
+    var x = band.dpad.cx + dx, y = band.dpad.cy + dy;
+    if (land) { id++; x0 = x; y0 = y; }
+    C.tick(g, spec, band, [{ id: id, multi: true, hit: C.zoneAt(band, x0, y0), x: x, y: y, x0: x0, y0: y0 }]);
+    return holding();
+  }
+  function up() { C.tick(g, spec, band, []); return holding(); }
+  C.reset(); use({ dpad: { ways: 8 } });
+  check('arrows.right', at(60, 25, true) === '39', 'low on the right arrow: Right alone');
+  check('arrows.corner', at(50, 45) === '39+40', 'between two arrows: both');
+  check('arrows.slide', at(0, 60) === '40' && at(-60, 0) === '37' && at(3, 3) === '', 'slides from arrow to arrow, the middle holds nothing');
+  check('arrows.lift', at(0, -60) === '38' && up() === '', 'lifting lets go');
+  use({ dpad: { ways: 4 } });
+  check('arrows.four', at(50, 45, true) === '39' && up() === '', 'four ways never hold two');
+  use(C.specOf({ id: 'blobby_volley', controls: { buttons: [] } }));
+  check('arrows.two', Object.keys(band.dpad.cells).join() === 'left,right' && at(-50, 0, true) === '65' && at(50, 30) === '68' && up() === '',
+    'Blobby: A on the left arrow, D after sliding to the right one, no up or down');
   C.reset();
 };
 SCENARIOS.pad = function* () {
@@ -654,11 +661,11 @@ SCENARIOS.pad = function* () {
     var n2 = countKeys(), g2 = guest(), mw = mainWin();
     var whole = function () { return hash(0, 0, mw.w, mw.h); };
     var b0 = whole();
-    // The joystick: a thumb that lands off its middle holds nothing; from
-    // there it slides right.
-    press('wine_pad_dpad', -20); yield 200;
-    check('pad.blobby.rest', !g2.keys[65] && !g2.keys[68] && !n2[65], 'landing left of the middle holds nothing');
-    T.aenv._fakeFinger.x += Math.round(40 * (T.aenv.scale || 1)); yield 300;
+    // Left, then a slide to Right.
+    press('wine_pad_left'); yield 200;
+    check('pad.blobby.left', !!g2.keys[65] && !zoneById('wine_pad_up') && !zoneById('wine_pad_down'), 'Left holds A, and there is no up or down');
+    var rz2 = zoneById('wine_pad_right');
+    T.aenv._fakeFinger.x = rz2.x + rz2.w / 2; yield 300;
     var held = !!g2.keys[68] && n2[68] === 1;
     yield 700;
     var held2 = !!g2.keys[68] && n2[68] === 1;
@@ -673,7 +680,7 @@ SCENARIOS.pad = function* () {
     // Two fingers (env.touches): run right and jump at once, as on the web;
     // lifting one leaves the other's keys down.
     var jz = zoneById('wine_pad_dpad'), bz = zoneById('wine_pad_b0');
-    var run = { id: 101, x: jz.x + jz.w, y: jz.y + jz.h / 2, x0: jz.x + jz.w / 2, y0: jz.y + jz.h / 2 };
+    var run = { id: 101, x: jz.x + jz.w - 5, y: jz.y + jz.h / 2, x0: jz.x + jz.w - 5, y0: jz.y + jz.h / 2 };
     var hop = { id: 102, x: bz.x + bz.w / 2, y: bz.y + bz.h / 2, x0: bz.x + bz.w / 2, y0: bz.y + bz.h / 2 };
     T.aenv._fakeFingers = [run]; yield 150;
     T.aenv._fakeFingers = [run, hop]; yield 200;
@@ -904,7 +911,8 @@ SCENARIOS.edge = function* () {
 
   // The pad (its clock is the real one).
   var Pad = require('../../apps/tools/wine@full/_controls.js'), spec = { dpad: { ways: 8, edge: true, pos: 'bl' } };
-  var band = { u: 1, k: 50, items: [], dpad: { x: 0, y: 0, s: 150, cx: 75, cy: 75, dead: 20 } }, keys = 0;
+  var band = { u: 1, k: 50, items: [], dpad: { x: 0, y: 0, w: 150, h: 150, cx: 75, cy: 75, dead: 14, cells: {
+    up: { x: 50, y: 0, w: 50, h: 50 }, left: { x: 0, y: 50, w: 50, h: 50 }, right: { x: 100, y: 50, w: 50, h: 50 }, down: { x: 50, y: 100, w: 50, h: 50 } } } }, keys = 0;
   g.key = function () { keys++; };
   function pf(x, y) { return { id: 1, x: x, y: y, x0: 125, y0: 75, hit: 'wine_pad_right', multi: true }; }
   Pad.reset(); g.mouseX = 300; g.mouseY = 2;
@@ -2320,7 +2328,7 @@ SCENARIOS.nfsaudio = function* () {
   }
 };
 
-var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'padplace', 'joystick', 'pad', 'command', 'mouse', 'touch2', 'cursor', 'audio', 'icons', 'desktop', 'calc', 'dialogx', 'keytap', 'gametap', 'edge', 'gpu', 'catalog'];
+var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'padplace', 'arrows', 'pad', 'command', 'mouse', 'touch2', 'cursor', 'audio', 'icons', 'desktop', 'calc', 'dialogx', 'keytap', 'gametap', 'edge', 'gpu', 'catalog'];
 
 function* all(list) {
   for (var i = 0; i < list.length; i++) {

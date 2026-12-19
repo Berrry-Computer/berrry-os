@@ -7,11 +7,12 @@
 // layoutPad). What a program gets comes from the catalog (`controls`, made
 // by tools/wine/gen-catalog.js from the web's per-app touchControls):
 //
-//   dpad     {ways: 4|8, repeat?, joystick?, pos?, row?, up/down/left/right?: [vk...]}
-//            repeat: each arrow is a keystroke that auto-repeats while held
+//   dpad     {ways: 2|4|8, repeat?, pos?, row?, up/down/left/right?: [vk...]}
+//            arrows. repeat: each is a keystroke that auto-repeats while held
 //            (the web's "cross": tile games step once per key). Otherwise the
-//            keys stay down while the finger does; joystick: the web's round
-//            pad, the direction follows the finger, a diagonal holds two.
+//            keys stay down while the finger does, and it slides from arrow
+//            to arrow; 8 ways: between two arrows holds both; 2: only a big
+//            left and a big right one (Blobby).
 //            edge: a pad of four arrows that sends no keys but holds the
 //            guest's cursor on that side of the picture, for a game whose map
 //            scrolls only that way (Caesar III; the web's style 'edge').
@@ -43,21 +44,34 @@ var REPEAT_DELAY_MS = 300, REPEAT_MS = 150, MIN_HOLD_MS = 100;
 var VK_LEFT = 0x25, VK_UP = 0x26, VK_RIGHT = 0x27, VK_DOWN = 0x28;
 
 // Ours until the pinned site data says the same (site after v779): Caesar III
-// has no scroll keys, so the joystick's arrows did nothing.
+// has no scroll keys, so held arrows did nothing.
+var ESC = { label: 'Esc', vk: [27], pos: 'tl' };
 var LOCAL = { caesar3_demo: { dpad: { ways: 8, edge: true, pos: 'bl' } },
-  blobby_volley: { dpad: { ways: 4, joystick: true, sideways: true, pos: 'bl', up: [38], down: [40], left: [65], right: [68] } } };
+  blobby_volley: { dpad: { ways: 2, pos: 'bl', left: [65], right: [68] },
+    buttons: [{ label: 'Jump', vk: [87, 13], pos: 'br', w: 96, h: 72 }, ESC] } };
+// Esc is a way out, not a play key: whatever corner the catalog names, it is
+// a small chip at the top left, like the keyboard's, out of the thumbs' way.
+function escToCorner(b) {
+  if (b.board || b.mouse || b.command != null || !b.vk || b.vk.length !== 1 || b.vk[0] !== 27) return b;
+  return { label: b.label, vk: b.vk, char: b.char, tap: b.tap, pos: 'tl', chip: true };
+}
+var specs = {};
 function specOf(app) {
-  var c = app && app.controls || null, loc = c && LOCAL[app.id];
-  if (!loc) return c;
-  var out = {}, k;
+  var c = app && app.controls || null, k;
+  if (!c) return c;
+  var was = specs[app.id];
+  if (was && was.from === c) return was.spec;
+  var out = {}, loc = LOCAL[app.id];
   for (k in c) out[k] = c[k];
   for (k in loc) out[k] = loc[k];
+  if (out.buttons) out.buttons = out.buttons.map(escToCorner);
+  specs[app.id] = { from: c, spec: out };
   return out;
 }
 
 // Programs without catalog controls get this when the user turns the pad on.
 var DEFAULT = { dpad: { ways: 4, repeat: true },
-  buttons: [{ label: 'Enter', vk: [13], char: 13, tap: true }, { label: 'Esc', vk: [27], tap: true },
+  buttons: [{ label: 'Enter', vk: [13], char: 13, tap: true }, { label: 'Esc', vk: [27], tap: true, pos: 'tl', chip: true },
     { label: 'Space', vk: [32], char: 32, tap: true }] };
 
 // Live state, one per process like the guest. Every finger on the pad has
@@ -76,52 +90,17 @@ function dirVks(spec, dir) {
 }
 
 // The keys a point on the pad means: none in the middle, one arrow (4-way),
-// or up to two (8-way diagonals). Same sectors as the web's dpadKeys().
+// or up to two (8-way diagonals). Same rules as the web's dpadKeys().
 function padKeys(spec, band, x, y) {
-  var d = band.dpad, dx = x - d.cx, dy = y - d.cy;
-  if (dx * dx + dy * dy < d.dead * d.dead) return [];
-  var dirs = [];
-  if ((spec.dpad.ways || 4) === 4) {
-    if (Math.abs(dx) >= Math.abs(dy)) dirs.push(dx < 0 ? 'left' : 'right');
-    else dirs.push(dy < 0 ? 'up' : 'down');
-  } else {
-    var a = Math.atan2(dy, dx) * 180 / Math.PI;      // 0 = right, 90 = down
-    var sec = ((Math.round(a / 45) % 8) + 8) % 8;
-    var map = [['right'], ['right', 'down'], ['down'], ['down', 'left'], ['left'], ['left', 'up'], ['up'], ['up', 'right']];
-    dirs = map[sec];
-  }
+  var d = band.dpad, dx = x - d.cx, dy = y - d.cy, ax = Math.abs(dx), ay = Math.abs(dy);
+  var h = dx < 0 ? 'left' : 'right', v = dy < 0 ? 'up' : 'down', dirs;
+  if (spec.dpad.ways === 2) dirs = [h];
+  else if (dx * dx + dy * dy < d.dead * d.dead) return [];
+  // Level with an arrow is that arrow alone; between two (8-way) is both.
+  else if (spec.dpad.ways === 8 && Math.min(ax, ay) > Math.max(band.k / 2, Math.max(ax, ay) * 0.414)) dirs = [h, v];
+  else dirs = [ax >= ay ? h : v];
   var out = [];
   dirs.forEach(function (dir) { dirVks(spec, dir).forEach(function (vk) { out.push(vk); }); });
-  return out;
-}
-
-// The joystick's keys (the web's stickKeys(), lib/touch-controls.js). Its
-// middle is where the thumb landed (F.ox, F.oy), not the middle of the disc,
-// so resting a thumb on it never moves anything. A direction starts
-// JOY_START px away and lets go at JOY_STOP, and turns only a little past the
-// line between two directions: a thumb on an edge cannot flicker a key. Past
-// JOY_REACH the middle follows the thumb, so turning back is always as near.
-// `sideways` (Blobby): left and right win unless the thumb is nearly upright.
-var JOY_START = 23, JOY_STOP = 15, JOY_REACH = 43;
-var JOY_DIRS = [['right'], ['right', 'down'], ['down'], ['down', 'left'], ['left'], ['left', 'up'], ['up'], ['up', 'right']];
-function joyKeys(spec, band, F) {
-  var c = band.c, dx = F.x - F.ox, dy = F.y - F.oy, m = Math.sqrt(dx * dx + dy * dy), reach = JOY_REACH * c;
-  if (m > reach) {
-    dx *= reach / m; dy *= reach / m;
-    F.ox = F.x - dx; F.oy = F.y - dy; m = reach;
-  }
-  var was = F.dir == null ? -1 : F.dir;
-  if (m < (was < 0 ? JOY_START : JOY_STOP) * c) { F.dir = -1; return []; }
-  if ((spec.dpad.ways || 4) === 4) {
-    var lean = (spec.dpad.sideways ? 2 : 1) * (was < 0 ? 1 : was % 4 ? 0.8 : 1.25);
-    F.dir = Math.abs(dy) > lean * Math.abs(dx) ? (dy > 0 ? 2 : 6) : (dx > 0 ? 0 : 4);
-  } else {
-    var a = Math.atan2(dy, dx) * 4 / Math.PI;        // eighths of a turn, 2 = down
-    var off = was < 0 ? 9 : Math.abs(((a - was) % 8 + 12) % 8 - 4);
-    if (off > 0.7) F.dir = (Math.round(a) + 8) % 8;
-  }
-  var out = [];
-  JOY_DIRS[F.dir].forEach(function (dir) { dirVks(spec, dir).forEach(function (vk) { out.push(vk); }); });
   return out;
 }
 
@@ -215,15 +194,13 @@ function release(guest, F) {
 // An arrow zone means its own arrow while the finger is on it (or when an
 // injected tap has no position); a finger that slid off, or one on the pad's
 // corners, means the direction it points from the middle.
-var ARROWS = { wine_pad_up: [1, 0, 'up'], wine_pad_left: [0, 1, 'left'], wine_pad_right: [2, 1, 'right'], wine_pad_down: [1, 2, 'down'] };
+var ARROWS = { wine_pad_up: 'up', wine_pad_left: 'left', wine_pad_right: 'right', wine_pad_down: 'down' };
 function isDpad(zone) { return zone === 'wine_pad_dpad' || !!ARROWS[zone]; }
 function want(spec, band, zone, x, y) {
   if (isDpad(zone)) {
     if (!spec.dpad || !band.dpad) return null;
-    var a = ARROWS[zone], d = band.dpad, k = band.k, keys;
-    if (d.joystick) keys = [];   // a push, which tick() follows; a tap is none
-    else if (a && (!(x || y) || (x >= d.x + a[0] * k && x < d.x + (a[0] + 1) * k &&
-                            y >= d.y + a[1] * k && y < d.y + (a[1] + 1) * k))) keys = dirVks(spec, a[2]);
+    var dir = ARROWS[zone], a = dir && band.dpad.cells[dir], keys;
+    if (a && (!(x || y) || (x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h))) keys = dirVks(spec, dir);
     else keys = padKeys(spec, band, x, y);
     return { keys: keys, repeat: !!spec.dpad.repeat, tap: false, ch: 0, mouse: 0, edge: !!spec.dpad.edge };
   }
@@ -258,15 +235,15 @@ function zoneAt(band, x, y) {
   var i, it;
   for (i = 0; i < band.items.length; i++) {
     it = band.items[i];
-    if (x >= it.x && x < it.x + it.w && y >= it.y && y < it.y + it.h) return 'wine_pad_b' + it.i;
+    if (x >= it.x - it.slop && x < it.x + it.w + it.slop && y >= it.y - it.slop && y < it.y + it.h + it.slop) return 'wine_pad_b' + it.i;
   }
   var st = band.stick;
   if (st && x >= st.x && x < st.x + st.s && y >= st.y && y < st.y + st.s) return 'wine_pad_stick';
   var d = band.dpad;
-  if (d && x >= d.x && x < d.x + d.s && y >= d.y && y < d.y + d.s) {
-    if (!d.joystick) {
-      var cx = Math.floor((x - d.x) / band.k), cy = Math.floor((y - d.y) / band.k);
-      for (var z in ARROWS) if (ARROWS[z][0] === cx && ARROWS[z][1] === cy) return z;
+  if (d && x >= d.x && x < d.x + d.w && y >= d.y && y < d.y + d.h) {
+    for (var z in ARROWS) {
+      var a = d.cells[ARROWS[z]];
+      if (a && x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h) return z;
     }
     return 'wine_pad_dpad';
   }
@@ -350,15 +327,13 @@ function tick(guest, spec, band, list) {
     // A finger belongs to the control it landed on, as on the web.
     if (!F) {
       if (!isPad(f.hit)) return;
-      F = P.f[f.id] = { zone: f.hit, cur: null, keys: [], mouse: 0, repeatAt: 0,
-        ox: f.x0 != null ? f.x0 : f.x, oy: f.y0 != null ? f.y0 : f.y };
+      F = P.f[f.id] = { zone: f.hit, cur: null, keys: [], mouse: 0, repeatAt: 0 };
       if (!f.multi) P.kgid = f.id;
     }
     seen[f.id] = true;
     F.x = f.x; F.y = f.y;
     var w = want(spec, band, F.zone, f.x, f.y);
     if (!w) { release(guest, F); return; }
-    if (isDpad(F.zone) && band.dpad.joystick) w.keys = joyKeys(spec, band, F);
     if (w.stick) { stick = true; stickMove(guest, spec, band, f, t); F.cur = []; return; }
     if (w.swipe) { swipeMove(guest, band, F, f); return; }
     if (w.mouse) { if (!F.mouse) { F.mouse = w.mouse; mouseDown(guest, w.mouse); } F.cur = []; return; }
@@ -438,7 +413,7 @@ function reset() {
 // The web's look (lib/touch-controls.js CSS), in CSS px times env.scale:
 // translucent dark keys that float over the game and read over a bright
 // board and a black playfield alike. Arrows 56 px in a 168 px cross, radius
-// 14 (the edge pad's 50 in 150); the joystick a 140 px disc with a 54 px nub; buttons 58 px pills with
+// 14 (the edge pad's 50 in 150); buttons 58 px pills with
 // 18 px side padding and 15 px semibold text; 12 px between controls; the
 // corners inset 18 px (16 px at the top). Held: a white wash and a 92-94 %
 // scale.
@@ -512,8 +487,9 @@ function layoutPad(ctx, env, spec, area, pic) {
     if (spec.swipes) band.swipe = { x: Math.round(pic.x), y: Math.round(pic.y), w: Math.round(pic.w), h: Math.round(pic.h) };
   }
   if (spec.dpad) {
-    var ds = spec.dpad.joystick ? 140 * c : 3 * band.k;
-    put(spec.dpad.pos || 'bl', spec.dpad.row, { w: ds, h: ds, dpad: true });
+    // Two ways (Blobby): a pair of big arrows side by side.
+    var sides = spec.dpad.ways === 2;
+    put(spec.dpad.pos || 'bl', spec.dpad.row, { w: sides ? 156 * c : 3 * band.k, h: sides ? 72 * c : 3 * band.k, dpad: true });
   }
   if (spec.stick) put(spec.stick.pos || 'bl', 0, { w: 112 * c, h: 112 * c, stick: true });
   ctx.setFont(Math.round(15 * u));
@@ -540,10 +516,10 @@ function layoutPad(ctx, env, spec, area, pic) {
         by = top ? app.y + 6 * u : app.y + app.h - 6 * u - sz;
       }
       band.items.push({ x: Math.round(bx), y: Math.round(by), w: Math.round(sz), h: Math.round(sz), label: b.label,
-        icon: b.icon, i: i, round: true });
+        icon: b.icon, i: i, round: true, slop: 0 });
       return;
     }
-    put(pos, b.row, { w: bw, h: bh, label: b.label, icon: b.icon, i: i, round: !!b.size, s: s });
+    put(pos, b.row, { w: bw, h: bh, label: b.label, icon: b.icon, i: i, round: !!b.size, s: s, chip: !!b.chip });
   });
   Object.keys(corners).forEach(function (pos) {
     var rows = corners[pos].filter(function (r) { return r.length; });
@@ -552,7 +528,8 @@ function layoutPad(ctx, env, spec, area, pic) {
     var rw = rows.map(function (r) { return r.reduce(function (s, w) { return s + w.w; }, 0) + gap * (r.length - 1); });
     var rh = rows.map(function (r) { return Math.max.apply(null, r.map(function (w) { return w.h; })); });
     var contentW = Math.max.apply(null, rw);
-    var inset = (tablet && bottom ? TABLET_INSET : 18) * u;
+    // The top corners line up with the close button's chips (index.js chipBox).
+    var inset = (bottom ? tablet ? TABLET_INSET : 18 : landscape ? 8 : 18) * u;
     var x0 = right ? area.x + area.w - inset - contentW : area.x + inset;
     if (bottom && landscape && pic) {
       var gutter = right ? area.x + area.w - (pic.x + pic.w) : pic.x - area.x;
@@ -561,7 +538,7 @@ function layoutPad(ctx, env, spec, area, pic) {
         else if (!tablet) x0 = right ? area.x + area.w - contentW : area.x;
       }
     }
-    var y = bottom ? area.y + area.h - 18 * u : area.y + 16 * u;
+    var y = bottom ? area.y + area.h - 18 * u : area.y + (landscape ? 8 : 16) * u;
     if (tablet && bottom) {
       // Clear of the top row (a corner cluster, the close button's chips).
       var stackH = rh.reduce(function (s, h) { return s + h; }, 0) + gap * (rows.length - 1);
@@ -577,15 +554,19 @@ function layoutPad(ctx, env, spec, area, pic) {
       var x = right ? x0 + contentW : x0;
       r.forEach(function (w) {
         var wx = right ? x - w.w : x;
-        var wy = rowY + (rh[ri] - w.h);           // align-items: flex-end
+        var wy = bottom ? rowY + (rh[ri] - w.h) : rowY;
         if (w.stick) {
           band.stick = { x: Math.round(wx), y: Math.round(wy), s: w.w, cx: wx + w.w / 2, cy: wy + w.w / 2 };
         } else if (w.dpad) {
-          band.dpad = { x: Math.round(wx), y: Math.round(wy), s: w.w, cx: wx + w.w / 2, cy: wy + w.w / 2,
-            dead: 20 * c, joystick: !!spec.dpad.joystick, edge: !!spec.dpad.edge };
+          var dx = Math.round(wx), dy = Math.round(wy), k = band.k, side = 72 * c;
+          band.dpad = { x: dx, y: dy, w: w.w, h: w.h, cx: wx + w.w / 2, cy: wy + w.h / 2, dead: 14 * c, edge: !!spec.dpad.edge,
+            cells: spec.dpad.ways === 2
+              ? { left: { x: dx, y: dy, w: side, h: side }, right: { x: dx + w.w - side, y: dy, w: side, h: side } }
+              : { up: { x: dx + k, y: dy, w: k, h: k }, left: { x: dx, y: dy + k, w: k, h: k },
+                  right: { x: dx + 2 * k, y: dy + k, w: k, h: k }, down: { x: dx + k, y: dy + 2 * k, w: k, h: k } } };
         } else {
           band.items.push({ x: Math.round(wx), y: Math.round(wy), w: Math.round(w.w), h: Math.round(w.h), label: w.label,
-            icon: w.icon, i: w.i, round: w.round, s: w.s });
+            icon: w.icon, i: w.i, round: w.round, s: w.s, chip: w.chip, slop: w.chip ? 6 * u : 0 });
         }
         band.top = Math.min(band.top, wy);
         x = right ? x - w.w - gap : x + w.w + gap;
@@ -651,7 +632,7 @@ function litDirs(spec) {
   });
   return on;
 }
-// The finger on a round control (dpad joystick or mouse stick), if any.
+// The finger on the mouse stick, if any.
 function onDisc(test) {
   for (var id in P.f) if (test(P.f[id].zone)) return P.f[id];
   return null;
@@ -675,7 +656,7 @@ function disc(ctx, cx, cy, R, F, nubR, u) {
 var ICONS = { 'arrow-left': '←', 'arrow-right': '→', 'arrow-up': '↑', 'arrow-down': '↓', restart: '↻' };
 
 function draw(ctx, env, spec, band) {
-  var u = band.u, c = band.c, k = band.k;
+  var u = band.u, c = band.c;
   ctx.setAntialias(true);
   // The swipe field and the zones lie under everything else (their hit
   // zones first: a later one wins). Zones are invisible at rest apart from
@@ -697,25 +678,17 @@ function draw(ctx, env, spec, band) {
   });
   if (band.dpad) {
     var d = band.dpad;
-    if (d.joystick) {
-      // The nub shows the push: the thumb from where it landed.
-      var jf = onDisc(isDpad);
-      disc(ctx, d.cx, d.cy, d.s / 2, jf && { x: d.cx + jf.x - jf.ox, y: d.cy + jf.y - jf.oy }, 27 * c, u);
-      env.hitZone(d.x, d.y, d.s, d.s, 'wine_pad_dpad');
-    } else {
-      var lit = litDirs(spec), cells = { up: [1, 0, '▲'], left: [0, 1, '◀'], right: [2, 1, '▶'], down: [1, 2, '▼'] };
-      // The whole square (corners = diagonals), then one zone per arrow on
-      // top: they are what a test (or VoiceOver) can name.
-      env.hitZone(d.x, d.y, d.s, d.s, 'wine_pad_dpad');
-      if (d.edge) { paint(ctx, CSS.disc); ctx.fillRoundRect(d.x, d.y, Math.round(d.s), Math.round(d.s), Math.round(34 * c)); }
-      Object.keys(cells).forEach(function (dir) {
-        var x = d.x + cells[dir][0] * k, y = d.y + cells[dir][1] * k;
-        var lt = lightAt(ctx, x + 2, y + 2);
-        var r = plate(ctx, x, y, k, k, 14 * c, !!lit[dir], 0.92, u, lt, d.edge);
-        label(ctx, cells[dir][2], r, Math.round(20 * c), u, 0, lt && !lit[dir], d.edge);
-        env.hitZone(x, y, k, k, 'wine_pad_' + dir);
-      });
-    }
+    var lit = litDirs(spec), signs = { up: '▲', left: '◀', right: '▶', down: '▼' };
+    // The whole pad (corners = diagonals), then one zone per arrow on top:
+    // they are what a test (or VoiceOver) can name.
+    env.hitZone(d.x, d.y, d.w, d.h, 'wine_pad_dpad');
+    if (d.edge) { paint(ctx, CSS.disc); ctx.fillRoundRect(d.x, d.y, Math.round(d.w), Math.round(d.h), Math.round(34 * c)); }
+    Object.keys(d.cells).forEach(function (dir) {
+      var a = d.cells[dir], lt = lightAt(ctx, a.x + 2, a.y + 2);
+      var r = plate(ctx, a.x, a.y, a.w, a.h, 14 * c, !!lit[dir], 0.92, u, lt, d.edge);
+      label(ctx, signs[dir], r, Math.round(20 * c), u, 0, lt && !lit[dir], d.edge);
+      env.hitZone(a.x, a.y, a.w, a.h, 'wine_pad_' + dir);
+    });
   }
   if (band.stick) {
     var st = band.stick;
@@ -726,8 +699,8 @@ function draw(ctx, env, spec, band) {
     var s = b.s || u, id = 'wine_pad_b' + b.i, on = !!held(id), lt = lightAt(ctx, b.x + b.w / 2, b.y + 1);
     var r = plate(ctx, b.x, b.y, b.w, b.h, b.h / 2, on, 0.94, u, lt);
     if (b.icon && ICONS[b.icon]) label(ctx, ICONS[b.icon], r, Math.round(Math.min(22 * s, b.h * 0.5)), u, 0, lt && !on);
-    else label(ctx, b.label, r, Math.round(15 * s), u, b.w - 8 * s, lt && !on);
-    env.hitZone(b.x, b.y, b.w, b.h, id);
+    else label(ctx, b.label, r, Math.round((b.chip ? 12 : 15) * s), u, b.w - 8 * s, lt && !on);
+    env.hitZone(b.x - b.slop, b.y - b.slop, b.w + 2 * b.slop, b.h + 2 * b.slop, id);
   });
   ctx.setAlpha(1);
   ctx.setAntialias(false);
