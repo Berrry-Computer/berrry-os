@@ -538,6 +538,38 @@ function countKeys() {
   g.key = function (vk, down) { if (down) n[vk] = (n[vk] || 0) + 1; return orig.apply(g, arguments); };
   return n;
 }
+// Where the controls land on a phone and on a tablet, from the layout alone.
+SCENARIOS.padplace = function* () {
+  var C = require('../../apps/tools/wine@full/_controls.js'), apps = require('../../lib/_wine_catalog.js').apps;
+  var ctx = { setFont: function () {}, measureText: function (t) { return { width: 8 * t.length }; } };
+  // w x h in CSS px, a 4:3 picture as big as fits above the controls.
+  function place(id, w, h) {
+    var app = apps.filter(function (a) { return a.id === id; })[0], ph = Math.min(h, w * 3 / 4), pw = ph * 4 / 3;
+    var pic = { x: (w - pw) / 2, y: 0, w: pw, h: ph };
+    var b = C.layout(ctx, { scale: 1, w: w, h: h }, C.specOf(app), { x: 0, y: 0, w: w, h: h }, pic);
+    b.pic = pic;
+    return b;
+  }
+  function inside(b, w, h) {
+    return b.items.concat(b.dpad || []).every(function (z) { var zw = z.w || z.s, zh = z.h || z.s; return z.x >= 0 && z.y >= 0 && z.x + zw <= w && z.y + zh <= h; });
+  }
+  var p = place('blobby_volley', 390, 844), ph = place('blobby_volley', 844, 390);
+  check('padplace.phone', p.dpad.s === 140 && p.dpad.y + p.dpad.s === 844 - 18 && ph.dpad.y + ph.dpad.s === 390 - 18,
+    'the joystick stays in the bottom corner, 140 px: ' + p.dpad.y + ', ' + ph.dpad.y);
+  [[1180, 820], [1024, 768], [820, 1180], [768, 1024]].forEach(function (d) {
+    var w = d[0], h = d[1], b = place('blobby_volley', w, h), j = b.items[0], cy = (b.dpad.y + b.dpad.s / 2) / h, jy = (j.y + j.h / 2) / h;
+    check('padplace.tablet.' + w + 'x' + h, b.dpad.s > 140 && cy > 0.5 && cy < 0.8 && Math.abs(cy - jy) < 0.08 && b.dpad.x < 40 && w - j.x - j.w < 40 &&
+      (w > h || b.dpad.y >= b.pic.h) && inside(b, w, h), 'joystick ' + b.dpad.s + ' px at ' + cy.toFixed(2) + ' of the height, Jump at ' + jy.toFixed(2));
+    ['elasto_mania_sw', 'quake3_demo', 'nfs3_glide_demo', 'caesar3_demo', 'wep16_rodent', 'dxball', 'hexen2_demo'].forEach(function (id) {
+      var q = place(id, w, h), all = q.items.filter(function (z) { return z.y > 80; });
+      check('padplace.fits.' + id + '.' + w, inside(q, w, h) && all.every(function (a, i) {
+        return all.every(function (z, k) { return i === k || a.x + a.w <= z.x || z.x + z.w <= a.x || a.y + a.h <= z.y || z.y + z.h <= a.y; });
+      }), 'on the screen, no two buttons overlap');
+    });
+    var esc = place('diablo_shareware', w, h).items[0];
+    check('padplace.spare.' + w + 'x' + h, esc.y + esc.h === h - 18, "Diablo's Esc stays in the corner");
+  });
+};
 SCENARIOS.pad = function* () {
   // Rodent's Revenge: a tile game, so the arrows are keystrokes that repeat
   // while held (catalog controls {dpad: {ways: 4, repeat: true}, New game}).
@@ -2258,7 +2290,7 @@ SCENARIOS.nfsaudio = function* () {
   }
 };
 
-var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'pad', 'command', 'mouse', 'touch2', 'cursor', 'audio', 'icons', 'desktop', 'calc', 'dialogx', 'keytap', 'gametap', 'edge', 'gpu', 'catalog'];
+var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'padplace', 'pad', 'command', 'mouse', 'touch2', 'cursor', 'audio', 'icons', 'desktop', 'calc', 'dialogx', 'keytap', 'gametap', 'edge', 'gpu', 'catalog'];
 
 function* all(list) {
   for (var i = 0; i < list.length; i++) {

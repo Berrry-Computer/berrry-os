@@ -1353,6 +1353,14 @@ otherwise.
   the web's `_centerCornersInGutters` does. On the desktop
   `placeWindows(left, bottom)` opens a new window above the controls when
   there is room.
+- **On a tablet** (short side 600 CSS px or more) the bottom corners are out
+  of reach of the thumbs that hold it, so the bottom clusters of a game
+  played on the pad (a direction control, or buttons in both bottom corners)
+  are 1.2 times bigger, 28 px from the edge and centred at 60 % of the height
+  in landscape, 72 % in portrait, there never over a picture that fits the
+  full width. A mouse game's spare keys (Diablo's Esc / Map / Items) and the
+  in-place buttons stay where they are. Native only so far: the web still
+  uses the phone's places. Tests: winetest `padplace`.
 - **The edge pad** (`dpad.edge`, the web's `style: 'edge'`) sends no keys: it
   holds the guest's cursor on that side of the picture, and puts it back when
   the finger lifts. Caesar III has no scroll keys, so its map moves only that

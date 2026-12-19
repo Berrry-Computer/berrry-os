@@ -269,7 +269,7 @@ function stickMove(guest, spec, band, f, t) {
   var st = band.stick, dt = P.stickAt ? Math.min(100, Math.max(0, t - P.stickAt)) / 1000 : 0;
   P.stickAt = t;
   var dx = f.x - st.cx, dy = f.y - st.cy, dist = Math.sqrt(dx * dx + dy * dy);
-  var radius = Math.max(1, st.s / 2 - 20 * band.u), tilt = Math.min(1, dist / radius), dead = 0.15;
+  var radius = Math.max(1, st.s / 2 - 20 * band.c), tilt = Math.min(1, dist / radius), dead = 0.15;
   var speed = tilt <= dead ? 0 : Math.pow((tilt - dead) / (1 - dead), spec.stick.exp || 3);
   if (!speed || !dist) { P.rem = [0, 0]; return; }
   var v = guest.view, b = v && v.src, max = spec.stick.maxSpeed || 900;
@@ -422,6 +422,19 @@ var CSS = {
 function hex2(n) { n = Math.max(0, Math.min(255, n | 0)); return (n < 16 ? '0' : '') + n.toString(16); }
 function paint(ctx, c) { ctx.setColor('#' + hex2(c[0]) + hex2(c[1]) + hex2(c[2])); ctx.setAlpha(c[3]); }
 
+// A tablet (short side TABLET_MIN CSS px or more) is held by the middle of
+// its sides, so the bottom corners are out of the thumbs' reach. There the
+// bottom clusters of a game played on the pad are TABLET_SIZE times bigger,
+// TABLET_INSET from the edge and centred at thumb height, a share of the
+// screen: TABLET_LAND / TABLET_PORT. Played on the pad: a direction
+// control, or buttons under both thumbs (Elasto Mania). A mouse game's spare
+// keys (Diablo's Esc / Map / Items) stay in their corner.
+var TABLET_MIN = 600, TABLET_SIZE = 1.2, TABLET_INSET = 28, TABLET_LAND = 0.6, TABLET_PORT = 0.72;
+function thumbPlay(spec) {
+  function at(pos) { return (spec.buttons || []).some(function (b) { return (b.pos || 'br') === pos && !b.board && !b.chip; }); }
+  return !!(spec.dpad || spec.stick || (at('bl') && at('br')));
+}
+
 // Where the controls go: the web's four corner clusters over the usable
 // screen `area`. Each corner stacks rows (row 0 at the corner, then inward,
 // 12 px apart); a row lays its controls side by side, from the screen edge.
@@ -429,17 +442,19 @@ function paint(ctx, c) { ctx.setColor('#' + hex2(c[0]) + hex2(c[1]) + hex2(c[2])
 // into the empty gutter beside the picture, centred when it fits and
 // against the bezel when it does not (the web's _centerCornersInGutters);
 // on a portrait screen the bottom corners are already the margin below the
-// picture. -> {u, k, dpad?, items: [{x, y, w, h, label, i}], top}
+// picture. -> {u, c, k, dpad?, items: [{x, y, w, h, label, i}], top}; c is
+// u, or on a tablet the bigger px of the bottom clusters' controls.
 function layoutPad(ctx, env, spec, area, pic) {
-  var u = env.scale || 1, gap = 12 * u;
+  var u = env.scale || 1, tablet = Math.min(env.w, env.h) >= TABLET_MIN * u && thumbPlay(spec);
+  var c = tablet ? u * TABLET_SIZE : u, gap = 12 * u;
   var corners = { bl: [], br: [], tl: [], tr: [] };
   function put(pos, row, w) {
-    var c = corners[pos] || corners.bl;
+    var rows = corners[pos] || corners.bl;
     row = row | 0;
-    while (c.length <= row) c.push([]);
-    c[row].push(w);
+    while (rows.length <= row) rows.push([]);
+    rows[row].push(w);
   }
-  var band = { u: u, k: (spec.dpad && spec.dpad.edge ? 50 : 56) * u, items: [], dpad: null, stick: null, zones: [], swipe: null, captions: [],
+  var band = { u: u, c: c, k: (spec.dpad && spec.dpad.edge ? 50 : 56) * c, items: [], dpad: null, stick: null, zones: [], swipe: null, captions: [],
     top: area.y + area.h };
   var landscape = area.w > area.h;
   // What zones and board buttons hang off: the picture, or with zonesOnCrop
@@ -463,18 +478,19 @@ function layoutPad(ctx, env, spec, area, pic) {
     if (spec.swipes) band.swipe = { x: Math.round(pic.x), y: Math.round(pic.y), w: Math.round(pic.w), h: Math.round(pic.h) };
   }
   if (spec.dpad) {
-    var ds = spec.dpad.joystick ? 140 * u : 3 * band.k;
+    var ds = spec.dpad.joystick ? 140 * c : 3 * band.k;
     put(spec.dpad.pos || 'bl', spec.dpad.row, { w: ds, h: ds, dpad: true });
   }
-  if (spec.stick) put(spec.stick.pos || 'bl', 0, { w: 112 * u, h: 112 * u, stick: true });
+  if (spec.stick) put(spec.stick.pos || 'bl', 0, { w: 112 * c, h: 112 * c, stick: true });
   ctx.setFont(Math.round(15 * u));
   (spec.buttons || []).forEach(function (b, i) {
-    var tw = b.icon ? 0 : ctx.measureText(b.label).width;
+    var pos = (landscape && b.lpos) || b.pos || 'br', s = b.board || pos[0] === 't' ? u : c;
+    var tw = b.icon ? 0 : ctx.measureText(b.label).width * s / u;
     // The web's min-width / height (Crimsonland's 96 px Fire); a `size`
     // button is round, a chip a 40 px utility pill.
-    var bw = Math.max(58 * u, tw + 36 * u, (b.w || 0) * u), bh = b.h ? Math.max(44, b.h) * u : 58 * u;
-    if (b.size) bw = bh = b.size * u;
-    else if (b.chip) { bh = 40 * u; bw = b.icon ? 40 * u : Math.max(40 * u, tw + 20 * u); }
+    var bw = Math.max(58 * s, tw + 36 * s, (b.w || 0) * s), bh = b.h ? Math.max(44, b.h) * s : 58 * s;
+    if (b.size) bw = bh = b.size * s;
+    else if (b.chip) { bh = 40 * s; bw = b.icon ? 40 * s : Math.max(40 * s, tw + 20 * s); }
     if (b.board) {
       if (!app) return;
       // On the picture's corner, at the web's measured circle (fit).
@@ -493,8 +509,7 @@ function layoutPad(ctx, env, spec, area, pic) {
         icon: b.icon, i: i, round: true });
       return;
     }
-    put((landscape && b.lpos) || b.pos || 'br', b.row, { w: bw, h: bh, label: b.label, icon: b.icon, i: i,
-      round: !!b.size });
+    put(pos, b.row, { w: bw, h: bh, label: b.label, icon: b.icon, i: i, round: !!b.size, s: s });
   });
   Object.keys(corners).forEach(function (pos) {
     var rows = corners[pos].filter(function (r) { return r.length; });
@@ -503,15 +518,26 @@ function layoutPad(ctx, env, spec, area, pic) {
     var rw = rows.map(function (r) { return r.reduce(function (s, w) { return s + w.w; }, 0) + gap * (r.length - 1); });
     var rh = rows.map(function (r) { return Math.max.apply(null, r.map(function (w) { return w.h; })); });
     var contentW = Math.max.apply(null, rw);
-    var x0 = right ? area.x + area.w - 18 * u - contentW : area.x + 18 * u;
+    var inset = (tablet && bottom ? TABLET_INSET : 18) * u;
+    var x0 = right ? area.x + area.w - inset - contentW : area.x + inset;
     if (bottom && landscape && pic) {
       var gutter = right ? area.x + area.w - (pic.x + pic.w) : pic.x - area.x;
       if (gutter > 0) {
         if (contentW <= gutter) x0 = right ? pic.x + pic.w + (gutter - contentW) / 2 : area.x + (gutter - contentW) / 2;
-        else x0 = right ? area.x + area.w - contentW : area.x;
+        else if (!tablet) x0 = right ? area.x + area.w - contentW : area.x;
       }
     }
     var y = bottom ? area.y + area.h - 18 * u : area.y + 16 * u;
+    if (tablet && bottom) {
+      // Clear of the top row (a corner cluster, the close button's chips).
+      var stackH = rh.reduce(function (s, h) { return s + h; }, 0) + gap * (rows.length - 1);
+      var want = area.y + area.h * (landscape ? TABLET_LAND : TABLET_PORT) + stackH / 2;
+      // In portrait the picture is fitted above the controls: leave it the
+      // height it needs at the full width (by its shape, not its size now,
+      // which follows the controls).
+      if (!landscape && pic && !pic.desktop) want = Math.max(want, area.y + area.w * pic.h / pic.w + gap + stackH);
+      y = Math.min(y, Math.max(want, area.y + (16 + 58) * u + gap + stackH));
+    }
     rows.forEach(function (r, ri) {
       var rowY = bottom ? y - rh[ri] : y;
       var x = right ? x0 + contentW : x0;
@@ -522,10 +548,10 @@ function layoutPad(ctx, env, spec, area, pic) {
           band.stick = { x: Math.round(wx), y: Math.round(wy), s: w.w, cx: wx + w.w / 2, cy: wy + w.w / 2 };
         } else if (w.dpad) {
           band.dpad = { x: Math.round(wx), y: Math.round(wy), s: w.w, cx: wx + w.w / 2, cy: wy + w.w / 2,
-            dead: (spec.dpad.joystick ? 14 : 20) * u, joystick: !!spec.dpad.joystick, edge: !!spec.dpad.edge };
+            dead: (spec.dpad.joystick ? 14 : 20) * c, joystick: !!spec.dpad.joystick, edge: !!spec.dpad.edge };
         } else {
           band.items.push({ x: Math.round(wx), y: Math.round(wy), w: Math.round(w.w), h: Math.round(w.h), label: w.label,
-            icon: w.icon, i: w.i, round: w.round });
+            icon: w.icon, i: w.i, round: w.round, s: w.s });
         }
         band.top = Math.min(band.top, wy);
         x = right ? x - w.w - gap : x + w.w + gap;
@@ -615,7 +641,7 @@ function disc(ctx, cx, cy, R, F, nubR, u) {
 var ICONS = { 'arrow-left': '←', 'arrow-right': '→', 'arrow-up': '↑', 'arrow-down': '↓', restart: '↻' };
 
 function draw(ctx, env, spec, band) {
-  var u = band.u, k = band.k;
+  var u = band.u, c = band.c, k = band.k;
   ctx.setAntialias(true);
   // The swipe field and the zones lie under everything else (their hit
   // zones first: a later one wins). Zones are invisible at rest apart from
@@ -638,33 +664,33 @@ function draw(ctx, env, spec, band) {
   if (band.dpad) {
     var d = band.dpad;
     if (d.joystick) {
-      disc(ctx, d.cx, d.cy, d.s / 2, onDisc(isDpad), 27 * u, u);
+      disc(ctx, d.cx, d.cy, d.s / 2, onDisc(isDpad), 27 * c, u);
       env.hitZone(d.x, d.y, d.s, d.s, 'wine_pad_dpad');
     } else {
       var lit = litDirs(spec), cells = { up: [1, 0, '▲'], left: [0, 1, '◀'], right: [2, 1, '▶'], down: [1, 2, '▼'] };
       // The whole square (corners = diagonals), then one zone per arrow on
       // top: they are what a test (or VoiceOver) can name.
       env.hitZone(d.x, d.y, d.s, d.s, 'wine_pad_dpad');
-      if (d.edge) { paint(ctx, CSS.disc); ctx.fillRoundRect(d.x, d.y, Math.round(d.s), Math.round(d.s), Math.round(34 * u)); }
+      if (d.edge) { paint(ctx, CSS.disc); ctx.fillRoundRect(d.x, d.y, Math.round(d.s), Math.round(d.s), Math.round(34 * c)); }
       Object.keys(cells).forEach(function (dir) {
         var x = d.x + cells[dir][0] * k, y = d.y + cells[dir][1] * k;
         var lt = lightAt(ctx, x + 2, y + 2);
-        var r = plate(ctx, x, y, k, k, 14 * u, !!lit[dir], 0.92, u, lt, d.edge);
-        label(ctx, cells[dir][2], r, Math.round(20 * u), u, 0, lt && !lit[dir], d.edge);
+        var r = plate(ctx, x, y, k, k, 14 * c, !!lit[dir], 0.92, u, lt, d.edge);
+        label(ctx, cells[dir][2], r, Math.round(20 * c), u, 0, lt && !lit[dir], d.edge);
         env.hitZone(x, y, k, k, 'wine_pad_' + dir);
       });
     }
   }
   if (band.stick) {
     var st = band.stick;
-    disc(ctx, st.cx, st.cy, st.s / 2, onDisc(function (z) { return z === 'wine_pad_stick'; }), 22 * u, u);
+    disc(ctx, st.cx, st.cy, st.s / 2, onDisc(function (z) { return z === 'wine_pad_stick'; }), 22 * c, u);
     env.hitZone(st.x, st.y, st.s, st.s, 'wine_pad_stick');
   }
   band.items.forEach(function (b) {
-    var id = 'wine_pad_b' + b.i, on = !!held(id), lt = lightAt(ctx, b.x + b.w / 2, b.y + 1);
+    var s = b.s || u, id = 'wine_pad_b' + b.i, on = !!held(id), lt = lightAt(ctx, b.x + b.w / 2, b.y + 1);
     var r = plate(ctx, b.x, b.y, b.w, b.h, b.h / 2, on, 0.94, u, lt);
-    if (b.icon && ICONS[b.icon]) label(ctx, ICONS[b.icon], r, Math.round(Math.min(22 * u, b.h * 0.5)), u, 0, lt && !on);
-    else label(ctx, b.label, r, Math.round(15 * u), u, b.w - 8 * u, lt && !on);
+    if (b.icon && ICONS[b.icon]) label(ctx, ICONS[b.icon], r, Math.round(Math.min(22 * s, b.h * 0.5)), u, 0, lt && !on);
+    else label(ctx, b.label, r, Math.round(15 * s), u, b.w - 8 * s, lt && !on);
     env.hitZone(b.x, b.y, b.w, b.h, id);
   });
   ctx.setAlpha(1);
