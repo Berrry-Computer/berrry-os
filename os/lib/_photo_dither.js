@@ -1,3 +1,4 @@
+var photo = require('_photo_orientation');
 var channels = { red: 0, green: 1, blue: 2 };
 
 var hatchColors;
@@ -58,18 +59,21 @@ function floydSteinberg(gray, w, h, levels) {
 }
 
 function draw(ctx, env, path, x, y, w, h, mode, bounds, levels) {
-  if (mode === 'bayer' || mode === 'atkinson' || mode === 'none') {
+  var tag = photo.orientation(env, path);
+  var plain = mode === 'bayer' || mode === 'atkinson' || mode === 'none';
+  if (plain && tag === 1) {
     env.image(path, x, y, w, h, { dither: mode, levels: 8 });
     return;
   }
-  var img = env.imagePixels && ctx.blitLuma && env.imagePixels(path, { format: 'rgba' });
+  var img = env.imagePixels && ctx.blitLuma && env.imagePixels(path, { format: plain && mode !== 'none' ? 'luma' : 'rgba' });
   if (!img) {
     env.image(path, x, y, w, h, { dither: 'bayer', levels: 8 });
     return;
   }
   // Use the fitted image rect, then process only the part that will be visible.
-  var fit = Math.min(w / img.width, h / img.height);
-  var dw = Math.max(1, Math.floor(img.width * fit)), dh = Math.max(1, Math.floor(img.height * fit));
+  var src = photo.layout(img.width, img.height, tag);
+  var fit = Math.min(w / src.width, h / src.height);
+  var dw = Math.max(1, Math.floor(src.width * fit)), dh = Math.max(1, Math.floor(src.height * fit));
   x += Math.floor((w - dw) / 2);
   y += Math.floor((h - dh) / 2);
   var left = Math.max(x, bounds.x), top = Math.max(y, bounds.y);
@@ -79,7 +83,14 @@ function draw(ctx, env, path, x, y, w, h, mode, bounds, levels) {
   // Bound the work on high-DPI screens. The raster scales the result to fit.
   var scale = Math.min(1, Math.sqrt(600000 / (vw * vh)));
   var sw = Math.max(1, Math.floor(vw * scale)), sh = Math.max(1, Math.floor(vh * scale));
-  var gray = new Uint8Array(sw * sh), rgba = img.data;
+  // Sample in display order so zoom, clipping and dither patterns stay upright.
+  var columns = new Int32Array(sw);
+  for (var c = 0; c < sw; c++)
+    columns[c] = Math.floor((left - x + c * vw / sw) * src.width / dw) * src.dx;
+  var color = mode === 'none' && ctx.drawImage;
+  var pixels = color ? new Uint32Array(img.data.buffer, img.data.byteOffset, img.width * img.height) : img.data;
+  var output = color ? new Uint32Array(sw * sh) : new Uint8Array(sw * sh);
+  var rgba = img.data;
   var channel = channels[mode];
   var bold = mode === 'hatch-bold';
   var hatchSpacing = bold ? 10 : 8, lineWidth = bold ? 3 : 2;
@@ -88,14 +99,21 @@ function draw(ctx, env, path, x, y, w, h, mode, bounds, levels) {
   var lastU = mode === 'edges' ? new Int16Array(sw) : null;
   var lastV = mode === 'edges' ? new Int16Array(sw) : null;
   for (var row = 0; row < sh; row++) {
-    var sy = Math.floor((top - y + row * vh / sh) * img.height / dh);
+    var sy = Math.floor((top - y + row * vh / sh) * src.height / dh);
+    var start = src.origin + sy * src.dy;
     var prevU = 0, prevV = 0;
     for (var col = 0; col < sw; col++) {
-      var sx = Math.floor((left - x + col * vw / sw) * img.width / dw);
-      var p = (sy * img.width + sx) * 4;
+      var index = start + columns[col];
+      if (plain && (color || mode !== 'none')) {
+        output[row * sw + col] = pixels[index];
+        continue;
+      }
+      var p = index * 4;
       var r = rgba[p], g = rgba[p + 1], b = rgba[p + 2], a = rgba[p + 3] / 255;
       var value = (77 * r + 150 * g + 29 * b) / 256;
-      if (channel !== undefined) {
+      if (plain) {
+        // Grayscale fallback for hosts without drawImage.
+      } else if (channel !== undefined) {
         value = 0.35 * value + 0.65 * rgba[p + channel];
       } else if (mode === 'contrast') {
         value += 0.32 * (r - g) + 0.24 * (b - g);
@@ -115,15 +133,19 @@ function draw(ctx, env, path, x, y, w, h, mode, bounds, levels) {
         var offset = (phase + phaseShift) % hatchSpacing;
         value += (offset < lineWidth ? -1 : fillStrength) * strength;
       }
-      gray[row * sw + col] = Math.max(0, Math.min(255, Math.round(value * a + 255 * (1 - a))));
+      output[row * sw + col] = Math.max(0, Math.min(255, Math.round(value * a + 255 * (1 - a))));
     }
   }
-  var finish = mode === 'hatch-atkinson' ? 'atkinson' : 'bayer';
+  if (color) {
+    ctx.drawImage({ width: sw, height: sh, data: new Uint8Array(output.buffer), format: 'rgba' }, left, top, vw, vh);
+    return;
+  }
+  var finish = plain ? mode : mode === 'hatch-atkinson' ? 'atkinson' : 'bayer';
   if (mode === 'hatch-floyd') {
-    floydSteinberg(gray, sw, sh, levels);
+    floydSteinberg(output, sw, sh, levels);
     finish = 'none';
   }
-  ctx.blitLuma(gray, sw, sh, left, top, vw, vh, { dither: finish, levels: 8 });
+  ctx.blitLuma(output, sw, sh, left, top, vw, vh, { dither: finish, levels: 8 });
 }
 
-module.exports = { draw: draw, previewHatch: previewHatch };
+module.exports = { info: photo.info, draw: draw, previewHatch: previewHatch };

@@ -407,7 +407,7 @@ function prepare(env, scan) {
   var prefs = gallerySettings.read(env);
   var botH = confirm ? uiTouchSize(env, 140, { min: 132, max: 210 }) : 0;
   var bandH = H - top - botH;
-  var info = env.imageInfo(cur.path);
+  var info = dither.info(env, cur.path);
   var geo = { W: W, top: top, h: bandH, path: cur.path,
               iw: info && info.width > 0 ? info.width : 0,
               ih: info && info.height > 0 ? info.height : 0 };
@@ -491,7 +491,7 @@ function viewerRender(ctx, env, scan, laid) {
     return function() {
       var r = roll[i];
       if (!r) return;
-      var inf = i === index ? F.info : env.imageInfo(r.path);
+      var inf = i === index ? F.info : dither.info(env, r.path);
       var g = { W: W, top: top, h: bandH, iw: inf && inf.width > 0 ? inf.width : 0,
                 ih: inf && inf.height > 0 ? inf.height : 0 };
       drawPhoto(ctx, env, r.path, g, { k: 1, ox: 0, oy: 0 }, 0, top, F.mode, F.levels);

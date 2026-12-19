@@ -166,7 +166,7 @@ function buildPages(geom) {
 // larger of the two ratios and clip to the cell. Falls back to a plain fit if
 // dimensions are unavailable. Runs inside a thumbnail's texture (0,0 = cell).
 function drawThumb(ctx, env, path, x, y, w, h, mode, levels) {
-  var info = env.imageInfo(path);
+  var info = dither.info(env, path);
   var bounds = { x: x, y: y, w: w, h: h };
   ctx.clip(x, y, w, h);
   if (info && info.width > 0 && info.height > 0) {
