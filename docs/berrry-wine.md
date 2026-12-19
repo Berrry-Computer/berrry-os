@@ -1361,6 +1361,13 @@ otherwise.
   full width. A mouse game's spare keys (Diablo's Esc / Map / Items) and the
   in-place buttons stay where they are. Native only so far: the web still
   uses the phone's places. Tests: winetest `padplace`.
+- **The joystick** holds keys, all or nothing, so its feel is in where they
+  start: its middle is where the thumb landed, a direction starts 23 px away
+  and stops at 15 (times 1.2 on a tablet), past 43 px the middle follows the
+  thumb, and a turn needs to pass the line between two directions a little.
+  A tap on it does nothing. `dpad.sideways` (Blobby) makes left and right
+  win up to 63 degrees from level. The web's is the same
+  (`stickKeys`). Tests: winetest `joystick`.
 - **The edge pad** (`dpad.edge`, the web's `style: 'edge'`) sends no keys: it
   holds the guest's cursor on that side of the picture, and puts it back when
   the finger lifts. Caesar III has no scroll keys, so its map moves only that

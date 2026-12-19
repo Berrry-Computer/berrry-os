@@ -241,6 +241,7 @@ function touchControls(tc, crop) {
     // 'edge': four arrows that hold the cursor on a side of the picture.
     if (tc.dpad.style === 'edge') d.edge = true;
     else if (tc.dpad.style !== 'cross') d.joystick = true;
+    if (tc.dpad.sideways) d.sideways = true;
     d.pos = corner(tc.dpad.pos);
     if (tc.dpad.row) d.row = tc.dpad.row | 0;
     const map = tc.dpad.vks || {};
