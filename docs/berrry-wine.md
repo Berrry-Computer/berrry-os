@@ -1688,13 +1688,35 @@ The archives and the staged site stay under `build/`, which git ignores.
 **Site data v779 (2026-12-18), 53 programs**; the guest wasm was not moved.
 New: Heroes III, Caesar III, Age of Empires, Red Alert, Elasto Mania, GTA 2.
 On the Mac host runner the first five open and reach a title screen or menu
-(play, sound and saving not tried); GTA 2 exits with code 8 while
-`d3ddll.dll` loads and is noted in `tools/wine/catalog-notes.json`. The
+(play, sound and saving not tried); GTA 2 exited with code 8 while
+`d3ddll.dll` loaded, fixed the same day (next paragraphs). The
 older programs were not rerun against the v779 data. Two generator rules came
 with it: a name with spaces may be published with underscores
 (`gta2_manager.exe`), and `vfsPaths` lists one file under several guest
 paths (Heroes III's LODs, stored once per path). The six have no licence
 review yet, so a store build leaves them out.
+
+**Fixes after trying programs on the iPad (2026-12-18).** Guest patches
+(`tools/wine/patches/`, lock tag `-p3`; the same fixes are in
+wine-assembly): a dialog's first show exposes its whole client area
+(SimCity 2000's newspaper was cut off), lines draw on 8 bpp surfaces (the X
+on close buttons), a child window's frame is clipped to its parent (the
+maximized city's title covered the menu bar). Host:
+
+- **GTA 2 starts and plays**: a `Sleep` inside `DllMain` takes its time
+  (`wine.sleep`, `callGuest`); `d3ddll.dll` waits for a thread that way.
+- **Heroes III has music**: `SuspendThread` / `ResumeThread` work on the
+  main thread. Miles' 5 ms timer thread suspends it around each mix and
+  skips the mix when that fails, so every Miles game was silent.
+- **Hexen II's walls**: GL frames are stored opaque; their alpha let the
+  desktop colour through.
+- **Winamp's About has its tabs**: a dialog takes size, place and style from
+  its template, and `GetWindowRect` answers for controls too.
+- **SimCity 2000's windows and cursor**: owned windows stay above their
+  owner (`raiseGroup`), a hover sends `WM_NCHITTEST` and `WM_SETCURSOR`,
+  Escape and the arrow keys work an open menu, and `wine.settle` asks
+  thread 0 to stop before its next batch instead of hoping to catch it there.
+- **Pad arrows keep one colour**: they no longer follow the pixel under them.
 
 Site v701: 47 programs. On the host runner (`test-events.sh`, catalog
 scenario):

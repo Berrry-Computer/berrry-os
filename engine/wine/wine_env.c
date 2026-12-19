@@ -25,10 +25,12 @@
  * install_env hook (a weak no-op there otherwise). It sets
  * env.capabilities.wine = true.
  */
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "wine_bind.h"
 #include "../berrry_host.h"
@@ -401,6 +403,18 @@ static JSValue js_wine_gps_frames(JSContext *ctx, JSValueConst this_val, int arg
     return a;
 }
 
+/* sleep(ms): block this thread, at most a second (lib/_wine.js callGuest: a
+ * Sleep inside a DllMain has nothing to go back to meanwhile). */
+static JSValue js_wine_sleep(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    uint32_t ms = 0;
+    if (argc < 1 || JS_ToUint32(ctx, &ms, argv[0])) return JS_ThrowTypeError(ctx, "wine.sleep(ms)");
+    if (ms > 1000) ms = 1000;
+    struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000L };
+    while (nanosleep(&t, &t) && errno == EINTR) {}
+    return JS_UNDEFINED;
+}
+
 /* gpsBlit(dst, dw, dh, surface, dx, dy[, cx, cy, cw, ch]) */
 static JSValue js_wine_gps_blit(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
@@ -487,6 +501,7 @@ void berrry_wine_install(JSContext *ctx, JSValue env) {
     JS_SetPropertyStr(ctx, wine, "instantiate", JS_NewCFunction(ctx, js_wine_instantiate, "instantiate", 1));
     JS_SetPropertyStr(ctx, wine, "destroy", JS_NewCFunction(ctx, js_wine_destroy, "destroy", 0));
     JS_SetPropertyStr(ctx, wine, "blit", JS_NewCFunction(ctx, js_wine_blit, "blit", 6));
+    JS_SetPropertyStr(ctx, wine, "sleep", JS_NewCFunction(ctx, js_wine_sleep, "sleep", 1));
     JS_SetPropertyStr(ctx, wine, "fill", JS_NewCFunction(ctx, js_wine_fill, "fill", 6));
     JS_SetPropertyStr(ctx, wine, "gpsFrames", JS_NewCFunction(ctx, js_wine_gps_frames, "gpsFrames", 0));
     JS_SetPropertyStr(ctx, wine, "gpsBlit", JS_NewCFunction(ctx, js_wine_gps_blit, "gpsBlit", 6));

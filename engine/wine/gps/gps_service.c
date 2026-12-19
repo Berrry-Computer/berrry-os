@@ -168,6 +168,10 @@ static void on_present(void* user, const GpsPresentInfo* p, const uint8_t* rgba)
         f->cap = n;
     }
     memcpy(f->px, rgba, n);
+    /* A presented picture is opaque, whatever the game left in the target's
+     * alpha: Hexen II's lightmap pass zeroes it on every wall, and the
+     * desktop's teal showed through. */
+    for (size_t i = 3; i < n; i += 4) f->px[i] = 255;
     f->info.surface = p->surface;
     f->info.stamp = p->stamp;
     f->info.dst_x = p->dst_x;

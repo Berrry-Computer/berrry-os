@@ -1,5 +1,1 @@
-{
-  "gta2_demo": {
-    "why": "it exits while loading its Direct3D renderer (d3ddll.dll, exit code 8)"
-  }
-}
+{}

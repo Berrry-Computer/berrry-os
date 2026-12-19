@@ -213,6 +213,32 @@ function create(opts) {
     return best;
   }
 
+  // Raise a top-level window with its owner and everything that owner owns
+  // (wine-assembly lib/renderer.js _raiseWindowGroup): USER keeps owned
+  // windows above their owner whichever of them is clicked. SimCity 2000's
+  // tool palette went behind the city at the first click on the map.
+  function ownerOf(w) {
+    var e = self.exports;
+    if (!w || w.child) return null;
+    var o = win(w.owner || (e && e.wnd_get_owner ? e.wnd_get_owner(w.hwnd) : 0));
+    return o && o !== w && !o.child ? o : null;
+  }
+  function raiseGroup(w) {
+    if (w.child || w.isPopup) { w.z = self.nextZ++ + (w.isPopup ? 1000000 : 0); return; }
+    var root = w, n = 0, o;
+    while (n++ < 32 && (o = ownerOf(root))) root = o;
+    function within(x, top) { for (var i = 0; x && i < 32; i++) { if (x === top) return true; x = ownerOf(x); } return false; }
+    var group = [];
+    for (var k in self.windows) {
+      var c = self.windows[k];
+      if (!c.child && !c.isPopup && (c.visible || c === w) && within(c, root)) {
+        group.push({ w: c, r: c === root ? 0 : within(c, w) ? 2 : 1, d: c === w ? 0 : 1 });
+      }
+    }
+    group.sort(function (a, b) { return (a.r - b.r) || (a.r === 2 ? a.d - b.d : 0) || (a.w.z - b.w.z); });
+    group.forEach(function (g) { g.w.z = self.nextZ++; });
+  }
+
   // ---- what changed, per top-level window (layered hosts) ----------------
   // self.dirty stays the one "something changed" flag compose() and the
   // slice loop read. A layered host (apps/tools/wine@full layout(): a layer
@@ -524,7 +550,7 @@ function create(opts) {
       } else if (cmd === 9 && w.restore && !wasMin) {
         w.x = w.restore.x; w.y = w.restore.y; w.w = w.restore.w; w.h = w.restore.h; w.restore = null;
       }
-      if (w.visible) w.z = self.nextZ++;
+      if (w.visible) raiseGroup(w);
       else if (foreground === w) foreground = null;
       updateDiKeyboardForeground();
       touchWin(hwnd);
@@ -562,13 +588,29 @@ function create(opts) {
       // program's full-screen window now, before it paints (fitDisplayMode).
       if (displayMode()) fitDisplayMode();
     },
-    set_window_zorder: function (hwnd) {
+    // after: 0 HWND_TOP, -1 TOPMOST, 1 BOTTOM, else the window to go right
+    // below (wine-assembly lib/host-window.js set_window_zorder).
+    set_window_zorder: function (hwnd, after) {
       var w = win(hwnd);
-      if (w) {
-        w.z = self.nextZ++;
-        updateDiKeyboardForeground();
-        self.dirty = true;
+      if (!w) return;
+      after |= 0;
+      if (w.isPopup || after === 0 || after === -1 || (w.child && after === -2)) raiseGroup(w);
+      else {
+        var list = [], at = 0;
+        for (var k in self.windows) {
+          var o = self.windows[k];
+          if (o !== w && !o.isPopup && !o.child === !w.child && (!w.child || o.parent === w.parent)) list.push(o);
+        }
+        list.sort(function (a, b) { return a.z - b.z; });
+        if (after !== 1) {
+          at = list.indexOf(win(after));
+          if (at < 0) return;
+        }
+        list.splice(at, 0, w);
+        list.forEach(function (o) { o.z = self.nextZ++; });
       }
+      updateDiKeyboardForeground();
+      self.dirty = true;
     },
     sync_window_client: function (hwnd, x, y, cw, ch) {
       var w = win(hwnd); if (w) w.client = { x: x, y: y, w: cw, h: ch };
@@ -598,11 +640,16 @@ function create(opts) {
       // lib/host-window.js asks the same exports). VBRUN100 lays its
       // controls out from GetWindowRect + ScreenToClient.
       var e = self.exports;
-      if (w && w.child && e.wnd_window_screen_x && !self.inRectQuery) {
+      // A control the WAT made itself (a dialog template's) has no record here
+      // at all: Winamp puts its About page where a placeholder control is,
+      // and an empty rect put it over the tabs.
+      if ((w ? w.child : hwnd && (hwnd | 0) !== 0x10000) && e.wnd_window_screen_x && !self.inRectQuery) {
         self.inRectQuery = true;
         try {
-          var sx = e.wnd_window_screen_x(hwnd) | 0, sy = e.wnd_window_screen_y(hwnd) | 0;
-          r = [sx, sy, sx + (e.wnd_screen_w(hwnd) | 0), sy + (e.wnd_screen_h(hwnd) | 0)];
+          if (w || (e.wnd_get_style_export(hwnd) & 0x40000000)) {
+            var sx = e.wnd_window_screen_x(hwnd) | 0, sy = e.wnd_window_screen_y(hwnd) | 0;
+            r = [sx, sy, sx + (e.wnd_screen_w(hwnd) | 0), sy + (e.wnd_screen_h(hwnd) | 0)];
+          }
         } finally { self.inRectQuery = false; }
         mem();
       }
@@ -744,8 +791,17 @@ function create(opts) {
     dialog_loaded: function (hwnd, parent) {
       var w = win(hwnd), e = self.exports;
       if (!w) {
-        w = self.windows[hwnd] = { hwnd: hwnd, x: 120, y: 100, w: 300, h: 200, visible: true,
-          child: false, z: self.nextZ++, surface: 0, title: '' };
+        // The guest has already turned the template's dialog units into
+        // pixels and added the frame: take that size, as the web does
+        // (wine-assembly renderer.js createDialog). WAT then places the
+        // dialog with move_window, which leaves the size alone: at a made-up
+        // 300x200, Winamp's About page covered its own tabs.
+        var ds = e.dlg_get_style ? e.dlg_get_style(hwnd) >>> 0 : 0x10000000;
+        var wh = e.ctrl_get_wh ? e.ctrl_get_wh(hwnd) >>> 0 : 0, xy = wh ? e.ctrl_get_xy(hwnd) | 0 : 0;
+        w = self.windows[hwnd] = { hwnd: hwnd, style: ds,
+          x: !wh ? 120 : e.dlg_get_x && e.dlg_get_x(hwnd) === -32768 ? 40 : (xy << 16) >> 16, y: wh ? xy >> 16 : 100,
+          w: wh ? wh & 0xFFFF : 300, h: wh ? wh >>> 16 : 200,
+          visible: !!(ds & 0x10000000), child: false, z: self.nextZ++, surface: 0, title: '' };
       }
       // The template's caption (wine-assembly renderer.js createDialog):
       // Calculator is a dialog, and the phone header showed "dialog".
@@ -1852,12 +1908,18 @@ function create(opts) {
     // repaint (WM_NCPAINT) covers the bar with the face colour.
     e.menu_paint_bar(w.hwnd, bx, by, w.w - bx * 2, open);
   }
+  // The menu exports measure text in the scratch the guest's own drawing uses:
+  // call them only with thread 0 between batches (SimCity 2000's title read
+  // "Ctrl+X" from its own File menu).
+  function menuSettle(ms) { return !N || !N.settle || N.settle(ms); }
   // The open dropdown's screen rect(s), or null.
+  var lastDropdown = null;
   function dropdownRects() {
     var e = self.exports;
     if (!e.menu_open_hwnd) return null;
-    var hwnd = e.menu_open_hwnd() | 0; if (!hwnd) return null;
-    var top = e.menu_open_top() | 0; if (top < 0) return null;
+    var hwnd = e.menu_open_hwnd() | 0; if (!hwnd) return lastDropdown = null;
+    var top = e.menu_open_top() | 0; if (top < 0) return lastDropdown = null;
+    if (!menuSettle(6)) return lastDropdown;
     var hover = e.menu_open_hover() | 0;
     var ex = e.menu_open_x ? e.menu_open_x() | 0 : -1, ey = e.menu_open_y ? e.menu_open_y() | 0 : -1;
     var dx = ex >= 0 ? ex : (e.menu_bar_screen_x(hwnd) | 0) + (e.menu_bar_item_x(hwnd, top) | 0);
@@ -1870,7 +1932,7 @@ function create(opts) {
         w: e.menu_submenu_width ? e.menu_submenu_width(hwnd, top, hover) | 0 : 180,
         h: e.menu_submenu_height ? e.menu_submenu_height(hwnd, top, hover) | 0 : 0 });
     }
-    return { hwnd: hwnd, top: top, hover: hover, dx: dx, dy: dy, rects: rects,
+    return lastDropdown = { hwnd: hwnd, top: top, hover: hover, dx: dx, dy: dy, rects: rects,
       key: [hwnd, top, hover, e.menu_open_sub_hover ? e.menu_open_sub_hover() | 0 : -1, dx, dy].join(':') };
   }
   self.menuRects = function () { var m = dropdownRects(); return m ? m.rects : []; };
@@ -1900,7 +1962,7 @@ function create(opts) {
     // thread 0 nearly always mid-import) ~8 ms a frame on the A142.
     var menus = !!(self.exports.menu_open_hwnd && self.exports.menu_open_hwnd() | 0);
     for (var mk0 in self.windows) { var w0 = self.windows[mk0]; if (w0.visible && !w0.child && w0.menuId) menus = true; }
-    var settled = !menus || !N || !N.settle || N.settle(2);
+    var settled = !menus || !N || !N.settle || N.settle(6);
     if (settled) for (var mk in self.windows) { var mw = self.windows[mk]; if (mw.visible && !mw.child) paintMenuBar(mw); }
     var menu = dropdownRects();
     if (menu && !settled && self.menuPaintKey === menu.key) { /* the overlay still holds it */ }
@@ -2040,11 +2102,16 @@ function create(opts) {
     // shared DrawText scratch must be idle for it (see compose()).
     var menus = !!openHwnd;
     for (var t = 0; t < todo.length; t++) if (todo[t].menuId) menus = true;
-    var settled = !menus || !N || !N.settle || N.settle(2);
+    var settled = !menus || !N || !N.settle || N.settle(6);
     for (t = 0; t < todo.length; t++) {
       var tw = todo[t], ww = Math.min(tw.w, 4 * W), wh = Math.min(tw.h, 4 * H);
+      var fits = tw.pic && tw.pic.width === ww && tw.pic.height === wh;
+      // Thread 0 is in the middle of drawing: show the last whole picture a
+      // few frames longer rather than a window without its title or menu.
+      if (!settled && fits && tw.picGen !== undefined && (tw.picHeld = (tw.picHeld | 0) + 1) < 8) { tw.picGen = -1; continue; }
+      tw.picHeld = 0;
       if (settled) paintMenuBar(tw);
-      var pic = tw.pic && tw.pic.width === ww && tw.pic.height === wh ? tw.pic : newPic(ww, wh);
+      var pic = fits ? tw.pic : newPic(ww, wh);
       var s = (tw.ddSurface && self.surfaces[tw.ddSurface]) || (tw.surface && self.surfaces[tw.surface]);
       var ox = 0, oy = 0, cx = tw.client ? tw.client.x : 0, cy = tw.client ? tw.client.y : 0;
       if (s && s.dd && tw.client && s.w <= tw.client.w + 1) { ox = cx; oy = cy; }
@@ -2336,6 +2403,13 @@ function create(opts) {
     // Windows coalesces queued WM_MOUSEMOVEs for one window.
     if (msg === 0x200 && t && t.msg === 0x200 && t.hwnd === hwnd && t.wParam === wp) q[q.length - 1] = ev;
     else q.push(ev);
+    // ... and a hover's hit test and cursor query go with the move they lead.
+    var n = q.length;
+    if (msg === 0x200 && n >= 6) {
+      var a = q[n - 6], b = q[n - 5], c = q[n - 4];
+      if (a.msg === 0x84 && b.msg === 0x20 && c.msg === 0x200 && c.wParam === wp && q[n - 3].msg === 0x84 && q[n - 2].msg === 0x20 &&
+          a.hwnd === hwnd && b.hwnd === hwnd && c.hwnd === hwnd) q.splice(n - 6, 3);
+    }
     inputConst();
   }
   function isDown(m) { return m === 0x201 || m === 0x203 || m === 0x204; }
@@ -2678,13 +2752,15 @@ function create(opts) {
       if (x < mx || y < my || x >= mx + (e.wnd_screen_w(modal) | 0) || y >= my + (e.wnd_screen_h(modal) | 0)) return;
     }
     if (self.menuOpen()) {
+      menuSettle(20);
       if ((e.menu_handle_mouse_open(x, y) | 0) && e.get_capture_hwnd() && e.release_capture) e.release_capture();
       ptr.drag = { kind: 'menu' };
       return;
     }
     var w = topWindowAt(x, y);
     if (!w || disabled(w.hwnd)) return;
-    if (w.z !== self.nextZ - 1) { w.z = self.nextZ++; updateDiKeyboardForeground(); }
+    raiseGroup(w);
+    updateDiKeyboardForeground();
     // A dialog's create call brings no style here (Calculator's main window is
     // one): the guest's own hit test says whether its title buttons were hit.
     if (!right && (w.isDialog || (w.style & 0x00C00000) === 0x00C00000) && e.nc_sysbutton_down &&
@@ -2692,6 +2768,7 @@ function create(opts) {
     var hit = e.hittest_sync ? e.hittest_sync(w.hwnd, x, y) | 0 : 1;
     if (!right && hit === 2) { ptr.drag = { kind: 'move', w: w, ox: x - w.x, oy: y - w.y, x0: w.x, y0: w.y }; return; }
     ensureMenu(w);
+    if (!right && w.menuId) menuSettle(20);
     if (!right && e.menu_handle_bar_click && (e.menu_handle_bar_click(w.hwnd, x, y) | 0)) { ptr.drag = { kind: 'menu' }; return; }
     if (!right && w.isDialog && e.dialog_route_mouse_screen &&
         (e.dialog_route_mouse_screen(w.hwnd, msg, mask, x, y) | 0)) {
@@ -2721,6 +2798,7 @@ function create(opts) {
     if (x === self.mouseX && y === self.mouseY && self.mouseButtons) return;
     self.mouseX = x; self.mouseY = y;
     if (self.menuOpen()) {
+      menuSettle(6);
       if (e.menu_hover_from_point) { e.menu_hover_from_point(x, y); touchAll(); }
       return;
     }
@@ -2739,9 +2817,19 @@ function create(opts) {
     }
     if (d && d.kind === 'direct') { post(d.target, 0x200, self.mouseButtons, lp16(x - d.ox, y - d.oy), x, y); return; }
     if (d) return;
-    var w = topWindowAt(x, y); if (!w) return;
+    var w = topWindowAt(x, y);
+    // Our desktop has no window to ask: its cursor is the arrow.
+    if (!w) { self.cursorHandle = 0x67F00; return; }
     var deep = e.wnd_child_from_point_deep ? e.wnd_child_from_point_deep(w.hwnd, x, y) >>> 0 : 0;
     var t = deep && !disabled(deep) ? deep : w.hwnd, o = origin(t);
+    // WM_NCHITTEST and WM_SETCURSOR go ahead of the move, as on Windows and
+    // the web (renderer-input.js handleMouseMove): they put the arrow back
+    // over title and menu bars (SimCity 2000's crosshair stayed). Of a
+    // child's own hit code only its scrollbars count.
+    var hit = e.hittest_sync ? e.hittest_sync(t, x, y) | 0 : 1;
+    if (t !== w.hwnd && hit !== 4 && hit !== 6 && hit !== 7) hit = 1;
+    post(t, 0x84, 0, lp16(x, y), x, y);
+    post(t, 0x20, t, lp16(hit, 0x200), x, y);
     post(t, 0x200, self.mouseButtons, lp16(x - o.x, y - o.y), x, y);
   };
 
@@ -2810,6 +2898,16 @@ function create(opts) {
   // and Alt+letter = the menu; a character becomes WM_SYSCHAR.
   self.key = function (vk, down, ch, alt) {
     vk &= 0xff;
+    // An open menu tracks the keyboard itself (Escape closes it, arrows and
+    // Enter choose), as the web host does in handleKeyDown.
+    if (down && self.menuOpen()) {
+      menuSettle(20);
+      if (self.exports.menu_handle_key_open && (self.exports.menu_handle_key_open(vk) | 0)) {
+        self.menuKeyHeld = vk; touchAll(); self.dirty = true;
+        return;
+      }
+    }
+    if (!down && self.menuKeyHeld === vk) { self.menuKeyHeld = 0; return; }
     self.keys[vk] = !!down;
     self.keys[18] = !!alt && !!down;
     // lParam carries the Set-1 scan code (bits 16-23) and the extended-key
@@ -2862,6 +2960,9 @@ function create(opts) {
       var w = self.windows[k];
       if (w.child || !(w.visible || w.minimized)) continue;
       var cap = (w.style & 0x00C00000) === 0x00C00000 ? 1 : 0;
+      // An owned window (Winamp's equalizer) stays above its owner without
+      // being the program's main one; a dialog is what the user is looking at.
+      cap = cap * 2 + (w.isDialog || !ownerOf(w) ? 1 : 0);
       if (!best || cap > best.cap || (cap === best.cap && w.z > best.w.z)) best = { w: w, cap: cap };
     }
     return best ? best.w : null;
@@ -3298,6 +3399,13 @@ function create(opts) {
       for (var n = 0; n < 64; n++) {
         e.run(2000000);
         if ((e.get_eip() >>> 0) <= 2) { ok = true; ret = e.get_eax() >>> 0; break; }
+        // A Sleep in here must take its time: GTA 2's d3ddll.dll clocks the
+        // CPU over Sleep(500) in its DllMain and divides by the ticks between
+        // (wine-assembly lib/dll-loader.js callDllMain, advanceGuestTime).
+        if (e.get_sleep_yielded && e.get_sleep_yielded()) {
+          var nap = e.get_sleep_timeout ? e.get_sleep_timeout() >>> 0 : 0;
+          if (nap && opts.native && opts.native.sleep) opts.native.sleep(nap);
+        }
         var y = e.get_yield_reason ? e.get_yield_reason() >>> 0 : 0;
         if (y === 2) break;
         if (y) e.clear_yield();

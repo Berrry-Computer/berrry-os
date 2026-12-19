@@ -1862,29 +1862,12 @@ function picNode(key, v, pic, px, py, x, y, w, h, z, hit) {
     } }));
 }
 
-// The pixel under screen point (x, y) as the layers show it: for the pad's
-// keys, which pick a dark or light face by what they sit on (lightAt reads
-// the frame in the painted path; a layer has nothing under it to read).
+// What the pad's keys sit on at screen point (x, y), for their face (lightAt):
+// pale on the picture, whatever it shows, dark on the phone's white margin.
+// Reading the picture's own pixel made each arrow change color as it moved.
 function underPixel(F, x, y) {
-  var v = F.v, Ls = F.layers;
-  function at(pic, ox, oy, gx, gy) {
-    if (!pic) return null;
-    var px = gx - ox, py = gy - oy;
-    if (px < 0 || py < 0 || px >= pic.width || py >= pic.height) return null;
-    var o = (py * pic.width + px) * 4, d = pic.data;
-    return d[o + 3] ? [d[o], d[o + 1], d[o + 2], 255] : null;
-  }
-  if (v && Ls && x >= v.x && y >= v.y && x < v.x + v.w && y < v.y + v.h) {
-    var g = toGuest(v, x, y), p = null;
-    if (Ls.menu) p = at(Ls.menu.pic, Ls.menu.x, Ls.menu.y, g.x, g.y);
-    if (!p && Ls.screen) p = at(Ls.screen, 0, 0, g.x, g.y);
-    for (var i = Ls.windows.length - 1; !p && i >= 0; i--) {
-      var w = Ls.windows[i];
-      if (g.x >= w.x && g.y >= w.y && g.x < w.x + w.w && g.y < w.y + w.h) p = at(w.pic, w.x, w.y, g.x, g.y);
-    }
-    if (!p && Ls.desk && !v.desktop) p = at(Ls.desk, 0, 0, g.x, g.y);
-    if (p) return p;
-  }
+  var v = F.v;
+  if (v && x >= v.x && y >= v.y && x < v.x + v.w && y < v.y + v.h) return [0, 0, 0, 255];
   if (F.full) return [0, 0, 0, 255];
   if (F.single) return [255, 255, 255, 255];
   return [0, 128, 128, 255];
