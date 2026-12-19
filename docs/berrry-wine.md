@@ -1716,6 +1716,9 @@ maximized city's title covered the menu bar). Host:
   owner (`raiseGroup`), a hover sends `WM_NCHITTEST` and `WM_SETCURSOR`,
   Escape and the arrow keys work an open menu, and `wine.settle` asks
   thread 0 to stop before its next batch instead of hoping to catch it there.
+- **The desktop is 1180x790 on an iPad in landscape** (2x), not 786x517
+  (3x): `layout` takes the largest whole zoom that leaves 1024x768, never
+  under the screen's own scale.
 - **Pad arrows keep one colour**: they no longer follow the pixel under them.
 
 Site v701: 47 programs. On the host runner (`test-events.sh`, catalog

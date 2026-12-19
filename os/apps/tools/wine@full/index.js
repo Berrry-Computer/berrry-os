@@ -203,13 +203,14 @@ function readData(env, name) {
 }
 
 // ---- layout ---------------------------------------------------------------
-// z: whole guest-pixel zoom. Desktop: the largest that still leaves a 640x480
-// guest desktop. Phone: the UI scale rounded, so Win98 text stays readable.
+// z: whole guest-pixel zoom. Desktop: the largest that still leaves a 1024x768
+// guest desktop, but never under the screen's own UI scale (an iPad: 2x,
+// 1180x790 in landscape). Phone: the UI scale rounded, so Win98 text stays readable.
 function layout(env) {
   var scale = env.scale || 1;
   var phone = env.w / scale < 640 || env.h / scale < 520;
-  var z = phone ? Math.max(1, Math.round(scale))
-    : Math.max(1, Math.min(Math.floor(env.w / 640), Math.floor(env.h / 520)));
+  var ui = Math.max(1, Math.round(scale));
+  var z = phone ? ui : Math.max(ui, Math.min(Math.floor(env.w / 1024), Math.floor(env.h / 800)));
   var tbH = Math.max(28 * z, phone ? 44 : 0);
   // A canvas that runs to a tablet's real bottom edge (safeInsetBottom): the
   // taskbar stands on it, its buttons kept off the screen's rounded corners.
