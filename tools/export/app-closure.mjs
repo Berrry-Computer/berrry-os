@@ -13,7 +13,7 @@ const USAGE = `usage: app-closure.mjs <spec> [options]
   --out FILE          also write the JSON to FILE
   --no-dynamic        skip the host-runner pass (static scan only)
   --root-only         dynamic pass renders only the root widget
-  --strict            exit 3 on an unexpected require miss, a JS exception or
+  --strict            exit 3 on a missing font, an unexpected require miss, a JS exception or
                       a file only the dynamic pass found
   --stage DIR         copy the closure into DIR (widgets/, fonts/, closure.json)
   --widgets-dir NAME  subdir for --stage (default widgets; the web uses app)
@@ -99,8 +99,11 @@ function printSummary(c) {
 }
 
 function failures(c) {
-  if (!c.dynamic) return [];
   const f = [];
+  // A fresh checkout has none (vibe/fonts is git-ignored), and an app without
+  // them still runs: wrong text face, no arrows, no emoji.
+  if (c.missingFonts.length) f.push(`fonts missing: ${c.missingFonts.join(', ')} (run scripts/fetch-fonts.sh)`);
+  if (!c.dynamic) return f;
   for (const m of c.dynamic.missing) if (!m.expected) f.push(`require missing ${m.id} from ${m.from}`);
   for (const r of c.dynamic.runs) if (r.exceptions.length) f.push(`JS exception rendering ${r.spec}`);
   for (const d of c.dynamic.dynamicOnly) f.push(`static scan missed ${d.path}`);

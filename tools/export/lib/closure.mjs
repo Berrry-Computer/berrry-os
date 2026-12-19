@@ -257,11 +257,11 @@ export function buildClosure(spec, opts = {}) {
   const monoBy = appFiles.filter((r) => scans.get(r)?.mono);
   const monoMention = appFiles.filter((r) => scans.get(r)?.monoMention && !scans.get(r)?.mono);
   const wantFonts = new Set(manifest?.fonts || []);
-  const fonts = [];
+  const fonts = [], missingFonts = [];
   const addFont = (name, why, optional) => {
     if (fonts.some((f) => f.file === name)) return;
     const abs = path.join(fontsDir, name);
-    if (!isFile(abs)) { warnings.push(`font ${name} not found in ${fontsDir}`); return; }
+    if (!isFile(abs)) { if (!missingFonts.includes(name)) missingFonts.push(name); warnings.push(`font ${name} not found in ${fontsDir}`); return; }
     fonts.push({ file: name, src: abs, bytes: fs.statSync(abs).size, why, optional: !!optional });
   };
   for (const f of FONT_GROUPS.ui) addFont(f, 'UI face, always', false);
@@ -339,6 +339,7 @@ export function buildClosure(spec, opts = {}) {
     widgets: [...widgets.values()],
     files: fileList,
     fonts,
+    missingFonts,
     data,
     dataSeed,
     excluded,
