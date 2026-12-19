@@ -89,6 +89,16 @@ function stubEntryReads0(R, t) {
   // only the stubs these rules raise whose entry moves an argument (`mov x11, x0`): other stub bodies read
   // scratch registers in their prologue, which would make every caller pass them all
   const nm = R.stubName(t) || '';
+  if (/^CallBoxedBuiltin(?:\.|$)/.test(nm)) {
+    R._boxedEntryReads ||= new Map();
+    if (!R._boxedEntryReads.has(t)) {
+      const variant = /^CallBoxedBuiltin\.\w+\.n(\d+)$/.exec(refineStub(R, nm, t));
+      const reads = variant ? Array.from({ length: Math.min(+variant[1], 8) }, (_, i) => 'x' + i) : [];
+      if (variant) reads.push('x8');
+      R._boxedEntryReads.set(t, reads);
+    }
+    return R._boxedEntryReads.get(t);
+  }
   for (const [re, regs] of OPERANDS) if (re.test(nm)) return regs || [/\((x\d+)\)/.exec(nm)[1]];
   if (!ENTRY_READS.test(nm)) return [];
   R._entryReads ||= new Map();

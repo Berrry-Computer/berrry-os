@@ -1,0 +1,54 @@
+--- a/src/09a5-handlers-window.wat	2026-12-18 03:03:08
++++ b/src/09a5-handlers-window.wat	2026-12-18 03:03:08
+@@ -3668,6 +3668,19 @@
+       (i32.ge_u (local.get $v) (i32.const 0x7fff0000))
+       (i32.le_u (local.get $v) (i32.const 0x80010000))))
+ 
++  ;; The size USER picks for CW_USEDEFAULT: three quarters of the screen, as
++  ;; Win98 does, never below the former fixed 400x300 (small phone desktops).
++  (func $default_window_extent (param $vertical i32) (result i32)
++    (local $size i32) (local $floor i32)
++    (local.set $size (call $host_get_screen_size))
++    (local.set $size
++      (select (i32.shr_u (local.get $size) (i32.const 16))
++        (i32.and (local.get $size) (i32.const 0xFFFF)) (local.get $vertical)))
++    (local.set $size (i32.shr_u (i32.mul (local.get $size) (i32.const 3)) (i32.const 2)))
++    (local.set $floor (select (i32.const 300) (i32.const 400) (local.get $vertical)))
++    (select (local.get $size) (local.get $floor)
++      (i32.gt_u (local.get $size) (local.get $floor))))
++
+   ;; SDL keeps a window centered while changing its size. If its initial
+   ;; logical bounds still carried CW_USEDEFAULT, that arithmetic produces a
+   ;; coordinate narrowly around 0xc0000000 (for example 0xbffffec0 at 640px).
+@@ -3796,10 +3809,10 @@
+       (then (local.set $win_y (i32.const 20))))
+     (if (call $is_cw_usedefault_value (local.get $win_cx))
+       (then
+-        (local.set $win_cx (i32.const 400))
+-        (local.set $win_cy (i32.const 300))))
++        (local.set $win_cx (call $default_window_extent (i32.const 0)))
++        (local.set $win_cy (call $default_window_extent (i32.const 1)))))
+     (if (call $is_cw_usedefault_value (local.get $win_cy))
+-      (then (local.set $win_cy (i32.const 300))))
++      (then (local.set $win_cy (call $default_window_extent (i32.const 1)))))
+     ;; Keep the legacy concrete defaults above for startup WM_SIZE bookkeeping,
+     ;; but resolve the renderer geometry according to the window kind. Only a
+     ;; framed window receives the cascade/default extent. A chrome-less top-level
+@@ -3822,14 +3835,14 @@
+     (if (call $is_cw_usedefault_value (local.get $host_win_cx))
+       (then
+         (local.set $host_win_cx
+-          (select (i32.const 400) (i32.const 0)
++          (select (call $default_window_extent (i32.const 0)) (i32.const 0)
+             (i32.and (local.get $arg3) (i32.const 0x00C40000))))
+         (local.set $host_win_cy
+-          (select (i32.const 300) (i32.const 0)
++          (select (call $default_window_extent (i32.const 1)) (i32.const 0)
+             (i32.and (local.get $arg3) (i32.const 0x00C40000))))))
+     (if (call $is_cw_usedefault_value (local.get $host_win_cy))
+       (then (local.set $host_win_cy
+-        (select (i32.const 300) (i32.const 0)
++        (select (call $default_window_extent (i32.const 1)) (i32.const 0)
+           (i32.and (local.get $arg3) (i32.const 0x00C40000))))))
+     ;; Auto-detect WndProc: scan code for WNDCLASSA setup referencing this className
+     ;; Pattern: C7 44 24 XX [className] — the mov before it has the WndProc

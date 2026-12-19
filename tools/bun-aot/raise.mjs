@@ -359,6 +359,7 @@ export class Raiser {
     this.starts = Array.from(img.starts());
     this.startSet = new Map(this.starts.map((s, i) => [s, i]));
     this.stats = { insIn: 0, opsOut: 0, functions: 0, raised: 0, fallbacks: {}, perFn: [] };
+    this.functionStats = new Map();
     this.consts = new Map();   // string constant number -> index in K
     this.K = [];
     this.summ = new Map();     // fn index -> {use:Set, def:Set}
@@ -1193,14 +1194,21 @@ export class Raiser {
   /** registers a function reads before writing (use) and may write (def), callee calls included */
   summaries() {
     // RAISE_SUMM_CACHE=FILE: load the summaries from FILE when it exists, else compute and save them
-    // (debugging loops on a large image; the cache goes stale when summary rules change)
+    // Increment the version when summary rules change, including stub operand reads.
     const cache = ENV.RAISE_SUMM_CACHE;
+    const version = 1;
     if (cache && fs.existsSync(cache)) {
-      for (const [f, S] of JSON.parse(fs.readFileSync(cache, 'utf8'))) this.summ.set(f, { use: new Set(S.use), def: new Set(S.def), calls: [], reads: new Set(S.reads), exp: new Set(S.exp), async: S.async });
-      return;
+      const saved = JSON.parse(fs.readFileSync(cache, 'utf8'));
+      if (saved.version === version && saved.build === this.img.buildId) {
+        for (const [f, S] of saved.functions) this.summ.set(f, { use: new Set(S.use), def: new Set(S.def), calls: [], reads: new Set(S.reads), exp: new Set(S.exp), async: S.async });
+        return;
+      }
     }
     this.summariesCompute();
-    if (cache) fs.writeFileSync(cache, JSON.stringify([...this.summ].map(([f, S]) => [f, { use: [...S.use], def: [...S.def], reads: [...S.reads], exp: [...S.exp], async: S.async }])));
+    if (cache) {
+      const functions = [...this.summ].map(([f, S]) => [f, { use: [...S.use], def: [...S.def], reads: [...S.reads], exp: [...S.exp], async: S.async }]);
+      fs.writeFileSync(cache, JSON.stringify({ version, build: this.img.buildId, functions }));
+    }
   }
 
   summariesCompute() {
@@ -1495,6 +1503,29 @@ export class Raiser {
           }
           if (['ldr', 'ldur', 'str', 'stur', 'ldrb', 'ldurb', 'ldrh', 'ldurh', 'strb', 'sturb', 'strh', 'sturh'].includes(m)) {
             const mem = o[1], br = rk(mem.base), base = F[br];
+            if (m === 'ldur' && isW(o[0]) && !mem.index && !i.writeback && typeof base?.shape === 'number') {
+              const extension = this.heap.extensionRead(c.ins, k, B.e, base.shape);
+              if (extension) {
+                delete F[d];
+                F[extension.address] = extension;
+                k += 2;
+                continue;
+              }
+            }
+            if (base?.k === 'extensionSlot' && !isW(o[0])) {
+              if (m === 'ldur' && !mem.index && !mem.disp && d === base.word) {
+                F[d] = { k: 'c', v: base.bitmap }; continue;
+              }
+              if (i.addr === base.loadAt) {
+                setRt(d, 'v', `Object.getOwnPropertyDescriptor(${usedLocal(base.object)}, ${JSON.stringify(base.field)})?.value`);
+                continue;
+              }
+            }
+            if (m === 'ldur' && isW(o[0]) && !mem.index && !mem.disp && base?.k === 'rt' &&
+                B.e === k + 3 && this.applyStructureGuard(c, k, br)) {
+              F[d] = { k: 'applyStructureGuard' };
+              continue;
+            }
             // a named VM word (descriptor vm.fields): the iteration-done marker etc.
             if (base && base.k === 'ifld' && base.name === 'vm' && m.startsWith('ld') && this.desc.vm && this.desc.vm.fields) {
               const ix = mem.index ? F[rk(mem.index)] : null, at = (mem.disp || 0) + (ix && ix.k === 'c' && !mem.amt ? Number(ix.v) : 0);
@@ -1894,6 +1925,17 @@ export class Raiser {
             continue;
           }
           if (m === 'fmov') {
+            const load = c.ins[k + 4];
+            if (k + 4 <= B.e && load?.mnemonic === 'ldr') {
+              const extension = F[rk(load.ops[1].base)];
+              if (extension?.k === 'extensionSlot' && extension.countAt === i.addr) {
+                // The modeled bitmap has a single bit, so its truncated popcount is one.
+                delete F[d];
+                F[extension.word] = { k: 'c', v: 1n };
+                k += 3;
+                continue;
+              }
+            }
             if (o[1].t === 'imm' || o[1].t === 'fp') { const x = Number(o[1].v); F[d] = RT('f'); if (emitting) { usedLocal(d); st(`${d} = ${numText(x)};`); } continue; }
             const s = rk(o[1]); const sf = F[s];
             if (d.startsWith('d') && s.startsWith('d')) {
@@ -2511,7 +2553,7 @@ export class Raiser {
     this.stats.insIn += nIn; this.stats.opsOut += opsOut; this.stats.functions++;
     if (!Object.keys(fb).length) this.stats.raised++;
     for (const [k, v] of Object.entries(fb)) { const key = k.replace(/@.*$/, ''); this.stats.fallbacks[key] = (this.stats.fallbacks[key] || 0) + 1; }
-    this.stats.perFn.push({ f, insIn: nIn, opsOut, fallbacks: fb, sites });
+    this.functionStats.set(f, { f, insIn: nIn, opsOut, fallbacks: fb, sites });
     return src;
   }
 
@@ -2591,6 +2633,7 @@ export class Raiser {
     }
     // a JS value against an empty cache row's key (0, never a JS value's word): the cache misses
     if (m === 'cmp' && fa && fbE && ((fa.k === 'rt' && fa.t === 'v' && fbE.k === 'c' && fbE.emptyCache) || (fbE.k === 'rt' && fbE.t === 'v' && fa.k === 'c' && fa.emptyCache))) return { kind: 'const', eq: false };
+    if (m === 'cmp' && fa?.k === 'applyStructureGuard') return { kind: 'const', eq: false };
     if ((fa && fa.k === 'structw') || (o[1] && o[1].t === 'reg' && F[rk(o[1])] && F[rk(o[1])].k === 'structw')) return { kind: 'structw' };
     // an array's storage pointer against a literal's shared copy-on-write storage (a static + 16): the guard of
     // an inlined `literal.includes(v)`; a JS array has no storage identity, so taken as different and the
@@ -3063,6 +3106,31 @@ export class Raiser {
   builtinMethodName(form) {
     const m = /^(Array|String|RegExp|Object|Map|Set|Number|Math|JSON|Promise|Function)([A-Z]\w*)$/.exec(form);
     return m ? m[2][0].toLowerCase() + m[2].slice(1) : null;
+  }
+
+  /** A constructor specialization checks the parent function's structure before
+   *  inlining its work. The other edge gets that function's apply and invokes it
+   *  with the receiver and the constructed arguments object. */
+  applyStructureGuard(c, k, receiver) {
+    const [read, expected, compare, miss] = c.ins.slice(k, k + 4);
+    if (expected.mnemonic !== 'ldr' || !isW(expected.ops[0]) || expected.ops[1].t !== 'mem' ||
+        rk(expected.ops[1].base) !== 'x26' || expected.ops[1].index || rk(expected.ops[0]) === rk(read.ops[0]) ||
+        compare.mnemonic !== 'cmp' || !isW(compare.ops[0]) ||
+        rk(compare.ops[0]) !== rk(read.ops[0]) || rk(compare.ops[1]) !== rk(expected.ops[0]) ||
+        miss.mnemonic !== 'b.ne') return false;
+    const slow = c.idx.get(miss.sem.br.target);
+    if (slow === undefined) return false;
+    const calls = [];
+    for (const ins of c.ins.slice(slow, slow + 18)) {
+      if (ins.mnemonic === 'bl') calls.push(ins.sem.br.target);
+      else if (ins.sem.br || ins.mnemonic === 'ret') break;
+      if (calls.length === 3) break;
+    }
+    if (calls.length !== 3) return false;
+    const [get, args, call] = calls;
+    return this.stubName(get) === 'GetById' && this.thunkMov(get, 'x0') === receiver &&
+      this.ident(this.thunkImm(get)) === 'apply' && this.stubName(args) === 'CreateArguments' &&
+      /^CallValue\.Ordinary\.n2$/.test(refineStub(this, this.stubName(call), call));
   }
 
   /** a branch on what the code read from a Structure: is its taken edge the nearer one to a generic
@@ -3597,12 +3665,18 @@ export class Raiser {
       // a layout method's two words (methodSlot): the word is 0 when made, the scope slot gives the closure
       const ms = !isLoad && ws[k] ? this.methodSlot(shape, off) : null;
       if (ms && ms.at === 'word' && regs[k] === 'zr') { plan.push(null); continue; }
+      if (ms?.at === 'scope' && (regs[k] === 'zr' || F[regs[k]]?.v === 0n)) {
+        plan.push({ scopeSlot: off }); continue;
+      }
       if (ms && F[regs[k]]?.k === 'rt' && F[regs[k]].cptr) {
         const value = usedLocal(regs[k]);
         if (ms.at === 'word') plan.push({ name: ms.name, e: value });
-        else for (const method of ms.methods || [ms]) plan.push({
-          name: method.name, e: `$closure(${this.closureId(method.closure)}, [${value}])`, ifMissing: !!ms.methods
-        });
+        else {
+          plan.push({ scopeSlot: off, e: value, sf: F[regs[k]] });
+          for (const method of ms.methods || [ms]) plan.push({
+            name: method.name, e: `$closure(${this.closureId(method.closure)}, [${value}])`, ifMissing: !!ms.methods
+          });
+        }
         continue;
       }
       const f = this.fieldAt(off, shape);
@@ -3666,6 +3740,12 @@ export class Raiser {
       if (!p) continue;
       if (p.shapeTo !== undefined) { if (base.shape !== p.shapeTo) st(`$shapes.set(${obj}, ${p.shapeTo});`); F[br] = { ...F[br], shape: p.shapeTo }; continue; }
       if (p.capw !== undefined) { st(`$capw(${obj}, ${p.capw}, ${p.e});`); continue; }
+      if (p.scopeSlot !== undefined) {
+        this.methodScopeStores = true;
+        if (p.sf) this.noteField(shape + ':' + p.scopeSlot, p.sf);
+        st(`$setMethodScope(${obj}, ${p.scopeSlot}, ${p.e ?? 'undefined'});`);
+        continue;
+      }
       const acc = /^[A-Za-z_$][\w$]*$/.test(p.name) ? `${obj}.${p.name}` : `${obj}[${JSON.stringify(p.name)}]`;
       // what every raised store into this field of this layout stored (a lazily made object kept in a field)
       if (typeof shape === 'number' && p.off !== undefined) {
@@ -4181,6 +4261,15 @@ export class Raiser {
       F0.x11 = RT('ce'); if (emitting) { usedLocal('x11'); st(`x11 = ${usedLocal(fe.alias || 'x10')};`); }
       return;
     }
+    // The out-of-line boxed store passes a SlotKey in w2. The key's high bit selects the extension.
+    if (name === 'PutSlotOrAdd.OutOfLine.n0#N') {
+      const key = F.x2?.k === 'c' ? Number(F.x2.v) : this.thunkImmOf(target, 'x2');
+      const shape = F.x0?.shape, o = val('x0'), v = val('x1');
+      const field = key >= 0x8000 && key <= 0xffff ? this.heap.extensionLayout(shape)?.fields.get(key & 0x7fff) : null;
+      if (o === null || v === null || field?.rep !== 0 || (field.flags & 0x7840)) return fail('stub:PutSlotOrAdd-OutOfLine-args');
+      if (emitting) st(`Object.defineProperty(${o}, ${JSON.stringify(field.name)}, { value: ${v}, writable: true, enumerable: true, configurable: true });`);
+      return;
+    }
     // ---- store a field that may not be there yet (PutSlotOrAdd.InCell.nK#N): the thunk moves the object and the
     // value into place and jumps to a body for one slot offset, `ldur x11, [xO, #off]; cbz x11, add; stur xV,
     // [xO, #off]` (2.1.339 0x7ecbd0c: x0 = object, x1 = value). Raised as a store of the layout's field there
@@ -4444,6 +4533,11 @@ export class Raiser {
     // 8|16 enumerable, 32|64 configurable, 128 get, 256 set; read off a canary build of every combination)
     // a rest parameter, made by a generic entry from its arguments: it saves x0..x7 below the caller's outgoing
     // words, x14 = the first word of the rest, w9 = how many (canary m21-classmethods `debug(...args)`)
+    // The zero-count unmapped arguments form produces a fresh strict arguments object.
+    if (name === 'CreateArguments' && F.x1?.k === 'c' && F.x1.v === 0n &&
+        F.x4?.k === 'c' && F.x4.v === 0n && F.x3?.k === 'sp') {
+      return set('x0', 'v', '(function () { return arguments; })()');
+    }
     if (name === 'NewArrayFromBuffer') {
       const b = F.x14, n = F.x9 === undefined ? usedLocal('x9') : val('x9');   // (the entry's own w9: the argument count)
       if (!b || b.k !== 'sp' || n === null || b.off % 8 || b.off < -64) return fail('stub:NewArrayFromBuffer-args');
@@ -5802,12 +5896,12 @@ export class Raiser {
   program(entries = this.entryFunctions()) {
     const entry = entries[0];
     this.summaries();
-    const fns = [];
     if (this.opts.sample) {   // statistics only: every k-th function, nothing emitted
       // RAISE_FNS=a,b,c: only those function indices (with --sample; debugging)
       const only = ENV.RAISE_FNS ? new Set(ENV.RAISE_FNS.split(',').map(Number)) : null;
       for (let f = 0; f < this.starts.length; f += this.opts.sample) { if (only && !only.has(f)) continue;
         if (this.hostFns.has(f)) { this.stats.hostBuiltins = (this.stats.hostBuiltins || 0) + 1; continue; } try { this.raiseFunction(f); } catch (e) { this.stats.functions++; const k = 'crash:' + String(e.message).slice(0, 40); this.stats.fallbacks[k] = (this.stats.fallbacks[k] || 0) + 1; } }
+      this.stats.perFn = [...this.functionStats.values()];
       return '';
     }
     const srcOf = new Map();
@@ -5825,16 +5919,15 @@ export class Raiser {
       .concat([...src.matchAll(/\$newClass\((\d+),/g)].flatMap((m) => { const ci = this.classInfo(+m[1]); if (!ci) return [];
         for (const u of new Set([ci.unit, ...ci.members.map((q) => q.unit)])) if (u !== undefined) this.closureTable(u);
         return [ci.ctorId, ...ci.members.map((q) => q.id)].filter((id) => id !== undefined).map((id) => this.closureEntry.get(id)).filter((g) => g !== undefined); }));
-    // raise f again in place: its old statistics out, the new body where the old one was
-    const posOf = new Map();   // f -> its body's index in fns (fns only grows, except a full pass)
+    // Replacing a function's source keeps its position in the output. Reinserting
+    // its statistics keeps the most recent raise order for subsequent analysis.
     const reraise = (f) => {
-      const S = this.stats, oi = S.perFn.findIndex((p) => p.f === f), old = S.perFn[oi];
-      if (old) { S.perFn.splice(oi, 1); S.functions--; S.insIn -= old.insIn; S.opsOut -= old.opsOut;
+      const S = this.stats, old = this.functionStats.get(f);
+      if (old) { this.functionStats.delete(f); S.functions--; S.insIn -= old.insIn; S.opsOut -= old.opsOut;
         if (!Object.keys(old.fallbacks).length) S.raised--;
         for (const k of Object.keys(old.fallbacks)) { const key = k.replace(/@.*$/, ''); if (!--S.fallbacks[key]) delete S.fallbacks[key]; } }
       let src; try { src = this.raiseFunction(f); } catch (e) { src = `  function f${f}() { $fb(${JSON.stringify('raiser crash in f' + f)}); }\n`; }
-      let i = posOf.get(f); if (i === undefined || fns[i] !== srcOf.get(f)) i = fns.indexOf(srcOf.get(f));
-      fns[i] = src; srcOf.set(f, src); posOf.set(f, i);
+      srcOf.set(f, src);
     };
     const t0 = Date.now(), O = this.opts, progress = (msg) => { if (O.progress) process.stderr.write(`[${((Date.now() - t0) / 1000).toFixed(1)}s] ${msg}\n`); };
     // a function past RAISE_MAX_INS instructions (default 100,000) is left to the runtime fallback: 2.1.339 f191478
@@ -5842,7 +5935,7 @@ export class Raiser {
     const maxIns = +(ENV.RAISE_MAX_INS || 100000);
     const raiseOne = (f) => {
       if ((this.img.functionEnd(f) - this.starts[f]) / 4 > maxIns) { progress(`f${f} too large (${(this.img.functionEnd(f) - this.starts[f]) / 4} instructions)`); this.stats.fallbacks['size:too-large'] = (this.stats.fallbacks['size:too-large'] || 0) + 1; return `  function f${f}() { $fb(${JSON.stringify('too large to raise: f' + f)}); }\n`; }
-      const t1 = Date.now(), src = this.raiseFunction(f), p = this.stats.perFn[this.stats.perFn.length - 1];
+      const t1 = Date.now(), src = this.raiseFunction(f), p = this.functionStats.get(f);
       progress(`f${f} #${srcOf.size + 1} ins ${p.insIn} ${Date.now() - t1}ms${Object.keys(p.fallbacks).length ? ' fb ' + Object.keys(p.fallbacks).join(',') : ''}`);
       return src;
     };
@@ -5886,7 +5979,7 @@ export class Raiser {
         if (this.hostModuleFns.has(f) || this.hostFns.has(f)) continue;
         let src;
         try { src = raiseOne(f); } catch (e) { progress(`f${f} crash ${e.message}`); const k = 'crash:' + String(e.message).slice(0, 40); this.stats.fallbacks[k] = (this.stats.fallbacks[k] || 0) + 1; src = `  function f${f}() { $fb(${JSON.stringify('raiser crash in f' + f)}); }\n`; }
-        srcOf.set(f, src); fns.push(src);
+        srcOf.set(f, src);
         if (hotSet.has(f)) for (const g of warmRefs(src)) if (g !== undefined && !srcOf.has(g) && !warmSeen.has(g)) { seenQ.add(g); warmSeen.add(g); warmQ.push(g); }
         enqueue(src);
       } };
@@ -5906,10 +5999,10 @@ export class Raiser {
         bfs();
       }
       for (let pass = 2; !stop && srcOf.size > 1 && O.reachPasses !== 1 && ENV.RAISE_FULL_PASSES && pass <= 6; pass++) {
-        const order = [...srcOf.keys()]; posOf.clear();
-        Object.assign(this.stats, { insIn: 0, opsOut: 0, functions: 0, raised: 0, fallbacks: {}, perFn: [], structured: 0 });
-        fns.length = 0; srcOf.clear();
-        for (const f of order) { let src; try { src = this.raiseFunction(f); } catch (e) { src = `  function f${f}() { $fb(${JSON.stringify('raiser crash in f' + f)}); }\n`; } srcOf.set(f, src); fns.push(src);
+        const order = [...srcOf.keys()];
+        Object.assign(this.stats, { insIn: 0, opsOut: 0, functions: 0, raised: 0, fallbacks: {}, structured: 0 });
+        this.functionStats.clear(); srcOf.clear();
+        for (const f of order) { let src; try { src = this.raiseFunction(f); } catch (e) { src = `  function f${f}() { $fb(${JSON.stringify('raiser crash in f' + f)}); }\n`; } srcOf.set(f, src);
           enqueue(src); }
         progress(`pass ${pass}: ${order.length} functions, ${queue.length} new`);
         if (!queue.length && !lazyQ.length) break;
@@ -5920,7 +6013,7 @@ export class Raiser {
       // a budget stop skips the passes above: raise once more the functions that fell back, which now see the
       // facts the functions raised after them supplied (a static's shape stored later in program order)
       if (stop === 'budget' && O.reachPasses !== 1) {
-        const again = this.stats.perFn.filter((p) => Object.keys(p.fallbacks).some((k) => /^mem:heap/.test(k)) && srcOf.has(p.f)).map((p) => p.f);
+        const again = [...this.functionStats.values()].filter((p) => Object.keys(p.fallbacks).some((k) => /^mem:heap/.test(k)) && srcOf.has(p.f)).map((p) => p.f);
         // in raise order (nearest the entry first), for at most a third of the budget
         // first those whose recorded cross-function facts changed, then the rest (not every fact a body reads is
         // recorded); the profiled (hot) ones first in each
@@ -5940,7 +6033,7 @@ export class Raiser {
           const g = fresh.shift();
           if (srcOf.has(g) || this.hostModuleFns.has(g) || this.hostFns.has(g)) continue;
           let src; try { src = raiseOne(g); } catch (e) { src = `  function f${g}() { $fb(${JSON.stringify('raiser crash in f' + g)}); }\n`; }
-          srcOf.set(g, src); fns.push(src); seenQ.add(g); k++; addFresh(src);
+          srcOf.set(g, src); seenQ.add(g); k++; addFresh(src);
         }
         progress(`budget pass: ${k} new functions it refers to (${fresh.length} left)`);
         // the profiled functions whose callees' facts the two steps above changed (a return shape from a callee
@@ -5957,7 +6050,7 @@ export class Raiser {
       if (this.hostModuleFns.has(f)) { this.stats.hostModules = (this.stats.hostModules || 0) + 1; continue; }   // the host's Node layer
       if (this.hostFns.has(f)) { this.stats.hostBuiltins = (this.stats.hostBuiltins || 0) + 1; continue; }   // runs as the host's builtin
       const src = raiseOne(f);
-      srcOf.set(f, src); fns.push(src);
+      srcOf.set(f, src);
     }
     // a closure raised before the function that makes it (its captured scope cell's shape was not known yet): again
     for (const f of [...this.capAsked]) {
@@ -5974,6 +6067,7 @@ export class Raiser {
     }
     this.stats.reach = seen.size;
     this.reachSet = seen;
+    this.stats.perFn = [...this.functionStats.values()];
     this.stats.reachOk = this.stats.perFn.filter((p) => seen.has(p.f) && !Object.keys(p.fallbacks).length).length;
     this.stats.reachFallbacks = {};
     for (const p of this.stats.perFn) if (seen.has(p.f)) for (const k of Object.keys(p.fallbacks)) { const key = k.replace(/@.*$/, ''); this.stats.reachFallbacks[key] = (this.stats.reachFallbacks[key] || 0) + 1; }
@@ -5989,8 +6083,9 @@ export class Raiser {
     if (O.reach) {   // referenced but not raised: a body that says so
       const want = new Set([...srcOf.values()].flatMap(refsOf));
       for (const [, g] of this.closureEntry) if (srcOf.has(g)) want.add(g);
-      for (const g of want) if (!srcOf.has(g)) { const src = `  function f${g}() { $fb("unraised f${g}"); }\n`; srcOf.set(g, src); fns.push(src); }
+      for (const g of want) if (!srcOf.has(g)) srcOf.set(g, `  function f${g}() { $fb("unraised f${g}"); }\n`);
     }
+    const fns = [...srcOf.values()];
     const closures = [...this.closureEntry].filter(([, g]) => !O.reach || srcOf.has(g)).map(([n, g]) => `${n}: f${g}`).join(', ');
     // import() namespaces first: their rows name statics
     this.raisedSet = srcOf;   // namespaceRows: a static initializer is called only when it was raised
@@ -6161,6 +6256,18 @@ ${this.heap.prelude()}  const G = {};
     case 7: return new TypeError('Right side of assignment cannot be destructured'); default: return new TypeError(q || 'runtime error ' + k); } };
   // objects the compiled code lays out itself carry their shape; the shape word ([cell+12]) is -shape
   const $shapes = new WeakMap();
+${this.methodScopeStores || this.methodScopeLoads ? '  const $methodScopes = new WeakMap();\n' : ''}${this.methodScopeStores ? `  const $setMethodScope = (o, at, scope) => {
+    let slots = $methodScopes.get(o);
+    if (scope === undefined) { if (slots) slots.delete(at); return; }
+    if (!slots) $methodScopes.set(o, slots = new Map());
+    slots.set(at, scope);
+  };
+` : ''}${this.methodScopeLoads ? `  const $methodScope = (o, at) => {
+    const scope = $methodScopes.get(o)?.get(at);
+    if (scope === undefined) $fb("uninitialized method scope");
+    return scope;
+  };
+` : ''}
   const $allocProto = (sh, proto, np) => { const o = Object.create(proto), c = $protoCls.get(proto), s = c !== undefined && $CSH[c] !== undefined ? $CSH[c] : sh; if (!np && !$NOSH.has(s)) $shapes.set(o, s); return o; };
   const $ctorProto = (nt) => { const p = nt.prototype; return p !== null && (typeof p === "object" || typeof p === "function") ? p : Object.prototype; };
   const $alloc = (sh, np) => { const c = $ICLS[sh], o = c !== undefined && $classProto[c] ? Object.create($classProto[c]) : {}; if (!np) $shapes.set(o, sh); return o; };

@@ -12,7 +12,7 @@
 //   select(ctx)   a csel family op whose flags are not typed (before select:untyped-condition)
 
 import { programTable } from './raise.mjs';
-import { decode } from './arm64-decode.mjs';
+import { decode, format } from './arm64-decode.mjs';
 const HEAP_OFF = (process.env.RAISE_HEAP_OFF || '').split(',');   // read once (off() runs per rule per instruction)
 
 const M32 = 0xffffffffn, M64 = (1n << 64n) - 1n;
@@ -33,6 +33,80 @@ export class HeapRules {
     this.R = R; this.desc = R.desc;
     this.counts = {};
     this.usedOffs = new Set();
+    this.extensionLayouts = new Map();
+  }
+  /** LayoutData has an ExtensionLayoutData prefix when bit 29 is set. Its fields keep
+   *  offsets in the logical extension, separate from the fields in the object cell. */
+  extensionLayout(shape) {
+    if (typeof shape !== 'number' || shape <= 0) return null;
+    if (this.extensionLayouts.has(shape)) return this.extensionLayouts.get(shape);
+    const img = this.R.img, tables = this.desc.programTables;
+    const layouts = programTable(img, tables?.layoutsIndex);
+    const section = img.section('ProgramTables');
+    let result = null;
+    if (layouts && shape < layouts.n) {
+      const offset = img.u32(layouts.at + 4 * shape), at = section.at + offset;
+      if (offset >= 20 && offset + tables.layoutDataSize <= section.size) {
+        const header = img.u32(at), count = img.u16(at + 16);
+        if ((header & 0x20000000) && offset + tables.layoutDataSize + count * 12 <= section.size) {
+          const ext = at - (header & 0x10000000 ? 20 : 16);
+          const slot = img.u32(ext), size = img.u32(ext + 4), fields = new Map();
+          for (let k = 0; k < count; k++) {
+            const row = at + tables.layoutDataSize + 12 * k, flags = img.u16(row + 4), word = img.u32(row + 8);
+            const off = word & 0xffffff;
+            if (!(flags & 2) || off < 8 || off >= size) continue;
+            const name = this.R.ident(img.u32(row) & 0xffffff);
+            if (name !== null) fields.set(off, { name, flags, rep: word >>> 24 });
+          }
+          result = { slot: slot & 0xffffff, rep: slot >>> 24, fields };
+        }
+      }
+    }
+    this.extensionLayouts.set(shape, result);
+    return result;
+  }
+  /** A packed extension read that converts a missing granule to undefined. Match
+   *  through the select so the virtual extension can use that same value for a
+   *  missing field, with only the selected granule represented in the bitmap. */
+  extensionRead(ins, k, end, shape) {
+    const vector = end === k + 5, load = vector ? k + 10 : k + 8;
+    const first = ins[k], cage = ins[k + 1], branch = ins[end], next = ins[load + 6];
+    if ((!vector && end !== k + 4) || !next || cage.mnemonic !== 'add' || rk(cage.ops[1]) !== 'x25' ||
+        cage.ops[2].t !== 'imm' || immShift(cage.ops[2]) !== 12 || branch.mnemonic !== 'tbz') return null;
+    const layout = this.extensionLayout(shape);
+    if (layout?.rep !== 2 || layout.slot !== first.ops[1].disp) return null;
+    const word = rk(first.ops[0]), address = rk(cage.ops[0]), object = rk(first.ops[1].base);
+    if (word === address || object === word || object === address ||
+        rk(branch.ops[0]) !== word || branch.sem.br.target !== ins[load + 2].addr) return null;
+    const text = j => format(ins[j]).replace(/, /g, ',');
+    if (text(k + 2) !== `add ${address},${address},${word},lsl #3` ||
+        text(k + 3) !== `ldur ${word},[${address}]`) return null;
+    let bit = Number(branch.ops[1].v);
+    if (vector) {
+      const shift = ins[k + 4], fp = rk(ins[k + 6].ops[0]), vectorReg = `v${fp?.slice(1)}.16b`;
+      if (bit !== 63 || shift.mnemonic !== 'lsl' || rk(shift.ops[0]) !== word || rk(shift.ops[1]) !== word ||
+          shift.ops[2].t !== 'imm' || !fp?.startsWith('d') ||
+          text(k + 6) !== `fmov ${fp},${word}` || text(k + 7) !== `cnt ${vectorReg},${vectorReg}` ||
+          text(k + 8) !== `addv b${fp.slice(1)},${vectorReg}` || text(k + 9) !== `fmov ${word},${fp}` ||
+          text(load) !== `ldr ${address},[${address},${word},lsl #3]`) return null;
+      bit -= Number(shift.ops[2].v);
+    } else {
+      const mask = (1 << bit) - 1;
+      if (bit > 2 || text(k + 5) !== `and ${word},${word},#${mask}` ||
+          text(k + 6) !== `sub ${word},${word},${word},lsr #1` ||
+          text(k + 7) !== `add ${address},${address},${word},lsl #3` ||
+          text(load) !== `ldur ${address},[${address},#8]`) return null;
+    }
+    const field = layout.fields.get((bit + 1) * 8);
+    if (field?.rep !== 0 || field.flags & 0x4040) return null;
+    const jump = ins[load + 1], select = ins[load + 5], missing = rk(select.ops[2]);
+    if (jump.mnemonic !== 'b' || jump.sem.br.target !== ins[load + 3].addr ||
+        text(load + 2) !== `mov ${address},#0` || text(load + 3) !== `mov ${missing},#0xa` ||
+        text(load + 4) !== `tst ${address},${address}` ||
+        select.mnemonic !== 'csel' || select.cc !== 'ne' || rk(select.ops[1]) !== address ||
+        !next.sem.writes.includes(word) || next.sem.reads.includes(word)) return null;
+    return { k: 'extensionSlot', address, word, object, field: field.name, bitmap: 1n << BigInt(bit),
+      loadAt: ins[load].addr, countAt: vector ? ins[k + 6].addr : undefined };
   }
   /** a JS-value word at a fixed offset of an object whose shape is not known here: when some layout
    *  of the image has a value field at that offset, the read / write is `$heapGet(o, off)` /
@@ -50,20 +124,38 @@ export class HeapRules {
     // The use of the loaded word in a cell-base add proves the representation. The compiler can
     // first compare it with the largest sentinel for the slot and branch around the decode.
     const off = mem.disp || 0;
+    if (isLoad && o[0].k === 'd' && off >= 16 && off % 8 === 0 &&
+        base?.k === 'rt' && ['v', '?'].includes(base.t) && !base.coll && this.fieldsAt(off, 'd')) {
+      this.usedOffs.add('d' + off);
+      setRt(d, 'f', `$heapTyped(${usedLocal(br)}, "d${off}", "double")`);
+      if (this.desc.programTables?.layoutReps?.doubleEmpty) F[d].optionalDouble = true;
+      return this.hit('heap:double');
+    }
     if (isLoad && isW(o[0]) && off >= 16 && off % 4 === 0 &&
-        base?.k === 'rt' && ['v', '?'].includes(base.t) && base.shape === undefined && !base.coll && !this.off('heap-compressed')) {
+        base?.k === 'rt' && ['v', '?'].includes(base.t) && !base.coll && !this.off('heap-compressed')) {
       const a = ins[k + 1], b = ins[k + 2], e = ins[k + 3];
       const limit = a?.mnemonic === 'cmp' && rk(a.ops[0]) === d && isW(a.ops[0]) && a.ops[1].t === 'imm' && !immShift(a.ops[1]) &&
         b?.mnemonic === 'b.ls' ? Number(a.ops[1].v) : null;
       const add = limit === null ? a : e;
       if ((limit === null || limit === 1 || limit === 10) && add?.mnemonic === 'add' && !isW(add.ops[0]) &&
           rk(add.ops[1]) === 'x25' && rk(add.ops[2]) === d && add.ops[2].amt === 3 &&
-          (add.ops[2].ext === 'uxtw' || ['uxtw', 'lsl'].includes(add.ops[2].shift)) && this.fieldsAt(off, true)) {
-        this.usedOffs.add('c' + off);
-        setRt(d, 'v', `$heapCompressed(${usedLocal(br)}, "c${off}")`);
-        F[d].cptr = true;
-        if (limit !== null) F[d].compressedLimit = limit;
-        return this.hit('heap:compressed');
+          (add.ops[2].ext === 'uxtw' || ['uxtw', 'lsl'].includes(add.ops[2].shift))) {
+        if (limit === null && this.R.methodSlot(base.shape, off)?.at === 'scope') {
+          this.R.methodScopeLoads = true;
+          setRt(d, 'v', `$methodScope(${usedLocal(br)}, ${off})`);
+          F[d].cptr = true;
+          const key = base.shape + ':' + off;
+          const fact = this.R.dep('F' + key, this.R.fieldFacts?.get(key));
+          if (fact) F[d].shape = fact.shape;
+          return this.hit('heap:method-scope');
+        }
+        if (base.shape === undefined && this.fieldsAt(off, 'c')) {
+          this.usedOffs.add('c' + off);
+          setRt(d, 'v', `$heapTyped(${usedLocal(br)}, "c${off}", "compressed")`);
+          F[d].cptr = true;
+          if (limit !== null) F[d].compressedLimit = limit;
+          return this.hit('heap:compressed');
+        }
       }
     }
     return this.fieldWords(isLoad, [d], [isW(o[0])], br, F, mem.disp || 0, setRt, st, usedLocal);
@@ -140,19 +232,20 @@ export class HeapRules {
   /** {t, by: shape -> name} for every layout with a whole-word field at off (reps 0/1 a JS value 'v',
    *  9/10 double bits 'fb', 8 an int64 'i'; layouts with a narrow field there are skipped); t is '?'
    *  when they disagree. Null when no layout has one */
-  fieldsAt(off, compressed = false) {
+  fieldsAt(off, representation = '') {
     this.byOff ||= new Map();
-    const key = compressed ? 'c' + off : off;
+    const key = representation ? representation + off : off;
     if (this.byOff.has(key)) return this.byOff.get(key);
     const T = this.desc.programTables || {}, lays = programTable(this.R.img, T.layoutsIndex);
-    const tOf = compressed ? (rep) => rep === 2 || rep === 3 ? 'v' : null :
-      (rep) => [0, 1].includes(rep) ? 'v' : [9, 10].includes(rep) ? 'fb' : rep === 8 ? 'i' : null;
+    const tOf = representation === 'c' ? (rep) => rep === 2 || rep === 3 ? 'v' : null
+      : representation === 'd' ? (rep) => rep === 9 || rep === 10 ? 'f' : null
+      : (rep) => [0, 1].includes(rep) ? 'v' : [9, 10].includes(rep) ? 'fb' : rep === 8 ? 'i' : null;
     let by = {}, t, n = 0;
     for (let sh = 0; lays && sh < lays.n; sh++) {
       const fs = this.R.layoutFields(sh), f = fs && fs.get(off);
       if (!f) continue;
       const ft = tOf(f.rep);
-      if (!ft || (compressed && this.R.privateLayout(sh))) continue;
+      if (!ft || (representation && this.R.privateLayout(sh))) continue;
       t = t === undefined || t === ft ? ft : "?"; by[sh] = f.name; n++;   // layouts disagree: the word is untyped (the property holds the JS number either way)
     }
     const r = by && n ? { t, by } : null;
@@ -246,11 +339,11 @@ export class HeapRules {
     const tab = {};
     for (const off of [...this.usedOffs].sort((a, b) => String(a).localeCompare(String(b)))) {
       tab[off] = typeof off === 'number' ? this.fieldsAt(off).by :
-        off[0] === 'b' ? this.boolFieldsAt(+off.slice(1)).by : this.fieldsAt(+off.slice(1), true).by;
+        off[0] === 'b' ? this.boolFieldsAt(+off.slice(1)).by : this.fieldsAt(+off.slice(1), off[0]).by;
     }
     // every field name of each candidate layout, to recognise an object the host made by its keys
     const lay = {};
-    for (const [off, by] of Object.entries(tab)) if (off[0] !== 'c') for (const sh of Object.keys(by)) if (!(sh in lay)) { const fs = this.R.layoutFields(+sh); lay[sh] = fs ? [...new Set([...fs.values()].map((f) => f.name))] : []; }
+    for (const [off, by] of Object.entries(tab)) if (!['c', 'd'].includes(off[0])) for (const sh of Object.keys(by)) if (!(sh in lay)) { const fs = this.R.layoutFields(+sh); lay[sh] = fs ? [...new Set([...fs.values()].map((f) => f.name))] : []; }
     return `  // a field word of an object whose shape the code did not know: the name by the object's own shape
   const $FLD = ${JSON.stringify(tab)};
   const $LAYN = ${JSON.stringify(lay)};
@@ -264,9 +357,9 @@ export class HeapRules {
     if (n === undefined) $fb("heap word " + off + " of an object with no field there"); return n; };
   // a closure's captures are words 2.. of its cell (an inlined call of a known closure reads them: 2.1.339's lazy module holders)
   const $heapGet = (o, off) => (typeof o === "function" && o.$c !== undefined && off >= 16 ? o.$c[(off - 16) >> 3] : o[$heapName(o, off)]);
-  const $heapCompressed = (o, key) => {
+  const $heapTyped = (o, key, representation) => {
     const name = $FLD[key][$shapes.get(o)];
-    if (name === undefined) $fb("compressed heap word " + key.slice(1) + " of an object with no field there");
+    if (name === undefined) $fb(representation + " heap word " + key.slice(1) + " of an object with no field there");
     return o[name];
   };
   // and the code that made one may store a capture the closure body left to it (2.1.339 f1826: a four-register
@@ -443,6 +536,8 @@ export class HeapRules {
   /** add / sub of an immediate to a shape word keeps it a shape word with a bias */
   alu(c) {
     const { m, o, F, d } = c;
+    if (m === 'add' && d === rk(o[1]) && F[d]?.k === 'extensionSlot' &&
+        rk(o[2]) === F[d].word && o[2].amt === 3 && F[F[d].word]?.v === 0n) return true;
     // `orr x0, x0, #6` on a 0/1 word: boxing a boolean (false = 6, true = 7); !! reads the word the
     // same whether the raised local holds 0/1 or already a JS boolean
     if (m === 'orr' && !isW(o[0]) && o[2] && o[2].t === 'imm' && BigInt(o[2].v) === 6n && !this.off('box-bool')) {

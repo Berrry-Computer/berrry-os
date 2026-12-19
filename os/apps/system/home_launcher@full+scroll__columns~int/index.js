@@ -338,7 +338,7 @@ function _boxPathTail(path) {
 }
 
 // Jobs strip under the status line: what is running in the background
-// (playback, downloads, agents, a countdown), one row each. Hidden when empty.
+// (playback, downloads, a countdown), one row each. Hidden when empty.
 var JOBS_STRIP_MAX_ROWS = 3;
 
 function _jobDetail(j) {
@@ -347,10 +347,9 @@ function _jobDetail(j) {
 }
 
 // Rows the strip will draw: up to JOBS_STRIP_MAX_ROWS jobs, plus one "+N more".
-// skipKind drops one kind (the Claude page already lists live agent tabs).
-function _jobsStripRows(env, skipKind) {
-  var act = jobs.active(env);
-  if (skipKind) act = act.filter(function(j) { return j.kind !== skipKind; });
+// The dashboard already summarizes agent activity. Exclude it before counting overflow.
+function _jobsStripRows(env) {
+  var act = jobs.active(env).filter(function(j) { return j.kind !== "agent"; });
   if (!act.length) return { jobs: [], more: 0 };
   var shown = act.length > JOBS_STRIP_MAX_ROWS ? act.slice(0, JOBS_STRIP_MAX_ROWS) : act;
   return { jobs: shown, more: act.length - shown.length };
@@ -597,6 +596,53 @@ function _mergeAgentTrackState(boxSt, localSt) {
   };
 }
 
+// Append user-installed apps from VIBE_DATA/user_apps.json and VIBE_CODE/apps/user/
+// so custom apps survive make push and APK upgrades without editing home_launcher.
+function _appendUserApps(env, apps) {
+  if (!env || !env.fs) return;
+  var seen = {};
+  for (var i = 0; i < apps.length; i++) seen[apps[i].spec] = true;
+  function add(entry) {
+    if (!entry || !entry.spec || seen[entry.spec]) return;
+    seen[entry.spec] = true;
+    apps.push({
+      spec: entry.spec,
+      label: entry.label || entry.spec.replace(/^app\.|@.*$/g, ''),
+      section: entry.section || 'More'
+    });
+  }
+  if (env.fs.read) {
+    try {
+      var raw = env.fs.read('user_apps.json');
+      if (raw) {
+        var list = JSON.parse(raw);
+        if (Array.isArray(list)) for (var j = 0; j < list.length; j++) add(list[j]);
+      }
+    } catch (_) {}
+  }
+  if (env.fs.readDirStat && typeof VIBE_CODE === 'string') {
+    var dir = VIBE_CODE + '/apps/user';
+    var ents = env.fs.readDirStat(dir) || [];
+    for (var k = 0; k < ents.length; k++) {
+      var e = ents[k];
+      if (!e.isDir || e.name.charAt(0) === '.' || e.name.indexOf('@') <= 0) continue;
+      var base = e.name.split('@')[0].replace(/_/g, '.');
+      var meta = null;
+      if (env.fs.read) {
+        try {
+          var mraw = env.fs.read(dir + '/' + e.name + '/app.json');
+          if (mraw) meta = JSON.parse(mraw);
+        } catch (_) {}
+      }
+      add({
+        spec: 'app.' + base + '@full()',
+        label: (meta && meta.label) || base.charAt(0).toUpperCase() + base.slice(1),
+        section: (meta && meta.section) || 'More'
+      });
+    }
+  }
+}
+
 module.exports = {
   name: 'app.home.launcher',
   params: { columns: 4 },
@@ -718,6 +764,7 @@ module.exports = {
       { spec: 'tool.fonttest@full()', label: 'FontTest', section: 'Developer', dev: true },
       { spec: 'test.egl-service@full()', label: 'EGL Test', section: 'Developer', dev: true, requires: ['opengl'] }
     ];
+    _appendUserApps(env, s.apps);
     _androidHomeReady = false;
     _pruneRecent(s, s.apps);
     _maybeShowWelcome(env);
@@ -1046,8 +1093,7 @@ module.exports = {
     var contentY = statusRuleY + 3 + GAP;
     // Background jobs strip sits between the status rule and the page content
     // on every page; the grid row budget below shrinks by its height.
-    // The Claude page marks live agent tabs in its own session list.
-    var jobRows = _jobsStripRows(env, s.page === -1 ? 'agent' : null);
+    var jobRows = _jobsStripRows(env);
     var jobsStripH = _jobsStripHeight(env, jobRows);
     var jobsStripY = contentY;
     contentY += jobsStripH;
@@ -1163,17 +1209,24 @@ module.exports = {
   _chromeNodes(env, m) {
     var W = m.W;
     var st = m.status;
+    // Android's VibeNativeActivity shows the system status bar while the soft
+    // keyboard is up (so Gboard won't paint a #F0F0F7 strip over the cutout
+    // row). Suppress Berrry's status text in that row so the two don't collide.
+    // Other hosts (Kindle, iOS, desktop) show no second bar: keep it there.
+    var showText = !(env.system && env.system.platform === 'android' && env.system.keyboardInset > 0);
     var nodes = [{
       key: 'status', x: 0, y: 0, w: W, h: st.ruleY + 3, z: 10,
-      deps: [W, st.dateStr, st.dateX, st.timeStr, st.timeX, st.batStr, st.batX, st.y, st.ruleY],
+      deps: [W, showText, st.dateStr, st.dateX, st.timeStr, st.timeX, st.batStr, st.batX, st.y, st.ruleY],
       draw: function(ctx, ox, oy) {
         ctx.setColor(THEME.ink);
-        ctx.setFont(FONT.body);
-        if (st.dateStr) ctx.fillText(st.dateStr, ox + st.dateX, oy + st.y);
-        ctx.setFont(FONT.body, 'bold');
-        ctx.fillText(st.timeStr, ox + st.timeX, oy + st.y);
-        ctx.setFont(FONT.body);
-        if (st.batStr) ctx.fillText(st.batStr, ox + st.batX, oy + st.y);
+        if (showText) {
+          ctx.setFont(FONT.body);
+          if (st.dateStr) ctx.fillText(st.dateStr, ox + st.dateX, oy + st.y);
+          ctx.setFont(FONT.body, 'bold');
+          ctx.fillText(st.timeStr, ox + st.timeX, oy + st.y);
+          ctx.setFont(FONT.body);
+          if (st.batStr) ctx.fillText(st.batStr, ox + st.batX, oy + st.y);
+        }
         ctx.fillRect(ox + PAD, oy + st.ruleY, W - PAD * 2, 3);
       }
     }];

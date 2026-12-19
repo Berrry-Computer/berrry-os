@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file is the source of truth for every coding agent working in this repository (Claude Code, Codex, Antigravity, ...). `AGENTS.md` only points here: add rules to this file, not to that one.
 
 ## Response Style
 
@@ -9,6 +9,10 @@ Default to **ASCII TL;DR**: short, plain-text, no headers or emoji unless asked.
 ## What This Is
 
 Berrry OS — a native canvas-based widget OS. Primary target: the Minimal Phone (600×800 e-ink, QWERTY keyboard, touchscreen). The same widget tree also runs on Android touch phones (LCD, e.g. the 1084×2412 A142, same APK), iPad/iPhone, a jailbroken Kindle (e-ink), the Mac, a bare-metal PC and (early) the browser; README.md "Targets" has the table. One C engine with QuickJS for JS widget execution, stb_truetype for fonts, direct pixel buffer rendering; on Android it is a C NativeActivity with a thin Java layer (`hosts/android/java/`: WebView, services, receivers). No Gradle. E-ink and LCD panels behave differently: see "Panel Design Guidelines" below.
+
+## Building Berrry OS apps
+
+When the user asks to build an app in this repository, they mean a **Berrry OS QuickJS canvas widget** — **never** a standalone web app, Node/Python server, or SQLite database app. Personal apps go under `os/apps/user/<name>@full/index.js`; apps that ship with Berrry OS go in their category under `os/apps/`. Read `.agents/skills/berrry-app/SKILL.md` before writing a new app.
 
 ## Two Hardware Targets
 
@@ -195,6 +199,20 @@ Edit widget JS files directly on the phone via the terminal app. The on-device g
 **Running Codex CLI on-device:** `codex` also runs in the terminal. Unlike Claude it ships only a static `aarch64-musl` binary (no JS to re-host), so a wrapper (`agents/codex/codex` → `$PREFIX/bin/codex`) patches three Android breakages: `flock()` is ENOSYS on `/sdcard` FUSE (→ `CODEX_HOME` on ext4), musl has no DNS/fwmark (→ route through a bionic-node loopback CONNECT proxy, `agents/codex/codex-proxy.js`), and no findable CA store (→ `SSL_CERT_FILE`); it also passes `-c sandbox_mode="danger-full-access"` because Android blocks the bwrap sandbox helper (on-device only: the repo's `.codex/config.toml` no longer sets it). Install/upgrade with `scripts/install-codex.sh`; auth with `codex login --device-auth`. Full writeup: `docs/codex-on-device.md`.
 
 **Running Fx on-device:** Vercel Fx (Zig) has no Android build. It is cross-built on the Mac with `hosts/kindle/build-fx-armv7.sh build-android`, against a copy of the Zig std patched to honor `HTTPS_PROXY` by opening a raw CONNECT tunnel under TLS (`hosts/kindle/fx-android-zig-std-proxy.patch`; Fx never reads proxy env, and std's own CONNECT path skips TLS). The binary is adb-pushed to `agents/fx/fx-aarch64` (git-ignored) and installed with `bash scripts/install-fx.sh`. The wrapper `agents/fx/fx` reuses the codex loopback proxy, sets `HOME` to the ext4 home for `~/.fx`, and turns off auto-upgrade. Writeup: `docs/fx-on-device.md`.
+
+## Local recommendations and live music
+
+User preference: present local recommendations in the existing full-screen widget, with a short prose answer and a terminal modal launcher. For live music, use the existing venue-fetch / build-schedule-day workflow in `data/source-registry/README.md`: fill venue data, inspect REGRESSED results, check aggregator leads, then build with `--write`. Fix missing or incorrect venue registry entries/handlers and rebuild; do not hand-patch schedule summaries. Use `app.schedule@full` with `combo=` (not `slug=`). Follow `docs/data-organization.md` for location, local date, captures, provenance, and verification. This preference applies to brief queries such as "live music today" too.
+
+## Running inside Berrry on an iPad or iPhone
+
+If `pwd` is under `/private/var/mobile/Containers/` you are an agent running inside the Berrry iOS app, in its checkout `Documents/berry-os`. iOS has no child processes: every command runs in-process, and most of this file's device workflow (adb, make, the testbed, `vibe-data`) does not apply.
+
+- The app loads widgets from this checkout and reloads them the moment a file under `os/` changes, so the user sees your edit right away. Ask them to look; you cannot screenshot the screen.
+- Available: `ls cat head tail wc cut grep egrep sed awk sort uniq tr diff find xargs tee cp mv rm mkdir touch stat du date env printf`, `rg`, `git` (libgit2's `lg2`: status, diff, log, add, commit, pull; no `diff --check`, no hooks), `js`, plus `curl`, `jaq` (a jq), `sd` and `hexyl` after `pkg install <name>`.
+- Missing: `node`, `python`, `bash` features (sh here is a small parser: `;`, newlines, `&&`, `||`, `|` and simple redirections; no `$(...)`, globs, `~` at the start of a word or subshells, so pass paths literally).
+- Syntax-check a widget with `js --check path/to/index.js` (QuickJS, the engine the app runs; nothing is executed). `js -e 'print(1+1)'` and `js file.js` run JavaScript.
+- The checkout's deploy key is read-only: commit locally if useful, but `git push` fails. Say what changed so the user can bring it to a computer.
 
 ## First-Class Agent Support Design
 

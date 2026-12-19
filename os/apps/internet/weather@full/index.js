@@ -8,7 +8,9 @@ var _inflight = new WeakMap();  // city object -> true while its fetch runs
 // Process-scoped (NOT persisted): re-detect the current location on every app
 // launch / hot reload. Persisting this in env.state froze "My Location" on the
 // first-ever (often IP) fix and never refreshed when the device moved.
-var _locDetected = new WeakMap();  // state object -> true once detection started
+var LOC_TIMEOUT_MS = 10000;
+var PERM_WAIT_MS = 15000;
+var _locState = new WeakMap();  // state object -> per-launch detection state
 
 function fetchForCity(env, idx, st) {
   var s = st || env.state;
@@ -129,8 +131,57 @@ function applyLocalFix(env, st, lat, lon, name) {
 // ip-api (Open-Meteo geocoding has no reverse lookup).
 function detectLocation(env) {
   var st = env.state;
-  if (_locDetected.get(st)) return;
-  _locDetected.set(st, true);
+  var c0 = st.cities[0];
+  if (!c0 || !c0.isLocal) return;
+
+  var ls = _locState.get(st);
+  if (ls) {
+    if (ls.gotFix || ls.fallbackStarted) return;
+    // A saved location must not stop the wait for the grant dialog: the live
+    // fix starts only once the permission is seen here.
+    if (!(ls.permWaitUntil > 0) && (c0.lat != null || c0.error)) return;
+    var now = Date.now();
+    if (ls.permWaitUntil > 0) {
+      if (now >= ls.permWaitUntil) {
+        ls.permWaitUntil = 0;
+        ls.ipFallback();
+        return;
+      }
+      if (!ls.permChecking && now >= ls.permCheckAt) {
+        ls.permChecking = true;
+        ls.permCheckAt = now + 500;
+        ls.prov.permission(env).then(function(ok) {
+          ls.permChecking = false;
+          if (ok) {
+            ls.permWaitUntil = 0;
+            ls.deadline = Date.now() + LOC_TIMEOUT_MS;
+            ls.startProvider();
+          }
+        }, function() { ls.permChecking = false; });
+      }
+      env.timeout(500);
+      return;
+    }
+    if (now >= ls.deadline) {
+      ls.ipFallback();
+      return;
+    }
+    env.timeout(Math.max(100, ls.deadline - now));
+    return;
+  }
+
+  ls = {
+    gotFix: false,
+    fallbackStarted: false,
+    deadline: Date.now() + LOC_TIMEOUT_MS,
+    permWaitUntil: 0,
+    permCheckAt: 0,
+    permChecking: false,
+    prov: null,
+    ipFallback: null,
+    startProvider: null
+  };
+  _locState.set(st, ls);
 
   // Nothing worked: say so on the My Location page (it offers Add city).
   function noFix(res) {
@@ -141,6 +192,8 @@ function detectLocation(env) {
   }
 
   function ipFallback() {
+    if (ls.fallbackStarted || ls.gotFix) return;
+    ls.fallbackStarted = true;
     if (netUnavailable(env)) { noFix(null); return; }
     env.http('http://ip-api.com/json/?fields=city,lat,lon', {}, function(res) {
       if (res.json && res.json.lat && res.json.lon) {
@@ -150,6 +203,7 @@ function detectLocation(env) {
       }
     });
   }
+  ls.ipFallback = ipFallback;
 
   // Name the GPS fix by reverse-geocoding the actual coordinates. ip-api's city
   // reflects the ISP egress (e.g. "Chelsea" while you're in Cambridge), so use
@@ -169,29 +223,58 @@ function detectLocation(env) {
 
   var prov;
   try { prov = require('location'); } catch (e) { prov = null; }
-  if (!prov || !prov.get) { ipFallback(); return; }
+  if (!prov || !prov.get || (prov.available && !prov.available(env))) { ipFallback(); return; }
+  ls.prov = prov;
 
-  // Last-known first for an instant value, then actively request a live fix and
-  // upgrade to it when it lands (getLastKnownLocation can be hours stale).
-  var gotLastKnown = false;
-  Promise.resolve(prov.get(env)).then(function(r) {
-    if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
-      gotLastKnown = true;
-      applyLocalFix(env, st, r.lat, r.lng, null);
-      labelFromCoords(r.lat, r.lng);
-    }
-  }, function() {});
-
-  if (prov.getFresh) {
-    Promise.resolve(prov.getFresh(env)).then(function(r) {
+  function startProvider() {
+    // Last-known first for an instant value, then actively request a live fix and
+    // upgrade to it when it lands (getLastKnownLocation can be hours stale).
+    var gotLastKnown = false;
+    Promise.resolve(prov.get(env)).then(function(r) {
       if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
+        gotLastKnown = true;
+        ls.gotFix = true;
         applyLocalFix(env, st, r.lat, r.lng, null);
         labelFromCoords(r.lat, r.lng);
-      } else if (!gotLastKnown) {
+      }
+    }, function() {});
+
+    if (prov.getFresh) {
+      Promise.resolve(prov.getFresh(env)).then(function(r) {
+        if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
+          ls.gotFix = true;
+          applyLocalFix(env, st, r.lat, r.lng, null);
+          labelFromCoords(r.lat, r.lng);
+        } else if (!gotLastKnown && !ls.gotFix) {
+          ipFallback();
+        }
+      }, function() { if (!gotLastKnown && !ls.gotFix) ipFallback(); });
+    }
+    env.timeout(LOC_TIMEOUT_MS);
+  }
+  ls.startProvider = startProvider;
+
+  // Android runtime location permission: check before calling get/getFresh so
+  // missing permission prompts once instead of hanging in requestLocationUpdates.
+  if (prov.permission && !(env.location && env.location.get)) {
+    prov.permission(env).then(function(ok) {
+      if (ok) {
+        startProvider();
+      } else if (!st.locPermAsked && prov.askPermission) {
+        st.locPermAsked = true;
+        prov.askPermission(env);
+        ls.permWaitUntil = Date.now() + PERM_WAIT_MS;
+        ls.permCheckAt = Date.now() + 500;
+        env.timeout(500);
+      } else {
         ipFallback();
       }
-    }, function() { if (!gotLastKnown) ipFallback(); });
+    }, function() { ipFallback(); });
+    env.timeout(500);
+    return;
   }
+
+  startProvider();
 }
 
 function searchCity(env, query) {
@@ -1187,7 +1270,11 @@ module.exports = {
     if (input.key === 'l' || input.hit === 'list_btn') { viewSlide(env, 1); s.view = 'list'; return true; }
     if (input.key === 'r' || input.hit === 'retry_btn') {
       var cur = s.cities[s.page];
-      if (cur) { cur.lastFetch = 0; cur.error = null; _inflight.delete(cur); fetchForCity(env, s.page); }
+      if (cur) {
+        cur.lastFetch = 0; cur.error = null; _inflight.delete(cur);
+        if (cur.isLocal && cur.lat == null) _locState.delete(s);
+        fetchForCity(env, s.page);
+      }
       return true;
     }
     var before = s.page;
