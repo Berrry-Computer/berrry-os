@@ -39,6 +39,16 @@
 //   spread / pinch   the web toggles Fit/Fill; we have no such view toggle,
 //                    so it does nothing (and is not a tap).
 //
+// Edges (`mouse.edgeInset`: games that scroll while the cursor is on the last
+// pixel of a side, which a fingertip does not hit), direct mode, full screen:
+//   black bars       a finger that lands beside the picture only hovers the
+//                    cursor on the nearest side (a corner is two sides) until
+//                    it lifts: never a click, a drag or a right click.
+//   side of picture  a finger held still within EDGE_ZONE of a side becomes
+//                    the same hover after EDGE_HOLD_MS, in place of the right
+//                    click; a shorter touch clicks, a moving one drags.
+// Lifting, or a second finger, leaves the cursor edgeInset inside: it stops.
+//
 // The cursor is drawn (draw()) at the guest's cursor position, as big as one
 // guest pixel is on screen, and stays where the finger left it: the guest's
 // own cursor picture (_cursors.js: the one it built or loaded from its exe,
@@ -55,6 +65,7 @@ var TAP_SLOP = 10, DRAG_TAP_MS = 400, LONG_PRESS_MS = 550, LONG_PRESS_SLOP = 10;
 // Caesar III's menu ignores a press on a button it had not seen hovered.
 var AIM_MS = 40, HOLD_MS = 80, SLICES = 2;
 var TWO_TAP_MS = 350, WHEEL_STEP = 24;
+var EDGE_ZONE = 24, EDGE_HOLD_MS = 300, EDGE_MIN_MS = 100;   // zone in CSS px
 
 var Cursors = require('./_cursors.js');
 
@@ -67,6 +78,7 @@ var M = {
   tap: null,        // a game tap under way (gameTap())
   aimGid: -1,       // the finger whose landing already moved the pointer
   spentGid: -1,     // the kernel gesture a second finger took over
+  edge: null,       // the finger holding the cursor on a side (edgeStep())
 };
 
 // M.clock: a test's virtual clock (a runner frame can outlast a tap).
@@ -75,7 +87,7 @@ function now() { return M.clock ? M.clock() : Date.now(); }
 function reset() {
   M.gid = -1; M.mode = ''; M.down = false; M.lastTapAt = 0; M.longGid = -1;
   M.seenGid = -1; M.pendingUp = 0; M.last = null; M.remX = M.remY = 0; M.two = null;
-  M.tap = null; M.aimGid = -1;
+  M.tap = null; M.aimGid = -1; M.edge = null;
 }
 
 // Ours, for programs the web gives no touch rule (merged under the
@@ -197,13 +209,64 @@ function edgeRelease(guest, cfg, v) {
   if (nx !== mx || ny !== my) guest.pointerMove(nx, ny, null, true);
 }
 
+// Whether fingers at the sides and in the black bars scroll this game.
+function edgeOn(guest, cfg, v) {
+  return !!((cfg.edgeInset | 0) > 0 && v && v.exclusive && !modalOpen(guest) && pick(guest, cfg, v) === 'direct');
+}
+// Where a finger at screen point (x, y) holds the cursor, in guest pixels;
+// `edge`: on a side of the picture.
+function edgePoint(v, x, y, scale) {
+  function axis(p, start, size, g, g0, gn) {
+    var zone = Math.min(EDGE_ZONE * (scale || 1), size / 6);
+    if (p < start + zone) return { v: g0, on: true };
+    if (p >= start + size - zone) return { v: g0 + gn - 1, on: true };
+    return { v: Math.min(Math.max(g, g0), g0 + gn - 1), on: false };
+  }
+  var g = toGuest(v, x, y);
+  var ax = axis(x, v.x, v.w, g.x, v.src.x, v.src.w), ay = axis(y, v.y, v.h, g.y, v.src.y, v.src.h);
+  return { x: ax.v, y: ay.v, edge: ax.on || ay.on };
+}
+function edgeHover(guest, v, x, y, scale) {
+  var p = edgePoint(v, x, y, scale);
+  if (p.x !== (guest.mouseX | 0) || p.y !== (guest.mouseY | 0)) guest.pointerMove(p.x, p.y, null, true);
+}
+// Follow the finger that holds the cursor on a side; -> true while it does.
+// A short touch still hovers EDGE_MIN_MS, so the game sees it.
+function edgeStep(guest, cfg, v, finger, scale) {
+  var E = M.edge;
+  if (!E) return false;
+  if (edgeOn(guest, cfg, v)) {
+    if (finger && finger.id === E.id && !E.done) { edgeHover(guest, v, finger.x, finger.y, scale); return true; }
+    E.done = true;
+    if (now() - E.at < EDGE_MIN_MS) return true;
+  }
+  edgeStop(guest, cfg, v);
+  return false;
+}
+function edgeStop(guest, cfg, v) {
+  if (!M.edge) return;
+  M.edge = null;
+  edgeRelease(guest, cfg, v);
+}
+function edgeStart(guest, v, id, x, y, scale) {
+  M.edge = { id: id, at: now(), done: false };
+  M.longGid = id; M.lastTapAt = 0;
+  edgeHover(guest, v, x, y, scale);
+}
+
 // Once per render: a pending tap release, and the long press (the kernel
 // reports a still finger to no onInput on every host, so it is timed here
 // off the live finger).
 function tick(guest, cfg, v, finger, scale) {
   if (M.pendingUp && now() >= M.pendingUp) flushUp(guest);
   tapStep(guest, false);
-  if (!finger || !v || finger.hit !== 'wine_win' || M.two || M.spentGid === finger.id) return;
+  if (edgeStep(guest, cfg, v, finger, scale)) return;
+  if (!finger || !v || M.two || M.spentGid === finger.id) return;
+  if (finger.hit === 'wine_edge') {
+    if (M.longGid !== finger.id && edgeOn(guest, cfg, v)) edgeStart(guest, v, finger.id, finger.x, finger.y, scale);
+    return;
+  }
+  if (finger.hit !== 'wine_win') return;
   if (M.seenGid !== finger.id) { M.seenGid = finger.id; M.seenAt = now(); }
   // A finger landing on a game moves the pointer there first, so a press
   // that turns into a drag has been seen hovering too.
@@ -216,6 +279,11 @@ function tick(guest, cfg, v, finger, scale) {
   var slop = LONG_PRESS_SLOP * (scale || 1);   // the web's CSS pixels
   if (Math.abs(finger.x - finger.x0) > slop || Math.abs(finger.y - finger.y0) > slop) {
     M.longGid = finger.id;   // moved: never a long press
+    return;
+  }
+  if (now() - M.seenAt >= EDGE_HOLD_MS && edgeOn(guest, cfg, v) && edgePoint(v, finger.x0, finger.y0, scale).edge) {
+    M.longFired = finger.id;   // its lift and later moves are not a tap or a drag
+    edgeStart(guest, v, finger.id, finger.x, finger.y, scale);
     return;
   }
   if (now() - M.seenAt < LONG_PRESS_MS) return;
@@ -240,6 +308,17 @@ function input(guest, cfg, v, ev, inp, s, finger) {
   if (!v) return false;
   // The first finger of a two-finger gesture: observe() owns it.
   if (gid === M.spentGid && gid !== -2) return true;
+  // A finger in the black bars: tick() follows it. One that came and went
+  // between two renders still nudges the map once.
+  if (pressed === 'wine_edge' && !mine) {
+    if (kind === 'tap' && M.longGid !== gid && touch.x != null && edgeOn(guest, cfg, v)) {
+      edgeStart(guest, v, gid, touch.x, touch.y, s.scale);
+      M.edge.done = true;
+    }
+    return true;
+  }
+  // The next touch begins: the last one's hover is over.
+  if (M.edge && M.edge.done) edgeStop(guest, cfg, v);
   if (M.pendingUp) flushUp(guest);
   tapStep(guest, true);
   var p;
@@ -328,9 +407,11 @@ function observe(guest, cfg, v, list, finger, scale) {
     // Retire the first finger's press (browser-input.js beginPinch).
     if (M.down && M.mode) end(guest, cfg, v);
     M.mode = '';
+    var edged = !!M.edge || list.some(function (f) { return f.bar; });
+    edgeStop(guest, cfg, v);
     if (finger) { M.spentGid = finger.id; M.longGid = finger.id; }
     M.two = T = { a: first.id, b: second.id, ax: first.x0, ay: first.y0, t0: now(), n: list.length,
-      moved: false, d0: 0, c0: null, cl: null, kind: '', rem: 0 };
+      moved: false, d0: 0, c0: null, cl: null, kind: edged ? 'edge' : '', rem: 0 };
   }
   T.n = Math.max(T.n, list.length);
   var A = null, B = null;
@@ -408,6 +489,7 @@ function spot(guest, cfg, v, padUp, onGame) {
 module.exports = {
   cfgOf: cfgOf, pick: pick, tick: tick, observe: observe, input: input, draw: draw, reset: reset,
   spot: spot, drawAt: function (ctx, cur, x, y, u) { Cursors.draw(ctx, cur, x, y, u); },
+  edgeOn: edgeOn, edgePoint: edgePoint,
   holding: holding, guestHidden: guestHidden, _state: M, toGuest: toGuest, moveBy: moveBy,
   TAP_SLOP: TAP_SLOP, DRAG_TAP_MS: DRAG_TAP_MS, LONG_PRESS_MS: LONG_PRESS_MS, TWO_TAP_MS: TWO_TAP_MS,
 };

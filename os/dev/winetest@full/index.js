@@ -780,6 +780,147 @@ SCENARIOS.gametap = function* () {
     check('gametap.window', seen.join('') === 'downup', 'an ordinary window gets it at once: ' + seen.join(''));
   } finally { M.clock = clock; Mouse.reset(); }
 };
+// Games that scroll while the cursor is on a side (mouse.edgeInset): fingers
+// in the black bars, a still finger at a side, and Caesar III's edge pad, on a
+// fake 800x600 guest shown at 2x with 100 px bars left and right.
+SCENARIOS.edge = function* () {
+  var Mouse = require('../../apps/tools/wine@full/_mouse.js'), M = Mouse._state, clock = M.clock, t = 1000, seen = [];
+  var v = { x: 100, y: 0, w: 1600, h: 1200, s: 2, exclusive: true, src: { x: 0, y: 0, w: 800, h: 600 } };
+  var cfg = { edgeInset: 8 }, ids = 5000;
+  var g = { mouseX: 300, mouseY: 300, exports: {}, windows: {}, view: v,
+    visibleRects: function () { return [{ x: 0, y: 0, w: 800, h: 600, dd: true, exclusive: true }]; },
+    pointerMove: function (x, y) { this.mouseX = x; this.mouseY = y; },
+    pointerDown: function (x, y, b) { this.mouseX = x; this.mouseY = y; seen.push('down' + b); },
+    pointerUp: function (x, y, b) { seen.push('up' + b); } };
+  function at() { return g.mouseX + ',' + g.mouseY; }
+  function finger(x, y, hit) { return { id: ++ids, x: x, y: y, x0: x, y0: y, hit: hit }; }
+  function frames(f, ms, c) { for (var e = t + ms; t < e;) { t += 16; Mouse.tick(g, c || cfg, v, f, 1); } }
+  function ev(kind, f) {
+    var e = { kind: kind, touch: { x: f.x, y: f.y, gestureId: f.id } };
+    if (kind === 'tap') e.hit = f.hit;
+    else { e.pressed = f.hit; e.hit = 'wine_edge'; e.drag = { startX: f.x0, startY: f.y0, x: f.x, y: f.y, ended: kind === 'dragend' }; }
+    return Mouse.input(g, cfg, v, e, {}, {}, null);
+  }
+  function lift(f) { ev('tap', f); frames(null, 200); }
+  M.clock = function () { return t; };
+  try {
+    Mouse.reset();
+    var f = finger(40, 600, 'wine_edge'); frames(f, 16);
+    check('edge.bar', at() === '0,300', 'left bar: cursor at ' + at() + ' at once');
+    f.x = 1780; f.y = 4; frames(f, 900);
+    check('edge.bar.slide', at() === '799,0', 'slid to the far corner: ' + at());
+    ev('drag', f); lift(f);
+    check('edge.bar.lift', at() === '791,8' && !seen.length, 'lifted: ' + at() + ', buttons [' + seen + ']');
+    f = finger(40, 600, 'wine_edge'); ev('tap', f);
+    var quick = at(); frames(null, 64); var kept = at(); frames(null, 200);
+    check('edge.bar.tap', quick === '0,300' && kept === quick && at() === '8,300' && !seen.length, quick + ' then ' + at());
+
+    f = finger(1695, 600, 'wine_win'); frames(f, 200);
+    var early = at(); frames(f, 800);
+    check('edge.hold', early === '797,300' && at() === '799,300' && !seen.length, early + ' then ' + at() + ', no right click [' + seen + ']');
+    f.y = 700; ev('drag', f); frames(f, 32);
+    check('edge.hold.slide', at() === '799,350' && !seen.length, at()); ev('dragend', f); frames(null, 200);
+    check('edge.hold.lift', at() === '791,350' && !seen.length, at());
+
+    f = finger(1695, 600, 'wine_win'); frames(f, 80); lift(f);
+    check('edge.tap', seen.join() === 'down1,up1', 'a short tap at the side still clicks: ' + seen); seen = [];
+    f = finger(1600, 600, 'wine_win'); frames(f, 32); f.x = 1790; frames(f, 16); ev('drag', f); ev('dragend', f); frames(null, 200);
+    check('edge.drag', seen.join() === 'down1,up1', 'a drag that ends over a bar is a drag: ' + seen); seen = [];
+    f = finger(900, 600, 'wine_win'); frames(f, 700); lift(f);
+    check('edge.middle', seen.join() === 'down2,up2', 'a long press in the middle right-clicks: ' + seen); seen = [];
+
+    // A second finger ends the hover, and the pair does nothing else.
+    f = finger(40, 600, 'wine_edge'); f.bar = true; frames(f, 48);
+    var f2 = { id: 9001, x: 60, y: 900, x0: 60, y0: 900, bar: true };
+    Mouse.observe(g, cfg, v, [f, f2], f, 1);
+    var two = at(); frames(f, 400); Mouse.observe(g, cfg, v, [], null, 1); frames(null, 100);
+    check('edge.two', two === '8,300' && at() === two && !seen.length, two + ' [' + seen + ']');
+    // Not on the desktop, nor for games without edgeInset or on a trackpad.
+    check('edge.off', Mouse.edgeOn(g, cfg, v) && !Mouse.edgeOn(g, {}, v) && !Mouse.edgeOn(g, { edgeInset: 8, mode: 'trackpad' }, v) &&
+      !Mouse.edgeOn(g, cfg, { desktop: true, src: v.src }), 'only full-screen edge-scrolling games');
+  } finally { M.clock = clock; Mouse.reset(); }
+
+  // The pad (its clock is the real one).
+  var Pad = require('../../apps/tools/wine@full/_controls.js'), spec = { dpad: { ways: 8, edge: true, pos: 'bl' } };
+  var band = { u: 1, k: 50, items: [], dpad: { x: 0, y: 0, s: 150, cx: 75, cy: 75, dead: 20 } }, keys = 0;
+  g.key = function () { keys++; };
+  function pf(x, y) { return { id: 1, x: x, y: y, x0: 125, y0: 75, hit: 'wine_pad_right', multi: true }; }
+  Pad.reset(); g.mouseX = 300; g.mouseY = 2;
+  Pad.tick(g, spec, band, [pf(125, 75)]);
+  check('edge.pad', at() === '799,300', 'Right: ' + at());
+  Pad.tick(g, spec, band, [pf(140, 140)]); check('edge.pad.diagonal', at() === '799,599', 'slid to the corner: ' + at());
+  Pad.tick(g, spec, band, [pf(75, 140)]); check('edge.pad.slide', at() === '400,599', 'slid to Down: ' + at());
+  yield 150; Pad.tick(g, spec, band, []);
+  check('edge.pad.lift', at() === '300,8' && !keys, 'back inside: ' + at() + ', ' + keys + ' keys sent');
+  Pad.tick(g, spec, band, [pf(125, 75)]); Pad.tick(g, spec, band, []);
+  var tapped = at(); yield 150; Pad.tick(g, spec, band, []);
+  check('edge.pad.tap', tapped === '799,300' && at() === '300,8', 'a tap is held a moment: ' + tapped + ' then ' + at());
+  Pad.tick(g, spec, band, [pf(125, 75)]); g.mouseX = 500; g.mouseY = 100;
+  yield 150; Pad.tick(g, spec, band, []);
+  check('edge.pad.theirs', at() === '500,100', 'a cursor moved meanwhile stays: ' + at());
+  Pad.reset();
+};
+// Caesar III itself: into the first city by taps, then every arrow of the
+// pad, every side of the picture and every black bar must scroll the map, and
+// nothing may move once the finger is up. The camera tile is the pair its
+// scroll routine (0x4ad8a1) writes. shotDir=<dir> keeps screens.
+SCENARIOS.caesar = function* () {
+  if (!installedApp('caesar3_demo')) { check('caesar', true, 'skipped: not fetched'); return; }
+  if (!(yield* launch('caesar3_demo', { controls: '1' }, 30000))) return check('caesar', false, 'no window');
+  var g = guest(), sd = T.env.params && T.env.params.shotDir, i;
+  function rd(ga) { return new DataView(g.buffer).getInt32(g.exports.guest_to_wasm(ga) >>> 0, true); }
+  function cam() { return [rd(0x7516a4), rd(0x7516a8)]; }
+  function inCity() { return (rd(0x580b7c) & 255) === 1; }
+  function shot(n) { if (sd) screenPpm(sd + '/caesar-' + n + '.ppm'); }
+  // Nothing, Start new game, Continue, To the city: harmless elsewhere.
+  var route = [[400, 500], [400, 172], [548, 320], [613, 502]];
+  for (i = 0; i < 60 && guest() && !inCity(); i++) {
+    var r = scr(route[i % 4][0], route[i % 4][1]); tap(r.x, r.y); yield 1500;
+  }
+  check('caesar.city', guest() && inCity(), 'after ' + i + ' taps');
+  if (!guest() || !inCity()) { shot('fail'); return; }
+  yield 1500;
+  var v = g.view, W = T.env.w, H = T.env.h, u = T.env.scale || 1, n = 0;
+  var pz = zoneById('wine_pad_dpad'), up = zoneById('wine_pad_up');
+  check('caesar.zones', zoneById('wine_edge') && up && pz && Math.abs(pz.w - 3 * up.w) <= 3,
+    'picture ' + [v.x, v.y, v.w, v.h] + ' of ' + W + 'x' + H + ', scale ' + u + ', pad ' + (pz && pz.w) + ', arrow ' + (up && up.w));
+  shot('city');
+  function* hold(name, x, y, sx, sy) {
+    gid++; x = Math.round(x); y = Math.round(y);
+    var hit = zoneAt(x, y), a = cam();
+    T.aenv._fakeFinger = { hit: hit, x: x, y: y, x0: x, y0: y, id: gid };
+    yield 1500;
+    var b = cam(); if (name === 'pad.right') shot('pad'); lift(); yield 400;
+    var c = cam(); yield 700;
+    var d = cam(), dx = b[0] - a[0], dy = b[1] - a[1];
+    function way(got, want) { return want ? got * want > 0 : got === 0; }
+    check('caesar.' + name, way(dx, sx) && way(dy, sy) && c[0] === d[0] && c[1] === d[1] && inCity(),
+      hit + ' moved ' + dx + ',' + dy + ', after the lift ' + (d[0] - c[0]) + ',' + (d[1] - c[1]) + ', cursor ' + g.mouseX + ',' + g.mouseY);
+  }
+  // Back and forth, so the map's own limit never hides a direction.
+  var p = zoneById('wine_pad_dpad'), cx = p.x + p.w / 2, cy = p.y + p.h / 2, k = p.w / 3, q = k * 0.8;
+  yield* hold('pad.left', cx - k, cy, -1, 0);
+  yield* hold('pad.right', cx + k, cy, 1, 0);
+  yield* hold('pad.up', cx, cy - k, 0, -1);
+  yield* hold('pad.down', cx, cy + k, 0, 1);
+  yield* hold('pad.upleft', cx - q, cy - q, -1, -1);
+  yield* hold('pad.downright', cx + q, cy + q, 1, 1);
+  var I = 10 * u, mx = v.x + v.w * 0.6, my = v.y + v.h * 0.3;
+  yield* hold('side.left', v.x + I, my, -1, 0);
+  yield* hold('side.right', v.x + v.w - I, my, 1, 0);
+  yield* hold('side.top', mx, v.y + I, 0, -1);
+  yield* hold('side.bottom', mx, v.y + v.h - I, 0, 1);
+  if (v.x > 2 * I) {
+    yield* hold('bar.left', v.x / 2, my, -1, 0);
+    yield* hold('bar.right', (W + v.x + v.w) / 2, my, 1, 0); n += 2;
+  }
+  if (v.y > 2 * I) {
+    yield* hold('bar.top', mx, v.y / 2, 0, -1); n++;
+  }
+  if (H - v.y - v.h > 2 * I) { yield* hold('bar.bottom', mx, v.y + v.h + I, 0, 1); n++; }
+  check('caesar.bars', n >= 2, n + ' black bars tried');
+  yield* closeAny();
+};
 SCENARIOS.keytap = function* () {
   // A typed key stays down long enough for a game that polls the key state.
   if (!(yield* launch('NOTEPAD.EXE'))) return;
@@ -2117,7 +2258,7 @@ SCENARIOS.nfsaudio = function* () {
   }
 };
 
-var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'pad', 'command', 'mouse', 'touch2', 'cursor', 'audio', 'icons', 'desktop', 'calc', 'dialogx', 'keytap', 'gametap', 'gpu', 'catalog'];
+var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'pad', 'command', 'mouse', 'touch2', 'cursor', 'audio', 'icons', 'desktop', 'calc', 'dialogx', 'keytap', 'gametap', 'edge', 'gpu', 'catalog'];
 
 function* all(list) {
   for (var i = 0; i < list.length; i++) {

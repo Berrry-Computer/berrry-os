@@ -236,7 +236,7 @@ function layout(env) {
 // toggle hides or shows it (remembered per program), ?controls=1/0 forces it.
 function padSpec() {
   var a = guestExe && WineApps.app(guestExe);
-  return a && a.controls || null;
+  return Pad.specOf(a);
 }
 function padAuto(env) {
   return hostSupports(env, 'touch') && !(env.system && env.system.hardwareKeyboard);
@@ -731,20 +731,25 @@ function mouseCfg(env) {
   return Mouse.cfgOf(guestExe && WineApps.app(guestExe), env.params);
 }
 function pointerEvent(env, ev, s) {
+  s.scale = env.scale || 1;
   return Mouse.input(guest, mouseCfg(env), guest.view, ev, env.input || {}, s, padFinger(env));
 }
 // The fingers on the game for Mouse.observe (two-finger tap / wheel): every
 // finger from env.touches() (or a test's `_fakeFingers`) that landed on the
 // picture (anywhere off the controls when the whole screen is a trackpad),
-// not on a pad control. null on a host with one finger. Reading env.touches
+// not on a pad control; where the black bars scroll (Mouse.edgeOn), those in
+// them too, marked `bar`. null on a host with one finger. Reading env.touches
 // every frame also keeps a second finger a finger, not a pinch.
 function mouseFingers(env) {
   var v = guest && guest.view;
   if (!v || !padMulti(env)) return null;
   var all = env._fakeFingers !== undefined ? env._fakeFingers || [] : env.touches() || [];
   var band = padShown(env) ? ui.padBand : null, pad = !v.desktop && Mouse.pick(guest, mouseCfg(env), v) === 'trackpad';
+  var edge = !pad && Mouse.edgeOn(guest, mouseCfg(env), v);
   return Pad.fingers(band, all, null).filter(function (f) {
-    return !f.hit && (pad || (f.x0 >= v.x && f.y0 >= v.y && f.x0 < v.x + v.w && f.y0 < v.y + v.h));
+    var on = f.x0 >= v.x && f.y0 >= v.y && f.x0 < v.x + v.w && f.y0 < v.y + v.h;
+    f.bar = edge && !on;
+    return !f.hit && (pad || edge || on);
   });
 }
 function observeMouse(env) {
@@ -1601,6 +1606,7 @@ module.exports = {
       guestView(env, F);
       if (F.full) { ctx.setColor('#000000'); ctx.fillRect(0, 0, env.w, env.h); }
       paper(ctx, false);
+      if (F.edge) env.hitZone(F.area.x, F.area.y, F.area.w, F.area.h, 'wine_edge');
       drawGuest(ctx, env, L, F.v, F.trackpad ? F.area : null);
       // Between the phases of a frame the JS mixer is fed and guest
       // threads' imports are answered (lib/_wine.js service): the frame's
@@ -1717,6 +1723,8 @@ function guestView(env, F) {
   // As a trackpad the whole screen around the picture is the pad (the
   // web's canvas covers it).
   F.trackpad = !v.desktop && Mouse.pick(guest, F.mcfg, v) === 'trackpad';
+  // Or the black bars scroll the map (a zone under the picture's).
+  F.edge = !F.trackpad && Mouse.edgeOn(guest, F.mcfg, v);
 }
 
 function paintCursor(ctx, env, F) {
@@ -1911,6 +1919,10 @@ function wineTree(env, F) {
     var v = F.v, Ls = F.layers, drag = layersAnimate(env) ? null : guest.dragging();
     if (!v.desktop) {
       // The guest's own desktop behind a fitted view.
+      if (F.edge) {
+        nodes.push(cut(T.group({ key: 'edge_area', x: F.area.x, y: F.area.y, w: F.area.w, h: F.area.h, z: 940,
+          hit: 'wine_edge', transition: WIN_CUT }, [])));
+      }
       var bg = picNode('gdesk', v, Ls.desk, 0, 0, v.src.x, v.src.y, v.src.w, v.src.h, 950, F.trackpad ? '' : 'wine_win');
       if (bg) nodes.push(bg);
       if (F.trackpad) {

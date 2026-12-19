@@ -1224,6 +1224,20 @@ First things to check on hardware:
   `mouse.edgeInset` is also ours for Heroes II (16): a tap on the screen's
   edge left the cursor there and the adventure map scrolled until the next
   touch.
+- **Scrolling at the sides.** A game with `mouse.edgeInset` scrolls while the
+  cursor is on the last pixel of a side, which a fingertip does not hit. While
+  it is full screen and direct, as on the web:
+
+  ```
+   black bar |side zone 24 px|      picture      |side zone| black bar
+   hover at once, never clicks       as usual      still 300 ms = hover
+                (a short tap there still clicks, a moving finger drags)
+  ```
+
+  Hover = the cursor sits on that side (a corner is two) and follows the
+  finger; lifting, or a second finger, leaves it `edgeInset` inside and the
+  map stops. The bars are the zone `wine_edge`. Tests: winetest `edge` (rules)
+  and `caesar` (the real game, reading its camera).
 - The cursor is drawn on a touch screen (one guest pixel per art pixel) at
   the guest's cursor and stays where it was left. It is the guest's own
   cursor, as the web's `lib/touch-cursor.js` paints `canvas.style.cursor`:
@@ -1324,7 +1338,8 @@ otherwise.
   radius 14 in a 168 px cross (glyphs ▲ ◀ ▶ ▼, 20 px); buttons 58 px pills,
   18 px side padding, 15 px semibold; the joystick (`dpad` without the
   cross style, Blobby) a 140 px disc at `.26` with a 54 px nub that follows
-  the finger. Held: `rgba(255,255,255,.30)` with a `.55` edge, scaled to
+  the finger; the edge pad (`dpad.edge`) four 50 px arrows on a 150 px plate,
+  brighter because it lies on the map. Held: `rgba(255,255,255,.30)` with a `.55` edge, scaled to
   92 % (arrows) / 94 % (buttons); the held nub `.52`. Drawn with
   `ctx.setAlpha` and antialiased round rects; no blur (the web's
   backdrop-filter).
@@ -1338,9 +1353,14 @@ otherwise.
   the web's `_centerCornersInGutters` does. On the desktop
   `placeWindows(left, bottom)` opens a new window above the controls when
   there is room.
+- **The edge pad** (`dpad.edge`, the web's `style: 'edge'`) sends no keys: it
+  holds the guest's cursor on that side of the picture, and puts it back when
+  the finger lifts. Caesar III has no scroll keys, so its map moves only that
+  way. The pinned site data (v779) still says joystick; `LOCAL` in
+  `_controls.js` corrects it until the next pin.
 - **What a program gets** comes from the web's per-app `touchControls`
   (site `lib/apps.js`), carried into the catalog as `controls` by
-  `gen-catalog.js`: `dpad` `{ways: 4|8, repeat?, joystick?, pos?, row?,
+  `gen-catalog.js`: `dpad` `{ways: 4|8, repeat?, joystick?, edge?, pos?, row?,
   up/down/left/right?: [vk]}`, `buttons` `[{label, vk: [vk], char?, tap?,
   mouse?, command?, pos?, lpos?, row?, w?, h?, size?, icon?, chip?, board?,
   fit?}]`,

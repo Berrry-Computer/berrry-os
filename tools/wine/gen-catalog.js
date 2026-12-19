@@ -238,7 +238,9 @@ function touchControls(tc, crop) {
     // The web's 'cross' is four arrows that pulse with keyboard auto-repeat
     // (board games step one cell per pulse); its joystick holds the keys.
     if (tc.dpad.style === 'cross' && tc.dpad.hold !== true) d.repeat = true;
-    if (tc.dpad.style !== 'cross') d.joystick = true;
+    // 'edge': four arrows that hold the cursor on a side of the picture.
+    if (tc.dpad.style === 'edge') d.edge = true;
+    else if (tc.dpad.style !== 'cross') d.joystick = true;
     d.pos = corner(tc.dpad.pos);
     if (tc.dpad.row) d.row = tc.dpad.row | 0;
     const map = tc.dpad.vks || {};
