@@ -22,7 +22,11 @@ var SHAPES = {
   'Am':    [-1, 0, 2, 2, 1, 0],
   'F':     [1, 3, 3, 2, 1, 1],
   'F#m':   [2, 4, 4, 2, 2, 2],
-  'C#7':   [-1, 4, 3, 4, 2, -1] // compact four-finger voicing; fifth omitted
+  'C#7':   [-1, 4, 3, 4, 2, -1], // compact four-finger voicing; fifth omitted
+  'Eb':    [-1, -1, 1, 3, 4, 3],
+  'Cm':    [-1, 3, 1, 0, 1, 3],
+  'Gm':    [-1, -1, 0, 3, 3, 3],
+  'Ab':    [4, 3, 1, 1, 1, 4]
 };
 
 // Keys: notes to press, root first.
@@ -31,7 +35,8 @@ var KEYS = {
   'E': 'E G# B',    'A': 'A C# E',    'B': 'B D# F#',    'Em7': 'E G B D',
   'A7': 'A C# E G', 'D7': 'D F# A C', 'E7': 'E G# B D',  'Bm': 'B D F#',
   'Cmaj7': 'C E G B', 'Dm7': 'D F A C', 'G7': 'G B D F', 'Am': 'A C E',
-  'F': 'F A C', 'F#m': 'F# A C#', 'C#7': 'C# E# G# B'
+  'F': 'F A C', 'F#m': 'F# A C#', 'C#7': 'C# E# G# B',
+  'Eb': 'Eb G Bb', 'Cm': 'C Eb G', 'Gm': 'G Bb D', 'Ab': 'Ab C Eb'
 };
 
 var DIAG_W = 66;     // fret-grid width
@@ -1219,6 +1224,16 @@ var PROGS = [
     style: { stagger: 0.018, ring: 1.35, decay: 4.0, amp: 0.54, accents: [1.12, 0.8, 1.05, 0.8, 0.8, 0.86, 1.0, 0.86] },
     chords: ['Am', 'D', 'G', 'Em'], beats: [4, 4, 4, 4],
     notes: 'Caamp. Simplified bridge loop; 1 bar each. Finish Am-D-G. Capo 2 for recording key A.'
+  },
+  {
+    // Pigeons Playing Ping Pong, "Hit The Ground Runnin'" (2025).
+    // Opening four-chord phrase, looped for practice.
+    // Chart: https://akkordov.net/akkordi/pigeons-playing-ping-pong/822008-hit-the-ground-runnin
+    name: "Hit the Ground Runnin'",
+    key: 'Eb', bpm: 95, pattern: 'D-xU-xU-',
+    style: { stagger: 0.008, mutedStagger: 0.005, ring: 0.55, mutedRing: 0.10, decay: 7, mutedDecay: 24, amp: 0.5, mutedAmp: 0.3, accents: [1.12, 0.7, 0.8, 1.0, 0.86, 0.7, 0.8, 1.0] },
+    chords: ['Eb', 'Cm', 'Gm', 'Ab'], beats: [4, 4, 4, 4],
+    notes: 'Pigeons Playing Ping Pong. Opening phrase practice loop in Eb; 4 beats each. Approx. tempo and funk strum.'
   }
 ];
 
