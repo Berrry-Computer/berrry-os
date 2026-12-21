@@ -132,7 +132,11 @@ phase() {
 NOW=$(date +%s)
 echo normal > "$PRIV/mode"
 rm -f "${PRIV:?}/boot-guard"
-phase normal
+BERRRY_GUIDE_DIR="$ROOT" phase normal
+for guide in CLAUDE.md AGENTS.md .agents/skills/berrry-app/SKILL.md; do
+  cmp "$ROOT/$guide" "$NHOME/$guide"
+done
+echo local > "$NHOME/CLAUDE.md"
 printf 'start %s\nstart %s\nstart %s\n' "$NOW" "$NOW" "$NOW" > "$PRIV/boot-guard"
 phase crashloop
 rm -f "${PRIV:?}/boot-guard" "${NHOME:?}/os"
@@ -142,7 +146,8 @@ phase loadfail
 # reset: Rescue's "reset to shipped" from a git archive (the APK's payload.tar)
 git -C "$ROOT" archive --format=tar -o "$WORK/payload.tar" HEAD os
 rm -f "${PRIV:?}/boot-guard"
-BERRRY_PAYLOAD_TAR="$WORK/payload.tar" phase reset
+BERRRY_GUIDE_DIR="$ROOT" BERRRY_PAYLOAD_TAR="$WORK/payload.tar" phase reset
+grep -qx local "$NHOME/CLAUDE.md"
 echo dev > "$PRIV/mode"
 rm -f "${PRIV:?}/boot-guard"
 phase healthy 400
