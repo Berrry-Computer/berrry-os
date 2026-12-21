@@ -443,6 +443,14 @@ make sync-device DEV=mp01       # git pull on the device (refuses if it has loca
 Device names come from `tools/devices.env` (`--dev mp01|a142|kindle|ipad`).
 `vibe-data` warns when the device runs a different build than your checkout.
 
+**Tokens** in Work & tools shows provider quotas, local token counts and
+manual budgets. Open Discover to connect a service. OpenRouter and DeepSeek
+API keys stay in memory for the app session. Local token totals cover this
+device and can differ from account-wide limits. With Grok Build installed,
+Tokens reads completed turns from `usage.json` by calendar week. On Android
+with Python 3 and the Grok installer’s usage helper, Sync also reads
+`/usage` in a dedicated terminal session. The plan may reset on another day.
+
 ## Security, honestly
 
 Read this before installing it on a phone with your real SIM in it.
