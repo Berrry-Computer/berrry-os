@@ -703,6 +703,7 @@ module.exports = {
       { spec: 'app.dictionary@full()', label: 'Dictionary', section: 'Media & reading', requires: ['network'] },
       { spec: 'app.storyteller@full()', label: 'Stories', section: 'Media & reading' },
       // Work & tools
+      { spec: 'app.tokens@full()', label: 'Tokens', section: 'Work & tools' },
       { spec: 'app.files@full()', label: 'Files', section: 'Work & tools' },
       { spec: 'app.doc@full()', label: 'Docs', section: 'Work & tools' },
       { spec: 'app.sheet@full()', label: 'Sheets', section: 'Work & tools' },
