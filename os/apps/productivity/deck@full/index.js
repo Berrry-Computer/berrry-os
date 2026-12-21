@@ -147,7 +147,7 @@ function drawList(ctx, env) {
 }
 
 function drawEditor(ctx, env, s) {
-  if (env.showKeyboard) env.showKeyboard('text');   // sets keyboardInset for this frame
+  if (env.showKeyboard) env.showKeyboard('prose');   // sets keyboardInset for this frame
   var W = env.w, inset = (env.system && env.system.keyboardInset) || 0;
   var bottom = env.h - inset, lineH = FONT.body + 8;
   var maxLines = Math.max(2, Math.min(8, Math.floor((bottom - KEY_H - 40 - 90) / lineH)));
@@ -158,7 +158,7 @@ function drawEditor(ctx, env, s) {
   ctx.setFont(FONT.small, 'bold');
   ctx.fillText(s.edit.i >= 0 ? 'SLIDE ' + (s.edit.i + 1) + '  ·  # heading, - bullet, > footer, Notes:' : 'NEW SLIDE  ·  # heading, - bullet', PAD, top + 14, W - PAD * 2);
   inputField(ctx, env, s, 'draft', { id: 'slide', x: PAD, y: top + 40, w: W - PAD * 2, h: fh, focused: true, managed: true,
-                                     multiline: true, maxLines: maxLines });
+                                     multiline: true, prose: true, maxLines: maxLines });
   // Existing slide: Earlier / Later move it (and keep the edit open).
   var keys = s.edit.i >= 0 ? [['Cancel', 'cancel'], ['Earlier', 'left'], ['Later', 'right'], ['Save', 'save']] : [['Cancel', 'cancel'], ['Save', 'save']];
   var ky = bottom - KEY_H + 4, kw = (W - PAD * 2 - GAP * (keys.length - 1)) / keys.length;
