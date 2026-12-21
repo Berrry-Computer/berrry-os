@@ -508,7 +508,7 @@ function fxAgentArguments(h) {
 function execArgv(env, h) {
     if (!env.termExecute) return null;
     if (h.provider === 'fx') return fxAgentArguments(h);
-    if (hostShell(env) && (h.provider === 'claude' || h.provider === 'codex')) return AGENTS.agentArgv(env, h);
+    if (hostShell(env) && (h.provider === 'claude' || h.provider === 'codex' || h.provider === 'grok')) return AGENTS.agentArgv(env, h);
     return null;
 }
 
@@ -537,6 +537,11 @@ function buildAgentCommand(h) {
             return 'codex' + cdArg + promptArg;
         }
         return 'codex' + cdArg + promptArg;
+    }
+
+    if (provider === 'grok') {
+        var prefix = cwd ? 'cd ' + shellQuote(cwd) + ' && ' : '';
+        return prefix + ['grok'].concat(AGENTS.grokArgs(h).map(shellQuote)).join(' ');
     }
 
     if (provider === 'antigravity') {
@@ -2016,6 +2021,22 @@ function handleTerminalKeyInput(env, s, tab, frame) {
     return keyHandled || !!(hit || key || text || mod);
 }
 
+// Translate a completed tap into a mouse press/release for the Grok TUI.
+// Let Berrry handle links, menus, gestures, and the keyboard as usual.
+function grokTap(env, frame, tab, ev) {
+    var r = _termRect, t = ev && ev.touch;
+    if (!t || ev.kind !== 'tap' || !r || r.tab !== tab || terminalSelection(env, tab)) return false;
+    var col = Math.floor((t.x - r.x) / r.cellW) + 1;
+    var row = Math.floor((t.y - r.y) / r.cellH) + 1;
+    if (!(col > 0 && row > 0 && col <= r.cols && row <= r.rows)) return false;
+    var scr = frameTermScreen(frame, env, tab);
+    if (!scr || !scr.mouse || !scr.mouseSgr || scr.scrolled) return false;
+    if (!AGENTS.tabSessions(env, tab).some(function(a) { return a.provider === 'grok'; })) return false;
+    var seq = '\x1b[<0;' + col + ';' + row;
+    frameTermWrite(frame, env, seq + 'M' + seq + 'm', tab);
+    return true;
+}
+
 function handleTerminalInput(env, frame, ev) {
     var s = env.state;
     if (!s || !inputHasValue(env.input)) return false;
@@ -2067,6 +2088,7 @@ function handleTerminalInput(env, frame, ev) {
     var tab = syncTabs(env, s, frame);
     var changed = false;
 
+    if (!hit && !s.menuOpen && grokTap(env, frame, tab, ev)) return true;
     if (hit === 'agent_retry') { retryAgentLaunch(env, s, frame); return true; }
     if (hit === 'agent_discard') {
         if (s.failedAgentLaunches) s.failedAgentLaunches.shift();
@@ -2281,6 +2303,7 @@ function termUrls(env, s, tab, screen) {
     var nowMs = Date.now();
     // A link already offered before this code loaded counts as handled.
     if (s.authLatch === undefined) s.authLatch = !!s.lastOpenedUrl;
+    if (!pendingOpenUrl) pendingOpenUrl = AGENTS.grokLoginUrl(env, tab, screen);
     if (pendingOpenUrl && pendingOpenUrl !== s.lastOpenedUrl && pendingOpenUrl !== s.linkUrl) {
         s.linkUrl = pendingOpenUrl;
         s.lastUrl = pendingOpenUrl;

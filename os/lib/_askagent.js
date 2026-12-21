@@ -21,7 +21,7 @@ function uuid() {
 
 function liveTab(env) {
   var tabs = (env.cacheShared && env.cacheShared('sessionTabs')) || {};
-  var keys = Object.keys(tabs).filter(function (k) { return /^(claude|codex):/.test(k) && k.indexOf(':new:') < 0; });
+  var keys = Object.keys(tabs).filter(function (k) { return /^(claude|codex|grok):/.test(k) && k.indexOf(':new:') < 0; });
   for (var i = keys.length - 1; i >= 0; i--) {
     var t = tabs[keys[i]];
     if (t != null && env.termAlive && env.termAlive(t)) {
