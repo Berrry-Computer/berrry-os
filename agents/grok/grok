@@ -1,0 +1,22 @@
+#!/data/data/com.vibe.os/files/usr/bin/bash
+# Keep Grok's SQLite databases and locks off /sdcard, including in Dev mode.
+PREFIX=/data/data/com.vibe.os/files/usr
+export GROK_HOME=/data/data/com.vibe.os/files/home/.grok
+mkdir -p "$GROK_HOME" || exit 1
+export SSL_CERT_FILE="${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}"
+export SSL_CERT_DIR="${SSL_CERT_DIR:-$PREFIX/etc/tls/certs}"
+
+# Share Codex's loopback CONNECT proxy for Android DNS and socket routing.
+if [[ -z ${HTTPS_PROXY:-} && -z ${https_proxy:-} ]]; then
+  port=${CODEX_PROXY_PORT:-8891}
+  listening() { (exec 9<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; }
+  if ! listening; then
+    CODEX_PROXY_PORT="$port" setsid "$PREFIX/bin/node" "$PREFIX/opt/grok/codex-proxy.js" \
+      >"$GROK_HOME/proxy.log" 2>&1 </dev/null &
+    disown 2>/dev/null || true
+    for _ in {1..10}; do listening && break; sleep 0.2; done
+  fi
+  export HTTPS_PROXY="http://127.0.0.1:$port"
+  export NO_PROXY="${NO_PROXY:-127.0.0.1,localhost}"
+fi
+exec "$PREFIX/opt/grok/grok" "$@"

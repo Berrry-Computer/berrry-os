@@ -397,6 +397,20 @@ Vercel Fx run there, against this repo, editing the UI of the device they're
 running on. The Agent app lists past sessions and resumes them in a terminal
 tab; Settings > Agent picks which CLI "New" starts.
 
+Grok Build (experimental on Android arm64) uses xAI's static Linux binary.
+Run `bash scripts/install-grok.sh` in Berrry Terminal. Choose Settings >
+Sign in to Grok (or run `grok login --device-auth`), tap Open, and approve
+the matching code in your browser. Return to Terminal to finish sign-in.
+If a Grok tab already shows a code, tap Open there instead. Each login
+request has its own code.
+Select Grok under Settings > Agent. Re-run the script to upgrade, or pass
+a release number to pin a version. The wrapper keeps `GROK_HOME` on private
+ext4 storage and uses the same loopback HTTPS proxy as Codex. On Mac,
+install [Grok](https://x.ai/cli) in your login shell and re-detect agents.
+The Agent app lists Grok sessions for the current project on both hosts.
+Android forwards taps to Grok's mouse-enabled controls. Type `/privacy`
+to review coding data sharing.
+
 Antigravity ships an Android arm64 build, so its official installer just
 works. It is closed source and only built for 64-bit x86/arm64 (no armv7,
 i386, iOS or wasm), and its terms forbid modifying it, so Berrry OS offers it
@@ -423,7 +437,7 @@ node scripts/vibe-data location get
 node scripts/vibe-data contacts list --search alice --limit 20
 ```
 
-Claude Code, Codex, Antigravity and Fx are third-party tools under their own
+Claude Code, Codex, Grok Build, Antigravity and Fx are third-party tools under their own
 terms; this repo contains only the hosting shims. See [NOTICE.md](NOTICE.md).
 
 ### Driving a device from your Mac

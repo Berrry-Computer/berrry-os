@@ -162,7 +162,7 @@ static void probe_run(void) {
     NSString *shell = login_shell();
     // Print a sentinel first: rc files print banners, prompts and junk.
     NSString *script = @"printf '\\n%s\\n' '" SENTINEL "'; /usr/bin/env -0; printf '\\n%s\\n' '" SENTINEL "';"
-                        " for c in claude codex; do printf '%s=%s\\n' \"$c\" \"$(command -v \"$c\" 2>/dev/null)\"; done";
+                        " for c in claude codex grok; do printf '%s=%s\\n' \"$c\" \"$(command -v \"$c\" 2>/dev/null)\"; done";
     int status = 0;
     long long t0 = monotonic_ms();
     NSData *out = run_capture(@[shell, @"-l", @"-i", @"-c", script], NULL, real_home(), 5000, &status);
@@ -191,14 +191,14 @@ static void probe_run(void) {
             NSRange eq = [line rangeOfString:@"="];
             if (eq.location == NSNotFound) continue;
             NSString *name = [line substringToIndex:eq.location], *val = [line substringFromIndex:eq.location + 1];
-            if (![name isEqual:@"claude"] && ![name isEqual:@"codex"]) continue;
+            if (![name isEqual:@"claude"] && ![name isEqual:@"codex"] && ![name isEqual:@"grok"]) continue;
             if ([val hasPrefix:@"/"] && access(val.fileSystemRepresentation, X_OK) == 0) bins[name] = val;
         }
         // The interactive shell's own state is not an environment to pass on.
         for (NSString *k in @[@"PS1", @"PS2", @"PROMPT", @"RPROMPT", @"SHLVL", @"_", @"OLDPWD", @"PWD", @"TERM", @"TERM_PROGRAM"])
             [env removeObjectForKey:k];
     }
-    for (NSString *name in @[@"claude", @"codex"]) {
+    for (NSString *name in @[@"claude", @"codex", @"grok"]) {
         if (bins[name]) continue;
         NSString *p = env[@"PATH"] ? search_path(name, env[@"PATH"]) : nil;
         if (!p) p = known_path(name);
@@ -544,7 +544,7 @@ static NSDictionary *agents_info(void) {
     NSMutableDictionary *picked = [NSMutableDictionary dictionary];
     // Only the variables that say where the agents keep their files: never
     // the whole environment (it may hold API keys) into JS.
-    for (NSString *k in @[@"CODEX_HOME", @"CLAUDE_CONFIG_DIR"]) if ([env[k] length]) picked[k] = env[k];
+    for (NSString *k in @[@"CODEX_HOME", @"CLAUDE_CONFIG_DIR", @"GROK_HOME"]) if ([env[k] length]) picked[k] = env[k];
     NSMutableDictionary *login = [NSMutableDictionary dictionary];
     for (NSString *p in @[@"claude", @"codex"]) {
         if (!bins[p]) continue;

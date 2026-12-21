@@ -28,6 +28,11 @@ var PROVIDERS = {
       cwd: '/storage/emulated/0/berry-os',
       bin: '/data/data/com.vibe.os/files/usr/bin/agy'
     },
+    grok: {
+      sessionsDir: '/data/data/com.vibe.os/files/home/.grok/sessions',
+      cwd: '/storage/emulated/0/berry-os',
+      bin: '/data/data/com.vibe.os/files/usr/bin/grok'
+    },
     // Vercel Fx, cross-built and installed by scripts/install-fx.sh; its
     // wrapper sets HOME to the ext4 home, so sessions live there.
     fx: {
@@ -68,7 +73,7 @@ var PROVIDERS = {
   // The Mac (docs/mac-berrry-os.md section 6): the user's own claude/codex,
   // their real ~/.claude and CODEX_HOME, the window's project as cwd. Paths
   // come from the host (macDescriptor), not from this table.
-  mac: { claude: {}, codex: {} }
+  mac: { claude: {}, codex: {}, grok: {} }
 };
 
 function platformOf(env) {
@@ -106,6 +111,7 @@ function macDescriptor(env, provider) {
     var base = (i.env && i.env.CLAUDE_CONFIG_DIR) || (i.home + '/.claude');
     return { sessionsDir: project ? base + '/projects/' + projectSlug(project) : null, cwd: project, bin: bin };
   }
+  if (provider === 'grok') return { sessionsDir: ((i.env && i.env.GROK_HOME) || i.home + '/.grok') + '/sessions', cwd: project, bin: bin };
   return { sessionsDir: codexHome(env) + '/sessions', codexHome: codexHome(env), cwd: project, bin: bin };
 }
 
@@ -168,6 +174,7 @@ function normalDescriptor(home, provider) {
   var cwd = home.replace(/^\/data\/data\//, '/data/user/0/');
   if (provider === 'claude') return { sessionsDir: home + '/.claude/projects/' + cwd.replace(/[^A-Za-z0-9]/g, '-'), cwd: cwd };
   if (provider === 'codex') return { sessionsDir: PROVIDERS.android.codex.sessionsDir, cwd: cwd };
+  if (provider === 'grok') return { sessionsDir: PROVIDERS.android.grok.sessionsDir, cwd: cwd, bin: PROVIDERS.android.grok.bin };
   // agy keeps its conversations under $HOME, which Normal mode moves.
   if (provider === 'antigravity') return { sessionsDir: home + '/.gemini/antigravity-cli/conversations', cwd: cwd, bin: PROVIDERS.android.antigravity.bin };
   return PROVIDERS.android[provider] || null;
@@ -183,9 +190,9 @@ function agentCwd(env, provider) {
   return d ? d.cwd : null;
 }
 
-var LABELS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', fx: 'Fx' };
+var LABELS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', grok: 'Grok Build', fx: 'Fx' };
 // Short names for tight rows (the Settings segmented key, the New button).
-var SHORT = { antigravity: 'Agy' };
+var SHORT = { antigravity: 'Agy', grok: 'Grok' };
 
 // Providers a New session can start with on this host. Optional CLIs
 // (installed by hand) show only when their launcher exists.
@@ -215,6 +222,13 @@ var HANDOFF_KEY = '_agentHandoff';
 function handoff(env, h) {
   var out = {};
   for (var k in h) if (Object.prototype.hasOwnProperty.call(h, k)) out[k] = h[k];
+  // Grok accepts a client UUID. Assign it here for every producer, including BCP.
+  if (out.provider === 'grok' && out.action === 'new' && !out.sessionId) {
+    out.sessionId = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+      var r = Math.random() * 16 | 0;
+      return (c === 'x' ? r : (r & 3 | 8)).toString(16);
+    });
+  }
   if (!out.ts) out.ts = Date.now();
   env.cacheShared(HANDOFF_KEY, out);
   return out;
@@ -262,6 +276,69 @@ function bindTab(env, tab, provider, sessionId) {
   env.cacheShared('sessionTabs', st);
 }
 
+// Grok groups sessions by URL-encoded cwd. Long paths use a .cwd sidecar.
+function grokSessions(env) {
+  var d = descriptor(env, 'grok'), out = [];
+  if (!d || !d.cwd || launchable(env).indexOf('grok') < 0) return out;
+  // The CLI can still be signing in or waiting for the first message.
+  // Include those tabs even before there's a readable summary on disk.
+  var tabs = env.cacheShared && env.cacheShared('sessionTabs') || {};
+  var pending = Object.create(null);
+  Object.keys(tabs).forEach(function(key) {
+    var tab = tabs[key];
+    if (/^grok:[a-f0-9-]{36}$/i.test(key) && typeof tab === 'number' &&
+        env.termAlive && env.termAlive(tab)) pending[key.slice(5)] = tab;
+  });
+  var groups = env.fs.readDirStat(d.sessionsDir) || [];
+  groups.forEach(function(g) {
+    if (!g.isDir) return;
+    var dir = d.sessionsDir + '/' + g.name;
+    try {
+      if (decodeURIComponent(g.name) !== d.cwd &&
+          (env.fs.readHead(dir + '/.cwd', 4096) || '').trim() !== d.cwd) return;
+    } catch (_) { return; }
+    (env.fs.readDirStat(dir) || []).forEach(function(e) {
+      if (!e.isDir || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(e.name)) return;
+      try {
+        var m = JSON.parse(env.fs.readHead(dir + '/' + e.name + '/summary.json', 65536));
+        if (m.hidden || (m.hidden == null && /^subagent/.test(m.session_kind))) return;
+        var title = m.generated_title || m.session_summary || m.last_turn_summary;
+        if (!title && m.num_messages === 0 && !m.parent_session_id) return;
+        delete pending[e.name];
+        out.push({provider: 'grok', id: e.name, title: String(title || 'Grok ' + e.name.slice(0, 8)),
+          mtime: Date.parse(m.updated_at) || e.mtime || 0});
+      } catch (_) {} // A summary can be incomplete during a write.
+    });
+  });
+  Object.keys(pending).forEach(function(id) {
+    out.push({provider:'grok', id:id, title:'Grok · Terminal ' + (pending[id] + 1), mtime:Date.now()});
+  });
+  return out;
+}
+
+// The Grok TUI hides its device link behind a mouse button. Only offer
+// the fixed xAI endpoint for a complete approval screen in a Grok tab.
+function grokLoginUrl(env, tab, screen) {
+  if (!screen || screen.scrolled || !screen.lines || platformOf(env) !== 'android') return null;
+  var lines = screen.lines;
+  for (var i = 0; i < lines.length; i++) {
+    if (!/^\s*[A-Z0-9]{4}-[A-Z0-9]{4}\s*$/.test(lines[i])) continue;
+    var text = lines.join(' ').replace(/\s+/g, ' ');
+    if (text.indexOf('Approve in your browser to finish signing in.') < 0 ||
+        text.indexOf('Click to copy sign-in URL') < 0 ||
+        !tabSessions(env, tab).some(function(t) { return t.provider === 'grok'; })) return null;
+    return 'https://accounts.x.ai/oauth2/device?user_code=' + lines[i].trim();
+  }
+  return null;
+}
+
+function grokArgs(h) {
+  var args = [];
+  if (h.sessionId) args.push(h.action === 'new' ? '--session-id' : '--resume', h.sessionId);
+  if (h.prompt) args.push('--', h.prompt);
+  return args;
+}
+
 // agy stores one SQLite file per conversation. History supplies readable titles.
 function antigravitySessions(env) {
   var root = sessionsDir(env, 'antigravity');
@@ -306,6 +383,7 @@ var PROMPT_COMMON = [/do you want to proceed\?/i, /\(y\/n\)/i, /\[y\/n\]/i, /\by
 var PROMPTS = {
   claude: [/do you want to (proceed|make this edit|create|allow|run)/i, /\bwould you like to\b/i],
   codex: [/would you like to (run|make|apply)/i, /allow command\?/i, /\bapprove\b/i],
+  grok: [/\ballow\b.*\?/i, /\bapprove\b.*\?/i],
   antigravity: [/run this command\?/i, /\ballow\b.*\?/i, /\bapprove\b/i]
 };
 // A tab not opened through the Agent app (`claude` typed at the prompt) is an
@@ -313,6 +391,7 @@ var PROMPTS = {
 var SCREEN_HINTS = {
   claude: [/\? for shortcuts/i, /Claude Code/],
   codex: [/OpenAI Codex/, />_ .*codex/i],
+  grok: [/Grok Build/i],
   antigravity: [/Antigravity/]
 };
 
@@ -343,7 +422,9 @@ function hostDefault(env) { return platformOf(env) === 'ios' ? 'codex' : 'claude
 // `agent`) while that CLI is installed here, else the host default.
 function defaultProvider(env) {
   var p = typeof readSharedSettings === 'function' ? readSharedSettings(env).agent : null;
-  if (p && launchable(env).indexOf(p) >= 0) return p;
+  var available = launchable(env);
+  if (p && available.indexOf(p) >= 0) return p;
+  if (platformOf(env) === 'mac' && available.length) return available[0];
   return hostDefault(env);
 }
 
@@ -378,6 +459,7 @@ function inlineWidgetsOn(env) {
 // argv for a claude/codex hand-off, or null when the host cannot run one.
 function agentArgv(env, h) {
   var p = h.provider || 'claude', d = descriptor(env, p);
+  if (p === 'grok' && d && d.bin) return [d.bin].concat(grokArgs(h));
   if (p !== 'claude' && p !== 'codex') return null;
   var a = [(d && d.bin) || p], id = h.sessionId || '', resume = h.action !== 'new' && id;
   var boxes = inlineWidgetsOn(env);
@@ -395,6 +477,8 @@ function agentArgv(env, h) {
 
 // Getting a missing CLI (the user installs it; the app never runs these).
 var INSTALL = {
+  grok: { name: 'Grok Build', cmd: 'curl -fsSL https://x.ai/cli/install.sh | bash',
+          url: 'https://x.ai/cli', login: '' },
   claude: { name: 'Claude Code', cmd: 'curl -fsSL https://claude.ai/install.sh | bash',
             url: 'https://docs.claude.com/en/docs/claude-code/setup', login: 'auth login' },
   codex: { name: 'Codex', cmd: 'npm install -g @openai/codex',
@@ -432,6 +516,9 @@ module.exports = {
   sessionsDir: sessionsDir,
   agentCwd: agentCwd,
   bindTab: bindTab,
+  grokSessions: grokSessions,
+  grokArgs: grokArgs,
+  grokLoginUrl: grokLoginUrl,
   antigravitySessions: antigravitySessions,
   tabSessions: tabSessions,
   forgetTab: forgetTab
