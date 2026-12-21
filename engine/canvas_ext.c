@@ -1160,15 +1160,8 @@ static JSValue js_draw_image(JSContext *ctx, JSValueConst this_val, int argc, JS
     return JS_UNDEFINED;
 }
 
-/* getImageData(x, y, w, h) -> {width, height, format: 'rgba', data}.
- * Widget-local (the draw offset applies, the transform does not, as in
- * canvas); pixels outside the surface read as transparent black. */
-static JSValue js_get_image_data(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)this_val;
-    if (argc < 4) return JS_NULL;
-    Runner *r = runner(ctx);
-    int x = r->draw_offset_x + js_int_arg(ctx, argv, 0, 0), y = r->draw_offset_y + js_int_arg(ctx, argv, 1, 0);
-    int w = js_int_arg(ctx, argv, 2, 0), h = js_int_arg(ctx, argv, 3, 0);
+static JSValue image_data_from_abgr(JSContext *ctx, const uint32_t *src, int src_w, int src_h,
+                                    int x, int y, int w, int h) {
     if (w <= 0 || h <= 0 || (long long)w * h > 16LL * 1024 * 1024) {
         return JS_ThrowRangeError(ctx, "ctx.getImageData: bad size %dx%d", w, h);
     }
@@ -1177,11 +1170,11 @@ static JSValue js_get_image_data(JSContext *ctx, JSValueConst this_val, int argc
     if (!data) return JS_ThrowOutOfMemory(ctx);
     for (int yy = 0; yy < h; yy++) {
         int sy = y + yy;
-        if (sy < 0 || sy >= r->height) continue;
+        if (sy < 0 || sy >= src_h) continue;
         for (int xx = 0; xx < w; xx++) {
             int sx = x + xx;
-            if (sx < 0 || sx >= r->width) continue;
-            uint32_t p = r->base[(size_t)sy * r->width + sx];
+            if (sx < 0 || sx >= src_w) continue;
+            uint32_t p = src[(size_t)sy * src_w + sx];
             uint8_t *o = data + ((size_t)yy * w + xx) * 4;
             o[0] = p & 0xff; o[1] = (p >> 8) & 0xff; o[2] = (p >> 16) & 0xff; o[3] = p >> 24;
         }
@@ -1200,6 +1193,32 @@ static JSValue js_get_image_data(JSContext *ctx, JSValueConst this_val, int argc
     JS_SetPropertyStr(ctx, o, "format", JS_NewString(ctx, "rgba"));
     JS_SetPropertyStr(ctx, o, "data", arr);
     return o;
+}
+
+/* getImageData(x, y, w, h) -> {width, height, format: 'rgba', data}.
+ * Widget-local (the draw offset applies, the transform does not, as in
+ * canvas); pixels outside the surface read as transparent black. */
+static JSValue js_get_image_data(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 4) return JS_NULL;
+    Runner *r = runner(ctx);
+    int x = r->draw_offset_x + js_int_arg(ctx, argv, 0, 0), y = r->draw_offset_y + js_int_arg(ctx, argv, 1, 0);
+    int w = js_int_arg(ctx, argv, 2, 0), h = js_int_arg(ctx, argv, 3, 0);
+    return image_data_from_abgr(ctx, r->base, r->width, r->height, x, y, w, h);
+}
+
+/* env.captureScreen() -> {width, height, format: 'rgba', data} | null.
+ * Captures the currently displayed screen via the CPU framebuffer (baking
+ * external layers if needed) without re-running any widget's init/render. */
+JSValue js_env_capture_screen(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    Runner *r = runner(ctx);
+    uint32_t *pixels = NULL;
+    int w = 0, h = 0;
+    if (!berrry_capture_screen_pixels(r, &pixels, &w, &h)) return JS_NULL;
+    JSValue out = image_data_from_abgr(ctx, pixels, w, h, 0, 0, w, h);
+    free(pixels);
+    return out;
 }
 
 /* putImageData(img, x, y): replaces pixels (no blending, opaque), inside the

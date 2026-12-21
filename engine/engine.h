@@ -1004,6 +1004,7 @@ void make_ctx_ext(JSContext *ctx, JSValue obj);   /* canvas_ext.c */
 JSValue js_ctx_blit_luma(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_image_info(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_image_pixels(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_capture_screen(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_image_luma(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_ink_tune(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 void ink_tune_load(JSContext *ctx, Runner *r);
@@ -1395,6 +1396,9 @@ int berrry_layers_cadence(Runner *r);
  * transition runs, or with BERRRY_NAV_SLIDE=0. */
 /* 1 = a slide started: the next presented frame is its incoming screen. */
 int layers_nav_transition(Runner *r, int direction);
+/* Snapshot the displayed screen into a newly allocated ABGR buffer (caller
+ * frees *out_pixels). Bakes external layers via the CPU compositor if needed. */
+int berrry_capture_screen_pixels(Runner *r, uint32_t **out_pixels, int *out_w, int *out_h);
 /* Also used by the iOS host tests (tools/ios/http-smoke.m). */
 int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_obj);
 /* env.system.version = {name, code} for a host's describe(): the build the

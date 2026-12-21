@@ -36,6 +36,12 @@ function onShake(env) {
 
   var rel = dir.replace(VIBE_ROOT + '/', 'vibe/');
   env.log('shake: confirm ' + spec + ' -> ' + rel);
+  // Capture the live framebuffer before navigating so app.shakeedit gets the
+  // actual screen state instead of re-running init() via embedded render.
+  if (env.cacheShared) {
+    var snap = env.captureScreen ? env.captureScreen() : null;
+    env.cacheShared('_shakeSnapshot', snap ? { spec: spec, img: snap } : null);
+  }
   // Ask first: a stray shake must not start a session (app.shakeedit).
   env.navigate('app.shakeedit@full()', {
     spec: spec, dir: rel, sourceParams: route.params || {},
