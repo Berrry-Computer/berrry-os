@@ -105,6 +105,11 @@ module.exports = {
         if (link && appLinkAvailable(env, link)) { env.navigate(link.spec); return true; }
         return false;
       }
+      if (hit === 'grok_login') {
+        AGENTS.handoff(env, { provider: 'shell', action: 'new', command: 'grok login --device-auth' });
+        env.navigate('app.terminal@full()');
+        return true;
+      }
       if (hit === 'gh_login') {
         // The terminal runs it in a fresh tab (provider 'shell' handoff).
         require('_agents').handoff(env, { provider: 'shell', action: 'new', command: GH_LOGIN });
@@ -220,6 +225,8 @@ function settingsTree(env) {
   if (hostSupports(env, 'androidJni')) blocks.push(linkBlock('Default Home', 'default_home'));
   // Fx key + model live in the iOS keychain; the host's own sheet edits them.
   if (env.agents && env.agents.configure && provs.indexOf('fx') >= 0) blocks.push(linkBlock('Fx setup', 'agent_setup'));
+  if (AGENTS.platformOf(env) === 'android' && provs.indexOf('grok') >= 0)
+    blocks.push(linkBlock('Sign in to Grok', 'grok_login'));
   // Jobs row: what is running in the background (opens app.jobs).
   blocks.push(linkBlock('Jobs', 'open_jobs'));
   // E-ink Tune flips Android system settings over JNI; nowhere else.

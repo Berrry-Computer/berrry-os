@@ -218,7 +218,7 @@ module.exports = {
   _sessions: function(env) {
     var now = Date.now();
     if (_listCache && now - _listCache.at < SESSIONS_TTL_MS) return _listCache.list;
-    var sessions = this._claudeSessions(env).concat(this._codexSessions(env), this._fxSessions(env), AGENTS.antigravitySessions(env));
+    var sessions = this._claudeSessions(env).concat(this._codexSessions(env), this._fxSessions(env), AGENTS.antigravitySessions(env), AGENTS.grokSessions(env));
     sessions.sort(function(a, b) { return b.mtime - a.mtime; });
     for (var i = 0; i < sessions.length; i++) {
       var it = sessions[i];
@@ -801,16 +801,17 @@ function macPanel(env, s) {
   }
   if (!i.probed && i.probing) {
     env.timeout(500);
-    return { line: 'Looking for claude and codex in your login shell…' };
+    return { line: 'Looking for claude, codex and grok in your login shell…' };
   }
   var have = AGENTS.launchable(env);
   if (!have.length) {
     var c = AGENTS.INSTALL.claude, x = AGENTS.INSTALL.codex;
-    return { full: true, title: 'Claude Code is not installed',
-      body: 'Berrry Agent runs the claude or codex command you install yourself, with your own login. Install one in Terminal, then re-detect.',
+    return { full: true, title: 'No agent CLI detected',
+      body: 'Berrry Agent runs the claude, codex or grok command you install yourself, with your own login. Install one in Terminal, then re-detect.',
       buttons: [{ label: 'Copy install command', id: 'cli_copy:claude', filled: true },
                 { label: 'Open install page', id: 'cli_page:claude' },
                 { label: 'Copy Codex install', id: 'cli_copy:codex' },
+                { label: 'Copy Grok install', id: 'cli_copy:grok' },
                 { label: 'I installed it: re-detect', id: 'cli_redetect' }],
       hint: c.cmd + '   ·   ' + x.cmd };
   }

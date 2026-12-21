@@ -37,7 +37,6 @@ function uuid() {
 }
 
 function provider(env) { return AGENTS.defaultProvider(env); }
-function providerLabel(p) { return p === 'codex' ? 'Codex' : (p === 'fx' ? 'Fx' : 'Claude'); }
 function absDir(p) { return String(p.dir || '').replace(/^vibe\//, VIBE_ROOT + '/'); }
 
 function st(env) {
@@ -582,7 +581,7 @@ function renderConfirm(ctx, env, s, p) {
   ctx.setFont(FONT.small, 'bold');
   btn(ctx, env, 'Cancel', PAD, by, bw, bh, 'cancel');
   btn(ctx, env, s.marks.length ? 'Annotations (' + s.marks.length + ')' : 'Annotate', PAD + bw + GAP, by, bw, bh, 'marks');
-  btn(ctx, env, 'Edit with ' + providerLabel(provider(env)), PAD + (bw + GAP) * 2, by, bw, bh, 'edit', true);
+  btn(ctx, env, 'Edit with ' + AGENTS.shortLabel(provider(env)), PAD + (bw + GAP) * 2, by, bw, bh, 'edit', true);
 }
 
 module.exports = {
