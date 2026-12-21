@@ -5,6 +5,7 @@
 #include <android/log.h>
 #include <android_native_app_glue.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <jni.h>
 #include <stdio.h>
@@ -135,6 +136,54 @@ static void payload_close(Payload *p) {
     memset(p, 0, sizeof(*p));
 }
 
+/* On upgrades as well as fresh installs, seed only missing instructions.
+ * Dev can be a real checkout. Never replace its files or follow a symlink
+ * in the skill directory. Older APKs may have no guide assets. */
+static void seed_guide(int dir, const char *name, const char *asset) {
+    if (faccessat(dir, name, F_OK, 0) == 0) return;
+    Payload p = {0};
+    if (g_assets) p.asset = AAssetManager_open(g_assets, asset, AASSET_MODE_STREAMING);
+#ifndef __ANDROID__
+    const char *base = getenv("BERRRY_GUIDE_DIR");
+    if (!p.asset && base) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s/%s", base, asset);
+        p.file = fopen(path, "rb");
+    }
+#endif
+    if (!p.asset && !p.file) return;
+    int fd = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (fd >= 0) {
+        char buf[8192];
+        long count;
+        while ((count = payload_read(&p, buf, sizeof(buf))) > 0) {
+            if (write(fd, buf, count) != count) break;
+        }
+        if (close(fd) != 0 || count != 0) {
+            unlinkat(dir, name, 0);
+            LOGE("Failed to seed %s", asset);
+        }
+    }
+    payload_close(&p);
+}
+
+static void seed_guides(void) {
+    int dir = open(vibe_home(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0) return;
+    seed_guide(dir, "CLAUDE.md", "CLAUDE.md");
+    seed_guide(dir, "AGENTS.md", "AGENTS.md");
+    const char *parts[] = { ".agents", "skills", "berrry-app" };
+    for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
+        mkdirat(dir, parts[i], 0755);
+        int next = openat(dir, parts[i], O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        close(dir);
+        if (next < 0) return;
+        dir = next;
+    }
+    seed_guide(dir, "SKILL.md", ".agents/skills/berrry-app/SKILL.md");
+    close(dir);
+}
+
 static int payload_available(void) {
     Payload p;
     if (!payload_open(&p)) return 0;
@@ -251,6 +300,7 @@ static long long mono_ms(void) {
 void hab_loaded(int ok) {
     if (g_screen != HAB_CODE) { g_loaded_at = 0; return; }
     if (ok) {
+        seed_guides();
         unlink(STORAGE_PENDING);   /* the code tree runs: nothing owed */
         g_loaded_at = mono_ms();
         snprintf(g_err_seen, sizeof(g_err_seen), "%s", berrry_last_error());

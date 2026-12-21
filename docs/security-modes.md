@@ -17,7 +17,7 @@ Normal mode addresses 1. Rescue addresses 2.
 
 ```
                  Dev                              Normal
-code tree        /sdcard/berry-os/vibe/android    <private>/berry-os/vibe/android
+code tree        /sdcard/berry-os/vibe/android    <private>/berry-os/os
 $HOME, repo,     /sdcard/berry-os                 <private>/berry-os
 terminal cwd
 state, data      /sdcard/berry-os/vibe/{state,data}  <private>/berry-os/vibe/{state,data}
@@ -125,15 +125,19 @@ still there but no longer runs. Delete it when you trust the copy.
 
 ## The shipped code
 
-`make apk` and `make loader-apk` put `git archive HEAD vibe/android` into the
+`make apk` and `make loader-apk` put `git archive HEAD os` into the
 APK as `assets/payload.tar`: committed files only, about 6 MB as a tar and
 1.7 MB once zipped. The archive's pax header names the commit.
+Both APKs also carry `CLAUDE.md`, `AGENTS.md` and
+`.agents/skills/berrry-app/SKILL.md` from the same commit. After a successful
+boot, the host copies missing guides into the active home in Normal or Dev
+mode. Existing files survive updates and Rescue resets.
 `host_android_boot.c` streams it with `AAssetManager`. With no asset,
 `BERRRY_PAYLOAD_TAR=<file>` is used instead (the Mac harness). `berrry_untar`
 refuses absolute paths and `..` entries. The payload is used in two places:
 
 - **Choosing Normal on a fresh install** extracts it into
-  `<private>/berry-os/vibe/android`. Choosing Dev uses `/sdcard` if it has a
+  `<private>/berry-os/os`. Choosing Dev uses `/sdcard` if it has a
   tree, else the payload. If there is neither, the load-failed rescue waits for
   `install-berrry.sh` to push one, and the first file it writes retries.
 - **Rescue "Reset code to shipped version"** extracts it to a fresh sibling,
