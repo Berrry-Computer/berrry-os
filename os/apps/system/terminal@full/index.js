@@ -2477,12 +2477,13 @@ function termTree(env, t) {
 
     if (showPager) {
         var py = usableH - GAP - pagerIndicatorH;
-        nodes.push(ui.canvas({
-            key: 'pager', x: PAD, y: py, w: W - PAD * 2, h: pagerIndicatorH, z: 100,
-            origin: 'widget', zones: true, deps: [pos, s.tabCount, W],
-            transition: _UI_CUT,
-            draw: function (c) { drawPageIndicator(c, env, pos, s.tabCount, PAD, py, W - PAD * 2, pagerIndicatorH); }
-        }).enter({ opacity: 1, scale: 1 }));
+        // ui.pagerIndicator, not a cached ui.canvas around drawPageIndicator:
+        // on VSYNC the filled dot is a layer card, declared only while the
+        // canvas redraws, so a deps-cached canvas left every dot empty.
+        nodes.push(ui.pagerIndicator(env, {
+            key: 'pager', page: pos, count: s.tabCount,
+            x: PAD, y: py, w: W - PAD * 2, h: pagerIndicatorH, z: 100
+        }));
     }
 
     if (overflow && s.menuOpen) nodes.push(ui.canvas({
