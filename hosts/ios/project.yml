@@ -62,8 +62,14 @@ targets:
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_VERSION: '5.0'
     sources:
       - Main.m
+      # Home Screen widget surface: renders Berrry widgets for the WidgetKit
+      # extension (WidgetSurface.h); WidgetReload.swift is WidgetKit's reload.
+      - WidgetSurface.h
+      - WidgetSurface.m
+      - WidgetReload.swift
       # App icon, launch background and launch logo (UILaunchScreen below).
       - Assets.xcassets
       - MapTestFixture.h
@@ -392,6 +398,9 @@ targets:
       - sdk: Photos.framework
       # "Berrry" in the share sheet; hands items over through the app group.
       - target: BerrryShare
+      # The Home Screen widget (WidgetExtension/BerrryWidgets.swift).
+      - target: BerrryWidgets
+      - sdk: WidgetKit.framework
       - sdk: UserNotifications.framework
       - sdk: MediaPlayer.framework
       - sdk: UniformTypeIdentifiers.framework
@@ -446,6 +455,38 @@ targets:
     dependencies:
       - sdk: UIKit.framework
       - sdk: UniformTypeIdentifiers.framework
+  # Home Screen widget (WidgetSurface.h): shows the pictures the app renders
+  # into the app group. iOS 17+ (AppIntent configuration); the app runs on 16.
+  BerrryWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: '17.0'
+    sources: [WidgetExtension/BerrryWidgets.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.berrry.os.widgets
+        PRODUCT_NAME: BerrryWidgets
+        SWIFT_VERSION: '5.0'
+        OTHER_LDFLAGS: ['-lSystem']
+    entitlements:
+      path: WidgetExtension/BerrryWidgets.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.berrry.os]
+    attributes:
+      SystemCapabilities:
+        com.apple.ApplicationGroups.iOS: {enabled: 1}
+    info:
+      path: WidgetExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Berrry
+        CFBundleShortVersionString: '0.1.0'
+        CFBundleVersion: '$(CURRENT_PROJECT_VERSION)'
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: AppIntents.framework
   BerrryNativeTests:
     type: bundle.unit-test
     platform: iOS
