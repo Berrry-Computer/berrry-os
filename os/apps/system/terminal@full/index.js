@@ -1480,7 +1480,9 @@ function drawTerminalHeader(ctx, env, title, acts) {
 }
 
 function showTerminalPager(env, s) {
-    return s.tabCount > 1 && env.h >= TERMINAL_PAGER_MIN_H;
+    // Sideways (an iPad in landscape) the rows are scarce and the title already
+    // says "Terminal 2/3": no dots strip.
+    return s.tabCount > 1 && env.h >= TERMINAL_PAGER_MIN_H && env.h > env.w;
 }
 
 // Overflow dropdown: a right-anchored panel listing the actions as rows. Drawn
