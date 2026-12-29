@@ -2132,11 +2132,18 @@ function handleTerminalInput(env, frame, ev) {
         s.infoPage = 0;
         return true;
     }
-    // Embedded (an app's split pane, app.forthstation): no header, so no
-    // keyboard button. A tap on the output takes the keyboard focus (the zone
-    // is ours) and, on a touch-only host, opens the soft keyboard.
+    // A tap on the output takes the keyboard focus (the zone is ours) and
+    // opens the soft keyboard: on a touch-only host, and on iOS, where an
+    // iPad can report a hardware keyboard while you type on the glass (iOS
+    // shows only its shortcut bar when a real one is attached). Embedded (an
+    // app's split pane, app.forthstation: no header, no keyboard button) any
+    // tap opens it; full screen only a tap near the bottom, where the prompt
+    // is, so reading and tapping the output above does not.
     if (hit === 'term_body' && ev && ev.kind === 'tap') {
-        if (env.system && env.system.hardwareKeyboard === false) {
+        var touchOnly = env.system && env.system.hardwareKeyboard === false;
+        var ios = env.capabilities && env.capabilities.ios;
+        var nearPrompt = env.embedded || !_termRect || (ev.touch && ev.touch.y >= _termRect.y + _termRect.h * 0.6);
+        if ((touchOnly || ios) && nearPrompt) {
             s.keyboardOpen = true;
             env.showKeyboard && env.showKeyboard('terminal');
         }
@@ -2700,6 +2707,10 @@ module.exports = {
                 ctx.strokeRect(1, headerY, env.w - 2, Math.max(0, termH - 1));
                 ctx.setLineWidth(1);
             }
+        } else {
+            // Full screen: the same zone, so a tap near the prompt can open
+            // the keyboard (handleTerminalInput); scrolling ignores it.
+            env.hitZone(0, headerY, env.w, termH, 'term_body');
         }
         if (frameTermAlive(frame, env, tab)) {
             screen = frameTermScreen(frame, env, tab);
