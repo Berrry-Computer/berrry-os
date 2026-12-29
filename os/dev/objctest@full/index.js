@@ -5,6 +5,7 @@
 // host-side harness can drive the same code with a bare env.
 
 var results = [];   // {name, ok, detail}
+var written = false;
 var pending = 0;
 var keep = [];      // handles a weak delegate or a pending block must outlive
 var timeouts = [];  // {fn, at}: an async check that never answered fails
@@ -51,7 +52,7 @@ function throws(fn, needle) {
 }
 
 function run(env) {
-  results = []; pending = 0; keep = []; timeouts = [];
+  results = []; written = false; pending = 0; keep = []; timeouts = [];
   var O = env.objc;
   check('cls NSString', function () { var c = O.cls('NSString'); return !!c && O.isHandle(c) && c.className() !== null; });
   check('cls missing -> null', function () { return O.cls('NoSuchClassBerrry') === null; });
@@ -222,6 +223,11 @@ module.exports = {
     ctx.clear(THEME.bg);
     var y = drawHeader(ctx, env, 'env.objc test');
     var s = summary();
+    // Readable from a computer (devicectl copy from Documents/data/objctest.json).
+    if (!s.wait && results.length && !written) {
+      written = true;
+      env.fs.write('objctest.json', JSON.stringify({ at: Date.now(), summary: s, results: results }));
+    }
     ctx.setColor(THEME.ink);
     ctx.setFont(FONT.body);
     ctx.fillText(s.pass + ' pass  ' + s.fail + ' fail' + (s.wait ? '  ' + s.wait + ' waiting' : ''), PAD, y + 4);
