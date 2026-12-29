@@ -988,7 +988,12 @@ fs.opendirSync = function (p) {
 // Node does (libuv's fs_poll).
 var watchHandlers = G.__hostHandlers.watch || (G.__hostHandlers.watch = Object.create(null));
 var VN_DELETE = 1, VN_WRITE = 2, VN_EXTEND = 4, VN_ATTRIB = 8, VN_LINK = 0x10, VN_RENAME = 0x20, VN_REVOKE = 0x40;
-var watchBudget = { files: 256, dirs: 512 }; // child-file and directory watches across all watchers
+// Per run (child-file and directory watches across all its watchers). Every
+// Claude run in the app is a run in one process, and ClaudeHost.m caps the
+// watch fds of all of them together (WATCH_FD_CAP): a recursive watch of a
+// big checkout must not take the app's descriptors (EMFILE everywhere).
+var watchBudget = { files: 96, dirs: 160 };
+var WATCH_SKIP_DIRS = { '.git': 1, 'node_modules': 1 };
 var WATCH_FILES_PER_DIR = 64;
 fs.__watchBudget = watchBudget; // test hook
 function joinPath(a, b) { return a ? a + '/' + b : b; }
@@ -1057,7 +1062,7 @@ class FSWatcher extends EventEmitter {
       var child = joinPath(rel, name);
       if (announce) self2._emit('rename', child);
       if (e.file) self2._watchFile(d, rel, name);
-      else if (e.dir && self2._recursive) self2._addDir(child, announce);
+      else if (e.dir && self2._recursive && !WATCH_SKIP_DIRS[name]) self2._addDir(child, announce);
     });
     return null;
   }
@@ -1137,7 +1142,7 @@ class FSWatcher extends EventEmitter {
   }
   _added(d, rel, name, n) {
     if (n.file) this._watchFile(d, rel, name);
-    else if (n.dir && this._recursive) this._addDir(joinPath(rel, name), true);
+    else if (n.dir && this._recursive && !WATCH_SKIP_DIRS[name]) this._addDir(joinPath(rel, name), true);
   }
   close() {
     if (this._closed) return;
@@ -1162,7 +1167,15 @@ fs.watch = function (p, o, listener) {
   o = o || {};
   p = P(p);
   if (p.slice(0, 8) === '/$bunfs/') return inertWatcher(); // embedded, read-only
-  var w = new FSWatcher(p, o);
+  var w;
+  try { w = new FSWatcher(p, o); }
+  catch (e) {
+    // Out of watch fds (the shared cap, or the process's): a watcher that
+    // never fires, as on a full inotify table; Claude Code's watchFile
+    // safety poll still sees edits. Anything else is a real error.
+    if (!e || (e.code !== 'EMFILE' && e.code !== 'ENFILE')) throw e;
+    w = inertWatcher();
+  }
   if (o.persistent === false) w.unref();
   if (listener) w.on('change', listener);
   var signal = o.signal;

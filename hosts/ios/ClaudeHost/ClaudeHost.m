@@ -30,6 +30,9 @@
 #include <zlib.h>
 #include <compression.h>
 #include <dlfcn.h>
+#include <limits.h>
+#include <stdatomic.h>
+#include <sys/resource.h>
 
 // JavaScriptCore SPI (JSScript.h, JSContextPrivate.h; macOS 10.15 / iOS 13+):
 // a script JSC reads straight from a memory-mapped ASCII file. (Its bytecode
@@ -1020,6 +1023,22 @@ static SecKeyAlgorithm secAlgorithm(NSString *name) {
 
 #pragma mark watch
 
+// Every Claude run in the app (the terminal's, an agent in an app's split
+// pane, ...) is a host in this one process, and each recursive fs.watch of
+// the checkout holds an fd per directory. Two runs over berry-os (~1300
+// directories) used up the process's descriptors: EMFILE for every open,
+// spawn and dup, the app's own included. So the watches share one cap,
+// kept well under the fd limit, and the limit is raised at load.
+#define WATCH_FD_CAP 1024
+static atomic_int gWatchFds;
+
+__attribute__((constructor)) static void raiseFdLimit(void) {
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0) return;
+    rlim_t want = rl.rlim_max == RLIM_INFINITY || rl.rlim_max > OPEN_MAX ? OPEN_MAX : rl.rlim_max;
+    if (rl.rlim_cur < want) { rl.rlim_cur = want; setrlimit(RLIMIT_NOFILE, &rl); }
+}
+
 // fs.watch backend: a vnode dispatch source per watched path (file or
 // directory). Events post DISPATCH_VNODE_* flags to the JS loop; the JS side
 // (node.js) turns them into Node's 'change'/'rename' events and, for
@@ -1032,13 +1051,17 @@ static SecKeyAlgorithm secAlgorithm(NSString *name) {
     // -> [0, id] or [errno, 0, code, message]
     host[@"watchStart"] = ^NSArray *(NSString *path) {
         BerrryClaudeHost *s = weakSelf;
+        if (atomic_fetch_add(&gWatchFds, 1) >= WATCH_FD_CAP) {
+            atomic_fetch_sub(&gWatchFds, 1);
+            return @[@(EMFILE), @0, @"EMFILE", @"fs.watch: the app's watch budget is used up"];
+        }
         int fd = open(FS(path), O_EVTONLY | O_CLOEXEC);
-        if (fd < 0) { int e = errno; return @[@(e), @0, @(errnoName(e)), @(strerror(e))]; }
+        if (fd < 0) { int e = errno; atomic_fetch_sub(&gWatchFds, 1); return @[@(e), @0, @(errnoName(e)), @(strerror(e))]; }
         dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, fd,
             DISPATCH_VNODE_DELETE | DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_ATTRIB |
             DISPATCH_VNODE_LINK | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_REVOKE,
             dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
-        if (!src) { close(fd); return @[@(ENOMEM), @0, @"ENOMEM", @(strerror(ENOMEM))]; }
+        if (!src) { close(fd); atomic_fetch_sub(&gWatchFds, 1); return @[@(ENOMEM), @0, @"ENOMEM", @(strerror(ENOMEM))]; }
         int ident = ++s->_nextWatchId;
         // The handler holds the source; cancelling (watchClose / host exit)
         // releases the handler and so breaks the cycle.
@@ -1048,7 +1071,7 @@ static SecKeyAlgorithm secAlgorithm(NSString *name) {
             BerrryClaudeHost *h = weakSelf;
             if (flags && h) [h post:^{ [h emit:@"watch" id:@(ident) args:@[@(flags)]]; }];
         });
-        dispatch_source_set_cancel_handler(src, ^{ close(fd); });
+        dispatch_source_set_cancel_handler(src, ^{ close(fd); atomic_fetch_sub(&gWatchFds, 1); });
         s->_watches[@(ident)] = src;
         dispatch_resume(src);
         return @[@0, @(ident)];
