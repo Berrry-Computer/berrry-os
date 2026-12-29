@@ -849,7 +849,12 @@ module.exports = {
     var running = !m.paused && !m.halted && m.lookup('update') >= 0;
     ctx.setColor(THEME.ink);
     var padKey = s.tab === 'play';
-    var rowH = showBack || padKey ? uiTouchSize(env, 40, { min: 36, max: 56 }) : FONT.label + GAP;
+    var keys = TABS.map(function (t) { return { label: t[1].toUpperCase(), id: 'tab:' + t[0], on: s.tab === t[0] }; });
+    keys.push({ label: 'AI', id: 'ai', on: s.split });
+    // A wide console (an iPad sideways) has the tab keys in the top strip, so
+    // the screen gets the bottom row too; otherwise they are a bank below.
+    var stripKeys = game.w > game.h && face.w >= U(env, 900);
+    var rowH = showBack || padKey || stripKeys ? uiTouchSize(env, 40, { min: 36, max: 56 }) : FONT.label + GAP;
     var ty = face.y + Math.floor((rowH - FONT.label) / 2), bx = face.x;
     if (showBack) {
       var bkW = Math.round(rowH * 1.4);
@@ -862,20 +867,24 @@ module.exports = {
       capKey(ctx, env, 'PAD', bx, face.y, pkW, rowH, 'keep:hidepad', !s.hidePad);
       bx += pkW + GAP;
     }
-    var lx = lamp(ctx, env, face.x + face.w, ty, m.halted, 'HALT');
+    var rx = face.x + face.w;
+    if (stripKeys) {
+      var bankW = Math.min(Math.floor(face.w * 0.5), keys.length * U(env, 96));
+      rx -= bankW;
+      keyBank(ctx, env, { x: rx, y: face.y, w: bankW, h: rowH }, keys);
+      rx -= GAP * 2;
+    }
+    var lx = lamp(ctx, env, rx, ty, m.halted, 'HALT');
     lx = lamp(ctx, env, lx, ty, running, m.paused ? 'PAUSE' : 'RUN');
     ctx.setFont(FONT.label, 'bold');
     ctx.fillText('FORTHSTATION 16', bx, ty, Math.max(10, lx - bx - GAP));
     var bw0 = ctx.measureText('FORTHSTATION 16 ').width;
     ctx.setFont(FONT.label, 'mono');
     if (bx + bw0 + ctx.measureText('· BERRRFORTH').width < lx - GAP) ctx.fillText('· BERRRFORTH', bx + bw0, ty);
-    var tabH = uiTouchSize(env, 44, { min: 40, max: 72 });
+    var tabH = stripKeys ? 0 : uiTouchSize(env, 44, { min: 40, max: 72 });
     var inner = { x: face.x, y: face.y + rowH + GAP, w: face.w, h: 0 };
-    inner.h = face.y + face.h - tabH - GAP * 2 - inner.y;
-    var keys = TABS.map(function (t) { return { label: t[1].toUpperCase(), id: 'tab:' + t[0], on: s.tab === t[0] }; });
-    keys.push({ label: 'AI', id: 'ai', on: s.split });
-    keyBank(ctx, env, { x: face.x, y: face.y + face.h - tabH, w: face.w, h: tabH }, keys);
-
+    inner.h = face.y + face.h - (stripKeys ? 0 : tabH + GAP) - GAP - inner.y;
+    if (!stripKeys) keyBank(ctx, env, { x: face.x, y: face.y + face.h - tabH, w: face.w, h: tabH }, keys);
     var showsScreen = s.tab === 'play' || s.tab === 'repl';
     var bits = 0;
     if (s.tab === 'play') {
