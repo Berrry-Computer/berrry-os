@@ -332,7 +332,9 @@ function padLayout(env, p, side) {
     var bw = Math.min(colW - GAP, Math.round(B * 0.9));
     L.btn.push({ bit: 8, label: 'L', x: p.left.x + Math.floor((colW - bw) / 2), y: p.left.y, w: bw, h: sh });
     L.btn.push({ bit: 9, label: 'R', x: p.right.x + Math.floor((colW - bw) / 2), y: p.right.y, w: bw, h: sh });
-    var top = p.left.y + sh + GAP, bot = p.left.y + p.left.h - pillH - GAP, cy = Math.round((top + bot) / 2);
+    // wells below the middle, where thumbs rest holding a tablet sideways
+    var top = p.left.y + sh + GAP, bot = p.left.y + p.left.h - pillH - GAP;
+    var cy = Math.max(Math.round((top + bot) / 2), Math.min(bot - Math.round(B / 2) - GAP, Math.round(top + (bot - top) * 0.64)));
     L.dpad = cluster(p.left.x + colW / 2, cy, B);
     L.abxy = cluster(p.right.x + colW / 2, cy, B);
     var pw = Math.min(colW - GAP * 2, Math.round(t * 1.6));
