@@ -208,6 +208,14 @@ targets:
       - ChangeJournal.h
       - ChangeJournal.m
       - CommandFds.m
+      # Developer commands: checksums, sqlite3, patch, zip/unzip, nc, ping,
+      # dig/nslookup/host (tools/ios/test-devtools-mac.sh runs them on the Mac).
+      - CommandDevTools.h
+      - CommandDevTools.m
+      - CommandPatch.c
+      - CommandZip.c
+      - CommandSqlite.c
+      - CommandNetTools.c
       - path: ../../build/ios-resources/claude-host
         type: folder
         buildPhase: resources

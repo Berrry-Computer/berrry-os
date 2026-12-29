@@ -3345,13 +3345,50 @@ host's JS context. There is no process to spawn.
   shell checks. `ClaudeCommandTests/testClaudeLiveBashToolRunsOnJustBash` is
   opt-in (`TEST_RUNNER_BERRRY_CLAUDE_LIVE=1`) and uses the logged-in account.
 
-#### Terminal shell on just-bash (2026-11-30, behind a switch)
+#### Terminal shell on just-bash (2026-11-30; the default since 2026-12-29)
 
 `BERRRY_TERMINAL_SHELL=just-bash|legacy` picks what runs a line typed into
-the terminal and Codex's `sh -c`. The default is `legacy` (the hand-written
-parsers in `CommandMixed.m`/`CommandCodex.m`), which fails on `VAR=x claude`,
-`$(...)`, `if`, functions and scripts. The variable is read from the session's
-environment first, then the app's (tests: `TEST_RUNNER_BERRRY_TERMINAL_SHELL`).
+the terminal and Codex's `sh -c`. Since 2026-12-29 just-bash is the default
+in every build that compiles `BERRRY_CLAUDE_HOST` and bundles
+`claude-host/just-bash/jb-terminal.js`; `legacy` (the hand-written parsers in
+`CommandMixed.m`/`CommandCodex.m`, which fail on `VAR=x claude`, `$(...)`,
+`if`, functions and scripts) is the opt-out. A build without the Claude host
+has only `legacy`. The variable is read from the session's environment
+first, then the app's (tests: `TEST_RUNNER_BERRRY_TERMINAL_SHELL`). The
+shared shell is prewarmed when a terminal opens, so every terminal now pays
+for it (see the memory numbers below).
+
+Routing rule (`BerrryShellLineWantsTerminal`, `CommandShell.m`): a typed
+line skips just-bash and takes TerminalSession's native path when it is one
+terminal program and nothing for a shell to do:
+- the first word is `claude`, `codex`, `fx` or `js` (TerminalSession's own
+  starters: the warm Claude context, fx screen mode and raw keys), or
+  `node`, `agy`, `linux`, `ssh`, `less`, `more`, `vim`, `vi`, `nano` or `top`
+  when that name is a registered command;
+- and the line has no unquoted `` | & ; < > ( ) $ ` * ? [ ] { } `` or
+  backslash, no `$`, backtick or backslash inside double quotes, no word
+  starting with `~` or `#`, no `VAR=value` prefix and no unclosed quote.
+  Single-quoted text is literal (`claude 'fix $x'` routes).
+
+Everything else (`claude "$(cat prompt)"`, `FOO=1 codex`, `cd x && claude`,
+`claude | tee log`) runs in just-bash, whose own terminal handoff (below)
+still gives a lone foreground program the TTY. Codex's `sh -c` never routes:
+it is non-interactive.
+
+Native commands by name: both just-bash shells (the terminal's and Claude's
+Bash tool) find host programs through `BerrryCommandStubDirectory()`, one
+empty stub per registered ios_system command. Since 2026-12-29 it also
+stubs each `<name>.wasm` in `Documents/bin` (`pkg install`) and the bundled
+`wasi-bin`, so `jaq`, `sd`, `hexyl` and pkg-installed tools run by name from
+scripts and pipelines too; the stub maps back to the bare name and
+ios_system resolves it to its `.wasm` (`berrry_wasi_resolve`). An ssh/scp
+command registered later gets its stub the same way, on the next line.
+
+Re-measured 2026-12-29 on the Mac host (`build/claude-host-mac`, JIT off,
+`--node jb-terminal.js`, open + three lines): peak RSS 90 to 105 MB over 4
+runs, against 16 MB for the bare host with an idle script. Same figure as
+the 105 MB measured before the design. Times from that run are not
+comparable: an Xcode build was using the CPU.
 
 Measured on the Mac host (`build/claude-host-mac`) before the design:
 - `jb.cjs` is 6,761,083 bytes and 168,893 lines (6,762,787 bytes with this
@@ -3419,6 +3456,35 @@ The design follows from those numbers:
 - Not done: background-job output while no line runs is buffered (1024
   chunks) until the next line. Job control (`fg`, `bg`, Ctrl-Z) does not
   exist. A builtin that reads stdin (`read`) sees no terminal input.
+  Interactive programs started inside a compound line (`cd x && vim f`) get
+  the TTY only through the handoff; a lone one goes native (routing rule).
+
+#### Developer commands (2026-12-29)
+
+In-process ios_system commands for scripts and agents, all in
+`CommandDevTools.m` (registration, checksums) and four C files. Each has
+`--help`, documented exit codes and works in pipes. File paths go through
+the virtual-path stand-ins (`berrry_vfs_redirect.h`), so `/Documents/...`
+and `/home/berrry/...` work. Ctrl-C stops each one (status 130).
+
+| Command | Flags | Notes |
+| --- | --- | --- |
+| `sha1sum` `sha224sum` `sha256sum` `sha384sum` `sha512sum` `md5sum` | `-c/--check`, `--quiet`, `--status`, `--strict`/`-w`, `-b`, `-t` | CommonCrypto. `-c` reads GNU (`HASH  NAME`) and BSD (`SHA256 (NAME) = HASH`) lines; exit 1 on a mismatch or unreadable file |
+| `shasum` | `-a 1/224/256/384/512`, same `-c` flags | `-c` without `-a` picks the algorithm from the hash length |
+| `sqlite3` | `-json -csv -tabs -line -list -column -table/-box -markdown -header -noheader -separator -newline -nullvalue -cmd -init -bail -readonly -echo -batch -interactive -version` | `CommandSqlite.c`, a compact shell over the SDK's libsqlite3 (not SQLite's `shell.c`: its 30k lines, globals and newer-API calls do not fit an in-process command on iOS 16). `sqlite3 DB "SQL" ...`, or SQL/dot commands on stdin. Dot commands: `.tables .schema .indexes .dump .import FILE TABLE .read .mode .headers .separator .nullvalue .output/.once .open .databases .print .show .bail .echo .timeout .quit`. Exit 1 on an error |
+| `patch` | `-pN -R --dry-run/-C/--check -N -s -d DIR -i PATCH -o OUT` | `CommandPatch.c`: unified diffs, git headers (new/deleted files, `\ No newline`), offsets and fuzz up to 2, already-applied detection, `FILE.rej` on failure. No renames or binary patches. Exit 0/1/2 like GNU patch |
+| `git apply FILE` | none | lg2's own `apply` (libgit2 `git_apply`), unchanged |
+| `unzip` | `-l -v -Z -t -p -q -o -n -j -d DIR -x PATTERN` | `CommandZip.c` over zlib: stored + deflate, Zip64 reading, CRC check. Refuses `..` and absolute names; symlinks only to safe relative targets; encrypted entries refused. Without `-o`/`-n` an existing file is skipped (exit 1) instead of prompting |
+| `zip` | `-r -q -j -0..-9 -x PATTERN` | Writes a temp file and renames it; updating an archive keeps its other entries. No Zip64 writing (4 GB, 65,535 entries), no encryption, symlinks followed |
+| `nc` | `-l -p PORT -z -w SECS -v -n -u -4 -6` | `CommandNetTools.c`: connect (stdin -> socket -> stdout, stdin EOF half-closes), `-l` serves one TCP connection, `-z HOST P[-P]` port scan (exit 0 if any open). No `-l -u`, no `-e` |
+| `ping` | `-c N -i SECS -W MS -t SECS -s BYTES -q -4 -6` | Unprivileged ICMP datagram socket. Defaults to 4 packets (not forever like BSD ping); `-c 0` = until Ctrl-C. Exit 0 any reply, 2 none, 68 unknown host |
+| `dig` `nslookup` `host` | `@SERVER -p PORT -t TYPE -x ADDR +short +time=S`; `nslookup -type=T NAME [SERVER]`; `host [-t T] NAME [SERVER]` | Types A AAAA MX TXT CNAME NS SOA PTR SRV CAA HTTPS and `TYPEn`. Without a server the system resolver answers (`DNSServiceQueryRecord`): it cannot tell NXDOMAIN from "no record", and dig prints no header flags. With `@SERVER`, one UDP query (TCP when truncated) and the real status line |
+
+Mac harness: `bash tools/ios/test-devtools-mac.sh` builds the C code with
+ASan + UBSan (`-DBERRRY_DEVTOOLS_HARNESS`, a small `devtools-harness`
+driver) and checks it against the Mac's own `shasum`, `md5`, `sqlite3`,
+`zip`/`unzip`, `nc`, `dig` (`NO_NET=1` skips the off-machine DNS and ping).
+2026-12-29: 65 passed, 0 failed.
 
 #### Workdir repo (2026-11-12)
 

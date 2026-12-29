@@ -3,7 +3,7 @@
 
 // The terminal's shell on just-bash (tools/just-bash/jb-terminal.js), chosen
 // by BERRRY_TERMINAL_SHELL=just-bash|legacy (docs/ios-berrry-os.md, "Terminal
-// shell on just-bash"). One node-host JS context on its own thread serves
+// shell on just-bash"), just-bash by default. One node-host JS context on its own thread serves
 // every tab; each tab has its own persistent shell (variables, exports, cwd,
 // functions and jobs carry from line to line). A typed line is one
 // BerrryCommandJob, so TerminalSession keeps its line editing, prompt and
@@ -13,9 +13,17 @@
 // job is relayed to the line's streams natively, with raw mode, size and
 // Ctrl-C passed through.
 
-// YES when environment (else the app's) says BERRRY_TERMINAL_SHELL=just-bash
-// and the build bundles the shell.
+// YES unless environment (else the app's) says BERRRY_TERMINAL_SHELL=legacy,
+// when the build bundles the shell (BERRRY_CLAUDE_HOST).
 BOOL BerrryTerminalShellUsesJustBash(NSDictionary<NSString *, NSString *> *environment);
+// The routing rule: YES when a typed line is one program that wants the
+// terminal and nothing for a shell to do. The first word is claude, codex,
+// fx or js, or a registered node, agy, linux, ssh, less, more, vim, vi, nano
+// or top, and the line has no unquoted expansion, redirection, pipe, list,
+// glob, grouping or VAR=value prefix (no $ or ` inside double quotes either).
+// TerminalSession then runs it on its native path (warm Claude context, fx
+// screen mode, raw keys) instead of through just-bash.
+BOOL BerrryShellLineWantsTerminal(NSString *line);
 // Start the shared shell in the background (loads just-bash once).
 void BerrryShellPrewarm(void);
 

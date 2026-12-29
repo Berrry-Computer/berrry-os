@@ -287,8 +287,16 @@ NSString *BerrryCommandStubDirectory(void) {
     // those in-process on just-bash), so a $PATH scan finds every command:
     // Bun.which for rg, just-bash for whatever it does not implement itself.
     // Recreated when tmp was purged or the command set changed.
+    // WASI tools (Documents/bin, the bundled wasi-bin) get stubs too, so the
+    // just-bash shells (terminal, Codex sh -c, Claude's Bash tool) run a
+    // pkg-installed tool by name; ios_system then resolves it to its .wasm.
     static NSUInteger stubbed;
-    NSArray<NSString *> *commands = commandsAsArray() ?: @[];
+    NSMutableArray<NSString *> *commands = [(commandsAsArray() ?: @[]) mutableCopy];
+    for (NSString *wasiDirectory in @[BerrryWasiUserDirectory() ?: @"", BerrryWasiBundledDirectory() ?: @""]) {
+        if (!wasiDirectory.length) continue;
+        for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:wasiDirectory error:nil] ?: @[])
+            if ([file.pathExtension isEqual:@"wasm"]) [commands addObject:file.stringByDeletingPathExtension];
+    }
     NSString *sentinel = [directory stringByAppendingPathComponent:@"rg"];
     @synchronized (directory) {
         if (stubbed != commands.count || ![NSFileManager.defaultManager fileExistsAtPath:sentinel]) {
