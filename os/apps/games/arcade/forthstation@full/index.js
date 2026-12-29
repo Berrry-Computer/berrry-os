@@ -339,22 +339,36 @@ function padLayout(env, p, side) {
     L.btn.push({ bit: 11, label: 'SELECT', pill: true, x: p.left.x + Math.floor((colW - pw) / 2), y: bot + GAP, w: pw, h: t });
     L.btn.push({ bit: 10, label: 'START', pill: true, x: p.right.x + Math.floor((colW - pw) / 2), y: bot + GAP, w: pw, h: t });
   } else {
-    // No shoulder row: L/R sit in the middle column over SELECT/START, so
-    // the wells take the pad's whole height.
-    var B2 = Math.max(t * 2, Math.min(p.h - GAP * 2, Math.floor(p.w * 0.36), t * 4.2));
-    var cy2 = p.y + Math.round(Math.max(B2, p.h - GAP) / 2);
+    // Thumbs first: the wells sit at the bottom corners, as big as the
+    // width allows. With height to spare (a phone in portrait) L/R get a
+    // row over the wells and SELECT/START a row above that; short of it
+    // (the split, a wide screen) L/R go in the middle column over them.
+    var Bt = Math.min(Math.floor(p.w * 0.46), t * 4.2);
+    var tall = p.h >= Bt + sh + pillH + GAP * 4;
+    var B2 = Math.max(t * 2, Math.min(p.h - GAP * 2, Math.floor(p.w * (tall ? 0.46 : 0.36)), t * 4.2));
+    var cy2 = p.y + p.h - GAP - Math.round(B2 / 2);
     L.dpad = cluster(p.x + B2 / 2, cy2, B2);
     L.abxy = cluster(p.x + p.w - B2 / 2, cy2, B2);
-    var midX = p.x + B2 + GAP, midW = p.x + p.w - B2 - GAP - midX, cx = midX + midW / 2;
-    var bw2 = Math.min(Math.floor((midW - GAP) / 2), Math.round(t * 1.5));
-    var sh2 = Math.min(sh, Math.round(B2 * 0.36));
-    var tp = Math.max(U(env, 24), Math.min(t, B2 - sh2 - GAP * 2 - FONT.label));
-    var gtop = cy2 - Math.round((sh2 + GAP + tp + FONT.label) / 2);
-    L.btn.push({ bit: 8, label: 'L', x: Math.round(cx - bw2 - GAP / 2), y: gtop, w: bw2, h: sh2 });
-    L.btn.push({ bit: 9, label: 'R', x: Math.round(cx + GAP / 2), y: gtop, w: bw2, h: sh2 });
-    var py = gtop + sh2 + GAP;
-    L.btn.push({ bit: 11, label: 'SELECT', pill: true, x: Math.round(cx - bw2 - GAP / 2), y: py, w: bw2, h: tp });
-    L.btn.push({ bit: 10, label: 'START', pill: true, x: Math.round(cx + GAP / 2), y: py, w: bw2, h: tp });
+    if (tall) {
+      var ry = cy2 - Math.round(B2 / 2) - GAP - sh, lw2 = Math.round(B2 * 0.8);
+      L.btn.push({ bit: 8, label: 'L', x: p.x + Math.round((B2 - lw2) / 2), y: ry, w: lw2, h: sh });
+      L.btn.push({ bit: 9, label: 'R', x: p.x + p.w - B2 + Math.round((B2 - lw2) / 2), y: ry, w: lw2, h: sh });
+      var cxm = p.x + p.w / 2, pw3 = Math.round(t * 1.5), tp3 = t;
+      var py3 = ry - GAP - FONT.label - tp3;
+      L.btn.push({ bit: 11, label: 'SELECT', pill: true, x: Math.round(cxm - pw3 - GAP / 2), y: py3, w: pw3, h: tp3 });
+      L.btn.push({ bit: 10, label: 'START', pill: true, x: Math.round(cxm + GAP / 2), y: py3, w: pw3, h: tp3 });
+    } else {
+      var midX = p.x + B2 + GAP, midW = p.x + p.w - B2 - GAP - midX, cx = midX + midW / 2;
+      var bw2 = Math.min(Math.floor((midW - GAP) / 2), Math.round(t * 1.5));
+      var sh2 = Math.min(sh, Math.round(B2 * 0.36));
+      var tp = Math.max(U(env, 24), Math.min(t, B2 - sh2 - GAP * 2 - FONT.label));
+      var gtop = cy2 - Math.round((sh2 + GAP + tp + FONT.label) / 2);
+      L.btn.push({ bit: 8, label: 'L', x: Math.round(cx - bw2 - GAP / 2), y: gtop, w: bw2, h: sh2 });
+      L.btn.push({ bit: 9, label: 'R', x: Math.round(cx + GAP / 2), y: gtop, w: bw2, h: sh2 });
+      var py = gtop + sh2 + GAP;
+      L.btn.push({ bit: 11, label: 'SELECT', pill: true, x: Math.round(cx - bw2 - GAP / 2), y: py, w: bw2, h: tp });
+      L.btn.push({ bit: 10, label: 'START', pill: true, x: Math.round(cx + GAP / 2), y: py, w: bw2, h: tp });
+    }
   }
   // A B X Y as on the SNES: X top, Y left, A right, B bottom.
   var q = L.abxy, c = q.w / 3;
