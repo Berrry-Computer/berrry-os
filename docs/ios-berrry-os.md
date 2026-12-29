@@ -1770,6 +1770,98 @@ Measured on Vlad's iPad Air 5 (M1, iOS 16.5.1), typed into a Berrry terminal
   stops shortly after Home.
 Logs: `build/linuxkit-logs/` (build, `test-*.log`, `detach-*.txt`).
 
+### Claude Code 2.1.339+ in the guest (`claude-latest`), 2026-12-29
+
+From 2.1.339 the official Claude Code binaries are Bun AOT machine code
+(`docs/claude-aot-translation-feasibility.md`): no JS for the QuickJS `claude`
+command, which stays at 2.1.337. The official `linux-arm64-musl` build needs
+only `/lib/ld-musl-aarch64.so.1`, which Alpine has, so it runs unmodified in
+the guest: no loader patch, no `patchelf`, no Bun/JSC switches, no linuxkit
+patch. Nothing broke: Bun's 37.8 GiB of address-space reservations fit the
+guest's 48-bit page table (`PROT_NONE` costs nothing there), its fault-site
+checks, futex/epoll and `/proc` reads all work in the interpreter, and it
+asks for no executable memory (no JIT: `BUN_JSC_useJIT`,
+`BUN_JSC_useConcurrentGC`, `GIGACAGE_ENABLED=0` change nothing).
+
+- Fetch it like `scripts/install-claude-musl.sh` does: `curl
+  https://downloads.claude.ai/claude-code-releases/latest`, then
+  `<ver>/linux-arm64-musl/claude`, checked against the `checksum` in
+  `<ver>/manifest.json`, into `build/claude-ios/<ver>/` (git-ignored; Claude
+  Code is not redistributable, so never committed or bundled). 2.1.358:
+  341,996,568 bytes.
+- New guest root: `tools/ios/prepare-linuxkit-rootfs.sh OUT --add
+  /usr/local/bin/claude=build/claude-ios/<ver>/claude` (336 MB with Alpine;
+  add `--add /usr/local/bin/agy=...` to keep agy).
+- Existing guest root (keeps agy and its state): copy the binary to
+  `Documents/linux/alpine/data/usr/local/bin/claude` (devicectl `copy to`,
+  65 s over Wi-Fi), and give fakefs an entry for it: pull `meta.db` (and
+  `-wal`), add a `paths` row plus a `stats` row copied from agy's
+  (`0100755`, root), set `meta.db_inode = 0`, push it back with an empty
+  `-wal` and a zeroed `-shm` while the app is not running. A `db_inode`
+  mismatch makes fakefs rebuild its inode map from the host files on the next
+  boot, so the new row survives.
+- Commands (`CommandLinux.m`): `claude-latest ARGS` runs
+  `/usr/local/bin/claude` in the guest; `linux claude ARGS` works too. Both
+  get `DISABLE_AUTOUPDATER=1` (the updater would fetch another 340 MB into
+  the guest). The guest `HOME` is `/root`, so it never sees the app's
+  Claude login; first start shows the welcome and theme screens.
+- Network: `/etc/resolv.conf` comes from the rootfs script; Bun carries its
+  own CA roots, so no CA bundle is needed.
+- Probe: the Debug app's `BERRRY_LINUX_PROBE_BG` takes a `;`-separated list
+  of Berrry commands (`T=N cmd` = give it N s, then two Ctrl-C) and logs each
+  output chunk with its time plus, per run, wall, first output and peak
+  phys_footprint (sampled every 20 ms) to `Documents/linux/probe-bg.log`.
+  Launch with `devicectl device process launch --environment-variables
+  '{"BERRRY_LINUX_PROBE_BG":"claude-latest --version; T=60 claude-latest"}'
+  com.berrry.os`; no XCTest.
+
+Claude Code 2.1.358, never signed in:
+
+| | iPad Air 5, in Berrry | M1 Mac, linuxkit CLI (`ish -f`) | M1, native (Docker arm64) | 2.1.337, QuickJS `claude` |
+| --- | --- | --- | --- | --- |
+| `--version` | pending | 0.20-0.34 s, 40 MB | 0.20-0.30 s | iPad pending |
+| `--help` | pending | 5.7-29 s wall, 2.2-2.9 s CPU, 77-79 MB | 0.55-0.63 s | iPad pending |
+| plain `claude`, first byte | pending | 6.1-13.3 s | 0.7-1.7 s | |
+| plain `claude` to "Welcome to Claude Code" | pending | 7.7-16.0 s, 118 MB | 0.7-1.8 s, 136 MB | Mac: 1.4-1.7 s to the prompt (2.1.310 vs 2.1.337 table below) |
+
+iPad: pending. The build below was installed on the iPad Air (2026-12-29),
+the binary and the new `meta.db` copied in, but every `devicectl process
+launch` for 25 min failed with "device was not, or could not be, unlocked",
+so nothing ran there yet. To measure (unlock the iPad first):
+
+```bash
+xcrun devicectl device process launch --device <iPad> --terminate-existing \
+  --environment-variables '{"BERRRY_LINUX_PROBE_BG":"linux /bin/echo hi; claude-latest --version; claude-latest --version; claude-latest --help; T=60 claude-latest; claude --version; claude --help"}' \
+  com.berrry.os
+xcrun devicectl device copy from --device <iPad> --domain-type appDataContainer \
+  --domain-identifier com.berrry.os --source Documents/linux/probe-bg.log --destination probe.log
+grep -E 'run [0-9]+ (start|end)' probe.log
+```
+
+Expectation from the Mac: agy took 2.2 s for `--version` on both the iPad and
+the Mac CLI, so the iPad should land near the Mac column: about 0.3 s for
+`--version` and on the order of 10 s to the first screen, against 1-2 s
+natively. Usable to start a session, slow on every turn.
+
+Mac columns: M1 Mac (8 cores) that had load average 55-85 from other
+builds the whole time, so wall times there are 2-10x what an idle M1 gives
+and vary run to run; CPU is the steadier number (`--help` 2.2-2.9 s user,
+first TUI byte ~9.5 s of CPU). "native" = the same binary in Docker
+(Alpine 3.24.2 minirootfs imported as an image, linux/arm64 VM); its times
+include ~0.1 s of `docker exec`. Peak memory: Mac linuxkit = `time -l` peak
+footprint of the `ish` process, or `vmmap` at the welcome screen; native =
+`VmHWM`.
+
+Notes:
+- "first screen" is the first-run "Welcome to Claude Code" screen (no
+  login in the guest). Nothing here signed in or used a login.
+- Under that load several Mac TUI runs had printed nothing after 40-60 s;
+  watching the CPU time showed them progressing at ~5% of a core (one first
+  painted at 176 s with 9.5 s of CPU), so starvation, not a hang.
+- The guest prints `NETDIAG connect(... comm=claude fd=10) errno=2` once
+  (linuxkit's own diagnostic on a unix-socket connect to a path that does not
+  exist yet); harmless.
+
 ## Parity work in progress
 
 ### WASI tools and WASIX sockets (2026-10-19)
