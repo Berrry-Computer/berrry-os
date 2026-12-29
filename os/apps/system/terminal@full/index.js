@@ -2018,10 +2018,25 @@ function handleTerminalKeyInput(env, s, tab, frame) {
     return keyHandled || !!(hit || key || text || mod);
 }
 
+// iOS reports the real keyboard (env.system.keyboardInset is the docked
+// keyboard's height whatever we asked for). When the user hides it (the iPad's
+// hide key, a swipe down), it was up and now is not: drop keyboardOpen, or the
+// next frame that asks again (any scroll repaints) pops it straight back up. A
+// tap on the output opens it again on purpose.
+function noteKeyboardDismissed(env, s) {
+    if (!(env.capabilities && env.capabilities.ios)) return;
+    var up = ((env.system && env.system.keyboardInset) || 0) > 0;
+    var was = env.scratch('_kbUp');
+    if (up === !!was) return;
+    env.scratch('_kbUp', up);
+    if (!up && was) s.keyboardOpen = false;
+}
+
 // The soft keyboard is re-requested every frame while it is open. Embedded
 // (a split pane beside an app) only while the pane holds focus: a tap on the
 // host app blurs it, and re-asking here would pop the keyboard straight back.
 function wantsKeyboard(env, s) {
+    noteKeyboardDismissed(env, s);
     return !!(s.keyboardOpen && env.showKeyboard && (!env.embedded || hasFocus(env)));
 }
 

@@ -549,6 +549,16 @@ function playLayout(env, r) {
   return sSide > sBelow * 1.05 ? { side: true, colW: colW } : { side: false };
 }
 
+// Does a usable screen fit beside or above the pad in r? Not on a phone
+// split with the keyboard up: then the screen plays alone (typing to the
+// agent, watching the game), and the pad comes back with the room.
+function padFits(env, r) {
+  var n = padNeeds(env), d = bezelDims(env), colW = Math.max(n.col, Math.floor(r.w * 0.16));
+  var sBelow = Math.min((r.w - d.b * 2) / SW, (r.h - n.below - d.b - d.lab) / SH);
+  var sSide = Math.min((r.w - colW * 2 - d.b * 2) / SW, (r.h - d.b - d.lab) / SH);
+  return Math.max(sBelow, sSide) * SH >= Math.max(U(env, 96), r.h * 0.35);
+}
+
 function drawPlay(ctx, env, m, r) {
   var L = playLayout(env, r);
   if (L.side) {
@@ -875,7 +885,7 @@ module.exports = {
     } else m.held = 0;
     runFrames(env, m, showsScreen);
 
-    if (s.tab === 'play' && s.hidePad) {
+    if (s.tab === 'play' && (s.hidePad || !padFits(env, inner))) {
       // PAD off: the screen alone, as big as the faceplate allows (keys play).
       _pad = null;
       var so = screenIn(env, inner, inner.h), sdy = Math.floor((inner.h - so.outer.h) / 2);
