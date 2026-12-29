@@ -1,6 +1,7 @@
 // Compiled only with BERRRY_CLAUDE_HOST=1 (project.yml, tools/ios/build-claude-host-mac.sh).
 #if BERRRY_CLAUDE_HOST
 #import "ClaudeHost.h"
+#import "ChangeJournal.h"
 #import <JavaScriptCore/JavaScriptCore.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <CommonCrypto/CommonHMAC.h>
@@ -242,9 +243,8 @@ static NSArray *statArray(const struct stat *st) {
     // <pid>.sock, so a run unlinks what it left bound when it ends.
     NSMutableDictionary<NSNumber *, NSString *> *_unixPaths;
     int _nextSocketId;
-    // fs.watch: id -> vnode dispatch source (fd closed by its cancel handler).
-    // Created and cancelled on the JS thread only.
-    NSMutableDictionary<NSNumber *, dispatch_source_t> *_watches;
+    // fs.watch: id -> change-journal token (no fd). JS thread only.
+    NSMutableDictionary<NSNumber *, NSNumber *> *_watches;
     int _nextWatchId;
     BOOL _stdinStarted;
     // process.pid: runs share the app's pid, so each gets its own number
@@ -556,6 +556,7 @@ static NSArray *statArray(const struct stat *st) {
             off += n;
         }
         close(fd);
+        berrry_fs_changed(FS(path), BERRRY_FS_WRITE);
     };
     host[@"stat"] = ^JSValue *(NSString *path, BOOL follow, BOOL throwIfMissing) {
         struct stat st;
@@ -585,11 +586,19 @@ static NSArray *statArray(const struct stat *st) {
     };
     host[@"mkdir"] = ^(NSString *path, int mode) {
         if (mkdir(FS(path), mode ?: 0777)) throwErrno(errno, @"mkdir", path);
+        else berrry_fs_changed(FS(path), BERRRY_FS_CREATE);
     };
-    host[@"rmdir"] = ^(NSString *path) { if (rmdir(FS(path))) throwErrno(errno, @"rmdir", path); };
-    host[@"unlink"] = ^(NSString *path) { if (unlink(FS(path))) throwErrno(errno, @"unlink", path); };
+    host[@"rmdir"] = ^(NSString *path) {
+        if (rmdir(FS(path))) throwErrno(errno, @"rmdir", path); else berrry_fs_changed(FS(path), BERRRY_FS_REMOVE);
+    };
+    host[@"unlink"] = ^(NSString *path) {
+        if (unlink(FS(path))) throwErrno(errno, @"unlink", path); else berrry_fs_changed(FS(path), BERRRY_FS_REMOVE);
+    };
     host[@"rename"] = ^(NSString *from, NSString *to) {
-        if (rename(FS(from), FS(to))) throwErrno(errno, @"rename", from);
+        const char *a = FS(from), *b = FS(to);
+        char real[PATH_MAX];
+        snprintf(real, sizeof real, "%s", a);
+        if (rename(real, b)) throwErrno(errno, @"rename", from); else berrry_fs_renamed(real, b);
     };
     host[@"realpath"] = ^NSString *(NSString *path) {
         char buf[PATH_MAX];
@@ -603,6 +612,7 @@ static NSArray *statArray(const struct stat *st) {
     };
     host[@"symlink"] = ^(NSString *target, NSString *path) {
         if (symlink(FS(target), FS(path))) throwErrno(errno, @"symlink", path);
+        else berrry_fs_changed(FS(path), BERRRY_FS_CREATE);
     };
     host[@"access"] = ^(NSString *path, int mode) {
         if (access(FS(path), mode)) throwErrno(errno, @"access", path);
@@ -612,7 +622,9 @@ static NSArray *statArray(const struct stat *st) {
         struct timeval tv[2] = {{(time_t)atime, (int)((atime - (time_t)atime) * 1e6)}, {(time_t)mtime, (int)((mtime - (time_t)mtime) * 1e6)}};
         if (utimes(FS(path), tv)) throwErrno(errno, @"utime", path);
     };
-    host[@"truncate"] = ^(NSString *path, double len) { if (truncate(FS(path), (off_t)len)) throwErrno(errno, @"truncate", path); };
+    host[@"truncate"] = ^(NSString *path, double len) {
+        if (truncate(FS(path), (off_t)len)) throwErrno(errno, @"truncate", path); else berrry_fs_changed(FS(path), BERRRY_FS_WRITE);
+    };
     host[@"ftruncate"] = ^(int fd, double len) { if (ftruncate(fd, (off_t)len)) throwErrno(errno, @"ftruncate", nil); };
     host[@"fsync"] = ^(int fd) { if (fsync(fd)) throwErrno(errno, @"fsync", nil); };
     host[@"copyFile"] = ^(NSString *from, NSString *to, int flags) {
@@ -621,6 +633,7 @@ static NSArray *statArray(const struct stat *st) {
         int fd = open(FS(to), O_WRONLY | O_CREAT | O_TRUNC | ((flags & 1) ? O_EXCL : 0), 0666);
         if (fd < 0) { throwErrno(errno, @"copyfile", to); return; }
         write(fd, d.bytes, d.length); close(fd);
+        berrry_fs_changed(FS(to), BERRRY_FS_WRITE);
     };
     host[@"mkdtemp"] = ^NSString *(NSString *prefix) {
         char *buf = strdup(FS([prefix stringByAppendingString:@"XXXXXX"]));
@@ -632,7 +645,15 @@ static NSArray *statArray(const struct stat *st) {
         if (fd < 0) { throwErrno(errno, @"open", path); return nil; }
         return [JSValue valueWithInt32:fd inContext:JSContext.currentContext];
     };
-    host[@"close"] = ^(int fd) { if (fd > 2 && close(fd)) throwErrno(errno, @"close", nil); };
+    host[@"close"] = ^(int fd) {
+        if (fd <= 2) return;
+        // A file opened for writing: report it once, on close (one event per save).
+        char path[PATH_MAX];
+        int fl = fcntl(fd, F_GETFL);
+        BOOL wrote = fl >= 0 && (fl & O_ACCMODE) != O_RDONLY && fcntl(fd, F_GETPATH, path) == 0;
+        if (close(fd)) { throwErrno(errno, @"close", nil); return; }
+        if (wrote) berrry_fs_changed(path, BERRRY_FS_WRITE);
+    };
     // A child's stdio fd outlives the caller's copy (child_process semantics).
     host[@"dup"] = ^JSValue *(int fd) {
         int copy = fcntl(fd, F_DUPFD_CLOEXEC, 3);
@@ -1024,14 +1045,13 @@ static SecKeyAlgorithm secAlgorithm(NSString *name) {
 #pragma mark watch
 
 // Every Claude run in the app (the terminal's, an agent in an app's split
-// pane, ...) is a host in this one process, and each recursive fs.watch of
-// the checkout holds an fd per directory. Two runs over berry-os (~1300
-// directories) used up the process's descriptors: EMFILE for every open,
-// spawn and dup, the app's own included. So the watches share one cap,
-// kept well under the fd limit, and the limit is raised at load.
-#define WATCH_FD_CAP 1024
-static atomic_int gWatchFds;
-
+// pane, ...) is a host in this one process, and the process has one fd limit.
+// A vnode source per watched path (kqueue) let two runs over berry-os (~1300
+// directories) take every descriptor: EMFILE for every open, spawn and dup,
+// the app's own included. Watches now go through the in-app change journal
+// (ChangeJournal.h): no fd per watch, one entry per path shared by every run,
+// in-app writes reported at once and the rest seen by its 2 s stat poll.
+// The limit is still raised at load for everything else.
 __attribute__((constructor)) static void raiseFdLimit(void) {
     struct rlimit rl;
     if (getrlimit(RLIMIT_NOFILE, &rl) != 0) return;
@@ -1039,49 +1059,31 @@ __attribute__((constructor)) static void raiseFdLimit(void) {
     if (rl.rlim_cur < want) { rl.rlim_cur = want; setrlimit(RLIMIT_NOFILE, &rl); }
 }
 
-// fs.watch backend: a vnode dispatch source per watched path (file or
-// directory). Events post DISPATCH_VNODE_* flags to the JS loop; the JS side
-// (node.js) turns them into Node's 'change'/'rename' events and, for
-// directories, diffs the listing to name the entry. Directories report entry
-// changes only (kqueue semantics), so node.js also watches the regular files
-// inside a watched directory, up to a budget.
+// fs.watch backend: a journal subscription per watched path (file or
+// directory). Events post DISPATCH_VNODE_* flags to the JS loop, as the vnode
+// sources did; the JS side (node.js) turns them into Node's 'change'/'rename'
+// events and, for directories, diffs the listing to name the entry.
 - (void)installWatch:(JSValue *)host {
     __weak BerrryClaudeHost *weakSelf = self;
     _watches = [NSMutableDictionary dictionary];
     // -> [0, id] or [errno, 0, code, message]
     host[@"watchStart"] = ^NSArray *(NSString *path) {
         BerrryClaudeHost *s = weakSelf;
-        if (atomic_fetch_add(&gWatchFds, 1) >= WATCH_FD_CAP) {
-            atomic_fetch_sub(&gWatchFds, 1);
-            return @[@(EMFILE), @0, @"EMFILE", @"fs.watch: the app's watch budget is used up"];
-        }
-        int fd = open(FS(path), O_EVTONLY | O_CLOEXEC);
-        if (fd < 0) { int e = errno; atomic_fetch_sub(&gWatchFds, 1); return @[@(e), @0, @(errnoName(e)), @(strerror(e))]; }
-        dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, fd,
-            DISPATCH_VNODE_DELETE | DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_ATTRIB |
-            DISPATCH_VNODE_LINK | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_REVOKE,
-            dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
-        if (!src) { close(fd); atomic_fetch_sub(&gWatchFds, 1); return @[@(ENOMEM), @0, @"ENOMEM", @(strerror(ENOMEM))]; }
         int ident = ++s->_nextWatchId;
-        // The handler holds the source; cancelling (watchClose / host exit)
-        // releases the handler and so breaks the cycle.
-        dispatch_source_t me = src;
-        dispatch_source_set_event_handler(src, ^{
-            unsigned long flags = dispatch_source_get_data(me);
+        uint64_t token = BerrryJournalSubscribe(@(FS(path)), ^(unsigned long flags) {
             BerrryClaudeHost *h = weakSelf;
             if (flags && h) [h post:^{ [h emit:@"watch" id:@(ident) args:@[@(flags)]]; }];
         });
-        dispatch_source_set_cancel_handler(src, ^{ close(fd); atomic_fetch_sub(&gWatchFds, 1); });
-        s->_watches[@(ident)] = src;
-        dispatch_resume(src);
+        if (!token) return @[@(ENOENT), @0, @"ENOENT", @(strerror(ENOENT))];
+        s->_watches[@(ident)] = @(token);
         return @[@0, @(ident)];
     };
     host[@"watchClose"] = ^(int ident) {
         BerrryClaudeHost *s = weakSelf;
-        dispatch_source_t src = s->_watches[@(ident)];
-        if (!src) return;
+        NSNumber *token = s->_watches[@(ident)];
+        if (!token) return;
         [s->_watches removeObjectForKey:@(ident)];
-        dispatch_source_cancel(src);
+        BerrryJournalUnsubscribe(token.unsignedLongLongValue);
     };
 }
 
@@ -1724,7 +1726,7 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
         }
         [self cancelChildren];
         [self closeAllSockets];
-        for (dispatch_source_t w in _watches.allValues) dispatch_source_cancel(w);
+        for (NSNumber *token in _watches.allValues) BerrryJournalUnsubscribe(token.unsignedLongLongValue);
         [_watches removeAllObjects];
         [_session invalidateAndCancel];
         _session = nil; _dispatch = nil; _loop = nil;

@@ -190,6 +190,9 @@ targets:
       - CommandClaude.m
       - ClaudeHost/ClaudeHost.h
       - ClaudeHost/ClaudeHost.m
+      - ChangeJournal.h
+      - ChangeJournal.m
+      - CommandFds.m
       - path: ../../build/ios-resources/claude-host
         type: folder
         buildPhase: resources

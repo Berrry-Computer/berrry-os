@@ -25,7 +25,7 @@ clang -O2 -g -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION='"2026-06-04"' -I"$QJS" -I"$
   "$QJS/quickjs.c" "$QJS/libregexp.c" "$QJS/libunicode.c" "$QJS/cutils.c" "$QJS/dtoa.c" -lm -lz -lpthread
 clang -fobjc-arc -O2 -g -w -DBERRRY_CLAUDE_HOST=1 -I "$ROOT/hosts/ios/ClaudeHost" -I "$ROOT/hosts/ios" \
   "$ROOT/tools/ios/claude-host-mac.m" "$ROOT/hosts/ios/ClaudeHost/ClaudeHost.m" \
-  "$ROOT/hosts/ios/VirtualPaths.m" "$ROOT/tools/ios/vfs/berrry_vfs.c" \
+  "$ROOT/hosts/ios/VirtualPaths.m" "$ROOT/hosts/ios/ChangeJournal.m" "$ROOT/tools/ios/vfs/berrry_vfs.c" \
   -x c -DBERRRY_VFS_PREFIX "$ROOT/tools/ios/vfs/berrry_vfs_libc.c" \
   -framework Foundation -framework JavaScriptCore -framework Security -lz -lcompression -o "$W/bin/claude-host-jsc"
 # JSC only JITs with com.apple.security.cs.allow-jit (hardened runtime); an

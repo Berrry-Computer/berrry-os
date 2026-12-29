@@ -5929,6 +5929,42 @@ index a5b9eb2e68..914d7b9cfd 100644
              }
          }
      } else {
+diff --git a/codex-rs/file-watcher/src/lib.rs b/codex-rs/file-watcher/src/lib.rs
+index 1e2e22f08d..c7b49c5eb7 100644
+--- a/codex-rs/file-watcher/src/lib.rs
++++ b/codex-rs/file-watcher/src/lib.rs
+@@ -14,7 +14,13 @@ use std::time::Duration;
+ 
+ use notify::Event;
+ use notify::EventKind;
++// Berrry iOS: notify's kqueue backend opens an fd for every file and
++// directory it watches, and the app is one process with one fd limit shared
++// by every agent run (docs/ios-fd-budget.md). Poll instead: zero fds.
++#[cfg(not(target_os = "ios"))]
+ use notify::RecommendedWatcher;
++#[cfg(target_os = "ios")]
++type RecommendedWatcher = notify::PollWatcher;
+ use notify::RecursiveMode;
+ use notify::Watcher;
+ use tokio::runtime::Handle;
+@@ -389,9 +395,17 @@ impl FileWatcher {
+     pub fn new() -> notify::Result<Self> {
+         let (raw_tx, raw_rx) = mpsc::unbounded_channel();
+         let raw_tx_clone = raw_tx;
++        #[cfg(not(target_os = "ios"))]
+         let watcher = notify::recommended_watcher(move |res| {
+             let _ = raw_tx_clone.send(res);
+         })?;
++        #[cfg(target_os = "ios")]
++        let watcher = notify::PollWatcher::new(
++            move |res| {
++                let _ = raw_tx_clone.send(res);
++            },
++            notify::Config::default().with_poll_interval(Duration::from_secs(2)),
++        )?;
+         let inner = FileWatcherInner {
+             watcher,
+             watched_paths: HashMap::new(),
 diff --git a/codex-rs/http-client/Cargo.toml b/codex-rs/http-client/Cargo.toml
 index fa144cbb70..eada2c966b 100644
 --- a/codex-rs/http-client/Cargo.toml

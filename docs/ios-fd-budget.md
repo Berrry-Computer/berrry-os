@@ -1,7 +1,21 @@
 # iOS: one process, one fd budget
 
-Status: design, nothing implemented yet (December 2026). Follows `87e485e`
-(watch fd cap for Claude runs).
+Status (December 2026): steps 1, 2 and 3b are implemented; 2v and 2b are
+not. Follows `87e485e` (watch fd cap for Claude runs).
+
+```
+done  fds command            hosts/ios/CommandFds.m      `fds`, `fds -l`
+done  change journal         hosts/ios/ChangeJournal.m   Claude's fs.watch, 0 fds
+done  Codex PollWatcher      codex-ios-embedded.patch    notify polls on iOS, 2 s
+not   env.fs reports         (needs a BerrryHost hook)   the 2 s poll covers it
+not   2v vfs write reports   tools/ios/vfs               outside writers: 2 s poll
+not   2b shared kernel table                             not needed so far
+```
+
+Measured on the Mac Claude host, one recursive `fs.watch` of `os/` (310
+directories): 256 fds before (the budget's 160 dirs + 96 files), 0 after; a
+write from outside the run is seen after 1.8-2.1 s (was 0.26 s), writes the
+run makes itself within ~50 ms.
 
 ## The problem
 

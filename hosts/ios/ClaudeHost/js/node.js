@@ -978,8 +978,8 @@ fs.opendirSync = function (p) {
   return dir;
 };
 // ---- fs.watch / fs.watchFile / fs.promises.watch
-// fs.watch: native vnode sources (ClaudeHost.m installWatch; kqueue
-// semantics). A file watch maps the flags to 'change'/'rename'. A directory
+// fs.watch: native change-journal subscriptions (ClaudeHost.m installWatch;
+// kqueue-style flags). A file watch maps the flags to 'change'/'rename'. A directory
 // watch learns the entry name by diffing the listing, and also watches the
 // regular files in it (inotify reports their writes; kqueue on a directory
 // does not), within a budget: past it, only entry changes are seen and Claude
@@ -988,11 +988,11 @@ fs.opendirSync = function (p) {
 // Node does (libuv's fs_poll).
 var watchHandlers = G.__hostHandlers.watch || (G.__hostHandlers.watch = Object.create(null));
 var VN_DELETE = 1, VN_WRITE = 2, VN_EXTEND = 4, VN_ATTRIB = 8, VN_LINK = 0x10, VN_RENAME = 0x20, VN_REVOKE = 0x40;
-// Per run (child-file and directory watches across all its watchers). Every
-// Claude run in the app is a run in one process, and ClaudeHost.m caps the
-// watch fds of all of them together (WATCH_FD_CAP): a recursive watch of a
-// big checkout must not take the app's descriptors (EMFILE everywhere).
-var watchBudget = { files: 96, dirs: 160 };
+// Per run (child-file and directory watches across all its watchers). The
+// watches are change-journal subscriptions (ClaudeHost.m, ChangeJournal.h):
+// no fd each, one stat per watched path every 2 s, shared across runs. The
+// budget now only bounds that poll (~4000 stats per run at most).
+var watchBudget = { files: 2048, dirs: 2048 };
 var WATCH_SKIP_DIRS = { '.git': 1, 'node_modules': 1 };
 var WATCH_FILES_PER_DIR = 64;
 fs.__watchBudget = watchBudget; // test hook
