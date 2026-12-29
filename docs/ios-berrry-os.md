@@ -2859,6 +2859,124 @@ a `host` that is a `Host` alias in `~/.ssh/config` (all tested).
       passed when re-run alone. It does not touch git.
     - The device (`iphoneos`) framework also builds.
 
+#### ssh / scp (2026-12-29)
+
+`ssh` and `scp` are in-process terminal commands, like `rg` and `gh`. The
+protocol code is `hosts/ios/SshClient.c` (plain C over file descriptors);
+`hosts/ios/CommandSsh.m` gives it the job's streams, `HOME`, size, raw mode
+and cancellation. libssh2 is not linked: `SshClient.c` dlopens the
+`libssh2.framework` (1.11.0, OpenSSL 1.1.1w) the app already embeds for
+native curl, and takes only its types from that framework's headers
+(`HEADER_SEARCH_PATHS` in `hosts/ios/project.yml`). A build without native
+curl (`BERRRY_CURL_NATIVE=0`) has neither command. `ssh-keygen` is lg2's
+(see "SSH remotes" above). lg2's `~/.ssh/config` reader and known_hosts code
+are compiled into `lg2.framework` and not exported, so `SshClient.c` has its
+own, written to behave the same.
+
+```
+ssh [-46nqTtVv] [-e char] [-F config] [-i identity] [-l user] [-o Opt=val] [-p port]
+    [user@]host|ssh://[user@]host[:port] [command ...]
+scp [-BpqrvC] [-F config] [-i identity] [-o Opt=val] [-P port] source ... target
+```
+
+- `ssh host` opens a login shell with a PTY (`TERM` from the job, or
+  `xterm-256color` when it is unset or `dumb`; the terminal's columns and
+  rows). The terminal goes into raw mode for the session, so Ctrl-C, Ctrl-D,
+  Tab and arrow keys go to the remote. A resize is sent to the remote
+  (`resizeHandler` -> a pipe the poll loop watches). It exits with the
+  remote's exit status and prints `Connection to host closed.`
+- `ssh host cmd args`: the words are joined with spaces and run with `exec`,
+  no PTY (`-t` forces one). Remote stdout and stderr go to the job's stdout
+  and stderr; stdin is forwarded until EOF (`-n`: none). Exit status as
+  OpenSSH: the remote's, 255 for connection, host key or login failures or a
+  remote signal, 130 when cancelled.
+- Escape: `~.` after a newline disconnects, `~?` lists escapes, `~~` sends a
+  `~`. `-e none` or `EscapeChar none` turns it off.
+- Ctrl-C: in raw mode the terminal passes it on; three Ctrl-C in a row still
+  cancel the job (TerminalSession's rule for stuck raw programs), so a remote
+  program that eats Ctrl-C can be left with Ctrl-C three times.
+- Agents (Claude's or Codex's Bash tool): stdin is not the terminal, so ssh
+  runs in BatchMode. It never prompts: an unknown host key, a password or an
+  encrypted key fails at once with a message. `ssh host 'uname -a'` works
+  with a key the server accepts and a known host.
+- Config: `~/.ssh/config` (the same file git reads; `-F` for another).
+  `Host` with several patterns, `*`/`?` globs, `!` negation; `Keyword value`
+  or `Keyword=value`, quoted values; the first value wins and `IdentityFile`
+  accumulates; `-o`, `-p`, `-l` and `-i` beat the file. Read: `HostName`
+  (with `%h`), `User`, `Port`, `IdentityFile` (`~`, `%d %h %n %p %r %u %%`;
+  a relative path is taken under `~/.ssh`, as lg2 does), `UserKnownHostsFile`,
+  `StrictHostKeyChecking`, `BatchMode`, `ServerAliveInterval`,
+  `ConnectTimeout`, `RequestTTY`, `PubkeyAuthentication`,
+  `PasswordAuthentication`, `KbdInteractiveAuthentication`,
+  `NumberOfPasswordPrompts`, `EscapeChar`, `LogLevel` (QUIET/FATAL/ERROR
+  hide the "Permanently added" warning). As in lg2, `Match` never matches,
+  `Include` is skipped, every other keyword is ignored. `~` is the job's
+  `$SSH_HOME`, else `$HOME`.
+- Auth order: public keys first: `-i` files, then the config's
+  `IdentityFile`s, in order; only when neither names one, `~/.ssh/id_ed25519`,
+  `id_ecdsa`, `id_rsa` (git's order). Missing files are skipped. An
+  encrypted key asks for its passphrase on the terminal (skipped in
+  BatchMode). Then keyboard-interactive, then password, each up to 3 tries,
+  read from the terminal in raw mode with echo off (Ctrl-C gives up). The
+  login user is `user@`, else `-l`, else `User`, else `$USER`.
+- Host keys: every `UserKnownHostsFile`, default `~/.ssh/known_hosts`,
+  hashed entries included. Lines libssh2 cannot use are skipped, as in lg2
+  (markers, `sk-*`, keys whose blob is not of the named type); `@revoked`
+  keys are refused. Each line goes to `libssh2_knownhost_readline` with a
+  newline: libssh2 drops a line's last byte, and on a last line without one
+  that byte is the key's final base64 character, so the key never matches
+  (found here; `ssh` showed github.com as changed on its second connection).
+  - The key types already listed for the host are asked for first (OpenSSH
+    does the same), so a host known by its ECDSA key is not "new" when the
+    server prefers Ed25519.
+  - Unknown host, default `StrictHostKeyChecking ask`: prints
+    `ED25519 key fingerprint is SHA256:...` (base64, no padding, as OpenSSH)
+    and asks `yes/no/[fingerprint]`; yes appends `host type key`
+    (`[host]:port` off port 22) to the first file, creating `~/.ssh` (0700)
+    and the file (0600), never rewriting it. In BatchMode it fails and says to
+    use `-o StrictHostKeyChecking=accept-new`. `accept-new` and `no` add
+    without asking; `yes` refuses.
+  - Changed key: OpenSSH's "REMOTE HOST IDENTIFICATION HAS CHANGED" banner,
+    the new fingerprint and the file to edit, then exit 255. Only
+    `StrictHostKeyChecking no` connects anyway; the file is left alone.
+- Non-blocking libssh2 throughout: connect (with `ConnectTimeout`, default
+  30 s), handshake and login poll the socket in 250 ms slices and stop on
+  cancel or after 60 s without progress. The session loop polls the socket,
+  stdin and the resize pipe. Keepalive: `ServerAliveInterval`, default 30 s
+  (OpenSSH's default is off; mobile NATs drop idle flows). `LANG` is sent
+  with an `env` request; servers that do not accept it ignore it.
+- `scp` copies over SFTP, as OpenSSH 9's scp does by default (the server
+  needs the sftp subsystem). Upload: `scp a b host:dir/`; download:
+  `scp host:f .`, `scp host:~/a host:b dir/`; `-r` directories both ways,
+  `-p` keeps modes and times, `scp://[user@]host[:port]/path` works. A remote
+  path is relative to the login directory (`~/` is stripped). Not supported:
+  remote globs (`host:*.txt`), remote-to-remote copies, `-l`/`-c`/`-S`/`-J`,
+  a progress meter.
+- Not supported: agent forwarding, ssh-agent, port forwarding (`-L`, `-R`,
+  `-D`), `ProxyJump`/`ProxyCommand` (`-J`), multiplexing (`-S`, `-O`), X11,
+  host certificates, `sk-*` keys, `SendEnv`/`SetEnv` (only `LANG`), and
+  `Match`/`Include`. Each unsupported flag fails with a message instead of
+  being ignored.
+- Tested (2026-12-29) on the Mac: the same `SshClient.c` built into a small
+  harness (real terminal, `cfmakeraw`, SIGWINCH -> the resize pipe) against
+  Homebrew libssh2 1.11.1, with ASan + UBSan, and driven through `script`
+  for a terminal:
+  - github.com with a throwaway home: BatchMode refusing the unknown host,
+    accept-new recording it, the second connection matching, a corrupted key
+    refused with the banner, a known_hosts full of unsupported lines, the
+    known-type preference (Ed25519 listed -> Ed25519 used), `Host` alias with
+    `%h`, `!` negation, `?` glob, quoted pattern, a missing `IdentityFile`
+    skipped, `Match` ignored, a throwaway key offered and refused, the
+    "no key: run ssh-keygen" hint.
+  - test.rebex.net (Rebex's public test server, `demo`/`password`):
+    keyboard-interactive and password login, `exec` with output and exit
+    status 127, an interactive shell (`ls`, `pwd`, `exit`), `~?` and `~.`,
+    scp download of one file, of two to a directory, and `-r` of a
+    directory, and an upload refused with "Permission denied" (the server is
+    read-only).
+  - Not tested: a successful upload, encrypted keys, resize against a live
+    server, anything on a device (the app builds; nothing was installed).
+
 ### Links, sharing and other apps (2026-10-18)
 
 - `berrry://app.foo@full` opens that app from Shortcuts, Safari, Messages or

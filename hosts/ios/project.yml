@@ -22,6 +22,8 @@ settings:
       - $(SRCROOT)/../../engine
       - $(SRCROOT)/../android/jni
       - $(SRCROOT)/../../engine/vendor/harfbuzz/src
+      # libssh2.h for SshClient.c (types only: the library is dlopen'd).
+      - $(SRCROOT)/../../build/curl-native-products/Debug-$(PLATFORM_NAME)/libssh2.framework/Headers
     GCC_PREPROCESSOR_DEFINITIONS:
       - $(inherited)
       - _GNU_SOURCE
@@ -208,6 +210,10 @@ targets:
       - ChangeJournal.h
       - ChangeJournal.m
       - CommandFds.m
+      # `ssh` / `scp` on the embedded libssh2.framework (dlopen'd).
+      - SshClient.h
+      - SshClient.c
+      - CommandSsh.m
       - path: ../../build/ios-resources/claude-host
         type: folder
         buildPhase: resources
