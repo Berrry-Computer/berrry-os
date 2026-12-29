@@ -713,8 +713,10 @@ function drawBellBanner(ctx, env, b, y) {
 function parseCodexRolloutName(fn) {
     var m = /^rollout-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/.exec(fn);
     if (!m) return null;
-    var iso = m[1] + '-' + m[2] + '-' + m[3] + 'T' + m[4] + ':' + m[5] + ':' + m[6] + 'Z';
-    var ts = Date.parse(iso);
+    // Codex names rollouts in LOCAL time (rollout-2026-12-28T21-39-59 is
+    // 05:39:59Z in PST); read as UTC every new session looked hours old and
+    // the detector never bound one.
+    var ts = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
     if (!ts) return null;
     return { id: m[7], ts: ts };
 }

@@ -110,7 +110,43 @@ function agentOf(env, cart) {
   var s = env.state;
   if (!s.agents) s.agents = {};
   if (s.agent) { if (!s.agents[cart]) s.agents[cart] = s.agent; s.agent = null; }
+  for (var k in s.agents) codexId(env, s.agents[k]);
   return s.agents[cart] || null;
+}
+
+// The session a cart without its own picks up: the newest one that can be
+// resumed (an agent that made this cart in another cart's session).
+function latestAgent(env) {
+  var s = env.state, best = null;
+  for (var k in s.agents || {}) {
+    var a = s.agents[k];
+    if (a && a.sessionId && (!best || (a.ts || 0) > (best.ts || 0))) best = a;
+  }
+  return best;
+}
+
+// Codex mints its own thread id. Take it from the rollout Codex writes when
+// the session starts: $CODEX_HOME/sessions/Y/M/D/rollout-<local time>-<id>
+// .jsonl, the one closest after the hand-off (within two minutes).
+function codexId(env, a) {
+  if (!a || a.provider !== 'codex' || a.sessionId || !a.ts) return;
+  if (a.idScan && Date.now() - a.idScan < 5000) return;
+  a.idScan = Date.now();
+  var root = AGENTS.sessionsDir(env, 'codex');
+  if (!root || !env.fs || !env.fs.readDir) return;
+  var best = null, bestD = 120001, seen = {};
+  [a.ts, a.ts + 120000].forEach(function (t) {
+    var d = new Date(t), dir = root + '/' + d.getFullYear() + '/' + pad2(d.getMonth() + 1) + '/' + pad2(d.getDate());
+    if (seen[dir]) return;
+    seen[dir] = 1;
+    (env.fs.readDir(dir) || []).forEach(function (name) {
+      var m = /^rollout-(\d{4})-(\d\d)-(\d\d)T(\d\d)-(\d\d)-(\d\d)-([0-9a-f-]{36})\.jsonl$/.exec(name);
+      if (!m) return;
+      var diff = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() - a.ts;
+      if (diff >= -5000 && diff < bestD) { bestD = diff; best = m[7]; }
+    });
+  });
+  if (best) { a.sessionId = best; a.key = 'codex:' + best; }
 }
 
 // The tab a session runs in, from the terminal's sessionTabs.
@@ -136,6 +172,7 @@ function resumeAgent(env, a) {
 function openAgent(env, fresh) {
   var s = env.state, m = Forth.boot(env);
   var a = agentOf(env, m.name);
+  if (!a && !fresh && (a = latestAgent(env))) s.agents[m.name] = a;
   s.splitCart = m.name;
   _revived[m.name] = true;
   if (fresh || !a) {
@@ -727,7 +764,11 @@ module.exports = {
   render: function (ctx, env) {
     var s = env.state, m = Forth.boot(env), W = env.w, H = env.h;
     ctx.clear(THEME.bg);
-    var top = drawHeader(ctx, env, 'ForthStation');
+    // No app header: the faceplate's brand strip is the title bar (Back is
+    // a key on it), so the console starts under the status bar / notch.
+    if (typeof setAppTask === 'function') setAppTask(env, 'ForthStation');
+    var showBack = !isEmbedded(env) && !atStandaloneRoot(env);
+    var top = uiHeaderTopInset(env) + Math.floor(GAP / 2);
     var game = { x: 0, y: top, w: W, h: H - top }, term = null;
     if (s.split) {
       if (W >= H) {
@@ -746,15 +787,22 @@ module.exports = {
     var face = plate(ctx, env, { x: game.x + GAP, y: game.y, w: game.w - GAP * 2, h: game.h - GAP });
     var running = !m.paused && !m.halted && m.lookup('update') >= 0;
     ctx.setColor(THEME.ink);
-    var lx = lamp(ctx, env, face.x + face.w, face.y, m.halted, 'HALT');
-    lx = lamp(ctx, env, lx, face.y, running, m.paused ? 'PAUSE' : 'RUN');
+    var rowH = showBack ? uiTouchSize(env, 40, { min: 36, max: 56 }) : FONT.label + GAP;
+    var ty = face.y + Math.floor((rowH - FONT.label) / 2), bx = face.x;
+    if (showBack) {
+      var bkW = Math.round(rowH * 1.4);
+      capKey(ctx, env, '◀', face.x, face.y, bkW, rowH, 'back_btn', false);
+      bx += bkW + GAP;
+    }
+    var lx = lamp(ctx, env, face.x + face.w, ty, m.halted, 'HALT');
+    lx = lamp(ctx, env, lx, ty, running, m.paused ? 'PAUSE' : 'RUN');
     ctx.setFont(FONT.label, 'bold');
-    ctx.fillText('FORTHSTATION 16', face.x, face.y, Math.max(10, lx - face.x - GAP));
+    ctx.fillText('FORTHSTATION 16', bx, ty, Math.max(10, lx - bx - GAP));
     var bw0 = ctx.measureText('FORTHSTATION 16 ').width;
     ctx.setFont(FONT.label, 'mono');
-    if (face.x + bw0 + ctx.measureText('· BERRRFORTH').width < lx - GAP) ctx.fillText('· BERRRFORTH', face.x + bw0, face.y);
+    if (bx + bw0 + ctx.measureText('· BERRRFORTH').width < lx - GAP) ctx.fillText('· BERRRFORTH', bx + bw0, ty);
     var tabH = uiTouchSize(env, 44, { min: 40, max: 72 });
-    var inner = { x: face.x, y: face.y + FONT.label + GAP * 2, w: face.w, h: 0 };
+    var inner = { x: face.x, y: face.y + rowH + GAP, w: face.w, h: 0 };
     inner.h = face.y + face.h - tabH - GAP * 2 - inner.y;
     var keys = TABS.map(function (t) { return { label: t[1].toUpperCase(), id: 'tab:' + t[0], on: s.tab === t[0] }; });
     keys.push({ label: 'AI', id: 'ai', on: s.split });
@@ -785,6 +833,7 @@ module.exports = {
       // the terminal behind the glass. It runs to the screen's bottom edge,
       // which the terminal's soft-keyboard math assumes.
       var a = agentOf(env, m.name);
+      if (!a && (a = latestAgent(env))) s.agents[m.name] = a;
       if (s.splitCart !== m.name) {
         // Another cart is in the slot: show its session, if it has one.
         s.splitCart = m.name;

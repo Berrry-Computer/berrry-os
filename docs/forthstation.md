@@ -53,6 +53,12 @@ a cart hands off a new session for the default agent
 (`AGENTS.defaultProvider`) with a prompt that names the cart and explains
 `vibe-data forth`. After that the AI button brings that session back (it
 switches to the session's live tab, or resumes it), and New replaces it.
+A cart without a session of its own picks up the newest resumable one (the
+agent that made a cart usually ran in another cart's session); New gives it
+a dedicated one. Codex mints its own thread id: ForthStation takes it from the
+rollout Codex writes at start ($CODEX_HOME/sessions/Y/M/D/rollout-<local
+time>-<id>.jsonl, the closest one after the hand-off).
+
 The sessions are in env.state, so they outlive the app: after a restart, the
 split (if it was open) resumes the cart's session on its first frame, once
 per process.
@@ -68,6 +74,9 @@ keyboard. A focused pane gets a black frame. Hardware keys go to whichever
 side was tapped last: the pane, or the game (its pad, keys and REPL field).
 
 ## The faceplate
+
+There is no app header: the brand strip is the title bar, with Back as a
+cassette key (`back_btn`) and the RUN/HALT lamps, right under the status bar.
 
 The UI is drawn as hardware, in the radio's idiom (`app.music` Dial,
 `dial.js`): a thick rounded black plate with screws, a mono brand strip with
