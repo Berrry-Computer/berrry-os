@@ -4,8 +4,8 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 CODEX_SOURCE="$ROOT/build/codex-src"
-CODEX_TAG=rust-v0.164.0
-CODEX_REV=6aaac694803004a63c6f393d153c96d22521a6b9  # commit of tag rust-v0.164.0 (tag object fe3b2945)
+CODEX_TAG=rust-v0.180.0
+CODEX_REV=cc8ab2ea5654c15673ca3095fee461c88429a0c3  # commit of tag rust-v0.180.0 (tag object 3faccb32)
 PATCH="$ROOT/tools/ios/patches/codex-ios-embedded.patch"
 mkdir -p "$ROOT/build"
 if [[ ! -d "$CODEX_SOURCE/.git" ]]; then
@@ -14,6 +14,7 @@ if [[ ! -d "$CODEX_SOURCE/.git" ]]; then
 fi
 if [[ "$(git -C "$CODEX_SOURCE" rev-parse HEAD)" != "$CODEX_REV" ]]; then
   echo "Codex checkout is not at $CODEX_TAG ($CODEX_REV); leaving it unchanged." >&2
+  echo "After a version bump, move $CODEX_SOURCE (and build/codex-ios-{mxc,crossterm}) aside." >&2
   exit 1
 fi
 # Idempotent: apply once, verify on later runs.
@@ -27,7 +28,7 @@ fi
 # compile for iOS at this rev: two call sites name a module gated to
 # Windows/Linux/macOS. The Codex patch points [patch."https://github.com/microsoft/mxc"]
 # at this patched copy (outside the codex-rs workspace on purpose).
-MXC_REV=b21120168d70befe12356411423266bfef168446  # Cargo.toml rev of mxc-sdk in rust-v0.164.0
+MXC_REV=d666552e8d88074f337ac522973341221f5f15cb  # Cargo.toml rev of mxc-sdk in rust-v0.180.0
 MXC_SOURCE="$ROOT/build/codex-ios-mxc"
 MXC_PATCH="$ROOT/tools/ios/patches/mxc-sdk-ios.patch"
 if [[ ! -d "$MXC_SOURCE/.git" ]]; then
@@ -50,7 +51,7 @@ fi
 # its process-wide event reader and raw-mode state per Codex run, since the
 # app runs several Codex invocations in one process. The Codex patch points
 # [patch.crates-io] crossterm at this copy.
-CROSSTERM_REV=ed1cdab335221515706178d68495bba2aed1924f  # [patch.crates-io] rev in rust-v0.164.0
+CROSSTERM_REV=dba8a0c326f197ff20ad2653cbecd736eb8374d0  # [patch.crates-io] rev in rust-v0.180.0
 CROSSTERM_SOURCE="$ROOT/build/codex-ios-crossterm"
 CROSSTERM_PATCH="$ROOT/tools/ios/patches/crossterm-ios.patch"
 if [[ ! -d "$CROSSTERM_SOURCE/.git" ]]; then

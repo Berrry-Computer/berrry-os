@@ -6,7 +6,7 @@
 # Usage: build-codex-framework.sh [iphonesimulator|iphoneos]
 # Env: CODEX_PROFILE (default dev-small: codex's own no-debug-info, stripped
 # profile; plain dev keeps line tables and needs ~25 GB of target dir per SDK),
-# CODEX_TOOLCHAIN (default 1.95.0).
+# CODEX_TOOLCHAIN (default: the channel in codex-rs/rust-toolchain.toml).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 bash "$ROOT/tools/ios/fetch-codex.sh"
@@ -17,7 +17,9 @@ case "$SDK" in
   *) echo 'Expected iphonesimulator or iphoneos' >&2; exit 2 ;;
 esac
 PROFILE="${CODEX_PROFILE:-dev-small}"
-TOOLCHAIN="${CODEX_TOOLCHAIN:-1.95.0}"
+# Codex pins its toolchain in codex-rs/rust-toolchain.toml (1.99.1 for 0.180;
+# 0.180 uses VecDeque APIs that 1.95 lacks).
+TOOLCHAIN="${CODEX_TOOLCHAIN:-$(sed -n 's/^channel = "\(.*\)"/\1/p' "$ROOT/build/codex-src/codex-rs/rust-toolchain.toml")}"
 rustup +"$TOOLCHAIN" target add "$TARGET" >/dev/null
 OUT_PROFILE="$PROFILE"; [[ "$PROFILE" == dev ]] && OUT_PROFILE=debug
 TARGET_DIR="$ROOT/build/codex-target"

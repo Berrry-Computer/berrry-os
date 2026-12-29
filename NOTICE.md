@@ -95,9 +95,9 @@ Notes:
 | Alpine Linux minirootfs (armv7, Kindle terminal userland) | `hosts/kindle/prepare-alpine-rootfs.sh` | MIT (Alpine base); individual packages vary | https://alpinelinux.org/ |
 | Codex CLI 0.164.0 (Android aarch64-musl artifact) | `scripts/install-codex.sh` | Apache-2.0 | https://github.com/openai/codex |
 | Codex CLI 0.164.0 (ARMv7 cross build, tag `rust-v0.164.0`) | `hosts/kindle/build-codex-armv7.sh` | Apache-2.0 | https://github.com/openai/codex |
-| Codex CLI 0.164.0 (codex-rs source, iOS embedded framework, experimental) | `tools/ios/fetch-codex.sh`, `tools/ios/build-codex-framework.sh`, `tools/ios/patches/codex-ios-embedded.patch` | Apache-2.0 (Codex) plus its crates.io dependencies (mostly MIT/Apache-2.0) | https://github.com/openai/codex |
-| mxc-sdk (Microsoft MXC, commit `b2112016`, a git dependency of Codex 0.164; patched for iOS) | `tools/ios/fetch-codex.sh`, `tools/ios/patches/mxc-sdk-ios.patch` | MIT | https://github.com/microsoft/mxc |
-| crossterm (openai-oss-forks/crossterm, commit `ed1cdab3`, Codex's pinned fork; patched for iOS) | `tools/ios/fetch-codex.sh`, `tools/ios/patches/crossterm-ios.patch` | MIT | https://github.com/openai-oss-forks/crossterm |
+| Codex CLI 0.180.0 (codex-rs source, iOS embedded framework, experimental) | `tools/ios/fetch-codex.sh`, `tools/ios/build-codex-framework.sh`, `tools/ios/patches/codex-ios-embedded.patch` | Apache-2.0 (Codex) plus its crates.io dependencies (mostly MIT/Apache-2.0) | https://github.com/openai/codex |
+| mxc-sdk (Microsoft MXC, commit `d666552e`, a git dependency of Codex 0.180 (iOS build); patched for iOS) | `tools/ios/fetch-codex.sh`, `tools/ios/patches/mxc-sdk-ios.patch` | MIT | https://github.com/microsoft/mxc |
+| crossterm (openai-oss-forks/crossterm, commit `dba8a0c3`, Codex 0.180's pinned fork; patched for iOS) | `tools/ios/fetch-codex.sh`, `tools/ios/patches/crossterm-ios.patch` | MIT | https://github.com/openai-oss-forks/crossterm |
 | libgit2 1.9.0 + lg2 (holzschu/libgit2 iOS fork, source; iOS `git`/`lg2` command framework) | `tools/ios/build-lg2-framework.sh`, `tools/ios/patches/lg2-berrry.patch` | GPL-2.0 with linking exception (libgit2); CC0 (lg2 `examples/`); bundled sha1dc (MIT), llhttp (MIT), PCRE (BSD-3-Clause), xdiff (LGPL-2.1+); all in libgit2's `COPYING` | https://github.com/holzschu/libgit2 |
 | OpenSSL 3.5.9 (libcrypto only, static, linked into the iOS `lg2.framework` for libssh2) | `tools/ios/build-lg2-framework.sh` (release tarball, SHA-256 pinned) | Apache-2.0 | https://github.com/openssl/openssl |
 | libssh2 1.11.1 (static, linked into the iOS `lg2.framework` for `ssh://` remotes) | `tools/ios/build-lg2-framework.sh` (release tarball, SHA-256 pinned) | BSD-3-Clause | https://libssh2.org/ |
@@ -243,8 +243,8 @@ cwd to an absolute path snapshot for the host command API.
 Its optional pipeline callback submits all stages as one Berrry job and reuses
 the process adapter's wait/cancel ownership contract; the original three-entry
 process callback structure is unchanged.
-The experimental iOS Codex build fetches OpenAI Codex tag `rust-v0.164.0`
-(commit `6aaac694803004a63c6f393d153c96d22521a6b9`, Apache-2.0) into the ignored
+The experimental iOS Codex build fetches OpenAI Codex tag `rust-v0.180.0`
+(commit `cc8ab2ea5654c15673ca3095fee461c88429a0c3`, Apache-2.0) into the ignored
 `build/codex-src` and applies `tools/ios/patches/codex-ios-embedded.patch`:
 an iOS process backend in `codex-utils-pty` that hands every child command to
 the host's `berrry_process_*` API, an exported C entry point in the `cli`
@@ -256,9 +256,9 @@ terminal state and Ctrl-C flag, so several run at once). The patch also gives
 Codex's code mode a QuickJS backend run in-process on iOS (no V8 there): it
 adds the crates.io `rquickjs` 0.14 family (`rquickjs`, `-core`, `-macro`,
 `-sys`; MIT), and `rquickjs-sys` compiles the QuickJS C sources it bundles
-(MIT) into the framework. Codex 0.164 depends on Microsoft's mxc-sdk (MIT) by git; the script
+(MIT) into the framework. Codex 0.180 depends on Microsoft's mxc-sdk (MIT) by git; the script
 clones it at the pinned commit into the ignored `build/codex-ios-mxc`, applies
-`tools/ios/patches/mxc-sdk-ios.patch` (two call sites gated off on iOS), and
+`tools/ios/patches/mxc-sdk-ios.patch` (three call sites gated off on iOS), and
 Codex's Cargo `[patch]` table points at that copy. The same is done for
 Codex's crossterm fork (MIT) in `build/codex-ios-crossterm` with
 `tools/ios/patches/crossterm-ios.patch` (its event reader and raw-mode state

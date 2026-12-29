@@ -1,964 +1,1019 @@
 diff --git a/codex-rs/Cargo.lock b/codex-rs/Cargo.lock
-index 1eb38f3286..1e6572ac65 100644
+index 84246a1b2a..5003dc125a 100644
 --- a/codex-rs/Cargo.lock
 +++ b/codex-rs/Cargo.lock
-@@ -265,7 +265,7 @@ version = "1.1.5"
- source = "registry+https://github.com/rust-lang/crates.io-index"
- checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
- dependencies = [
-- "windows-sys 0.60.2",
-+ "windows-sys 0.61.2",
- ]
- 
- [[package]]
-@@ -276,7 +276,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
- dependencies = [
-  "anstyle",
-  "once_cell_polyfill",
-- "windows-sys 0.60.2",
-+ "windows-sys 0.61.2",
- ]
- 
- [[package]]
-@@ -287,7 +287,7 @@ checksum = "2a4385e2e34eb35d6b3efe798b9eb88096925d87726c0798709bf56d9ed84af3"
+@@ -295,7 +295,7 @@ checksum = "2a4385e2e34eb35d6b3efe798b9eb88096925d87726c0798709bf56d9ed84af3"
  
  [[package]]
  name = "app_test_support"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "base64 0.22.1",
-@@ -1888,7 +1888,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-agent-extension"
--version = "0.0.0"
-+version = "0.164.0"
- dependencies = [
-  "anyhow",
-  "codex-core",
-@@ -1900,7 +1900,7 @@ dependencies = [
+@@ -1972,7 +1972,7 @@ dependencies = [
  
  [[package]]
  name = "codex-agent-graph-store"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-protocol",
   "codex-state",
-@@ -1915,7 +1915,7 @@ dependencies = [
+@@ -1987,7 +1987,7 @@ dependencies = [
  
  [[package]]
  name = "codex-agent-identity"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "base64 0.22.1",
-@@ -1935,7 +1935,7 @@ dependencies = [
+@@ -2007,7 +2007,7 @@ dependencies = [
  
  [[package]]
  name = "codex-agent-message-board-client"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "chrono",
-@@ -1958,7 +1958,7 @@ dependencies = [
+@@ -2030,7 +2030,7 @@ dependencies = [
  
  [[package]]
  name = "codex-agent-message-board-extension"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
-  "codex-extension-api",
-  "codex-message-board",
-@@ -1972,7 +1972,7 @@ dependencies = [
+  "codex-agent-message-board-client",
+  "codex-config",
+@@ -2049,7 +2049,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-agent-message-board-host"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "chrono",
+  "codex-agent-message-board-client",
+@@ -2066,7 +2066,7 @@ dependencies = [
  
  [[package]]
  name = "codex-agent-roles"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-config",
   "codex-file-system",
-@@ -1985,7 +1985,7 @@ dependencies = [
+@@ -2079,7 +2079,7 @@ dependencies = [
  
  [[package]]
  name = "codex-analytics"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-app-server-protocol",
-  "codex-git-utils",
-@@ -2008,7 +2008,7 @@ dependencies = [
+  "codex-features",
+@@ -2108,7 +2108,7 @@ dependencies = [
  
  [[package]]
  name = "codex-ansi-escape"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "ansi-to-tui",
   "pretty_assertions",
-@@ -2019,7 +2019,7 @@ dependencies = [
+@@ -2119,7 +2119,7 @@ dependencies = [
  
  [[package]]
  name = "codex-api"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "assert_matches",
-@@ -2057,7 +2057,7 @@ dependencies = [
+@@ -2160,7 +2160,7 @@ dependencies = [
  
  [[package]]
  name = "codex-app-server"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "app_test_support",
-@@ -2175,7 +2175,7 @@ dependencies = [
+@@ -2287,7 +2287,7 @@ dependencies = [
  
  [[package]]
  name = "codex-app-server-client"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
+  "codex-api",
   "codex-app-server",
-  "codex-app-server-protocol",
-@@ -2202,7 +2202,7 @@ dependencies = [
+@@ -2329,7 +2329,7 @@ dependencies = [
  
  [[package]]
  name = "codex-app-server-daemon"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "blake3",
-@@ -2232,7 +2232,7 @@ dependencies = [
+@@ -2362,7 +2362,7 @@ dependencies = [
  
  [[package]]
  name = "codex-app-server-protocol"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
-  "codex-app-server-protocol-noop-macros",
-@@ -2266,11 +2266,11 @@ dependencies = [
+  "base64 0.22.1",
+@@ -2400,11 +2400,11 @@ dependencies = [
  
  [[package]]
  name = "codex-app-server-protocol-noop-macros"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
+ 
+ [[package]]
+ name = "codex-app-server-remote-client"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "codex-app-server-protocol",
+  "codex-uds",
+@@ -2424,7 +2424,7 @@ dependencies = [
  
  [[package]]
  name = "codex-app-server-test-client"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "clap",
-@@ -2292,7 +2292,7 @@ dependencies = [
+@@ -2447,7 +2447,7 @@ dependencies = [
  
  [[package]]
  name = "codex-app-server-transport"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
+  "anyhow",
   "axum",
-  "base64 0.22.1",
-@@ -2335,7 +2335,7 @@ dependencies = [
+@@ -2498,7 +2498,7 @@ dependencies = [
  
  [[package]]
  name = "codex-apply-patch"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "assert_cmd",
-@@ -2355,7 +2355,7 @@ dependencies = [
+@@ -2519,7 +2519,7 @@ dependencies = [
  
  [[package]]
  name = "codex-arg0"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "codex-apply-patch",
-@@ -2378,7 +2378,7 @@ dependencies = [
+@@ -2543,7 +2543,7 @@ dependencies = [
  
  [[package]]
  name = "codex-async-utils"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "pretty_assertions",
   "rand 0.9.3",
-@@ -2388,7 +2388,7 @@ dependencies = [
+@@ -2553,7 +2553,7 @@ dependencies = [
  
  [[package]]
  name = "codex-attachment-store"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "pretty_assertions",
   "serde",
-@@ -2398,7 +2398,7 @@ dependencies = [
+@@ -2563,7 +2563,7 @@ dependencies = [
  
  [[package]]
  name = "codex-aws-auth"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "aws-config",
   "aws-credential-types",
-@@ -2424,7 +2424,7 @@ dependencies = [
+@@ -2589,7 +2589,7 @@ dependencies = [
  
  [[package]]
  name = "codex-backend-client"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
-  "codex-api",
-@@ -2444,7 +2444,7 @@ dependencies = [
+  "base64 0.22.1",
+@@ -2616,7 +2616,7 @@ dependencies = [
  
  [[package]]
  name = "codex-backend-openapi-models"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "serde",
   "serde_json",
-@@ -2453,7 +2453,7 @@ dependencies = [
+@@ -2625,7 +2625,7 @@ dependencies = [
  
  [[package]]
  name = "codex-build-info"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-install-context",
   "pretty_assertions",
-@@ -2466,7 +2466,7 @@ dependencies = [
+@@ -2638,7 +2638,7 @@ dependencies = [
  
  [[package]]
  name = "codex-bwrap"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "cc",
   "libc",
-@@ -2475,7 +2475,7 @@ dependencies = [
+@@ -2647,7 +2647,7 @@ dependencies = [
  
  [[package]]
  name = "codex-chatgpt"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
-  "clap",
-@@ -2497,12 +2497,13 @@ dependencies = [
+  "base64 0.22.1",
+@@ -2671,13 +2671,14 @@ dependencies = [
  
  [[package]]
  name = "codex-cli"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "app_test_support",
   "assert_cmd",
   "assert_matches",
+  "base64 0.22.1",
 + "cc",
   "chrono",
   "clap",
   "clap_complete",
-@@ -2518,6 +2519,8 @@ dependencies = [
-  "codex-chatgpt",
+@@ -2690,6 +2691,8 @@ dependencies = [
+  "codex-arg0",
+  "codex-build-info",
   "codex-cloud-config",
-  "codex-cloud-tasks",
 + "codex-code-mode",
 + "codex-code-mode-host",
   "codex-config",
   "codex-core",
   "codex-core-plugins",
-@@ -2601,7 +2604,7 @@ dependencies = [
+@@ -2777,7 +2780,7 @@ dependencies = [
  
  [[package]]
  name = "codex-client"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-http-client",
   "eventsource-stream",
-@@ -2615,7 +2618,7 @@ dependencies = [
+@@ -2791,7 +2794,7 @@ dependencies = [
  
  [[package]]
  name = "codex-cloud-client"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "async-stream",
-@@ -2639,7 +2642,7 @@ dependencies = [
+@@ -2823,7 +2826,7 @@ dependencies = [
  
  [[package]]
  name = "codex-cloud-config"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "base64 0.22.1",
   "chrono",
-@@ -2665,7 +2668,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-cloud-tasks"
--version = "0.0.0"
-+version = "0.164.0"
- dependencies = [
-  "anyhow",
-  "chrono",
-@@ -2698,7 +2701,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-cloud-tasks-client"
--version = "0.0.0"
-+version = "0.164.0"
- dependencies = [
-  "anyhow",
-  "chrono",
-@@ -2713,7 +2716,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-cloud-tasks-mock-client"
--version = "0.0.0"
-+version = "0.164.0"
- dependencies = [
-  "chrono",
-  "codex-cloud-tasks-client",
-@@ -2722,7 +2725,7 @@ dependencies = [
+@@ -2853,7 +2856,7 @@ dependencies = [
  
  [[package]]
  name = "codex-code-mode"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-code-mode-protocol",
   "codex-http-client",
-@@ -2746,7 +2749,7 @@ dependencies = [
+@@ -2877,7 +2880,7 @@ dependencies = [
  
  [[package]]
  name = "codex-code-mode-host"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "axum",
-@@ -2775,7 +2778,7 @@ dependencies = [
+@@ -2909,7 +2912,7 @@ dependencies = [
  
  [[package]]
  name = "codex-code-mode-protocol"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-protocol",
   "glob",
-@@ -2793,7 +2796,7 @@ dependencies = [
+@@ -2928,7 +2931,7 @@ dependencies = [
  
  [[package]]
  name = "codex-code-mode-runtime"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "base64 0.22.1",
   "codex-code-mode-protocol",
-@@ -2802,6 +2805,7 @@ dependencies = [
+@@ -2942,6 +2945,7 @@ dependencies = [
   "futures",
   "opentelemetry",
   "pretty_assertions",
 + "rquickjs",
+  "serde",
   "serde_json",
-  "tokio",
-  "tokio-util",
-@@ -2811,11 +2815,11 @@ dependencies = [
+  "serde_with",
+@@ -2953,11 +2957,11 @@ dependencies = [
  
  [[package]]
  name = "codex-collaboration-mode-templates"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  
  [[package]]
  name = "codex-config"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "base64 0.22.1",
-@@ -2868,7 +2872,7 @@ dependencies = [
+@@ -3012,7 +3016,7 @@ dependencies = [
  
  [[package]]
  name = "codex-config-schema"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "clap",
-@@ -2877,7 +2881,7 @@ dependencies = [
+@@ -3021,7 +3025,7 @@ dependencies = [
  
  [[package]]
  name = "codex-connectors"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
-  "arc-swap",
-@@ -2899,7 +2903,7 @@ dependencies = [
+  "codex-config",
+@@ -3043,7 +3047,7 @@ dependencies = [
  
  [[package]]
  name = "codex-connectors-extension"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-connectors",
   "codex-core-plugins",
-@@ -2913,7 +2917,7 @@ dependencies = [
+@@ -3057,7 +3061,7 @@ dependencies = [
  
  [[package]]
  name = "codex-context-fragments"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-protocol",
   "codex-protocol-test-support",
-@@ -2924,7 +2928,7 @@ dependencies = [
+@@ -3068,7 +3072,7 @@ dependencies = [
  
  [[package]]
  name = "codex-core"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "arc-swap",
-@@ -3070,7 +3074,7 @@ dependencies = [
+@@ -3235,7 +3239,7 @@ dependencies = [
  
  [[package]]
  name = "codex-core-api"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-analytics",
   "codex-app-server-protocol",
-@@ -3093,7 +3097,7 @@ dependencies = [
+@@ -3259,7 +3263,7 @@ dependencies = [
  
  [[package]]
  name = "codex-core-plugin-common"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-utils-absolute-path",
-  "semver",
-@@ -3104,7 +3108,7 @@ dependencies = [
+  "codex-utils-path",
+@@ -3271,7 +3275,7 @@ dependencies = [
  
  [[package]]
  name = "codex-core-plugins"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
-  "chrono",
-@@ -3161,7 +3165,7 @@ dependencies = [
+  "base64 0.22.1",
+@@ -3333,7 +3337,7 @@ dependencies = [
  
  [[package]]
  name = "codex-diagnostics"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "libc",
   "pretty_assertions",
-@@ -3169,7 +3173,7 @@ dependencies = [
+@@ -3341,7 +3345,7 @@ dependencies = [
  
  [[package]]
  name = "codex-direct-tool-timing"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-utils-critical-path",
   "pretty_assertions",
-@@ -3177,7 +3181,7 @@ dependencies = [
+@@ -3352,7 +3356,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-environment-id"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "anyhow",
+  "codex-protocol",
+@@ -3366,7 +3370,7 @@ dependencies = [
  
  [[package]]
  name = "codex-exec"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "assert_cmd",
-@@ -3230,7 +3234,7 @@ dependencies = [
+@@ -3422,7 +3426,7 @@ dependencies = [
  
  [[package]]
  name = "codex-exec-server"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "arc-swap",
-@@ -3302,7 +3306,7 @@ dependencies = [
+@@ -3499,7 +3503,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-exec-server-cli"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "anyhow",
+  "assert_matches",
+@@ -3543,7 +3547,7 @@ dependencies = [
  
  [[package]]
  name = "codex-exec-server-protocol"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "base64 0.22.1",
   "codex-file-system",
-@@ -3320,7 +3324,7 @@ dependencies = [
+@@ -3561,7 +3565,7 @@ dependencies = [
  
  [[package]]
  name = "codex-exec-server-test-support"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "codex-exec-server",
-@@ -3335,7 +3339,7 @@ dependencies = [
+@@ -3576,7 +3580,7 @@ dependencies = [
  
  [[package]]
  name = "codex-execpolicy"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "clap",
-@@ -3353,7 +3357,7 @@ dependencies = [
+@@ -3595,7 +3599,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-execpolicy-rules"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "caseless",
+  "codex-utils-absolute-path",
+@@ -3608,7 +3612,7 @@ dependencies = [
  
  [[package]]
  name = "codex-experimental-api-macros"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "proc-macro2",
   "quote",
-@@ -3362,7 +3366,7 @@ dependencies = [
+@@ -3617,7 +3621,7 @@ dependencies = [
  
  [[package]]
  name = "codex-extension-api"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-api",
   "codex-config",
-@@ -3385,7 +3389,7 @@ dependencies = [
+@@ -3640,7 +3644,7 @@ dependencies = [
  
  [[package]]
  name = "codex-extension-items"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-utils-absolute-path",
-  "pretty_assertions",
-@@ -3397,7 +3401,7 @@ dependencies = [
+  "codex-utils-path-uri",
+@@ -3654,7 +3658,7 @@ dependencies = [
  
  [[package]]
  name = "codex-external-agent-migration"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "chrono",
   "codex-analytics",
-@@ -3428,7 +3432,7 @@ dependencies = [
+@@ -3685,7 +3689,7 @@ dependencies = [
  
  [[package]]
  name = "codex-features"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
-  "codex-network-proxy",
+  "codex-network-policy-types",
   "codex-protocol",
-@@ -3442,7 +3446,7 @@ dependencies = [
+@@ -3699,7 +3703,7 @@ dependencies = [
  
  [[package]]
  name = "codex-feedback"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "bytes",
-@@ -3470,7 +3474,7 @@ dependencies = [
+@@ -3727,7 +3731,7 @@ dependencies = [
  
  [[package]]
  name = "codex-file-search"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "clap",
-@@ -3486,7 +3490,7 @@ dependencies = [
+@@ -3744,7 +3748,7 @@ dependencies = [
  
  [[package]]
  name = "codex-file-system"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "bytes",
   "codex-protocol",
-@@ -3500,7 +3504,7 @@ dependencies = [
+@@ -3758,7 +3762,7 @@ dependencies = [
  
  [[package]]
  name = "codex-file-watcher"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "notify",
   "pretty_assertions",
-@@ -3511,7 +3515,7 @@ dependencies = [
+@@ -3769,7 +3773,7 @@ dependencies = [
  
  [[package]]
  name = "codex-git-attribution"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-backend-client",
   "codex-extension-api",
-@@ -3524,7 +3528,7 @@ dependencies = [
+@@ -3786,7 +3790,7 @@ dependencies = [
  
  [[package]]
  name = "codex-git-utils"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "chrono",
-@@ -3552,7 +3556,7 @@ dependencies = [
+@@ -3814,7 +3818,7 @@ dependencies = [
  
  [[package]]
  name = "codex-goal-extension"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "chrono",
-@@ -3577,7 +3581,7 @@ dependencies = [
+@@ -3839,7 +3843,7 @@ dependencies = [
  
  [[package]]
  name = "codex-guardian-context"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-context-fragments",
   "codex-history",
-@@ -3590,7 +3594,7 @@ dependencies = [
+@@ -3855,7 +3859,7 @@ dependencies = [
  
  [[package]]
  name = "codex-guardian-reviewer"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "codex-analytics",
-@@ -3615,7 +3619,7 @@ dependencies = [
+@@ -3893,7 +3897,7 @@ dependencies = [
  
  [[package]]
  name = "codex-guardian-v2"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
-  "codex-analytics",
-@@ -3654,7 +3658,7 @@ dependencies = [
+  "base64 0.22.1",
+@@ -3939,7 +3943,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-guardian-v3"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "anyhow",
+  "chrono",
+@@ -3981,7 +3985,7 @@ dependencies = [
  
  [[package]]
  name = "codex-history"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "codex-protocol",
-@@ -3666,7 +3670,7 @@ dependencies = [
+@@ -3997,7 +4001,7 @@ dependencies = [
  
  [[package]]
  name = "codex-history-notes-extension"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-analytics",
   "codex-client",
-@@ -3691,7 +3695,7 @@ dependencies = [
+@@ -4025,7 +4029,7 @@ dependencies = [
  
  [[package]]
  name = "codex-home"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-extension-api",
   "codex-utils-absolute-path",
-@@ -3703,7 +3707,7 @@ dependencies = [
+@@ -4037,7 +4041,7 @@ dependencies = [
  
  [[package]]
  name = "codex-hooks"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "async-channel",
-@@ -3732,7 +3736,7 @@ dependencies = [
+@@ -4067,7 +4071,7 @@ dependencies = [
  
  [[package]]
  name = "codex-http-client"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "bytes",
   "codex-utils-cargo-bin",
-@@ -3772,7 +3776,7 @@ dependencies = [
+@@ -4108,7 +4112,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-http-headers-helper"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "anyhow",
+  "codex-utils-process",
+@@ -4121,7 +4125,7 @@ dependencies = [
  
  [[package]]
  name = "codex-image-generation-extension"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "base64 0.22.1",
   "codex-api",
-@@ -3804,7 +3808,7 @@ dependencies = [
+@@ -4152,7 +4156,7 @@ dependencies = [
  
  [[package]]
  name = "codex-install-context"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-utils-absolute-path",
   "codex-utils-home-dir",
-@@ -3817,7 +3821,7 @@ dependencies = [
+@@ -4165,7 +4169,7 @@ dependencies = [
  
  [[package]]
  name = "codex-keyring-store"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "keyring",
   "pretty_assertions",
-@@ -3828,7 +3832,7 @@ dependencies = [
+@@ -4176,7 +4180,7 @@ dependencies = [
  
  [[package]]
  name = "codex-linux-sandbox"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
+  "async-lock",
   "clap",
-  "codex-core",
-@@ -3857,7 +3861,7 @@ dependencies = [
+@@ -4212,7 +4216,7 @@ dependencies = [
  
  [[package]]
  name = "codex-lmstudio"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-core",
   "codex-http-client",
-@@ -3871,7 +3875,7 @@ dependencies = [
+@@ -4227,7 +4231,7 @@ dependencies = [
  
  [[package]]
  name = "codex-login"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "base64 0.22.1",
-@@ -3917,7 +3921,7 @@ dependencies = [
+@@ -4276,7 +4280,7 @@ dependencies = [
  
  [[package]]
  name = "codex-mcp"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "arc-swap",
-@@ -3960,7 +3964,7 @@ dependencies = [
+@@ -4333,7 +4337,7 @@ dependencies = [
  
  [[package]]
  name = "codex-mcp-extension"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "axum",
-@@ -3993,7 +3997,7 @@ dependencies = [
+@@ -4366,7 +4370,7 @@ dependencies = [
  
  [[package]]
  name = "codex-memories-extension"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-core",
   "codex-extension-api",
-@@ -4015,7 +4019,7 @@ dependencies = [
+@@ -4388,7 +4392,7 @@ dependencies = [
  
  [[package]]
  name = "codex-memories-read"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-protocol",
   "codex-shell-command",
-@@ -4025,7 +4029,7 @@ dependencies = [
+@@ -4398,7 +4402,7 @@ dependencies = [
  
  [[package]]
  name = "codex-memories-write"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
-  "chrono",
-@@ -4062,7 +4066,7 @@ dependencies = [
+  "base64 0.22.1",
+@@ -4438,7 +4442,7 @@ dependencies = [
  
  [[package]]
  name = "codex-mermaid"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "insta",
   "pretty_assertions",
-@@ -4071,7 +4075,7 @@ dependencies = [
+@@ -4447,7 +4451,7 @@ dependencies = [
  
  [[package]]
  name = "codex-message-board"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "base64 0.22.1",
   "caseless",
-@@ -4094,7 +4098,7 @@ dependencies = [
+@@ -4473,7 +4477,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-message-board-mcp"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "anyhow",
+  "axum",
+@@ -4506,7 +4510,7 @@ dependencies = [
  
  [[package]]
  name = "codex-message-history"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-config",
   "memchr",
-@@ -4108,7 +4112,7 @@ dependencies = [
+@@ -4520,7 +4524,7 @@ dependencies = [
  
  [[package]]
  name = "codex-model-provider"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
+  "anyhow",
   "base64 0.22.1",
-  "chrono",
-@@ -4142,7 +4146,7 @@ dependencies = [
+@@ -4560,7 +4564,7 @@ dependencies = [
  
  [[package]]
  name = "codex-model-provider-info"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-client",
   "codex-http-client",
-@@ -4160,7 +4164,7 @@ dependencies = [
+@@ -4578,7 +4582,7 @@ dependencies = [
  
  [[package]]
  name = "codex-models-manager"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "chrono",
   "codex-http-client",
-@@ -4179,7 +4183,7 @@ dependencies = [
+@@ -4599,7 +4603,7 @@ dependencies = [
  
  [[package]]
  name = "codex-multi-env-copy-file"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "codex-config",
-@@ -4205,7 +4209,7 @@ dependencies = [
+@@ -4625,7 +4629,7 @@ dependencies = [
  
  [[package]]
  name = "codex-mxc-sandbox"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "codex-network-proxy",
-@@ -4226,7 +4230,7 @@ dependencies = [
+@@ -4645,7 +4649,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-network-policy-types"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "schemars 0.8.22",
+  "serde",
+@@ -4653,7 +4657,7 @@ dependencies = [
  
  [[package]]
  name = "codex-network-proxy"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
-  "base64 0.22.1",
-@@ -4275,7 +4279,7 @@ dependencies = [
+  "aws-credential-types",
+@@ -4707,7 +4711,7 @@ dependencies = [
  
  [[package]]
  name = "codex-ollama"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "assert_matches",
   "async-stream",
-@@ -4295,7 +4299,7 @@ dependencies = [
+@@ -4728,7 +4732,7 @@ dependencies = [
  
  [[package]]
  name = "codex-otel"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
+  "arc-swap",
   "bytes",
-  "chrono",
-@@ -4332,7 +4336,7 @@ dependencies = [
+@@ -4773,7 +4777,7 @@ dependencies = [
  
  [[package]]
  name = "codex-otel-trace-websocket"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "axum",
-@@ -4343,7 +4347,7 @@ dependencies = [
+@@ -4784,7 +4788,7 @@ dependencies = [
  
  [[package]]
  name = "codex-plugin"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-config",
   "codex-core-plugin-common",
-@@ -4358,7 +4362,7 @@ dependencies = [
+@@ -4799,7 +4803,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-plugin-archive-verification"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "anyhow",
+  "app_test_support",
+@@ -4828,7 +4832,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-plugin-host"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "codex-utils-cargo-bin",
+  "codex-utils-process",
+@@ -4845,7 +4849,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-plugin-materialization"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "chrono",
+  "codex-api",
+@@ -4883,7 +4887,7 @@ dependencies = [
  
  [[package]]
  name = "codex-process-hardening"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "libc",
   "pretty_assertions",
-@@ -4366,7 +4370,7 @@ dependencies = [
+@@ -4891,7 +4895,7 @@ dependencies = [
  
  [[package]]
  name = "codex-prompts"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "codex-collaboration-mode-templates",
-@@ -4384,7 +4388,7 @@ dependencies = [
+@@ -4911,7 +4915,7 @@ dependencies = [
  
  [[package]]
  name = "codex-protocol"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "chardetng",
-@@ -4430,14 +4434,14 @@ dependencies = [
+@@ -4959,14 +4963,14 @@ dependencies = [
  
  [[package]]
  name = "codex-protocol-test-support"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-protocol",
  ]
@@ -966,232 +1021,275 @@ index 1eb38f3286..1e6572ac65 100644
  [[package]]
  name = "codex-queue-extension"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "codex-core",
-@@ -4458,7 +4462,7 @@ dependencies = [
+@@ -4988,7 +4992,7 @@ dependencies = [
  
  [[package]]
  name = "codex-realtime-webrtc"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "codex-build-info",
-@@ -4477,7 +4481,7 @@ dependencies = [
+@@ -5007,7 +5011,7 @@ dependencies = [
  
  [[package]]
  name = "codex-response-debug-context"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "base64 0.22.1",
   "codex-api",
-@@ -4488,7 +4492,7 @@ dependencies = [
+@@ -5019,7 +5023,7 @@ dependencies = [
  
  [[package]]
  name = "codex-responses-api-proxy"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "bytes",
-@@ -4512,7 +4516,7 @@ dependencies = [
+@@ -5043,7 +5047,7 @@ dependencies = [
  
  [[package]]
  name = "codex-rmcp-client"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "axum",
-@@ -4563,7 +4567,7 @@ dependencies = [
+@@ -5096,7 +5100,7 @@ dependencies = [
  
  [[package]]
  name = "codex-rollout"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
-  "chrono",
-@@ -4596,7 +4600,7 @@ dependencies = [
+  "base64 0.22.1",
+@@ -5134,7 +5138,7 @@ dependencies = [
  
  [[package]]
  name = "codex-rollout-trace"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "codex-code-mode",
-@@ -4612,7 +4616,7 @@ dependencies = [
+@@ -5153,7 +5157,7 @@ dependencies = [
  
  [[package]]
  name = "codex-runtime-agent-instance"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "base64 0.22.1",
-  "codex-agent-identity",
-@@ -4638,7 +4642,7 @@ dependencies = [
+  "bytes",
+@@ -5182,7 +5186,7 @@ dependencies = [
  
  [[package]]
  name = "codex-sandboxing"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "codex-mxc-sandbox",
-@@ -4666,7 +4670,7 @@ dependencies = [
+@@ -5214,7 +5218,7 @@ dependencies = [
  
  [[package]]
  name = "codex-secrets"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "age",
   "anyhow",
-@@ -4687,7 +4691,7 @@ dependencies = [
+@@ -5235,7 +5239,7 @@ dependencies = [
  
  [[package]]
  name = "codex-shell-command"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "base64 0.22.1",
-@@ -4710,7 +4714,7 @@ dependencies = [
+@@ -5259,7 +5263,7 @@ dependencies = [
  
  [[package]]
  name = "codex-skills"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-protocol",
   "codex-shell-command",
-@@ -4727,7 +4731,7 @@ dependencies = [
+@@ -5276,7 +5280,7 @@ dependencies = [
  
  [[package]]
  name = "codex-skills-extension"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "assert_matches",
   "blake3",
-@@ -4767,7 +4771,7 @@ dependencies = [
+@@ -5315,7 +5319,7 @@ dependencies = [
  
  [[package]]
  name = "codex-state"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
-  "chrono",
-@@ -4795,7 +4799,7 @@ dependencies = [
+  "blake3",
+@@ -5348,7 +5352,7 @@ dependencies = [
  
  [[package]]
- name = "codex-stdio-to-uds"
+ name = "codex-statsig"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
-  "codex-uds",
-@@ -4807,7 +4811,7 @@ dependencies = [
+  "bytes",
+@@ -5372,7 +5376,7 @@ dependencies = [
  
  [[package]]
  name = "codex-tcp-tunnel"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "bytes",
-@@ -4828,7 +4832,7 @@ dependencies = [
+@@ -5398,7 +5402,7 @@ dependencies = [
  
  [[package]]
  name = "codex-terminal-detection"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "pretty_assertions",
-  "tracing",
-@@ -4836,7 +4840,7 @@ dependencies = [
+  "supports-color 3.0.2",
+@@ -5407,7 +5411,7 @@ dependencies = [
  
  [[package]]
  name = "codex-test-binary-support"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-arg0",
   "tempfile",
-@@ -4844,7 +4848,7 @@ dependencies = [
+@@ -5415,7 +5419,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-thread-context-ids"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "codex-protocol",
+  "codex-thread-context-ids-test-support",
+@@ -5425,14 +5429,14 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-thread-context-ids-test-support"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "codex-thread-context-ids",
+ ]
  
  [[package]]
  name = "codex-thread-manager-sample"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "clap",
-@@ -4855,7 +4859,7 @@ dependencies = [
+@@ -5443,7 +5447,7 @@ dependencies = [
  
  [[package]]
  name = "codex-thread-store"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
+  "caseless",
   "chrono",
-  "codex-app-server-protocol",
-@@ -4886,7 +4890,7 @@ dependencies = [
+@@ -5476,14 +5480,14 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-tool-call-id"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "serde",
+ ]
  
  [[package]]
  name = "codex-tools"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "bitflags 2.13.1",
   "codex-attachment-store",
-@@ -4911,7 +4915,7 @@ dependencies = [
+@@ -5509,7 +5513,7 @@ dependencies = [
  
  [[package]]
  name = "codex-tui"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "app_test_support",
-@@ -5039,7 +5043,7 @@ dependencies = [
+@@ -5658,7 +5662,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-turn-milestones"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "codex-protocol",
+  "pretty_assertions",
+@@ -5666,7 +5670,7 @@ dependencies = [
  
  [[package]]
  name = "codex-uds"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "async-io",
-  "libc",
-@@ -5053,7 +5057,7 @@ dependencies = [
+  "codex-utils-path",
+@@ -5681,7 +5685,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-user-input"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "anyhow",
+  "codex-file-system",
+@@ -5698,7 +5702,7 @@ dependencies = [
  
  [[package]]
  name = "codex-user-verification"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "base64 0.22.1",
   "block2",
-@@ -5074,7 +5078,7 @@ dependencies = [
+@@ -5719,7 +5723,7 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-absolute-path"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "dirs",
   "dunce",
-@@ -5088,14 +5092,14 @@ dependencies = [
+@@ -5733,14 +5737,14 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-approval-presets"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-protocol",
  ]
@@ -1199,43 +1297,52 @@ index 1eb38f3286..1e6572ac65 100644
  [[package]]
  name = "codex-utils-audio"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "base64 0.22.1",
   "codex-protocol",
-@@ -5109,7 +5113,7 @@ dependencies = [
+@@ -5755,7 +5759,7 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-cache"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "lru",
   "sha1 0.10.6",
-@@ -5118,7 +5122,7 @@ dependencies = [
+@@ -5764,7 +5768,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-cached-str"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "schemars 0.8.22",
+  "serde",
+@@ -5775,7 +5779,7 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-cargo-bin"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "assert_cmd",
   "runfiles",
-@@ -5127,7 +5131,7 @@ dependencies = [
+@@ -5784,7 +5788,7 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-cli"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "clap",
   "codex-protocol",
-@@ -5139,22 +5143,22 @@ dependencies = [
+@@ -5796,25 +5800,25 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-critical-path"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "pretty_assertions",
  ]
@@ -1243,134 +1350,154 @@ index 1eb38f3286..1e6572ac65 100644
  [[package]]
  name = "codex-utils-elapsed"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  
  [[package]]
  name = "codex-utils-fuzzy-match"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
+ dependencies = [
+  "nucleo",
+ ]
  
  [[package]]
  name = "codex-utils-git-discovery"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-git-utils",
   "codex-utils-absolute-path",
-@@ -5167,7 +5171,7 @@ dependencies = [
+@@ -5827,14 +5831,14 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-head-tail-buffer"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "pretty_assertions",
+ ]
  
  [[package]]
  name = "codex-utils-home-dir"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-utils-absolute-path",
   "dirs",
-@@ -5177,7 +5181,7 @@ dependencies = [
+@@ -5844,7 +5848,7 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-image"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "base64 0.22.1",
-  "codex-utils-cache",
-@@ -5191,7 +5195,7 @@ dependencies = [
+  "blake3",
+@@ -5860,7 +5864,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-json-equality"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "pretty_assertions",
+  "serde",
+@@ -5869,7 +5873,7 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-json-to-toml"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "pretty_assertions",
   "serde_json",
-@@ -5200,7 +5204,7 @@ dependencies = [
+@@ -5878,7 +5882,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "codex-utils-model-facing-id"
+-version = "0.0.0"
++version = "0.180.0"
+ dependencies = [
+  "blake3",
+  "pretty_assertions",
+@@ -5891,7 +5895,7 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-oss"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
-  "codex-core",
+  "codex-http-client",
   "codex-lmstudio",
-@@ -5210,7 +5214,7 @@ dependencies = [
+@@ -5903,7 +5907,7 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-output-truncation"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-protocol",
   "codex-utils-string",
-@@ -5220,7 +5224,7 @@ dependencies = [
+@@ -5913,7 +5917,7 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-path"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-utils-absolute-path",
   "dunce",
-@@ -5231,7 +5235,7 @@ dependencies = [
+@@ -5925,7 +5929,7 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-path-uri"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "base64 0.22.1",
   "codex-utils-absolute-path",
-@@ -5247,7 +5251,7 @@ dependencies = [
+@@ -5942,7 +5946,7 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-plugins"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
-  "codex-exec-server",
   "codex-exec-server-protocol",
-@@ -5261,7 +5265,7 @@ dependencies = [
+  "codex-utils-absolute-path",
+@@ -5952,7 +5956,7 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-process"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "pretty_assertions",
   "tokio",
-@@ -5269,7 +5273,7 @@ dependencies = [
+@@ -5960,7 +5964,7 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-pty"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "codex-utils-cargo-bin",
-@@ -5288,7 +5292,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-readiness"
--version = "0.0.0"
-+version = "0.164.0"
- dependencies = [
-  "assert_matches",
-  "thiserror 2.0.18",
-@@ -5298,7 +5302,7 @@ dependencies = [
+@@ -5980,7 +5984,7 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-redacted-string"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "schemars 0.8.22",
   "serde",
-@@ -5306,14 +5310,14 @@ dependencies = [
+@@ -5988,14 +5992,14 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-rustls-provider"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "rustls",
  ]
@@ -1378,25 +1505,25 @@ index 1eb38f3286..1e6572ac65 100644
  [[package]]
  name = "codex-utils-sandbox-summary"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-protocol",
   "codex-utils-absolute-path",
-@@ -5323,7 +5327,7 @@ dependencies = [
+@@ -6005,7 +6009,7 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-sleep-inhibitor"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "core-foundation 0.9.4",
   "libc",
-@@ -5333,14 +5337,14 @@ dependencies = [
+@@ -6015,14 +6019,14 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-stream-parser"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "pretty_assertions",
  ]
@@ -1404,16 +1531,16 @@ index 1eb38f3286..1e6572ac65 100644
  [[package]]
  name = "codex-utils-string"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "pretty_assertions",
   "regex-lite",
-@@ -5350,14 +5354,14 @@ dependencies = [
+@@ -6032,14 +6036,14 @@ dependencies = [
  
  [[package]]
  name = "codex-utils-template"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "pretty_assertions",
  ]
@@ -1421,70 +1548,70 @@ index 1eb38f3286..1e6572ac65 100644
  [[package]]
  name = "codex-v8-poc"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "pretty_assertions",
   "v8",
-@@ -5365,7 +5369,7 @@ dependencies = [
+@@ -6047,7 +6051,7 @@ dependencies = [
  
  [[package]]
  name = "codex-voice-host"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "codex-install-context",
-@@ -5392,7 +5396,7 @@ dependencies = [
+@@ -6076,7 +6080,7 @@ dependencies = [
  
  [[package]]
  name = "codex-web-search-extension"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-api",
   "codex-core",
-@@ -5414,7 +5418,7 @@ dependencies = [
+@@ -6100,7 +6104,7 @@ dependencies = [
  
  [[package]]
  name = "codex-websocket-auth"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "base64 0.22.1",
-@@ -5433,7 +5437,7 @@ dependencies = [
+@@ -6119,7 +6123,7 @@ dependencies = [
  
  [[package]]
  name = "codex-websocket-client"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "codex-http-client",
   "codex-utils-rustls-provider",
-@@ -5449,7 +5453,7 @@ dependencies = [
+@@ -6136,7 +6140,7 @@ dependencies = [
  
  [[package]]
  name = "codex-windows-sandbox"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "base64 0.22.1",
-@@ -5479,7 +5483,7 @@ dependencies = [
+@@ -6166,7 +6170,7 @@ dependencies = [
  
  [[package]]
  name = "codex-windows-sandbox-service"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "codex-cloud-config",
-@@ -5497,14 +5501,14 @@ dependencies = [
+@@ -6184,14 +6188,14 @@ dependencies = [
  
  [[package]]
  name = "codex-windows-sandbox-test-support"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "dirs",
  ]
@@ -1492,20 +1619,20 @@ index 1eb38f3286..1e6572ac65 100644
  [[package]]
  name = "codex-workload-identity"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
+  "base64 0.22.1",
   "codex-http-client",
-  "pretty_assertions",
-@@ -5519,7 +5523,7 @@ dependencies = [
+@@ -6213,7 +6217,7 @@ dependencies = [
  
  [[package]]
  name = "codex-worktree"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "codex-git-utils",
-@@ -5697,6 +5701,15 @@ dependencies = [
+@@ -6414,6 +6418,15 @@ dependencies = [
   "unicode-segmentation",
  ]
  
@@ -1520,122 +1647,41 @@ index 1eb38f3286..1e6572ac65 100644
 +
  [[package]]
  name = "cookie"
- version = "0.18.1"
-@@ -5772,7 +5785,7 @@ dependencies = [
+ version = "0.18.3"
+@@ -6489,7 +6502,7 @@ dependencies = [
  
  [[package]]
  name = "core_test_support"
 -version = "0.0.0"
-+version = "0.164.0"
++version = "0.180.0"
  dependencies = [
   "anyhow",
   "assert_cmd",
-@@ -5970,7 +5983,6 @@ checksum = "d0a5c400df2834b80a4c3327b3aad3a4c4cd4de0629063962b03235697506a28"
+@@ -6697,7 +6710,6 @@ checksum = "d0a5c400df2834b80a4c3327b3aad3a4c4cd4de0629063962b03235697506a28"
  [[package]]
  name = "crossterm"
  version = "0.29.0"
--source = "git+https://github.com/openai-oss-forks/crossterm?rev=ed1cdab335221515706178d68495bba2aed1924f#ed1cdab335221515706178d68495bba2aed1924f"
+-source = "git+https://github.com/openai-oss-forks/crossterm?rev=dba8a0c326f197ff20ad2653cbecd736eb8374d0#dba8a0c326f197ff20ad2653cbecd736eb8374d0"
  dependencies = [
   "bitflags 2.13.1",
   "crossterm_winapi",
-@@ -6700,7 +6712,7 @@ dependencies = [
-  "libc",
-  "option-ext",
-  "redox_users 0.5.2",
-- "windows-sys 0.60.2",
-+ "windows-sys 0.61.2",
- ]
- 
- [[package]]
-@@ -7057,7 +7069,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
- checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
- dependencies = [
-  "libc",
-- "windows-sys 0.52.0",
-+ "windows-sys 0.61.2",
- ]
- 
- [[package]]
-@@ -7209,7 +7221,7 @@ checksum = "0ce92ff622d6dadf7349484f42c93271a0d49b7cc4d466a936405bacbe10aa78"
- dependencies = [
-  "cfg-if",
-  "rustix 1.1.4",
-- "windows-sys 0.52.0",
-+ "windows-sys 0.59.0",
- ]
- 
- [[package]]
-@@ -7709,7 +7721,7 @@ dependencies = [
-  "gobject-sys",
-  "libc",
-  "system-deps",
-- "windows-sys 0.52.0",
-+ "windows-sys 0.61.2",
- ]
- 
- [[package]]
-@@ -9133,7 +9145,7 @@ dependencies = [
-  "js-sys",
-  "log",
-  "wasm-bindgen",
-- "windows-core 0.58.0",
-+ "windows-core 0.62.2",
- ]
- 
- [[package]]
-@@ -9586,7 +9598,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
- dependencies = [
-  "hermit-abi",
-  "libc",
-- "windows-sys 0.52.0",
-+ "windows-sys 0.61.2",
- ]
- 
- [[package]]
-@@ -10367,7 +10379,6 @@ dependencies = [
+@@ -11225,7 +11237,6 @@ dependencies = [
  [[package]]
  name = "mxc-sdk"
- version = "1.0.0"
--source = "git+https://github.com/microsoft/mxc?rev=b21120168d70befe12356411423266bfef168446#b21120168d70befe12356411423266bfef168446"
+ version = "1.2.0"
+-source = "git+https://github.com/microsoft/mxc?rev=d666552e8d88074f337ac522973341221f5f15cb#d666552e8d88074f337ac522973341221f5f15cb"
  dependencies = [
   "anyhow",
   "base64 0.22.1",
-@@ -10567,7 +10578,7 @@ version = "0.50.3"
- source = "registry+https://github.com/rust-lang/crates.io-index"
- checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
- dependencies = [
-- "windows-sys 0.60.2",
-+ "windows-sys 0.61.2",
- ]
- 
- [[package]]
-@@ -11297,7 +11308,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
- checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
- dependencies = [
-  "libc",
-- "windows-sys 0.48.0",
-+ "windows-sys 0.61.2",
- ]
- 
- [[package]]
-@@ -12233,7 +12244,7 @@ dependencies = [
-  "libc",
-  "log",
-  "socket2 0.6.3",
-- "windows-sys 0.52.0",
-+ "windows-sys 0.61.2",
- ]
- 
- [[package]]
-@@ -12942,6 +12953,15 @@ version = "0.8.8"
+@@ -13888,6 +13899,15 @@ version = "0.8.8"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "7a2d987857b319362043e95f5353c0535c1f58eec5336fdfcf626430af7def58"
  
 +[[package]]
 +name = "relative-path"
-+version = "2.0.3"
++version = "2.1.0"
 +source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "38540a682c6e9bca04a8bca9e5ec5a6ba168dfbb04c9998fe517a9befb92eb68"
++checksum = "efd67dfe9799ae99114bb9b722150079d2b907a178d66492f4402df6b84f4d68"
 +dependencies = [
 + "serde_core",
 +]
@@ -1643,7 +1689,7 @@ index 1eb38f3286..1e6572ac65 100644
  [[package]]
  name = "rend"
  version = "0.5.4"
-@@ -13154,6 +13174,52 @@ dependencies = [
+@@ -14105,6 +14125,52 @@ dependencies = [
   "syn 3.0.3",
  ]
  
@@ -1695,102 +1741,64 @@ index 1eb38f3286..1e6572ac65 100644
 +
  [[package]]
  name = "rtc"
- version = "0.20.3"
-@@ -13533,7 +13599,7 @@ dependencies = [
-  "errno",
-  "libc",
-  "linux-raw-sys 0.4.15",
-- "windows-sys 0.52.0",
-+ "windows-sys 0.59.0",
- ]
- 
+ version = "0.21.2"
+@@ -17533,7 +17599,8 @@ dependencies = [
  [[package]]
-@@ -13546,7 +13612,7 @@ dependencies = [
-  "errno",
-  "libc",
-  "linux-raw-sys 0.12.1",
-- "windows-sys 0.52.0",
-+ "windows-sys 0.61.2",
- ]
- 
- [[package]]
-@@ -13605,7 +13671,7 @@ dependencies = [
-  "security-framework 3.5.1",
-  "security-framework-sys",
-  "webpki-root-certs",
-- "windows-sys 0.52.0",
-+ "windows-sys 0.61.2",
- ]
- 
- [[package]]
-@@ -14417,7 +14483,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
- checksum = "3a766e1110788c36f4fa1c2b71b387a7815aa65f88ce0229841826633d93723e"
+ name = "v8"
+ version = "152.2.0"
+-source = "git+https://github.com/openai-oss-forks/rusty_v8.git?rev=90a65f887a0c0f048f3784afbcb320b373c8a2e0#90a65f887a0c0f048f3784afbcb320b373c8a2e0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a10fe1a92da5c32c7c7f838ce36c0ccfcfd5edf0865b58bdde820aa64cea9888"
  dependencies = [
+  "bindgen",
+  "bitflags 2.13.1",
+@@ -19054,7 +19121,7 @@ dependencies = [
   "libc",
-- "windows-sys 0.60.2",
-+ "windows-sys 0.61.2",
- ]
- 
- [[package]]
-@@ -15247,7 +15313,7 @@ dependencies = [
-  "getrandom 0.4.2",
-  "once_cell",
-  "rustix 1.1.4",
-- "windows-sys 0.52.0",
-+ "windows-sys 0.61.2",
- ]
- 
- [[package]]
-@@ -15303,7 +15369,7 @@ dependencies = [
-  "parking_lot",
-  "rustix 1.1.4",
-  "signal-hook",
-- "windows-sys 0.60.2",
-+ "windows-sys 0.61.2",
- ]
- 
- [[package]]
-@@ -17061,7 +17127,7 @@ version = "0.1.11"
- source = "registry+https://github.com/rust-lang/crates.io-index"
- checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
- dependencies = [
-- "windows-sys 0.48.0",
-+ "windows-sys 0.61.2",
- ]
- 
- [[package]]
+  "lzma-rust2",
+  "memchr",
+- "nix 0.31.3",
++ "nix 0.32.0",
+  "pbkdf2 0.13.0",
+  "sha1 0.11.0",
+  "time",
 diff --git a/codex-rs/Cargo.toml b/codex-rs/Cargo.toml
-index 520b9418ee..e0ffb6e791 100644
+index befcebb4a4..047250a99c 100644
 --- a/codex-rs/Cargo.toml
 +++ b/codex-rs/Cargo.toml
-@@ -205,7 +205,8 @@ codex-cloud-tasks-client = { path = "cloud-tasks-client" }
- codex-cloud-tasks-mock-client = { path = "cloud-tasks-mock-client" }
+@@ -220,7 +220,8 @@ codex-collaboration-mode-templates = { path = "collaboration-mode-templates" }
+ codex-cloud-config = { path = "cloud-config" }
  codex-code-mode = { path = "code-mode" }
  codex-code-mode-protocol = { path = "code-mode-protocol" }
 -codex-code-mode-runtime = { path = "code-mode-runtime" }
 +codex-code-mode-host = { path = "code-mode-host", default-features = false }
 +codex-code-mode-runtime = { path = "code-mode-runtime", default-features = false }
+ codex-plugin-host = { path = "plugin-host" }
  codex-home = { path = "codex-home" }
  codex-http-client = { path = "http-client" }
- codex-websocket-auth = { path = "websocket-auth" }
-@@ -550,6 +551,7 @@ url = "2"
+@@ -594,6 +595,7 @@ url = "2"
  urlencoding = "2.1"
  uuid = "1"
  v8 = "=152.2.0"
 +rquickjs = { version = "0.14.0", default-features = false, features = ["std", "loader"] }
  vt100 = "0.16.2"
+ vtparse = "0.6.2"
  walkdir = "2.5.0"
- webbrowser = "1.2.2"
-@@ -662,12 +664,18 @@ opt-level = 0
+@@ -707,13 +709,23 @@ opt-level = 0
  [patch.crates-io]
  # Uncomment to debug local changes.
  # ratatui = { path = "../../ratatui" }
--crossterm = { git = "https://github.com/openai-oss-forks/crossterm", rev = "ed1cdab335221515706178d68495bba2aed1924f" }
+-crossterm = { git = "https://github.com/openai-oss-forks/crossterm", rev = "dba8a0c326f197ff20ad2653cbecd736eb8374d0" }
 +# Berrry iOS: this fork rev with per-run state for in-process Codex runs
 +# (tools/ios/fetch-codex.sh, tools/ios/patches/crossterm-ios.patch).
 +crossterm = { path = "../../codex-ios-crossterm" }
- tokio-tungstenite = { git = "https://github.com/openai-oss-forks/tokio-tungstenite", rev = "0e5b2d73aa18dd9f0a50ee9ff199d5aef7594186" }
- tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "4fffad30fe373adbdcffab9545e9e9bf4f2fc19f" }
+ tokio-tungstenite = { git = "https://github.com/openai-oss-forks/tokio-tungstenite", rev = "7a920470d62138955446b64220c7609e46ad770e" }
+ tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "e19950ef7828cb311e6d51a6bedcebf0192e055c" }
+-v8 = { git = "https://github.com/openai-oss-forks/rusty_v8.git", rev = "90a65f887a0c0f048f3784afbcb320b373c8a2e0" }
++# Berrry iOS: no rusty_v8 fork. Cargo checks out every submodule of a git
++# dependency (V8, ICU, Chromium's third_party/rust: many GB) just to resolve
++# the lockfile, and iOS never builds V8 (QuickJS backend). Other targets of
++# this patched tree get crates.io v8 =152.2.0, as in rust-v0.164.0.
++# v8 = { git = "https://github.com/openai-oss-forks/rusty_v8.git", rev = "90a65f887a0c0f048f3784afbcb320b373c8a2e0" }
  
  # Uncomment to debug local changes.
  # rmcp = { path = "../../rust-sdk/crates/rmcp" }
@@ -1800,9 +1808,9 @@ index 520b9418ee..e0ffb6e791 100644
 +mxc-sdk = { path = "../../codex-ios-mxc/src/mxc-sdk" }
 +
  [patch."ssh://git@github.com/openai-oss-forks/tungstenite-rs.git"]
- tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "4fffad30fe373adbdcffab9545e9e9bf4f2fc19f" }
+ tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "e19950ef7828cb311e6d51a6bedcebf0192e055c" }
 diff --git a/codex-rs/arg0/Cargo.toml b/codex-rs/arg0/Cargo.toml
-index fad5169ffa..2c819aea9d 100644
+index e4b0f2a010..1114714093 100644
 --- a/codex-rs/arg0/Cargo.toml
 +++ b/codex-rs/arg0/Cargo.toml
 @@ -25,7 +25,7 @@ codex-utils-home-dir = { workspace = true }
@@ -1815,13 +1823,13 @@ index fad5169ffa..2c819aea9d 100644
  [target.'cfg(windows)'.dependencies]
  codex-windows-sandbox = { workspace = true }
 diff --git a/codex-rs/arg0/src/lib.rs b/codex-rs/arg0/src/lib.rs
-index 2af8624b65..3a440ab571 100644
+index cb626de562..d8b21c85bc 100644
 --- a/codex-rs/arg0/src/lib.rs
 +++ b/codex-rs/arg0/src/lib.rs
-@@ -18,6 +18,92 @@ use codex_windows_sandbox::CODEX_WINDOWS_SANDBOX_ARG1;
- use std::os::unix::fs::symlink;
- use tempfile::TempDir;
- 
+@@ -27,6 +27,91 @@ mod linux_startup_env;
+ pub const TERMINAL_RESUME_TOKEN_ENV: &str = "OSC7577_TOKEN";
+ // Older draft terminals also pass a credential. Strip it, but never report with it.
+ const LEGACY_RESUME_TOKEN_ENV: &str = "PROGRAM_RESUME_TOKEN";
 +/// Argument vector for embedded hosts (Berrry OS on iOS), where Codex runs
 +/// in-process and `std::env::args_os()` is the host app's argv. Several runs
 +/// can be live at once, so it is kept per run ([`embedded_instance`]).
@@ -1907,11 +1915,10 @@ index 2af8624b65..3a440ab571 100644
 +        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 +    }
 +}
-+
+ 
  const APPLY_PATCH_ARG0: &str = "apply_patch";
  const MISSPELLED_APPLY_PATCH_ARG0: &str = "applypatch";
- const LOCK_FILENAME: &str = ".lock";
-@@ -62,7 +148,7 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
+@@ -84,7 +169,7 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
      #[cfg(target_os = "linux")]
      codex_utils_pty::init_spawn_helper(std::env::args_os());
      // Determine if we were invoked via the special alias.
@@ -1920,7 +1927,7 @@ index 2af8624b65..3a440ab571 100644
      let argv0 = args.next().unwrap_or_default();
      let exe_name = Path::new(&argv0)
          .file_name()
-@@ -99,14 +185,14 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
+@@ -134,14 +219,14 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
                  let mut stderr = std::io::stderr();
                  let cwd = match codex_utils_absolute_path::AbsolutePathBuf::current_dir() {
                      Ok(cwd) => cwd,
@@ -1937,7 +1944,7 @@ index 2af8624b65..3a440ab571 100644
                  };
                  let cwd = cwd.into();
                  match runtime.block_on(codex_apply_patch::apply_patch(
-@@ -126,13 +212,17 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
+@@ -161,13 +246,17 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
                  1
              }
          };
@@ -1956,7 +1963,7 @@ index 2af8624b65..3a440ab571 100644
      let (path_entry_guard, updated_path_env_var) = prepare_path_env_var_with_aliases(
          InstallContext::current(),
          std::env::var_os("PATH"),
-@@ -210,11 +300,7 @@ where
+@@ -252,11 +341,7 @@ where
          .stack_size(THREAD_STACK_SIZE_BYTES)
          .spawn(move || {
              let runtime = build_runtime()?;
@@ -1969,7 +1976,7 @@ index 2af8624b65..3a440ab571 100644
          })?;
      match handle.join() {
          Ok(result) => result,
-@@ -222,6 +308,58 @@ where
+@@ -264,6 +349,58 @@ where
      }
  }
  
@@ -2029,10 +2036,10 @@ index 2af8624b65..3a440ab571 100644
      path_entry_guard: Option<Arg0PathEntryGuard>,
      current_exe: Option<PathBuf>,
 diff --git a/codex-rs/cli/Cargo.toml b/codex-rs/cli/Cargo.toml
-index cad79b2cb2..cc9fae75c7 100644
+index 3e90f9960b..146588e1fd 100644
 --- a/codex-rs/cli/Cargo.toml
 +++ b/codex-rs/cli/Cargo.toml
-@@ -126,6 +126,20 @@ windows-sys = { workspace = true, features = [
+@@ -132,6 +132,20 @@ windows-sys = { workspace = true, features = [
      "Win32_System_Threading",
  ] }
  
@@ -2808,10 +2815,10 @@ index 0000000000..37fbc642d8
 +    return instance && instance->host.cancelled && instance->host.cancelled(instance->host.context);
 +}
 diff --git a/codex-rs/cli/src/login.rs b/codex-rs/cli/src/login.rs
-index b6836c33ef..aff6fc707c 100644
+index 68bf3a4560..9b6e20a5b6 100644
 --- a/codex-rs/cli/src/login.rs
 +++ b/codex-rs/cli/src/login.rs
-@@ -58,6 +58,11 @@ const DEFAULT_LOGIN_LOG_FILTER: &str =
+@@ -59,6 +59,11 @@ const DEFAULT_LOGIN_LOG_FILTER: &str =
  /// command produce a durable `codex-login.log` artifact without coupling it to the TUI's broader
  /// telemetry and feedback initialization.
  fn init_login_file_logging(config: &Config) -> Option<WorkerGuard> {
@@ -2823,17 +2830,8 @@ index b6836c33ef..aff6fc707c 100644
      let log_dir = match codex_core::config::log_dir(config) {
          Ok(log_dir) => log_dir,
          Err(err) => {
-@@ -182,7 +187,7 @@ pub async fn run_login_with_chatgpt(cli_config_overrides: CliConfigOverrides) ->
-         .is_login_method_allowed(ForcedLoginMethod::Chatgpt)
-     {
-         eprintln!("{CHATGPT_LOGIN_DISABLED_MESSAGE}");
--        std::process::exit(1);
-+        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
-     }
- 
-     let effective_chatgpt_workspaces = config.auth_config().effective_chatgpt_workspaces();
-@@ -197,11 +202,11 @@ pub async fn run_login_with_chatgpt(cli_config_overrides: CliConfigOverrides) ->
-     {
+@@ -203,11 +208,11 @@ fn finish_login(result: std::io::Result<()>) -> ! {
+     match result {
          Ok(_) => {
              eprintln!("{LOGIN_SUCCESS_MESSAGE}");
 -            std::process::exit(0);
@@ -2846,7 +2844,16 @@ index b6836c33ef..aff6fc707c 100644
          }
      }
  }
-@@ -219,7 +224,7 @@ pub async fn run_login_with_api_key(
+@@ -302,7 +307,7 @@ pub async fn run_login_with_browser(cli_config_overrides: CliConfigOverrides) ->
+             .is_login_method_allowed(ForcedLoginMethod::Chatgpt)
+         {
+             eprintln!("{CHATGPT_LOGIN_DISABLED_MESSAGE}");
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+ 
+         let effective_chatgpt_workspaces = config.auth_config().effective_chatgpt_workspaces();
+@@ -336,7 +341,7 @@ pub async fn run_login_with_api_key(
          .is_login_method_allowed(ForcedLoginMethod::Api)
      {
          eprintln!("{API_KEY_LOGIN_DISABLED_MESSAGE}");
@@ -2855,7 +2862,7 @@ index b6836c33ef..aff6fc707c 100644
      }
  
      match login_with_api_key(
-@@ -230,11 +235,11 @@ pub async fn run_login_with_api_key(
+@@ -347,11 +352,11 @@ pub async fn run_login_with_api_key(
      ) {
          Ok(_) => {
              eprintln!("API key saved. {API_KEY_AUTHENTICATION_NOTICE}");
@@ -2869,7 +2876,7 @@ index b6836c33ef..aff6fc707c 100644
          }
      }
  }
-@@ -252,7 +257,7 @@ pub async fn run_login_with_access_token(
+@@ -369,7 +374,7 @@ pub async fn run_login_with_access_token(
          .is_login_method_allowed(ForcedLoginMethod::Chatgpt)
      {
          eprintln!("{ACCESS_TOKEN_LOGIN_DISABLED_MESSAGE}");
@@ -2878,7 +2885,7 @@ index b6836c33ef..aff6fc707c 100644
      }
  
      let auth_route_config = config.auth_route_config();
-@@ -270,11 +275,11 @@ pub async fn run_login_with_access_token(
+@@ -387,11 +392,11 @@ pub async fn run_login_with_access_token(
      {
          Ok(_) => {
              eprintln!("{LOGIN_SUCCESS_MESSAGE}");
@@ -2892,7 +2899,7 @@ index b6836c33ef..aff6fc707c 100644
          }
      }
  }
-@@ -300,7 +305,7 @@ fn read_stdin_secret(terminal_message: &str, reading_message: &str, empty_messag
+@@ -417,7 +422,7 @@ fn read_stdin_secret(terminal_message: &str, reading_message: &str, empty_messag
  
      if stdin.is_terminal() {
          eprintln!("{terminal_message}");
@@ -2901,7 +2908,7 @@ index b6836c33ef..aff6fc707c 100644
      }
  
      eprintln!("{reading_message}");
-@@ -308,13 +313,13 @@ fn read_stdin_secret(terminal_message: &str, reading_message: &str, empty_messag
+@@ -425,13 +430,13 @@ fn read_stdin_secret(terminal_message: &str, reading_message: &str, empty_messag
      let mut buffer = String::new();
      if let Err(err) = stdin.read_to_string(&mut buffer) {
          eprintln!("Failed to read stdin: {err}");
@@ -2917,30 +2924,16 @@ index b6836c33ef..aff6fc707c 100644
      }
  
      secret
-@@ -334,7 +339,7 @@ pub async fn run_login_with_device_code(
-         .is_login_method_allowed(ForcedLoginMethod::Chatgpt)
-     {
-         eprintln!("{CHATGPT_LOGIN_DISABLED_MESSAGE}");
--        std::process::exit(1);
-+        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
-     }
-     let auth_route_config = config.auth_route_config();
-     clear_existing_auth_before_login(
-@@ -359,11 +364,11 @@ pub async fn run_login_with_device_code(
-     match run_device_code_login(opts).await {
-         Ok(()) => {
-             eprintln!("{LOGIN_SUCCESS_MESSAGE}");
--            std::process::exit(0);
-+            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(0);
-         }
-         Err(e) => {
-             eprintln!("Error logging in with device code: {e}");
+@@ -450,7 +455,7 @@ pub async fn run_login_with_device_code(
+             .is_login_method_allowed(ForcedLoginMethod::Chatgpt)
+         {
+             eprintln!("{CHATGPT_LOGIN_DISABLED_MESSAGE}");
 -            std::process::exit(1);
 +            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
          }
-     }
- }
-@@ -385,7 +390,7 @@ pub async fn run_login_with_device_code_fallback_to_browser(
+         let auth_route_config = config.auth_route_config();
+         clear_existing_auth_before_login(
+@@ -502,7 +507,7 @@ pub async fn run_login_with_device_code_fallback_to_browser(
          .is_login_method_allowed(ForcedLoginMethod::Chatgpt)
      {
          eprintln!("{CHATGPT_LOGIN_DISABLED_MESSAGE}");
@@ -2949,7 +2942,7 @@ index b6836c33ef..aff6fc707c 100644
      }
      let auth_route_config = config.auth_route_config();
      clear_existing_auth_before_login(
-@@ -413,7 +418,7 @@ pub async fn run_login_with_device_code_fallback_to_browser(
+@@ -530,7 +535,7 @@ pub async fn run_login_with_device_code_fallback_to_browser(
      match run_device_code_login(opts.clone()).await {
          Ok(()) => {
              eprintln!("{LOGIN_SUCCESS_MESSAGE}");
@@ -2958,7 +2951,7 @@ index b6836c33ef..aff6fc707c 100644
          }
          Err(e) => {
              if e.kind() == std::io::ErrorKind::NotFound {
-@@ -424,22 +429,22 @@ pub async fn run_login_with_device_code_fallback_to_browser(
+@@ -541,22 +546,22 @@ pub async fn run_login_with_device_code_fallback_to_browser(
                          match server.block_until_done().await {
                              Ok(()) => {
                                  eprintln!("{LOGIN_SUCCESS_MESSAGE}");
@@ -2985,10 +2978,10 @@ index b6836c33ef..aff6fc707c 100644
              }
          }
      }
-@@ -452,11 +457,11 @@ pub async fn run_login_status(cli_config_overrides: CliConfigOverrides) -> ! {
-         match AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false).await {
-             Ok(_) => {
-                 eprintln!("Logged in using workload identity");
+@@ -572,11 +577,11 @@ pub async fn run_login_status(cli_config_overrides: CliConfigOverrides) -> ! {
+                     "{}",
+                     workload_identity_status(manager.workload_identity_account())
+                 );
 -                std::process::exit(0);
 +                (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(0);
              }
@@ -2999,7 +2992,7 @@ index b6836c33ef..aff6fc707c 100644
              }
          }
      }
-@@ -471,44 +476,44 @@ pub async fn run_login_status(cli_config_overrides: CliConfigOverrides) -> ! {
+@@ -591,44 +596,44 @@ pub async fn run_login_status(cli_config_overrides: CliConfigOverrides) -> ! {
                  Ok(api_key) => {
                      eprintln!("API key configured - {}", safe_format_key(&api_key));
                      eprintln!("{API_KEY_AUTHENTICATION_NOTICE}");
@@ -3053,16 +3046,25 @@ index b6836c33ef..aff6fc707c 100644
          }
      }
  }
-@@ -559,7 +564,7 @@ pub async fn run_logout(cli_config_overrides: CliConfigOverrides) -> ! {
-         Ok(logged_out) => logged_out,
+@@ -696,7 +701,7 @@ pub async fn run_logout(cli_config_overrides: CliConfigOverrides) -> ! {
+             == Some(&codex_login::OAuthSessionError::LoginInProgress)
+     {
+         eprintln!("Error logging out: {error}");
+-        std::process::exit(1);
++        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+     }
+ 
+     let logged_out = match codex_app_server::logout_cli_account(&config, cli_config_overrides).await
+@@ -711,7 +716,7 @@ pub async fn run_logout(cli_config_overrides: CliConfigOverrides) -> ! {
+         }
          Err(err) => {
              eprintln!("Error logging out: {err}");
 -            std::process::exit(1);
 +            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
          }
      };
-     drop(enterprise_guard);
-@@ -575,7 +580,7 @@ pub async fn run_logout(cli_config_overrides: CliConfigOverrides) -> ! {
+ 
+@@ -726,7 +731,7 @@ pub async fn run_logout(cli_config_overrides: CliConfigOverrides) -> ! {
                  .await
              {
                  eprintln!("Error clearing Amazon Bedrock configuration after logout: {err}");
@@ -3071,7 +3073,16 @@ index b6836c33ef..aff6fc707c 100644
              }
              true
          } else {
-@@ -587,7 +592,7 @@ pub async fn run_logout(cli_config_overrides: CliConfigOverrides) -> ! {
+@@ -737,7 +742,7 @@ pub async fn run_logout(cli_config_overrides: CliConfigOverrides) -> ! {
+         Ok(removed) => removed,
+         Err(error) => {
+             eprintln!("Error logging out: {error}");
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     };
+     if logged_out || config_server_logged_out || cleared_bedrock_config {
+@@ -745,7 +750,7 @@ pub async fn run_logout(cli_config_overrides: CliConfigOverrides) -> ! {
      } else {
          eprintln!("Not logged in");
      }
@@ -3079,8 +3090,8 @@ index b6836c33ef..aff6fc707c 100644
 +    (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(0);
  }
  
- async fn load_config_or_exit(cli_config_overrides: CliConfigOverrides) -> Config {
-@@ -595,7 +600,7 @@ async fn load_config_or_exit(cli_config_overrides: CliConfigOverrides) -> Config
+ async fn load_managed_login_config_or_exit(cli_config_overrides: CliConfigOverrides) -> Config {
+@@ -767,7 +772,7 @@ async fn load_config_or_exit(cli_config_overrides: CliConfigOverrides) -> Config
          Ok(v) => v,
          Err(e) => {
              eprintln!("Error parsing -c overrides: {e}");
@@ -3089,7 +3100,7 @@ index b6836c33ef..aff6fc707c 100644
          }
      };
  
-@@ -604,12 +609,12 @@ async fn load_config_or_exit(cli_config_overrides: CliConfigOverrides) -> Config
+@@ -776,12 +781,12 @@ async fn load_config_or_exit(cli_config_overrides: CliConfigOverrides) -> Config
              Ok(()) => config,
              Err(e) => {
                  eprintln!("Error loading configuration: {e}");
@@ -3105,19 +3116,19 @@ index b6836c33ef..aff6fc707c 100644
      }
  }
 diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
-index f87786eafb..c667aa6ef3 100644
+index 7c7b23bf15..cf36350afd 100644
 --- a/codex-rs/cli/src/main.rs
 +++ b/codex-rs/cli/src/main.rs
-@@ -52,6 +52,8 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+@@ -47,6 +47,8 @@ use std::sync::Arc;
+ #[global_allocator]
+ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
  
- #[cfg(any(target_os = "macos", target_os = "windows"))]
- mod app_cmd;
 +#[cfg(target_os = "ios")]
 +mod ios_embedded;
- mod cloud_config;
- mod config_override_args;
- mod daemon_install;
-@@ -790,7 +792,7 @@ fn handle_app_exit(
+ #[cfg(any(target_os = "macos", target_os = "windows"))]
+ mod app_cmd;
+ mod app_server_proxy;
+@@ -788,7 +790,7 @@ fn handle_app_exit(
      }
      if is_fatal {
          std::io::stdout().flush()?;
@@ -3126,23 +3137,32 @@ index f87786eafb..c667aa6ef3 100644
      }
      if let Some(action) = update_action {
          run_update_action(action, cli_executable)?;
-@@ -1060,8 +1062,13 @@ async fn cli_main(
-         remote,
-         mut interactive,
-         subcommand,
--    } = config_override_args::try_parse_from(std::env::args_os())
+@@ -1131,8 +1133,13 @@ async fn dispatch_cli(
+     remote_control_disabled: bool,
+     resume_token: Option<String>,
+ ) -> anyhow::Result<Option<impl Future<Output = anyhow::Result<()>>>> {
+-    let mut cli = config_override_args::try_parse_from(std::env::args_os())
 -        .unwrap_or_else(|error| error.exit());
-+    } = match config_override_args::try_parse_from(codex_arg0::args_os()) {
++    let mut cli = match config_override_args::try_parse_from(codex_arg0::args_os()) {
 +        Ok(cli) => cli,
 +        Err(err) => {
 +            let _ = err.print();
 +            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(err.exit_code());
 +        }
 +    };
-     // Retain the launch target through TUI exit, even if a launcher changes selection.
-     let daemon_cli_executable = arg0_paths
-         .codex_self_exe
-@@ -1331,7 +1338,7 @@ async fn cli_main(
+     if (cli.interactive.cloud.enabled || cli.interactive.cloud.environment.is_some())
+         && !matches!(
+             cli.subcommand,
+@@ -1316,7 +1323,7 @@ async fn dispatch_cli(
+             if let Err(err) = Box::pin(codex_exec::run_main(exec_cli, arg0_paths.clone())).await {
+                 // Dropping the runtime can wait forever for a timed-out filesystem read.
+                 let _ = writeln!(std::io::stderr(), "Error: {err:?}");
+-                std::process::exit(1);
++                (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+             }
+         }
+         Some(Subcommand::Review(ReviewCommand {
+@@ -1482,7 +1489,7 @@ async fn dispatch_cli(
                      .await?;
                      if exit == codex_app_server::AppServerExit::Forced {
                          // Runtime teardown can wait forever for blocked rollout I/O.
@@ -3151,7 +3171,7 @@ index f87786eafb..c667aa6ef3 100644
                      }
                  }
                  Some(AppServerSubcommand::Daemon(daemon_cli)) => match daemon_cli.subcommand {
-@@ -1679,7 +1686,7 @@ async fn cli_main(
+@@ -1839,7 +1846,7 @@ async fn dispatch_cli(
                          eprintln!(
                              "Choose one login credential source: --with-api-key or --with-access-token."
                          );
@@ -3160,7 +3180,7 @@ index f87786eafb..c667aa6ef3 100644
                      } else if login_cli.use_device_code {
                          run_login_with_device_code(
                              login_cli.config_overrides,
-@@ -1691,7 +1698,7 @@ async fn cli_main(
+@@ -1851,7 +1858,7 @@ async fn dispatch_cli(
                          eprintln!(
                              "The --api-key flag is no longer supported. Pipe the key instead, e.g. `printenv OPENAI_API_KEY | codex login --with-api-key`."
                          );
@@ -3170,7 +3190,7 @@ index f87786eafb..c667aa6ef3 100644
                          let api_key = read_api_key_from_stdin();
                          run_login_with_api_key(login_cli.config_overrides, api_key).await;
 diff --git a/codex-rs/code-mode-host/Cargo.toml b/codex-rs/code-mode-host/Cargo.toml
-index d56661f7d0..176a76c633 100644
+index 60eb2121cd..00ea22f0a1 100644
 --- a/codex-rs/code-mode-host/Cargo.toml
 +++ b/codex-rs/code-mode-host/Cargo.toml
 @@ -13,6 +13,13 @@ doctest = false
@@ -3187,37 +3207,101 @@ index d56661f7d0..176a76c633 100644
  [lints]
  workspace = true
  
-diff --git a/codex-rs/code-mode-host/src/lib.rs b/codex-rs/code-mode-host/src/lib.rs
-index 7c73ae23df..0b63b0db02 100644
---- a/codex-rs/code-mode-host/src/lib.rs
-+++ b/codex-rs/code-mode-host/src/lib.rs
-@@ -103,6 +103,16 @@ pub async fn run_stdio() -> Result<()> {
-     run(tokio::io::stdin(), tokio::io::stdout()).await
+diff --git a/codex-rs/code-mode-host/src/grpc_stdio.rs b/codex-rs/code-mode-host/src/grpc_stdio.rs
+index b51b9fd28d..02a2da64a1 100644
+--- a/codex-rs/code-mode-host/src/grpc_stdio.rs
++++ b/codex-rs/code-mode-host/src/grpc_stdio.rs
+@@ -21,9 +21,18 @@ use tonic::transport::server::Connected;
+ use crate::GrpcCodeModeHost;
+ 
+ pub(crate) async fn run(host: GrpcCodeModeHost) -> Result<()> {
++    run_on(host, tokio::io::join(tokio::io::stdin(), tokio::io::stdout())).await
++}
++
++/// Serves one connection on any byte stream: stdio, or an in-process duplex
++/// stream for embedders that cannot spawn the host (iOS).
++pub(crate) async fn run_on<IO>(host: GrpcCodeModeHost, io: IO) -> Result<()>
++where
++    IO: AsyncRead + AsyncWrite + Send + Unpin + 'static,
++{
+     let closed = CancellationToken::new();
+     let connection = StdioConnection {
+-        io: tokio::io::join(tokio::io::stdin(), tokio::io::stdout()),
++        io,
+         closed: closed.clone(),
+     };
+     // Keep the incoming stream open while the single connection is being served.
+@@ -42,18 +51,18 @@ pub(crate) async fn run(host: GrpcCodeModeHost) -> Result<()> {
+     }
  }
  
-+/// Runs one code-mode host connection over a bidirectional stream, for
+-struct StdioConnection {
+-    io: tokio::io::Join<tokio::io::Stdin, tokio::io::Stdout>,
++struct StdioConnection<IO> {
++    io: IO,
+     closed: CancellationToken,
+ }
+ 
+-impl Connected for StdioConnection {
++impl<IO> Connected for StdioConnection<IO> {
+     type ConnectInfo = ();
+ 
+     fn connect_info(&self) -> Self::ConnectInfo {}
+ }
+ 
+-impl AsyncRead for StdioConnection {
++impl<IO: AsyncRead + Unpin> AsyncRead for StdioConnection<IO> {
+     fn poll_read(
+         mut self: Pin<&mut Self>,
+         cx: &mut Context<'_>,
+@@ -63,7 +72,7 @@ impl AsyncRead for StdioConnection {
+     }
+ }
+ 
+-impl AsyncWrite for StdioConnection {
++impl<IO: AsyncWrite + Unpin> AsyncWrite for StdioConnection<IO> {
+     fn poll_write(
+         mut self: Pin<&mut Self>,
+         cx: &mut Context<'_>,
+@@ -81,7 +90,7 @@ impl AsyncWrite for StdioConnection {
+     }
+ }
+ 
+-impl Drop for StdioConnection {
++impl<IO> Drop for StdioConnection<IO> {
+     fn drop(&mut self) {
+         self.closed.cancel();
+     }
+diff --git a/codex-rs/code-mode-host/src/lib.rs b/codex-rs/code-mode-host/src/lib.rs
+index 9731a5cb71..b7c38f2064 100644
+--- a/codex-rs/code-mode-host/src/lib.rs
++++ b/codex-rs/code-mode-host/src/lib.rs
+@@ -74,6 +74,15 @@ pub async fn run_main_with_tool_preloads(
+     .await
+ }
+ 
++/// Serves one gRPC code-mode host connection over a byte stream, for
 +/// embedders that run the host in-process instead of spawning it (iOS).
 +pub async fn run_io<S>(stream: S) -> Result<()>
 +where
-+    S: AsyncRead + AsyncWrite + Send + 'static,
++    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
 +{
-+    let (reader, writer) = tokio::io::split(stream);
-+    run(reader, writer).await
++    grpc_stdio::run_on(GrpcCodeModeHost::new(), stream).await
 +}
 +
- /// Runs one code-mode host connection over an ordered input/output pair.
- async fn run<R, W>(reader: R, writer: W) -> Result<()>
- where
+ /// Runs with an optional gRPC metrics collector initialized before sandbox entry.
+ pub async fn run_main_with_process_metrics(
+     listen_url: &str,
 diff --git a/codex-rs/code-mode-host/tests/in_process.rs b/codex-rs/code-mode-host/tests/in_process.rs
 new file mode 100644
-index 0000000000..a15e42be9f
+index 0000000000..300709b3e0
 --- /dev/null
 +++ b/codex-rs/code-mode-host/tests/in_process.rs
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,140 @@
 +#![allow(clippy::expect_used)]
-+//! The process-owned provider with an in-process host (what the iOS app
-+//! installs): no host executable exists, yet availability is Ok and a cell
-+//! calls a tool, awaits it, uses a timer and returns the output.
++//! Core's process-owned gRPC provider with an in-process host (what the iOS
++//! app installs): no host executable exists, yet availability is Ok and a
++//! cell calls a tool, awaits it, uses a timer and returns the output.
 +
 +use std::sync::Arc;
 +use std::time::Duration;
@@ -3226,10 +3310,10 @@ index 0000000000..a15e42be9f
 +use codex_code_mode::CodeModeToolKind;
 +use codex_code_mode::ExecuteRequest;
 +use codex_code_mode::FunctionCallOutputContentItem;
-+use codex_code_mode::ProcessOwnedCodeModeSessionProvider;
 +use codex_code_mode::RuntimeResponse;
 +use codex_code_mode::ToolDefinition;
 +use codex_code_mode::set_in_process_code_mode_host;
++use codex_core::ProcessOwnedGrpcCodeModeSessionProvider;
 +use codex_protocol::ToolName;
 +use pretty_assertions::assert_eq;
 +
@@ -3246,7 +3330,7 @@ index 0000000000..a15e42be9f
 +            let _ = codex_code_mode_host::run_io(stream).await;
 +        })
 +    }));
-+    let provider = ProcessOwnedCodeModeSessionProvider::with_host_program(
++    let provider = ProcessOwnedGrpcCodeModeSessionProvider::with_host_program(
 +        "/nonexistent/codex-code-mode-host".into(),
 +    );
 +    assert_eq!(provider.availability(), Ok(()));
@@ -3262,6 +3346,7 @@ index 0000000000..a15e42be9f
 +                    tool_name: ToolName::plain("exec_command"),
 +                    description: "Runs a command".to_string(),
 +                    kind: CodeModeToolKind::Function,
++                    signature: None,
 +                    input_schema: None,
 +                    input_schema_max_bytes: None,
 +                    output_schema: None,
@@ -3354,7 +3439,7 @@ index 0000000000..a15e42be9f
 +    session.shutdown().await.expect("shutdown");
 +}
 diff --git a/codex-rs/code-mode-runtime/Cargo.toml b/codex-rs/code-mode-runtime/Cargo.toml
-index 5a4d9e1d09..088f4e5614 100644
+index a282069d3c..36db0c03f5 100644
 --- a/codex-rs/code-mode-runtime/Cargo.toml
 +++ b/codex-rs/code-mode-runtime/Cargo.toml
 @@ -9,6 +9,18 @@ doctest = false
@@ -3376,17 +3461,18 @@ index 5a4d9e1d09..088f4e5614 100644
  [lints]
  workspace = true
  
-@@ -16,14 +28,21 @@ workspace = true
- base64 = { workspace = true }
- codex-code-mode-protocol = { workspace = true }
- codex-protocol = { workspace = true }
+@@ -21,7 +33,7 @@ codex-utils-audio = { workspace = true }
+ codex-utils-json-equality = { workspace = true }
+ codex-utils-output-truncation = { workspace = true }
+ codex-utils-string = { workspace = true }
 -deno_core_icudata = { workspace = true }
 +deno_core_icudata = { workspace = true, optional = true }
- futures = { workspace = true }
+ futures = { workspace = true, features = ["executor", "std"] }
  opentelemetry = { workspace = true }
- serde_json = { workspace = true }
+ serde = { workspace = true, features = ["derive"] }
+@@ -30,7 +42,14 @@ serde_with = { workspace = true, features = ["macros"] }
  tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
- tokio-util = { workspace = true, features = ["rt"] }
+ tokio-util = { workspace = true, features = ["codec", "compat", "rt"] }
  tracing = { workspace = true }
 -v8 = { workspace = true, features = ["v8_enable_sandbox"] }
 +rquickjs = { workspace = true, optional = true }
@@ -3399,21 +3485,21 @@ index 5a4d9e1d09..088f4e5614 100644
 +required-features = ["v8"]
  
  [dev-dependencies]
- pretty_assertions = { workspace = true }
+ futures = { workspace = true, features = ["async-await"] }
 diff --git a/codex-rs/code-mode-runtime/src/cell_actor/mod.rs b/codex-rs/code-mode-runtime/src/cell_actor/mod.rs
-index 1ccdb01c14..e16cb3f768 100644
+index 85b9ce24ae..cab7f4f02f 100644
 --- a/codex-rs/code-mode-runtime/src/cell_actor/mod.rs
 +++ b/codex-rs/code-mode-runtime/src/cell_actor/mod.rs
-@@ -97,7 +97,7 @@ impl CellActor {
+@@ -99,7 +99,7 @@ impl CellActor {
  struct CellContext {
      runtime_tx: std::sync::mpsc::Sender<RuntimeCommand>,
      runtime_control_tx: std::sync::mpsc::Sender<RuntimeControlCommand>,
 -    runtime_terminate_handle: v8::IsolateHandle,
 +    runtime_terminate_handle: crate::runtime::TerminateHandle,
      cell_state: Arc<CellState>,
+     output: OutputCollector,
  }
- 
-@@ -620,7 +620,7 @@ fn resume_for_observation(
+@@ -575,7 +575,7 @@ fn resume_for_observation(
  fn begin_termination(
      runtime_tx: &std::sync::mpsc::Sender<RuntimeCommand>,
      runtime_control_tx: &std::sync::mpsc::Sender<RuntimeControlCommand>,
@@ -3423,11 +3509,12 @@ index 1ccdb01c14..e16cb3f768 100644
  ) {
      cancellation_token.cancel();
 diff --git a/codex-rs/code-mode-runtime/src/lib.rs b/codex-rs/code-mode-runtime/src/lib.rs
-index 819636ef0d..ea566f6788 100644
+index b97819b8fe..4cf395ebf9 100644
 --- a/codex-rs/code-mode-runtime/src/lib.rs
 +++ b/codex-rs/code-mode-runtime/src/lib.rs
-@@ -1,9 +1,21 @@
+@@ -1,16 +1,39 @@
  mod cell_actor;
+ mod output;
 +#[cfg(not(feature = "quickjs"))]
 +mod runtime;
 +// QuickJS backend: same RuntimeCommand/RuntimeEvent contract as the V8 one.
@@ -3436,6 +3523,9 @@ index 819636ef0d..ea566f6788 100644
  mod runtime;
  mod service;
  mod session_runtime;
++// UI plugin isolates are V8-only; the QuickJS build reports them unavailable.
++#[cfg(not(feature = "quickjs"))]
+ mod ui;
 +#[cfg(not(feature = "quickjs"))]
 +mod v8_init;
 +#[cfg(feature = "quickjs")]
@@ -3448,33 +3538,46 @@ index 819636ef0d..ea566f6788 100644
  pub(crate) type TaskFailureHandler = std::sync::Arc<dyn Fn(String) + Send + Sync>;
  
  pub use codex_code_mode_protocol::*;
+ pub use service::InProcessCodeModeSession;
+ pub use service::ToolPreload;
++#[cfg(not(feature = "quickjs"))]
+ pub use ui::run as run_ui_sandbox;
+ pub use v8_init::V8JitMode;
+ pub use v8_init::initialize_v8;
++
++/// The UI sandbox runs V8 isolates; a QuickJS build (iOS) has none.
++#[cfg(feature = "quickjs")]
++pub fn run_ui_sandbox() -> std::io::Result<()> {
++    Err(std::io::Error::other(
++        "the code-mode UI sandbox needs V8; this build uses QuickJS",
++    ))
++}
 diff --git a/codex-rs/code-mode-runtime/src/runtime/mod.rs b/codex-rs/code-mode-runtime/src/runtime/mod.rs
-index 6e00316bbd..bfefc60e5e 100644
+index 375fbf075b..da2f91a1c6 100644
 --- a/codex-rs/code-mode-runtime/src/runtime/mod.rs
 +++ b/codex-rs/code-mode-runtime/src/runtime/mod.rs
-@@ -24,6 +24,9 @@ use tokio::sync::mpsc;
- use crate::TaskFailureHandler;
- use crate::v8_init::ensure_v8_initialized;
+@@ -28,6 +28,9 @@ pub(crate) use event_channel::RuntimeEventSender;
+ pub(crate) use event_channel::runtime_event_channel;
+ use serde_json::Value as JsonValue;
  
 +/// Stops JavaScript running on the cell's runtime thread from another thread.
 +pub(crate) type TerminateHandle = v8::IsolateHandle;
 +
  #[derive(Debug)]
  pub(crate) enum RuntimeCommand {
-     ToolResponse { id: String, result: JsonValue },
+     ToolResponse {
 diff --git a/codex-rs/code-mode-runtime/src/runtime_quickjs/callbacks.rs b/codex-rs/code-mode-runtime/src/runtime_quickjs/callbacks.rs
 new file mode 100644
-index 0000000000..934c33998e
+index 0000000000..1d9610b008
 --- /dev/null
 +++ b/codex-rs/code-mode-runtime/src/runtime_quickjs/callbacks.rs
-@@ -0,0 +1,343 @@
+@@ -0,0 +1,347 @@
 +//! Global helpers exposed to code-mode JavaScript (QuickJS backend). Mirrors
 +//! `runtime/callbacks.rs`: same names, arguments, events and error messages.
 +
 +use std::sync::Arc;
 +use std::sync::atomic::Ordering;
 +
-+use codex_code_mode_protocol::FunctionCallOutputContentItem;
 +use rquickjs::Coerced;
 +use rquickjs::Ctx;
 +use rquickjs::FromJs;
@@ -3482,12 +3585,14 @@ index 0000000000..934c33998e
 +use rquickjs::Value;
 +
 +use super::RuntimeEvent;
++use crate::session_runtime::OutputItem;
 +use super::SharedState;
 +use super::timers;
 +use super::value::Thrown;
 +use super::value::js_to_json;
 +use super::value::json_to_js;
 +use super::value::normalize_output_audio;
++use super::value::normalize_output_content;
 +use super::value::normalize_output_image;
 +use super::value::serialize_output_text;
 +use super::value::take_error;
@@ -3564,7 +3669,7 @@ index 0000000000..934c33998e
 +    runtime
 +        .pending_tool_calls
 +        .insert(id.clone(), (resolve, reject));
-+    let _ = runtime.event_tx.send(RuntimeEvent::ToolCall {
++    let _ = runtime.event_tx.blocking_send(RuntimeEvent::ToolCall {
 +        id,
 +        name: tool_name,
 +        kind: tool_kind,
@@ -3573,10 +3678,10 @@ index 0000000000..934c33998e
 +    Ok(promise.into_value())
 +}
 +
-+fn send_content_item(state: &SharedState, item: FunctionCallOutputContentItem) {
++fn send_content_item(state: &SharedState, item: OutputItem) {
 +    let runtime = state.borrow();
 +    if !runtime.exit_requested {
-+        let _ = runtime.event_tx.send(RuntimeEvent::ContentItem(item));
++        let _ = runtime.event_tx.blocking_send(RuntimeEvent::ContentItem(item));
 +    }
 +}
 +
@@ -3585,11 +3690,26 @@ index 0000000000..934c33998e
 +    state: &SharedState,
 +    args: &[Value<'js>],
 +) -> CallbackResult<'js> {
-+    let text = match serialize_output_text(ctx, state, &arg(ctx, args, 0)) {
++    let value = arg(ctx, args, 0);
++    let can_omit_fallback = super::mcp_result::can_omit_fallback(ctx, state, &value);
++    let text = match serialize_output_text(ctx, state, &value) {
++        Ok(text) if can_omit_fallback => super::mcp_result::without_fallback(&text).unwrap_or(text),
 +        Ok(text) => text,
 +        Err(thrown) => return Err(throw_thrown(ctx, state, thrown)),
 +    };
-+    send_content_item(state, FunctionCallOutputContentItem::InputText { text });
++    send_content_item(state, OutputItem::InputText { text });
++    undefined(ctx)
++}
++
++pub(super) fn content_block_callback<'js>(
++    ctx: &Ctx<'js>,
++    state: &SharedState,
++    args: &[Value<'js>],
++) -> CallbackResult<'js> {
++    match normalize_output_content(ctx, state, &arg(ctx, args, 0)) {
++        Ok(item) => send_content_item(state, item),
++        Err(thrown) => return Err(throw_thrown(ctx, state, thrown)),
++    }
 +    undefined(ctx)
 +}
 +
@@ -3610,19 +3730,7 @@ index 0000000000..934c33998e
 +    state: &SharedState,
 +    args: &[Value<'js>],
 +) -> CallbackResult<'js> {
-+    let detail_override = match args.get(1) {
-+        None => None,
-+        Some(detail) if detail.is_string() => Some(to_string_lossy(ctx, detail)),
-+        Some(detail) if detail.is_null() || detail.is_undefined() => None,
-+        Some(_) => {
-+            return Err(throw_message(
-+                ctx,
-+                state,
-+                "image detail must be a string when provided",
-+            ));
-+        }
-+    };
-+    match normalize_output_image(ctx, state, &arg(ctx, args, 0), detail_override) {
++    match normalize_output_image(ctx, state, &arg(ctx, args, 0), args.get(1)) {
 +        Ok(item) => send_content_item(state, item),
 +        Err(thrown) => return Err(throw_thrown(ctx, state, thrown)),
 +    }
@@ -3647,10 +3755,10 @@ index 0000000000..934c33998e
 +    if !runtime.exit_requested {
 +        let _ = runtime
 +            .event_tx
-+            .send(RuntimeEvent::ContentItem(image_item));
++            .blocking_send(RuntimeEvent::ContentItem(image_item));
 +        if let Some(text) = output_hint {
-+            let _ = runtime.event_tx.send(RuntimeEvent::ContentItem(
-+                FunctionCallOutputContentItem::InputText { text },
++            let _ = runtime.event_tx.blocking_send(RuntimeEvent::ContentItem(
++                OutputItem::InputText { text },
 +            ));
 +        }
 +    }
@@ -3753,7 +3861,7 @@ index 0000000000..934c33998e
 +    }
 +    let runtime = state.borrow();
 +    if !runtime.exit_requested {
-+        let _ = runtime.event_tx.send(RuntimeEvent::Notify {
++        let _ = runtime.event_tx.blocking_send(RuntimeEvent::Notify {
 +            call_id: runtime.tool_call_id.clone(),
 +            text,
 +        });
@@ -3792,7 +3900,7 @@ index 0000000000..934c33998e
 +) -> CallbackResult<'js> {
 +    let runtime = state.borrow();
 +    if !runtime.exit_requested {
-+        let _ = runtime.event_tx.send(RuntimeEvent::YieldRequested);
++        let _ = runtime.event_tx.blocking_send(RuntimeEvent::YieldRequested);
 +    }
 +    drop(runtime);
 +    undefined(ctx)
@@ -3865,25 +3973,28 @@ index 0000000000..88a45a61aa
 +}
 diff --git a/codex-rs/code-mode-runtime/src/runtime_quickjs/globals.rs b/codex-rs/code-mode-runtime/src/runtime_quickjs/globals.rs
 new file mode 100644
-index 0000000000..2bdb610d3e
+index 0000000000..9ebba0448d
 --- /dev/null
 +++ b/codex-rs/code-mode-runtime/src/runtime_quickjs/globals.rs
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,191 @@
 +//! Installs the code-mode globals on a QuickJS context. Mirrors
 +//! `runtime/globals.rs`, including the shared `settled.js` helpers.
 +
-+use codex_code_mode_protocol::EnabledToolMetadata;
++use crate::ToolPreload;
++use crate::session_runtime::ToolCatalog;
 +use rquickjs::Array;
 +use rquickjs::Ctx;
 +use rquickjs::Function;
 +use rquickjs::Object;
 +use rquickjs::Value;
 +use rquickjs::function::Rest;
++use rquickjs::qjs;
 +
 +use super::SharedState;
 +use super::callbacks::CallbackResult;
 +use super::callbacks::audio_callback;
 +use super::callbacks::clear_timeout_callback;
++use super::callbacks::content_block_callback;
 +use super::callbacks::exit_callback;
 +use super::callbacks::generated_image_callback;
 +use super::callbacks::image_callback;
@@ -3895,12 +4006,15 @@ index 0000000000..2bdb610d3e
 +use super::callbacks::tool_callback;
 +use super::callbacks::yield_control_callback;
 +
++const MAX_PRELOAD_BINDING_CHARS: usize = 96;
++
 +type HelperCallback<'js> = fn(&Ctx<'js>, &SharedState, &[Value<'js>]) -> CallbackResult<'js>;
 +
 +pub(super) fn install_globals<'js>(
 +    ctx: &Ctx<'js>,
 +    state: &SharedState,
-+    enabled_tools: &[EnabledToolMetadata],
++    enabled_tools: &ToolCatalog,
++    tool_preloads: &[ToolPreload],
 +) -> Result<(), String> {
 +    let global = ctx.globals();
 +    // Same surface as the V8 backend: no console/Atomics/SAB/Wasm, and none
@@ -3923,6 +4037,8 @@ index 0000000000..2bdb610d3e
 +    }
 +
 +    let tools = Object::new(ctx.clone()).map_err(|_| "failed to allocate tools".to_string())?;
++    // V8 builds `tools`/`ALL_TOOLS` lazily on first read; QuickJS has no lazy
++    // data properties, so they are built up front (same values).
 +    for (tool_index, tool) in enabled_tools.iter().enumerate() {
 +        let state = state.clone();
 +        let function = Function::new(
@@ -3946,6 +4062,10 @@ index 0000000000..2bdb610d3e
 +            .map_err(|_| "failed to set ALL_TOOLS name".to_string())?;
 +        item.set("description", tool.description.as_str())
 +            .map_err(|_| "failed to set ALL_TOOLS description".to_string())?;
++        if let Some(signature) = &tool.signature {
++            item.set("signature", signature.as_str())
++                .map_err(|_| "failed to set ALL_TOOLS signature".to_string())?;
++        }
 +        all_tools
 +            .set(index, item)
 +            .map_err(|_| "failed to append ALL_TOOLS metadata".to_string())?;
@@ -3953,10 +4073,11 @@ index 0000000000..2bdb610d3e
 +
 +    set_global(ctx, "tools", tools.into_value())?;
 +    set_global(ctx, "ALL_TOOLS", all_tools.into_value())?;
-+    let helpers: [(&str, HelperCallback<'js>); 11] = [
++    let helpers: [(&str, HelperCallback<'js>); 12] = [
 +        ("clearTimeout", clear_timeout_callback),
 +        ("setTimeout", set_timeout_callback),
 +        ("text", text_callback),
++        ("content", content_block_callback),
 +        ("image", image_callback),
 +        ("audio", audio_callback),
 +        ("generatedImage", generated_image_callback),
@@ -3977,11 +4098,68 @@ index 0000000000..2bdb610d3e
 +        set_global(ctx, name, function.into_value())?;
 +    }
 +
-+    ctx.eval::<(), _>(include_str!("../runtime/settled.js"))
-+        .map_err(|_| {
++    // Before any helper or cell code can replace WeakSet or Object.prototype.
++    super::mcp_result::install(ctx, state)?;
++
++    let helpers = concat!(
++        include_str!("../runtime/settled.js"),
++        "\n",
++        include_str!("../runtime/content.js")
++    );
++    run_helpers(ctx, helpers, "built-in JavaScript helpers")?;
++    for (index, preload) in tool_preloads.iter().enumerate() {
++        let binding: String = preload
++            .tool
++            .chars()
++            .take(MAX_PRELOAD_BINDING_CHARS)
++            .collect();
++        let label = format!("tool preload #{} for `{binding}`", index + 1);
++        let mut matches = enabled_tools
++            .iter()
++            .filter(|tool| tool.global_name == preload.tool);
++        let candidate = matches.next();
++        if matches.next().is_some() {
++            return Err(format!("ambiguous binding: {label}"));
++        }
++        let enabled = candidate.is_some_and(|tool| {
++            tool.tool_name.name == preload.tool_name
++                && tool.tool_name.namespace.as_deref() == preload.tool_namespace
++        });
++        if enabled {
++            run_helpers(ctx, preload.source, &label)?;
++        }
++    }
++    Ok(())
++}
++
++/// Compiles, then runs, a trusted helper script, reporting which step failed
++/// (as V8's `Script::compile` / `Script::run` do).
++fn run_helpers(ctx: &Ctx<'_>, helpers: &str, label: &str) -> Result<(), String> {
++    let compile_error = || format!("failed to compile {label}");
++    let source = std::ffi::CString::new(helpers).map_err(|_| compile_error())?;
++    let raw_ctx = ctx.as_raw().as_ptr();
++    // SAFETY: the context is alive for `ctx`; `source` is NUL-terminated and
++    // outlives the call. JS_EvalFunction consumes the compiled function, and
++    // the result is handed to `Value`, which frees it.
++    unsafe {
++        let function = qjs::JS_Eval(
++            raw_ctx,
++            source.as_ptr(),
++            helpers.len() as _,
++            c"helpers".as_ptr(),
++            (qjs::JS_EVAL_TYPE_GLOBAL | qjs::JS_EVAL_FLAG_COMPILE_ONLY) as _,
++        );
++        if qjs::JS_IsException(function) {
 +            let _ = ctx.catch();
-+            "failed to initialize settlement helpers".to_string()
-+        })?;
++            return Err(compile_error());
++        }
++        let result = qjs::JS_EvalFunction(raw_ctx, function);
++        if qjs::JS_IsException(result) {
++            let _ = ctx.catch();
++            return Err(format!("failed to execute {label}"));
++        }
++        drop(Value::from_raw(ctx.clone(), result));
++    }
 +    Ok(())
 +}
 +
@@ -3990,12 +4168,182 @@ index 0000000000..2bdb610d3e
 +        .set(name, value)
 +        .map_err(|_| format!("failed to set global `{name}`"))
 +}
+diff --git a/codex-rs/code-mode-runtime/src/runtime_quickjs/mcp_result.rs b/codex-rs/code-mode-runtime/src/runtime_quickjs/mcp_result.rs
+new file mode 100644
+index 0000000000..e17fc85b37
+--- /dev/null
++++ b/codex-rs/code-mode-runtime/src/runtime_quickjs/mcp_result.rs
+@@ -0,0 +1,164 @@
++//! MCP call results are remembered in a private WeakSet (QuickJS has no V8
++//! private symbols). Mirrors `runtime/mcp_result.rs`: only `text()` consults
++//! it, and copies or JSON round trips produce ordinary unremembered objects.
++
++use codex_utils_json_equality::equivalent;
++use rquickjs::Ctx;
++use rquickjs::Function;
++use rquickjs::Object;
++use rquickjs::Value;
++use serde::Deserialize;
++use serde::Serialize;
++use serde_json::value::RawValue;
++use serde_with::Map;
++use serde_with::serde_as;
++
++use super::SharedState;
++
++/// The registry: `[set, add, has, Object.prototype, hasOwnProperty]`, captured before any
++/// cell code runs, so later changes to the globals cannot reach it.
++pub(super) fn install<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<(), String> {
++    let registry: Object<'js> = ctx
++        .eval(
++            "[new WeakSet(), WeakSet.prototype.add, WeakSet.prototype.has, Object.prototype, \
++             Object.prototype.hasOwnProperty]",
++        )
++        .map_err(|_| {
++            let _ = ctx.catch();
++            "failed to allocate the MCP result registry".to_string()
++        })?;
++    state.borrow_mut().mcp_results = Some(rquickjs::Persistent::save(ctx, registry));
++    Ok(())
++}
++
++struct Registry<'js> {
++    set: Object<'js>,
++    add: Function<'js>,
++    has: Function<'js>,
++    object_prototype: Object<'js>,
++    has_own_property: Function<'js>,
++}
++
++fn registry<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Option<Registry<'js>> {
++    let saved = state.borrow().mcp_results.clone()?;
++    let entries = saved.restore(ctx).ok()?;
++    // A private array of built-ins: plain indexed reads run no cell code.
++    let registry = (|| {
++        Ok::<_, rquickjs::Error>(Registry {
++            set: entries.get(0u32)?,
++            add: entries.get(1u32)?,
++            has: entries.get(2u32)?,
++            object_prototype: entries.get(3u32)?,
++            has_own_property: entries.get(4u32)?,
++        })
++    })();
++    match registry {
++        Ok(registry) => Some(registry),
++        Err(_) => {
++            let _ = ctx.catch();
++            None
++        }
++    }
++}
++
++fn call<'js>(ctx: &Ctx<'js>, method: &Function<'js>, set: &Object<'js>, value: &Value<'js>) -> bool {
++    match method.call::<_, Value>((rquickjs::function::This(set.clone()), value.clone())) {
++        Ok(value) => value.as_bool().unwrap_or(false),
++        Err(_) => {
++            let _ = ctx.catch();
++            false
++        }
++    }
++}
++
++pub(super) fn mark<'js>(ctx: &Ctx<'js>, state: &SharedState, value: &Value<'js>) {
++    if value.is_object()
++        && let Some(registry) = registry(ctx, state)
++    {
++        call(ctx, &registry.add, &registry.set, value);
++    }
++}
++
++/// Check before serialization, since a `toJSON` hook can delete itself and
++/// return a replacement. Never runs getters or proxy traps: the object must be
++/// a remembered result whose prototype is still the original
++/// `Object.prototype`, and neither may carry an own `toJSON`. Anything else
++/// keeps the fallback (the conservative answer).
++pub(super) fn can_omit_fallback<'js>(
++    ctx: &Ctx<'js>,
++    state: &SharedState,
++    value: &Value<'js>,
++) -> bool {
++    let Some(object) = value.as_object() else {
++        return false;
++    };
++    let Some(registry) = registry(ctx, state) else {
++        return false;
++    };
++    if !call(ctx, &registry.has, &registry.set, value) {
++        return false;
++    }
++    // Remembered results are ordinary objects (never proxies), so reading the
++    // prototype runs no trap.
++    if object.get_prototype().as_ref() != Some(&registry.object_prototype) {
++        return false;
++    }
++    !has_own(ctx, &registry, object) && !has_own(ctx, &registry, &registry.object_prototype)
++}
++
++/// The captured `hasOwnProperty` on an ordinary object: `[[GetOwnProperty]]`,
++/// no getters, no traps. An error counts as present (keep the fallback).
++fn has_own<'js>(ctx: &Ctx<'js>, registry: &Registry<'js>, object: &Object<'js>) -> bool {
++    match registry
++        .has_own_property
++        .call::<_, Value>((rquickjs::function::This(object.clone()), "toJSON"))
++    {
++        Ok(value) => value.as_bool().unwrap_or(true),
++        Err(_) => {
++            let _ = ctx.catch();
++            true
++        }
++    }
++}
++
++#[serde_as]
++#[derive(Deserialize, Serialize)]
++struct JsonObject<'a>(
++    #[serde(borrow)]
++    #[serde_as(as = "Map<_, _>")]
++    Vec<(String, &'a RawValue)>,
++);
++
++impl<'a> JsonObject<'a> {
++    fn field(&self, name: &str) -> Option<&'a RawValue> {
++        self.0
++            .iter()
++            .find(|(key, _)| key == name)
++            .map(|(_, value)| *value)
++    }
++}
++
++/// Same as the V8 backend: inspect a single serialization, so getters and
++/// toJSON run exactly once, and keep the rest of the envelope as written.
++pub(super) fn without_fallback(serialized: &str) -> Option<String> {
++    let mut result: JsonObject<'_> = serde_json::from_str(serialized).ok()?;
++    if result
++        .field("isError")
++        .is_some_and(|value| value.get() != "false")
++    {
++        return None;
++    }
++    let structured = result.field("structuredContent")?;
++    let [block]: [JsonObject; 1] = serde_json::from_str(result.field("content")?.get()).ok()?;
++    if structured.get() == "null" || block.0.len() != 2 || block.field("type")?.get() != r#""text""# {
++        return None;
++    }
++    let text: String = serde_json::from_str(block.field("text")?.get()).ok()?;
++    let fallback: &RawValue = serde_json::from_str(&text).ok()?;
++    if !equivalent(structured, fallback) {
++        return None;
++    }
++    drop(text);
++    result.0.retain(|(key, _)| key != "content");
++    serde_json::to_string(&result).ok()
++}
 diff --git a/codex-rs/code-mode-runtime/src/runtime_quickjs/mod.rs b/codex-rs/code-mode-runtime/src/runtime_quickjs/mod.rs
 new file mode 100644
-index 0000000000..4fd60df52e
+index 0000000000..b7f3dc474d
 --- /dev/null
 +++ b/codex-rs/code-mode-runtime/src/runtime_quickjs/mod.rs
-@@ -0,0 +1,431 @@
+@@ -0,0 +1,427 @@
 +//! QuickJS (rquickjs) backend for code-mode cells, selected by the `quickjs`
 +//! feature. It keeps the V8 backend's contract with the cell actor
 +//! (`spawn_runtime`, `RuntimeCommand`, `RuntimeEvent`, `TerminateHandle`) so
@@ -4009,7 +4357,11 @@ index 0000000000..4fd60df52e
 +#[path = "../runtime/audio.rs"]
 +mod audio;
 +mod callbacks;
++// Engine-neutral: the same ordered, optionally bounded event transport as V8.
++#[path = "../runtime/event_channel.rs"]
++mod event_channel;
 +mod globals;
++mod mcp_result;
 +mod module_loader;
 +mod timers;
 +mod value;
@@ -4026,21 +4378,25 @@ index 0000000000..4fd60df52e
 +use std::thread;
 +
 +use codex_code_mode_protocol::CodeModeToolKind;
-+use codex_code_mode_protocol::EnabledToolMetadata;
-+use codex_code_mode_protocol::ExecuteRequest;
-+use codex_code_mode_protocol::FunctionCallOutputContentItem;
-+use codex_code_mode_protocol::normalize_code_mode_identifier;
++use codex_code_mode_protocol::CodeModeToolResult;
 +use codex_protocol::ToolName;
++pub(crate) use event_channel::RuntimeEventReceiver;
++pub(crate) use event_channel::RuntimeEventSender;
++pub(crate) use event_channel::runtime_event_channel;
 +use rquickjs::Context;
 +use rquickjs::Ctx;
 +use rquickjs::Function;
++use rquickjs::Object;
 +use rquickjs::Persistent;
 +use rquickjs::Runtime;
 +use rquickjs::promise::PromiseState;
 +use serde_json::Value as JsonValue;
-+use tokio::sync::mpsc;
 +
 +use crate::TaskFailureHandler;
++use crate::ToolPreload;
++use crate::session_runtime::CreateCellRequest;
++use crate::session_runtime::OutputItem;
++use crate::session_runtime::ToolCatalog;
 +use crate::v8_init::ensure_v8_initialized;
 +
 +/// Engine stack budget. The runtime thread gets a larger native stack (below)
@@ -4066,7 +4422,7 @@ index 0000000000..4fd60df52e
 +
 +#[derive(Debug)]
 +pub(crate) enum RuntimeCommand {
-+    ToolResponse { id: String, result: JsonValue },
++    ToolResponse { id: String, result: CodeModeToolResult },
 +    ToolError { id: String, error_text: String },
 +    TimeoutFired { id: u64 },
 +    ObservePendingFrontier,
@@ -4091,7 +4447,7 @@ index 0000000000..4fd60df52e
 +pub(crate) enum RuntimeEvent {
 +    Started,
 +    Pending,
-+    ContentItem(FunctionCallOutputContentItem),
++    ContentItem(OutputItem),
 +    YieldRequested,
 +    ToolCall {
 +        id: String,
@@ -4112,8 +4468,8 @@ index 0000000000..4fd60df52e
 +
 +pub(crate) fn spawn_runtime(
 +    stored_values: HashMap<String, Arc<JsonValue>>,
-+    request: ExecuteRequest,
-+    event_tx: mpsc::UnboundedSender<RuntimeEvent>,
++    request: CreateCellRequest,
++    event_tx: impl Into<RuntimeEventSender>,
 +    pending_mode: PendingRuntimeMode,
 +    task_failure_handler: Option<TaskFailureHandler>,
 +) -> Result<
@@ -4124,6 +4480,7 @@ index 0000000000..4fd60df52e
 +    ),
 +    String,
 +> {
++    let event_tx = event_tx.into();
 +    ensure_v8_initialized()?;
 +
 +    let (command_tx, command_rx) = std_mpsc::channel();
@@ -4131,19 +4488,10 @@ index 0000000000..4fd60df52e
 +    let runtime_command_tx = command_tx.clone();
 +    let (ready_tx, ready_rx) = std_mpsc::sync_channel(1);
 +    let terminate = Arc::new(AtomicBool::new(false));
-+    let enabled_tools = request
-+        .enabled_tools
-+        .into_iter()
-+        .map(|definition| EnabledToolMetadata {
-+            global_name: normalize_code_mode_identifier(&definition.name),
-+            tool_name: definition.tool_name,
-+            description: definition.description,
-+            kind: definition.kind,
-+        })
-+        .collect::<Vec<_>>();
 +    let config = RuntimeConfig {
 +        tool_call_id: request.tool_call_id,
-+        enabled_tools,
++        enabled_tools: request.enabled_tools,
++        tool_preloads: request.tool_preloads,
 +        source: request.source,
 +        stored_values,
 +    };
@@ -4171,16 +4519,17 @@ index 0000000000..4fd60df52e
 +}
 +
 +fn spawn_supervised_runtime_thread(
-+    event_tx: mpsc::UnboundedSender<RuntimeEvent>,
++    event_tx: impl Into<RuntimeEventSender>,
 +    task_failure_handler: Option<TaskFailureHandler>,
 +    runtime: impl FnOnce() + Send + 'static,
 +) {
++    let event_tx = event_tx.into();
 +    let supervised = move || {
 +        if catch_unwind(AssertUnwindSafe(runtime)).is_err() {
 +            if let Some(task_failure_handler) = task_failure_handler {
 +                task_failure_handler("code-mode V8 runtime thread panicked".to_string());
 +            }
-+            let _ = event_tx.send(RuntimeEvent::ThreadPanicked);
++            let _ = event_tx.blocking_send(RuntimeEvent::ThreadPanicked);
 +        }
 +    };
 +    let spawned = thread::Builder::new()
@@ -4195,26 +4544,24 @@ index 0000000000..4fd60df52e
 +#[derive(Clone)]
 +struct RuntimeConfig {
 +    tool_call_id: String,
-+    enabled_tools: Vec<EnabledToolMetadata>,
++    enabled_tools: ToolCatalog,
++    tool_preloads: &'static [ToolPreload],
 +    source: String,
 +    stored_values: HashMap<String, Arc<JsonValue>>,
-+}
-+
-+// Callback indices refer to this cell's original catalog for its entire lifetime.
-+struct ToolCallbackMetadata {
-+    tool_name: ToolName,
-+    kind: CodeModeToolKind,
 +}
 +
 +type ToolResolvers = (Persistent<Function<'static>>, Persistent<Function<'static>>);
 +
 +pub(super) struct RuntimeState {
-+    event_tx: mpsc::UnboundedSender<RuntimeEvent>,
++    event_tx: RuntimeEventSender,
 +    pending_tool_calls: HashMap<String, ToolResolvers>,
 +    pending_timeouts: HashMap<u64, timers::ScheduledTimeout>,
 +    stored_values: HashMap<String, Arc<JsonValue>>,
 +    stored_value_writes: HashMap<String, Arc<JsonValue>>,
-+    enabled_tools: Vec<ToolCallbackMetadata>,
++    // Callback indices refer to this cell's original catalog for its entire lifetime.
++    enabled_tools: ToolCatalog,
++    /// A WeakSet of the MCP call results handed to JavaScript (`mcp_result`).
++    mcp_results: Option<Persistent<Object<'static>>>,
 +    next_tool_call_id: u64,
 +    next_timeout_id: u64,
 +    tool_call_id: String,
@@ -4236,7 +4583,7 @@ index 0000000000..4fd60df52e
 +#[allow(clippy::too_many_arguments)]
 +fn run_runtime(
 +    config: RuntimeConfig,
-+    event_tx: mpsc::UnboundedSender<RuntimeEvent>,
++    event_tx: RuntimeEventSender,
 +    command_rx: std_mpsc::Receiver<RuntimeCommand>,
 +    control_rx: std_mpsc::Receiver<RuntimeControlCommand>,
 +    pending_mode: PendingRuntimeMode,
@@ -4268,14 +4615,8 @@ index 0000000000..4fd60df52e
 +        pending_timeouts: HashMap::new(),
 +        stored_values: config.stored_values,
 +        stored_value_writes: HashMap::new(),
-+        enabled_tools: config
-+            .enabled_tools
-+            .iter()
-+            .map(|tool| ToolCallbackMetadata {
-+                tool_name: tool.tool_name.clone(),
-+                kind: tool.kind,
-+            })
-+            .collect(),
++        enabled_tools: Arc::clone(&config.enabled_tools),
++        mcp_results: None,
 +        next_tool_call_id: 1,
 +        next_timeout_id: 1,
 +        tool_call_id: config.tool_call_id,
@@ -4289,6 +4630,7 @@ index 0000000000..4fd60df52e
 +            &ctx,
 +            &state,
 +            &config.enabled_tools,
++            config.tool_preloads,
 +            &config.source,
 +            &event_tx,
 +            &command_rx,
@@ -4300,6 +4642,7 @@ index 0000000000..4fd60df52e
 +        let mut state = state.borrow_mut();
 +        state.pending_tool_calls.clear();
 +        state.pending_timeouts.clear();
++        state.mcp_results = None;
 +    });
 +    drop(context);
 +    drop(runtime);
@@ -4309,19 +4652,20 @@ index 0000000000..4fd60df52e
 +fn run_cell<'js>(
 +    ctx: &Ctx<'js>,
 +    state: &SharedState,
-+    enabled_tools: &[EnabledToolMetadata],
++    enabled_tools: &ToolCatalog,
++    tool_preloads: &'static [ToolPreload],
 +    source: &str,
-+    event_tx: &mpsc::UnboundedSender<RuntimeEvent>,
++    event_tx: &RuntimeEventSender,
 +    command_rx: &std_mpsc::Receiver<RuntimeCommand>,
 +    control_rx: &std_mpsc::Receiver<RuntimeControlCommand>,
 +    pending_mode: PendingRuntimeMode,
 +) {
-+    if let Err(error_text) = globals::install_globals(ctx, state, enabled_tools) {
++    if let Err(error_text) = globals::install_globals(ctx, state, enabled_tools, tool_preloads) {
 +        send_result(event_tx, HashMap::new(), Some(error_text));
 +        return;
 +    }
 +
-+    let _ = event_tx.send(RuntimeEvent::Started);
++    let _ = event_tx.blocking_send(RuntimeEvent::Started);
 +
 +    let mut pending_promise = match module_loader::evaluate_main_module(ctx, state, source) {
 +        Ok(pending_promise) => Some(pending_promise),
@@ -4375,7 +4719,7 @@ index 0000000000..4fd60df52e
 +}
 +
 +fn next_runtime_command(
-+    event_tx: &mpsc::UnboundedSender<RuntimeEvent>,
++    event_tx: &RuntimeEventSender,
 +    command_rx: &std_mpsc::Receiver<RuntimeCommand>,
 +    control_rx: &std_mpsc::Receiver<RuntimeControlCommand>,
 +    pending_mode: PendingRuntimeMode,
@@ -4387,7 +4731,7 @@ index 0000000000..4fd60df52e
 +            Err(std_mpsc::TryRecvError::Empty) => {}
 +        }
 +
-+        let _ = event_tx.send(RuntimeEvent::Pending);
++        let _ = event_tx.blocking_send(RuntimeEvent::Pending);
 +        match pending_mode {
 +            #[cfg(test)]
 +            PendingRuntimeMode::Continue => return command_rx.recv().ok(),
@@ -4402,7 +4746,7 @@ index 0000000000..4fd60df52e
 +
 +fn send_state_result(
 +    state: &SharedState,
-+    event_tx: &mpsc::UnboundedSender<RuntimeEvent>,
++    event_tx: &RuntimeEventSender,
 +    error_text: Option<String>,
 +) {
 +    // Error rendering can itself run JS getters, including exit(). Capture
@@ -4414,11 +4758,11 @@ index 0000000000..4fd60df52e
 +}
 +
 +fn send_result(
-+    event_tx: &mpsc::UnboundedSender<RuntimeEvent>,
++    event_tx: &RuntimeEventSender,
 +    stored_value_writes: HashMap<String, Arc<JsonValue>>,
 +    error_text: Option<String>,
 +) {
-+    let _ = event_tx.send(RuntimeEvent::Result {
++    let _ = event_tx.blocking_send(RuntimeEvent::Result {
 +        stored_value_writes,
 +        error_text,
 +    });
@@ -4429,10 +4773,10 @@ index 0000000000..4fd60df52e
 +mod tests;
 diff --git a/codex-rs/code-mode-runtime/src/runtime_quickjs/module_loader.rs b/codex-rs/code-mode-runtime/src/runtime_quickjs/module_loader.rs
 new file mode 100644
-index 0000000000..dc6f80eb53
+index 0000000000..8e8b36f143
 --- /dev/null
 +++ b/codex-rs/code-mode-runtime/src/runtime_quickjs/module_loader.rs
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,154 @@
 +//! Module evaluation for the QuickJS backend. Mirrors `runtime/module_loader.rs`:
 +//! the cell is one ES module (`exec_main.mjs`, top-level await allowed) and
 +//! every static or dynamic import is rejected.
@@ -4446,7 +4790,7 @@ index 0000000000..dc6f80eb53
 +use rquickjs::loader::Resolver;
 +use rquickjs::promise::PromiseState;
 +use rquickjs::qjs;
-+use serde_json::Value as JsonValue;
++use codex_code_mode_protocol::CodeModeToolResult;
 +
 +use super::CompletionState;
 +use super::SharedState;
@@ -4527,7 +4871,7 @@ index 0000000000..dc6f80eb53
 +    ctx: &Ctx<'js>,
 +    state: &SharedState,
 +    id: &str,
-+    response: Result<JsonValue, String>,
++    response: Result<CodeModeToolResult, String>,
 +) -> Result<(), String> {
 +    let (resolve, reject) = state
 +        .borrow_mut()
@@ -4537,8 +4881,12 @@ index 0000000000..dc6f80eb53
 +
 +    let result = match response {
 +        Ok(result) => {
-+            let value = json_to_js(ctx, &result)
++            let is_mcp = matches!(result, CodeModeToolResult::McpCallToolResult(_));
++            let value = json_to_js(ctx, &result.into_json())
 +                .ok_or_else(|| "failed to serialize tool response".to_string())?;
++            if is_mcp {
++                super::mcp_result::mark(ctx, state, &value);
++            }
 +            resolve
 +                .restore(ctx)
 +                .and_then(|resolve| resolve.call::<_, Value>((value,)))
@@ -4585,32 +4933,32 @@ index 0000000000..dc6f80eb53
 +}
 diff --git a/codex-rs/code-mode-runtime/src/runtime_quickjs/tests.rs b/codex-rs/code-mode-runtime/src/runtime_quickjs/tests.rs
 new file mode 100644
-index 0000000000..390a574a95
+index 0000000000..1524a33c2c
 --- /dev/null
 +++ b/codex-rs/code-mode-runtime/src/runtime_quickjs/tests.rs
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,329 @@
 +use std::collections::HashMap;
 +use std::time::Duration;
 +
 +use pretty_assertions::assert_eq;
 +use tokio::sync::mpsc;
 +
-+use super::ExecuteRequest;
++use super::CreateCellRequest;
 +use super::PendingRuntimeMode;
 +use super::RuntimeCommand;
 +use super::RuntimeControlCommand;
 +use super::RuntimeEvent;
 +use super::spawn_runtime;
 +use super::spawn_supervised_runtime_thread;
-+use crate::FunctionCallOutputContentItem;
++use crate::session_runtime::OutputItem;
 +
-+fn execute_request(source: &str) -> ExecuteRequest {
-+    ExecuteRequest {
++fn execute_request(source: &str) -> CreateCellRequest {
++    CreateCellRequest {
 +        tool_call_id: "call_1".to_string(),
-+        enabled_tools: Vec::new(),
++        enabled_tools: Default::default(),
++        tool_preloads: &[],
 +        source: source.to_string(),
-+        yield_time_ms: Some(1),
-+        max_output_tokens: None,
++        output_truncation: codex_code_mode_protocol::CodeModeOutputTruncation::Client,
 +    }
 +}
 +
@@ -4764,7 +5112,7 @@ index 0000000000..390a574a95
 +        .await
 +        .unwrap()
 +        .unwrap();
-+    let RuntimeEvent::ContentItem(FunctionCallOutputContentItem::InputText { text }) =
++    let RuntimeEvent::ContentItem(OutputItem::InputText { text }) =
 +        content_event
 +    else {
 +        panic!("expected resumed runtime output");
@@ -4836,7 +5184,7 @@ index 0000000000..390a574a95
 +    }
 +    assert_eq!(
 +        output,
-+        vec![FunctionCallOutputContentItem::InputText {
++        vec![OutputItem::InputText {
 +            text: "done".to_string()
 +        }]
 +    );
@@ -4846,6 +5194,76 @@ index 0000000000..390a574a95
 +            .metrics()
 +            .num_alive_tasks(),
 +        0
++    );
++}
++
++#[tokio::test]
++async fn text_omits_the_fallback_only_for_an_untouched_mcp_result() {
++    let structured = serde_json::json!({
++        "content": [{"type": "text", "text": "{\"a\":1}"}],
++        "structuredContent": {"a": 1},
++    });
++    let mut request = execute_request(
++        r#"
++const first = await tools.lookup({});
++text(first);
++text({ ...first });
++const second = await tools.lookup({});
++Object.setPrototypeOf(second, null);
++text(second);
++"#,
++    );
++    request.enabled_tools = std::sync::Arc::from(vec![std::sync::Arc::new(
++        codex_code_mode_protocol::EnabledToolMetadata {
++            signature: None,
++            tool_name: codex_protocol::ToolName::plain("lookup"),
++            global_name: "lookup".to_string(),
++            description: String::new(),
++            kind: codex_code_mode_protocol::CodeModeToolKind::Function,
++        },
++    )]);
++    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
++    let (runtime_tx, _runtime_control_tx, _runtime_terminate_handle) = spawn_runtime(
++        HashMap::new(),
++        request,
++        event_tx,
++        PendingRuntimeMode::Continue,
++        /*task_failure_handler*/ None,
++    )
++    .unwrap();
++
++    let mut output = Vec::new();
++    while let Some(event) = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
++        .await
++        .expect("runtime should finish")
++    {
++        match event {
++            RuntimeEvent::ToolCall { id, .. } => runtime_tx
++                .send(RuntimeCommand::ToolResponse {
++                    id,
++                    result: codex_code_mode_protocol::CodeModeToolResult::McpCallToolResult(
++                        structured.clone(),
++                    ),
++                })
++                .unwrap(),
++            RuntimeEvent::ContentItem(item) => output.push(item),
++            RuntimeEvent::Result { error_text, .. } => {
++                assert_eq!(error_text, None);
++                break;
++            }
++            _ => {}
++        }
++    }
++    let full = structured.to_string();
++    assert_eq!(
++        output,
++        vec![
++            OutputItem::InputText {
++                text: r#"{"structuredContent":{"a":1}}"#.to_string()
++            },
++            OutputItem::InputText { text: full.clone() },
++            OutputItem::InputText { text: full },
++        ]
 +    );
 +}
 diff --git a/codex-rs/code-mode-runtime/src/runtime_quickjs/timers.rs b/codex-rs/code-mode-runtime/src/runtime_quickjs/timers.rs
@@ -5007,10 +5425,10 @@ index 0000000000..20c5f14d7c
 +}
 diff --git a/codex-rs/code-mode-runtime/src/runtime_quickjs/value.rs b/codex-rs/code-mode-runtime/src/runtime_quickjs/value.rs
 new file mode 100644
-index 0000000000..5ec3af0e7a
+index 0000000000..12bc5aa9b6
 --- /dev/null
 +++ b/codex-rs/code-mode-runtime/src/runtime_quickjs/value.rs
-@@ -0,0 +1,468 @@
+@@ -0,0 +1,460 @@
 +//! Value conversions for the QuickJS backend. Mirrors `runtime/value.rs`
 +//! (V8): the same JSON round trips, output-item normalization and messages.
 +
@@ -5023,13 +5441,15 @@ index 0000000000..5ec3af0e7a
 +use rquickjs::qjs;
 +use serde_json::Value as JsonValue;
 +
++use crate::session_runtime::OutputItem;
 +use codex_code_mode_protocol::DEFAULT_IMAGE_DETAIL;
-+use codex_code_mode_protocol::FunctionCallOutputContentItem;
 +use codex_code_mode_protocol::ImageDetail;
++use codex_protocol::models::McpToolOutput;
 +
 +use super::SharedState;
 +use super::audio::wav_duration_seconds;
 +
++const CONTENT_HELPER_EXPECTS_MESSAGE: &str = "content expects one MCP ContentBlock";
 +const IMAGE_HELPER_EXPECTS_MESSAGE: &str = "image expects a non-empty image URL string, an object with image_url and optional detail, or a raw MCP image block";
 +const AUDIO_HELPER_EXPECTS_MESSAGE: &str = "audio expects a non-empty audio URL string, an object with audio_url, or a raw MCP audio block";
 +const REMOTE_IMAGE_URL_ERROR: &str = "Tool call failed: remote image URLs are not supported in tool outputs. Pass a base64 data URI instead";
@@ -5037,7 +5457,6 @@ index 0000000000..5ec3af0e7a
 +    "Tool call failed: invalid image output. Pass a base64 data URI instead";
 +const INVALID_AUDIO_URL_ERROR: &str =
 +    "Tool call failed: invalid audio output. Pass a base64 data URI instead";
-+const CODEX_IMAGE_DETAIL_META_KEY: &str = "codex/imageDetail";
 +const TERMINATED_MESSAGE: &str = "JavaScript execution terminated";
 +
 +/// Why a conversion failed. `Terminated` means the cell is exiting or being
@@ -5170,19 +5589,53 @@ index 0000000000..5ec3af0e7a
 +    }
 +}
 +
++pub(super) fn normalize_output_content<'js>(
++    ctx: &Ctx<'js>,
++    state: &SharedState,
++    value: &Value<'js>,
++) -> Result<OutputItem, Thrown> {
++    let block = js_to_json(ctx, state, value)?
++        .filter(JsonValue::is_object)
++        .ok_or_else(|| Thrown::from(CONTENT_HELPER_EXPECTS_MESSAGE.to_string()))?;
++    Ok(mcp_output_item(&block)?)
++}
++
++fn mcp_output_item(block: &JsonValue) -> Result<OutputItem, String> {
++    let item = McpToolOutput::from_content_block(block)
++        .map_err(|_| CONTENT_HELPER_EXPECTS_MESSAGE.to_string())?;
++    match item {
++        McpToolOutput::Text(text) => Ok(OutputItem::InputText { text }),
++        McpToolOutput::Image { image_url, detail } => Ok(OutputItem::InputImage {
++            image_url,
++            detail: Some(detail),
++        }),
++        McpToolOutput::Audio(audio_url) => Ok(output_audio_item(audio_url)),
++        McpToolOutput::EncryptedText(_) => {
++            Err("content cannot emit encrypted MCP text".to_string())
++        }
++    }
++}
++
 +pub(super) fn normalize_output_image<'js>(
 +    ctx: &Ctx<'js>,
 +    state: &SharedState,
 +    value: &Value<'js>,
-+    detail_override: Option<String>,
-+) -> Result<FunctionCallOutputContentItem, Thrown> {
-+    let (image_url, detail) = if value.is_string() {
++    detail_override: Option<&Value<'js>>,
++) -> Result<OutputItem, Thrown> {
++    let mut explicit_detail = parse_image_detail_value(ctx, detail_override)?;
++    let (image_url, mcp_detail) = if value.is_string() {
 +        (to_string_lossy(ctx, value), None)
 +    } else if let Some(object) = value.as_object().filter(|_| !value.is_array()) {
-+        if let Some(image) = parse_non_mcp_output_image(ctx, state, object)? {
-+            image
++        if let Some((image_url, detail)) = parse_non_mcp_output_image(ctx, state, object)? {
++            explicit_detail = explicit_detail.or(detail);
++            (image_url, None)
 +        } else {
-+            parse_mcp_output_image(ctx, state, value)?
++            let OutputItem::InputImage { image_url, detail } =
++                parse_mcp_media_block(ctx, state, value, "image", IMAGE_HELPER_EXPECTS_MESSAGE)?
++            else {
++                return Err(IMAGE_HELPER_EXPECTS_MESSAGE.to_string().into());
++            };
++            (image_url, detail)
 +        }
 +    } else {
 +        return Err(IMAGE_HELPER_EXPECTS_MESSAGE.to_string().into());
@@ -5201,28 +5654,19 @@ index 0000000000..5ec3af0e7a
 +        return Err(INVALID_IMAGE_URL_ERROR.to_string().into());
 +    }
 +
-+    let detail = detail_override.or(detail);
-+    let detail = match detail {
-+        Some(detail) => {
-+            let normalized = detail.to_ascii_lowercase();
-+            Some(match normalized.as_str() {
-+                "auto" => ImageDetail::Auto,
-+                "low" => ImageDetail::Low,
-+                "high" => ImageDetail::High,
-+                "original" => ImageDetail::Original,
-+                _ => {
-+                    return Err(
-+                        "image detail must be one of: auto, low, high, original"
-+                            .to_string()
-+                            .into(),
-+                    );
-+                }
-+            })
-+        }
-+        None => Some(DEFAULT_IMAGE_DETAIL),
++    let detail = if let Some(mut detail) = explicit_detail {
++        detail.make_ascii_lowercase();
++        serde_json::from_value::<ImageDetail>(JsonValue::String(detail)).map_err(|_| {
++            Thrown::from("image detail must be one of: auto, low, high, original".to_string())
++        })?
++    } else {
++        mcp_detail.unwrap_or(DEFAULT_IMAGE_DETAIL)
 +    };
 +
-+    Ok(FunctionCallOutputContentItem::InputImage { image_url, detail })
++    Ok(OutputItem::InputImage {
++        image_url,
++        detail: Some(detail),
++    })
 +}
 +
 +fn parse_non_mcp_output_image<'js>(
@@ -5238,73 +5682,73 @@ index 0000000000..5ec3af0e7a
 +        return Err(IMAGE_HELPER_EXPECTS_MESSAGE.to_string().into());
 +    }
 +    let detail = get_property(ctx, state, object, "detail")?;
-+    let detail = if detail.is_string() {
-+        Some(to_string_lossy(ctx, &detail))
-+    } else if detail.is_null() || detail.is_undefined() {
-+        None
-+    } else {
-+        return Err("image detail must be a string when provided".to_string().into());
-+    };
++    let detail = parse_image_detail_value(ctx, Some(&detail))?;
 +    Ok(Some((to_string_lossy(ctx, &image_url), detail)))
 +}
 +
-+fn parse_mcp_output_image<'js>(
++fn parse_mcp_media_block<'js>(
 +    ctx: &Ctx<'js>,
 +    state: &SharedState,
 +    value: &Value<'js>,
-+) -> Result<(String, Option<String>), Thrown> {
-+    let Some(result) = js_to_json(ctx, state, value)? else {
-+        return Err(IMAGE_HELPER_EXPECTS_MESSAGE.to_string().into());
++    expected_type: &str,
++    expects_message: &str,
++) -> Result<OutputItem, Thrown> {
++    let Some(JsonValue::Object(mut block)) = js_to_json(ctx, state, value)? else {
++        return Err(expects_message.to_string().into());
 +    };
-+    let JsonValue::Object(result) = result else {
-+        return Err(IMAGE_HELPER_EXPECTS_MESSAGE.to_string().into());
++    let Some(item_type) = block.get("type").and_then(JsonValue::as_str) else {
++        return Err(expects_message.to_string().into());
 +    };
-+    let Some(item_type) = result.get("type").and_then(JsonValue::as_str) else {
-+        return Err(IMAGE_HELPER_EXPECTS_MESSAGE.to_string().into());
-+    };
-+    if item_type != "image" {
-+        return Err(format!("image only accepts MCP image blocks, got \"{item_type}\"").into());
++    if item_type != expected_type {
++        return Err(format!(
++            "{expected_type} only accepts MCP {expected_type} blocks, got \"{item_type}\""
++        )
++        .into());
 +    }
-+    let data = result
++    if block
 +        .get("data")
 +        .and_then(JsonValue::as_str)
-+        .ok_or_else(|| "image expected MCP image data".to_string())?;
-+    if data.is_empty() {
-+        return Err("image expected MCP image data".to_string().into());
++        .is_none_or(str::is_empty)
++    {
++        return Err(format!("{expected_type} expected MCP {expected_type} data").into());
 +    }
++    // image() and audio() historically prefer mimeType over its alias and treat
++    // an empty or non-string MIME type as absent.
++    if let Some(alias) = block.remove("mime_type") {
++        block.entry("mimeType").or_insert(alias);
++    }
++    if block
++        .get("mimeType")
++        .is_some_and(|mime| mime.as_str().is_none_or(str::is_empty))
++    {
++        block.remove("mimeType");
++    }
++    Ok(mcp_output_item(&JsonValue::Object(block))?)
++}
 +
-+    let image_url = if data.to_ascii_lowercase().starts_with("data:") {
-+        data.to_string()
-+    } else {
-+        let mime_type = result
-+            .get("mimeType")
-+            .or_else(|| result.get("mime_type"))
-+            .and_then(JsonValue::as_str)
-+            .filter(|mime_type| !mime_type.is_empty())
-+            .unwrap_or("application/octet-stream");
-+        format!("data:{mime_type};base64,{data}")
-+    };
-+    let detail = result
-+        .get("_meta")
-+        .and_then(JsonValue::as_object)
-+        .and_then(|meta| meta.get(CODEX_IMAGE_DETAIL_META_KEY))
-+        .and_then(JsonValue::as_str)
-+        .filter(|detail| matches!(*detail, "auto" | "low" | "high" | "original"))
-+        .map(str::to_string);
-+    Ok((image_url, detail))
++fn parse_image_detail_value<'js>(
++    ctx: &Ctx<'js>,
++    value: Option<&Value<'js>>,
++) -> Result<Option<String>, Thrown> {
++    match value {
++        Some(value) if value.is_string() => Ok(Some(to_string_lossy(ctx, value))),
++        Some(value) if value.is_null() || value.is_undefined() => Ok(None),
++        Some(_) => Err("image detail must be a string when provided".to_string().into()),
++        None => Ok(None),
++    }
 +}
 +
 +pub(super) fn normalize_output_audio<'js>(
 +    ctx: &Ctx<'js>,
 +    state: &SharedState,
 +    value: &Value<'js>,
-+) -> Result<FunctionCallOutputContentItem, Thrown> {
++) -> Result<OutputItem, Thrown> {
 +    let audio_url = if value.is_string() {
 +        to_string_lossy(ctx, value)
 +    } else if let Some(object) = value.as_object().filter(|_| !value.is_array()) {
 +        let audio_url = get_property(ctx, state, object, "audio_url")?;
 +        if audio_url.is_undefined() {
-+            parse_mcp_output_audio(ctx, state, value)?
++            return parse_mcp_media_block(ctx, state, value, "audio", AUDIO_HELPER_EXPECTS_MESSAGE);
 +        } else if audio_url.is_string() {
 +            to_string_lossy(ctx, &audio_url)
 +        } else {
@@ -5324,52 +5768,18 @@ index 0000000000..5ec3af0e7a
 +        return Err(INVALID_AUDIO_URL_ERROR.to_string().into());
 +    }
 +
-+    // Tiny tool-generated clips cannot be encoded reliably by audio models.
-+    if wav_duration_seconds(&audio_url).is_some_and(|duration| duration < 0.025) {
-+        return Ok(FunctionCallOutputContentItem::InputText {
-+            text: "Audio output omitted because the clip is shorter than 25 ms; use a longer clip."
-+                .to_string(),
-+        });
-+    }
-+
-+    Ok(FunctionCallOutputContentItem::InputAudio { audio_url })
++    Ok(output_audio_item(audio_url))
 +}
 +
-+fn parse_mcp_output_audio<'js>(
-+    ctx: &Ctx<'js>,
-+    state: &SharedState,
-+    value: &Value<'js>,
-+) -> Result<String, Thrown> {
-+    let Some(result) = js_to_json(ctx, state, value)? else {
-+        return Err(AUDIO_HELPER_EXPECTS_MESSAGE.to_string().into());
-+    };
-+    let JsonValue::Object(result) = result else {
-+        return Err(AUDIO_HELPER_EXPECTS_MESSAGE.to_string().into());
-+    };
-+    let Some(item_type) = result.get("type").and_then(JsonValue::as_str) else {
-+        return Err(AUDIO_HELPER_EXPECTS_MESSAGE.to_string().into());
-+    };
-+    if item_type != "audio" {
-+        return Err(format!("audio only accepts MCP audio blocks, got \"{item_type}\"").into());
-+    }
-+    let data = result
-+        .get("data")
-+        .and_then(JsonValue::as_str)
-+        .ok_or_else(|| "audio expected MCP audio data".to_string())?;
-+    if data.is_empty() {
-+        return Err("audio expected MCP audio data".to_string().into());
-+    }
-+
-+    if data.to_ascii_lowercase().starts_with("data:") {
-+        Ok(data.to_string())
++fn output_audio_item(audio_url: String) -> OutputItem {
++    // Tiny tool-generated clips cannot be encoded reliably by audio models.
++    if wav_duration_seconds(&audio_url).is_some_and(|duration| duration < 0.025) {
++        OutputItem::InputText {
++            text: "Audio output omitted because the clip is shorter than 25 ms; use a longer clip."
++                .to_string(),
++        }
 +    } else {
-+        let mime_type = result
-+            .get("mimeType")
-+            .or_else(|| result.get("mime_type"))
-+            .and_then(JsonValue::as_str)
-+            .filter(|mime_type| !mime_type.is_empty())
-+            .unwrap_or("application/octet-stream");
-+        Ok(format!("data:{mime_type};base64,{data}"))
++        OutputItem::InputAudio { audio_url }
 +    }
 +}
 +
@@ -5480,10 +5890,10 @@ index 0000000000..5ec3af0e7a
 +    to_string_lossy(ctx, value)
 +}
 diff --git a/codex-rs/code-mode-runtime/src/service_tests.rs b/codex-rs/code-mode-runtime/src/service_tests.rs
-index fd78ad7866..b7af7499c6 100644
+index a537990c6a..357a3aacb4 100644
 --- a/codex-rs/code-mode-runtime/src/service_tests.rs
 +++ b/codex-rs/code-mode-runtime/src/service_tests.rs
-@@ -1505,6 +1505,7 @@ async fn v8_console_is_not_exposed_on_global_this() {
+@@ -1662,6 +1662,7 @@ async fn v8_console_is_not_exposed_on_global_this() {
  }
  
  #[tokio::test]
@@ -5491,7 +5901,7 @@ index fd78ad7866..b7af7499c6 100644
  async fn date_locale_string_formats_with_icu_data() {
      let service = InProcessCodeModeSession::new();
  
-@@ -1547,6 +1548,7 @@ text(value);
+@@ -1704,6 +1705,7 @@ text(value);
  }
  
  #[tokio::test]
@@ -5499,16 +5909,30 @@ index fd78ad7866..b7af7499c6 100644
  async fn intl_date_time_format_formats_with_icu_data() {
      let service = InProcessCodeModeSession::new();
  
+diff --git a/codex-rs/code-mode/Cargo.toml b/codex-rs/code-mode/Cargo.toml
+index e519f0bde3..115a956dd6 100644
+--- a/codex-rs/code-mode/Cargo.toml
++++ b/codex-rs/code-mode/Cargo.toml
+@@ -24,7 +24,7 @@ prost = "0.14.3"
+ rand = { workspace = true }
+ reqwest = { workspace = true, features = ["stream"] }
+ serde_json = { workspace = true }
+-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
++tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+ tokio-util = { workspace = true, features = ["rt"] }
+ tonic = { workspace = true, features = ["zstd"] }
+ tower = { version = "0.5.3", features = ["util"] }
 diff --git a/codex-rs/code-mode/src/in_process_host.rs b/codex-rs/code-mode/src/in_process_host.rs
 new file mode 100644
-index 0000000000..eaae74f52e
+index 0000000000..830cf80b1c
 --- /dev/null
 +++ b/codex-rs/code-mode/src/in_process_host.rs
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,30 @@
 +//! An in-process code-mode host for embedders that cannot spawn processes
-+//! (the iOS app). When one is installed, the process-owned provider runs it
-+//! on a tokio task over an in-memory duplex stream instead of spawning
-+//! `codex-code-mode-host`, and speaks the unchanged host protocol to it.
++//! (the iOS app). When one is installed, Core's process-owned gRPC provider
++//! runs it on a tokio task over an in-memory duplex stream instead of
++//! spawning `codex-code-mode-host --listen grpc+stdio://`, and speaks the
++//! unchanged gRPC protocol to it.
 +
 +use std::sync::Arc;
 +use std::sync::OnceLock;
@@ -5516,8 +5940,8 @@ index 0000000000..eaae74f52e
 +use futures::future::BoxFuture;
 +use tokio::io::DuplexStream;
 +
-+/// Serves one host connection on the host end of the duplex stream until the
-+/// client closes it, like `codex-code-mode-host` serves its stdio.
++/// Serves one gRPC host connection on the host end of the duplex stream until
++/// the client closes it, like `codex-code-mode-host --listen grpc+stdio://`.
 +pub type InProcessCodeModeHost = Arc<dyn Fn(DuplexStream) -> BoxFuture<'static, ()> + Send + Sync>;
 +
 +static IN_PROCESS_HOST: OnceLock<InProcessCodeModeHost> = OnceLock::new();
@@ -5530,232 +5954,116 @@ index 0000000000..eaae74f52e
 +    IN_PROCESS_HOST.set(host)
 +}
 +
-+pub(crate) fn in_process_code_mode_host() -> Option<InProcessCodeModeHost> {
++/// The installed in-process host, if any.
++pub fn in_process_code_mode_host() -> Option<InProcessCodeModeHost> {
 +    IN_PROCESS_HOST.get().cloned()
 +}
 diff --git a/codex-rs/code-mode/src/lib.rs b/codex-rs/code-mode/src/lib.rs
-index 8bed201d33..30b4a69f29 100644
+index e052384e39..04617465c9 100644
 --- a/codex-rs/code-mode/src/lib.rs
 +++ b/codex-rs/code-mode/src/lib.rs
-@@ -1,8 +1,11 @@
+@@ -1,5 +1,6 @@
+ mod disabled;
  mod grpc_session;
 +mod in_process_host;
- mod remote_session;
+ mod tool_catalog;
  
  pub use codex_code_mode_protocol::*;
+@@ -7,3 +8,6 @@ pub use disabled::DisabledCodeModeSessionProvider;
+ pub use grpc_session::GrpcCallKind;
  pub use grpc_session::GrpcCodeModeSessionProvider;
+ pub use grpc_session::GrpcSessionOpenError;
 +pub use in_process_host::InProcessCodeModeHost;
++pub use in_process_host::in_process_code_mode_host;
 +pub use in_process_host::set_in_process_code_mode_host;
- pub use remote_session::DisabledCodeModeSessionProvider;
- pub use remote_session::ProcessOwnedCodeModeSession;
- pub use remote_session::ProcessOwnedCodeModeSessionProvider;
-diff --git a/codex-rs/code-mode/src/remote_session.rs b/codex-rs/code-mode/src/remote_session.rs
-index d58b083974..640e72665c 100644
---- a/codex-rs/code-mode/src/remote_session.rs
-+++ b/codex-rs/code-mode/src/remote_session.rs
-@@ -64,7 +64,8 @@ impl Default for ProcessOwnedCodeModeSessionProvider {
- impl CodeModeSessionProvider for ProcessOwnedCodeModeSessionProvider {
-     fn availability(&self) -> Result<(), String> {
-         let host_program = &self.host.host_program;
--        if host_program.is_file() {
-+        if host_program.is_file() || crate::in_process_host::in_process_code_mode_host().is_some()
-+        {
-             Ok(())
-         } else {
-             Err(ConnectionError::Spawn {
-diff --git a/codex-rs/code-mode/src/remote_session/connection.rs b/codex-rs/code-mode/src/remote_session/connection.rs
-index ed5a22074b..c7c9f1a693 100644
---- a/codex-rs/code-mode/src/remote_session/connection.rs
-+++ b/codex-rs/code-mode/src/remote_session/connection.rs
-@@ -33,8 +33,6 @@ use codex_protocol::shell_environment::scrub_non_inheritable_env_vars;
- use tokio::io::AsyncBufReadExt;
+diff --git a/codex-rs/core/src/code_mode_host.rs b/codex-rs/core/src/code_mode_host.rs
+index 13ebf1dbb1..bf0708463a 100644
+--- a/codex-rs/core/src/code_mode_host.rs
++++ b/codex-rs/core/src/code_mode_host.rs
+@@ -38,8 +38,6 @@ use tokio::io::AsyncWrite;
  use tokio::io::BufReader;
+ use tokio::io::ReadBuf;
  use tokio::process::Child;
 -use tokio::process::ChildStdin;
 -use tokio::process::ChildStdout;
  use tokio::process::Command;
- use tokio::sync::mpsc;
  use tokio::sync::oneshot;
-@@ -63,6 +61,55 @@ const DEFAULT_HOST_WAIT_TRANSPORT_TIMEOUT: Duration = Duration::from_secs(60);
- const MAX_DISPLAYED_HOST_PROGRAM_BYTES: usize = 512;
- const TRUNCATED_HOST_PROGRAM_PREFIX: &str = "...";
+ use tokio_util::task::AbortOnDropHandle;
+@@ -117,7 +115,9 @@ impl ProcessOwnedGrpcCodeModeSessionProvider {
+ 
+ impl CodeModeSessionProvider for ProcessOwnedGrpcCodeModeSessionProvider {
+     fn availability(&self) -> Result<(), String> {
+-        if self.host_program.is_file() {
++        // Berrry iOS: an embedder that cannot spawn the host installs one that
++        // runs in this process (codex_code_mode::set_in_process_code_mode_host).
++        if self.host_program.is_file() || codex_code_mode::in_process_code_mode_host().is_some() {
+             return Ok(());
+         }
+         // Spawn errors reach tool output. Keep the executable-bearing suffix of long paths.
+@@ -321,14 +321,39 @@ impl HostRpc {
+     }
+ }
  
 +/// Bytes buffered in each direction of an in-process host's duplex stream.
 +const IN_PROCESS_HOST_BUFFER_BYTES: usize = 1024 * 1024;
 +
-+/// The client's ends of the host transport: a child's stdout/stdin, or an
++/// The client end of the host transport: a child's stdout/stdin, or an
 +/// in-process host's duplex stream.
-+pub(super) type HostReader = std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>;
-+pub(super) type HostWriter = std::pin::Pin<Box<dyn tokio::io::AsyncWrite + Send>>;
++trait HostIo: AsyncRead + AsyncWrite + Send + Unpin {}
++impl<T: AsyncRead + AsyncWrite + Send + Unpin> HostIo for T {}
 +
-+/// What runs the host: a spawned process, or a task in this process.
-+enum HostProcess {
-+    Child(Child),
-+    InProcess(Option<JoinHandle<()>>),
-+}
-+
-+impl HostProcess {
-+    /// Resolves when the host stops on its own, describing why.
-+    async fn wait_exit(&mut self) -> String {
-+        match self {
-+            Self::Child(child) => match child.wait().await {
-+                Ok(status) => format!("code-mode host exited with status {status}"),
-+                Err(error) => format!("failed waiting for code-mode host: {error}"),
-+            },
-+            Self::InProcess(task) => {
-+                let Some(handle) = task.as_mut() else {
-+                    return std::future::pending().await;
-+                };
-+                let result = handle.await;
-+                *task = None;
-+                match result {
-+                    Ok(()) => "in-process code-mode host exited".to_string(),
-+                    Err(error) => format!("in-process code-mode host failed: {error}"),
-+                }
-+            }
-+        }
-+    }
-+
-+    async fn kill_and_reap(&mut self) {
-+        match self {
-+            Self::Child(child) => kill_and_reap(child).await,
-+            Self::InProcess(task) => {
-+                if let Some(handle) = task.take() {
-+                    handle.abort();
-+                    let _ = handle.await;
-+                }
-+            }
-+        }
-+    }
-+}
-+
- pub(super) enum ConnectionError {
-     Spawn {
-         host_program: PathBuf,
-@@ -118,7 +165,7 @@ struct CallerCancellation {
- }
- 
- struct ConnectionSupervisor {
--    child: Child,
-+    child: HostProcess,
-     event_tx: mpsc::Sender<DriverEvent>,
-     cancellation: CancellationToken,
+ struct HostConnection {
+-    io: tokio::io::Join<ChildStdout, ChildStdin>,
++    io: Box<dyn HostIo>,
+     child: Option<Child>,
++    /// The in-process host serving this connection (iOS), aborted on drop.
++    in_process: Option<tokio::task::JoinHandle<()>>,
      alive: Arc<AtomicBool>,
-@@ -155,6 +202,19 @@ impl Drop for CallerCancellation {
+ }
  
- impl Connection {
-     pub(super) async fn spawn(host_program: &Path) -> Result<Self, ConnectionError> {
-+        if let Some(host) = crate::in_process_host::in_process_code_mode_host() {
+ impl HostConnection {
+     fn spawn(host_program: &Path) -> io::Result<Self> {
++        if let Some(host) = codex_code_mode::in_process_code_mode_host() {
 +            let (client, host_end) = tokio::io::duplex(IN_PROCESS_HOST_BUFFER_BYTES);
-+            let task = tokio::spawn(host(host_end));
-+            let (reader, writer) = tokio::io::split(client);
-+            let reader: HostReader = Box::pin(reader);
-+            let writer: HostWriter = Box::pin(writer);
-+            return Self::establish(
-+                FramedReader::new(reader),
-+                FramedWriter::new(writer),
-+                HostProcess::InProcess(Some(task)),
-+            )
-+            .await;
++            let alive = Arc::new(AtomicBool::new(true));
++            let host_alive = alive.clone();
++            let task = tokio::spawn(async move {
++                host(host_end).await;
++                host_alive.store(false, Ordering::Release);
++            });
++            return Ok(Self {
++                io: Box::new(client),
++                child: None,
++                in_process: Some(task),
++                alive,
++            });
 +        }
-         let mut command = Command::new(host_program);
+         let mut command = Command::from(background_command(host_program));
          #[cfg(unix)]
-         command.process_group(0);
-@@ -196,13 +256,20 @@ impl Connection {
-             .take()
-             .ok_or_else(|| ConnectionError::Other("spawned code-mode host has no stdout".into()))?;
- 
--        Self::establish(FramedReader::new(stdout), FramedWriter::new(stdin), child).await
-+        let reader: HostReader = Box::pin(stdout);
-+        let writer: HostWriter = Box::pin(stdin);
-+        Self::establish(
-+            FramedReader::new(reader),
-+            FramedWriter::new(writer),
-+            HostProcess::Child(child),
-+        )
-+        .await
-     }
- 
-     async fn establish(
--        mut reader: FramedReader<ChildStdout>,
--        mut writer: FramedWriter<ChildStdin>,
--        mut child: Child,
-+        mut reader: FramedReader<HostReader>,
-+        mut writer: FramedWriter<HostWriter>,
-+        mut child: HostProcess,
-     ) -> Result<Self, ConnectionError> {
-         let handshake = async {
-             let session_limits_capability = Capability::new(SESSION_RESOURCE_LIMITS_CAPABILITY)
-@@ -246,7 +313,7 @@ impl Connection {
-             match tokio::time::timeout(LOCAL_HOST_STARTUP_TIMEOUT, handshake).await {
-                 Ok(result) => result,
-                 Err(_) => {
--                    kill_and_reap(&mut child).await;
-+                    child.kill_and_reap().await;
-                     return Err(ConnectionError::Other(
-                         "timed out negotiating with the code-mode host".into(),
-                     ));
-@@ -255,7 +322,7 @@ impl Connection {
-         let capabilities = match handshake_result {
-             Ok(negotiated) => negotiated,
-             Err(err) => {
--                kill_and_reap(&mut child).await;
-+                child.kill_and_reap().await;
-                 return Err(ConnectionError::Other(err));
-             }
-         };
-@@ -506,7 +573,7 @@ impl Connection {
- }
- 
- async fn drive_writer(
--    mut writer: FramedWriter<ChildStdin>,
-+    mut writer: FramedWriter<HostWriter>,
-     mut outgoing: mpsc::Receiver<EncodedFrame>,
-     cancellation: CancellationToken,
- ) -> Result<(), String> {
-@@ -553,19 +620,16 @@ impl ConnectionSupervisor {
-             },
-             result = &mut self.reader_task => task_failure("reader", result),
-             result = &mut self.writer_task => task_failure("writer", result),
--            result = self.child.wait() => {
-+            reason = self.child.wait_exit() => {
-                 child_exited = true;
--                match result {
--                    Ok(status) => format!("code-mode host exited with status {status}"),
--                    Err(error) => format!("failed waiting for code-mode host: {error}"),
--                }
-+                reason
-             }
-         };
-         mark_connection_dead(&self.alive, &self.failure, reason.clone());
-         let _ = self.event_tx.try_send(DriverEvent::Failed(reason));
-         self.cancellation.cancel();
-         if !child_exited {
--            kill_and_reap(&mut self.child).await;
-+            self.child.kill_and_reap().await;
+         command.process_group(/*pgroup*/ 0);
+@@ -357,8 +382,9 @@ impl HostConnection {
+             });
          }
+         Ok(Self {
+-            io: tokio::io::join(stdout, stdin),
++            io: Box::new(tokio::io::join(stdout, stdin)),
+             child: Some(child),
++            in_process: None,
+             alive: Arc::new(AtomicBool::new(true)),
+         })
      }
- }
-diff --git a/codex-rs/code-mode/src/remote_session/connection/reader.rs b/codex-rs/code-mode/src/remote_session/connection/reader.rs
-index cfef435d78..28df5854a3 100644
---- a/codex-rs/code-mode/src/remote_session/connection/reader.rs
-+++ b/codex-rs/code-mode/src/remote_session/connection/reader.rs
-@@ -1,12 +1,11 @@
- use codex_code_mode_protocol::host::FramedReader;
--use tokio::process::ChildStdout;
- use tokio::sync::mpsc;
- use tokio_util::sync::CancellationToken;
- 
- use super::driver::DriverEvent;
- 
- pub(super) async fn drive_reader(
--    mut reader: FramedReader<ChildStdout>,
-+    mut reader: FramedReader<super::HostReader>,
-     events: mpsc::Sender<DriverEvent>,
-     cancellation: CancellationToken,
- ) -> Result<(), String> {
+@@ -395,6 +421,9 @@ impl AsyncWrite for HostConnection {
+ impl Drop for HostConnection {
+     fn drop(&mut self) {
+         self.alive.store(false, Ordering::Release);
++        if let Some(task) = self.in_process.take() {
++            task.abort();
++        }
+         if let Some(mut child) = self.child.take() {
+             let _ = child.start_kill();
+             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
 diff --git a/codex-rs/exec-server/src/no_follow/unix.rs b/codex-rs/exec-server/src/no_follow/unix.rs
-index 330a316ab0..2d85796828 100644
+index 24d5feb901..019cd10961 100644
 --- a/codex-rs/exec-server/src/no_follow/unix.rs
 +++ b/codex-rs/exec-server/src/no_follow/unix.rs
 @@ -38,6 +38,39 @@ fn directory_access_flags() -> OFlags {
@@ -5810,10 +6118,10 @@ index 330a316ab0..2d85796828 100644
          .filter_map(|component| match component {
              Component::RootDir => None,
 diff --git a/codex-rs/exec/src/lib.rs b/codex-rs/exec/src/lib.rs
-index a5b9eb2e68..914d7b9cfd 100644
+index f165da59e2..8f8cdf3aa8 100644
 --- a/codex-rs/exec/src/lib.rs
 +++ b/codex-rs/exec/src/lib.rs
-@@ -357,7 +357,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
+@@ -432,7 +432,7 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
          #[allow(clippy::print_stderr)]
          Err(e) => {
              eprintln!("Error parsing -c overrides: {e}");
@@ -5822,7 +6130,7 @@ index a5b9eb2e68..914d7b9cfd 100644
          }
      };
  
-@@ -375,7 +375,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
+@@ -450,7 +450,7 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
          Ok(codex_home) => codex_home,
          Err(err) => {
              eprintln!("Error finding codex home: {err}");
@@ -5831,7 +6139,7 @@ index a5b9eb2e68..914d7b9cfd 100644
          }
      };
      let user_config_path = config_profile_v2
-@@ -647,7 +647,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
+@@ -755,7 +755,7 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
                  "Error loading rules:\n{}",
                  format_exec_policy_error_with_source(&err)
              );
@@ -5840,7 +6148,7 @@ index a5b9eb2e68..914d7b9cfd 100644
          }
      }
  
-@@ -657,7 +657,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
+@@ -768,7 +768,7 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
          && let Err(err) = enforce_login_restrictions(&config.auth_config()).await
      {
          eprintln!("{err}");
@@ -5848,8 +6156,8 @@ index a5b9eb2e68..914d7b9cfd 100644
 +        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
      }
  
-     let otel = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-@@ -846,7 +846,7 @@ async fn load_bootstrap_config_or_exit(
+     if cloud.enabled {
+@@ -977,7 +977,7 @@ async fn load_bootstrap_config_or_exit(
              } else {
                  eprintln!("Error loading config.toml: {err}");
              }
@@ -5858,7 +6166,7 @@ index a5b9eb2e68..914d7b9cfd 100644
          }
      }
  }
-@@ -1015,7 +1015,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
+@@ -1161,7 +1161,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
          && get_git_repo_root(&default_cwd).is_none()
      {
          eprintln!("Not inside a trusted directory and --skip-git-repo-check was not specified.");
@@ -5866,17 +6174,26 @@ index a5b9eb2e68..914d7b9cfd 100644
 +        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
      }
  
-     let mut request_ids = RequestIdSequencer::new();
-@@ -1402,7 +1402,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
+     // Bind before starting the agent. Sandbox activity cannot redirect the final write.
+@@ -1466,7 +1466,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
+                 .map_err(|err| anyhow::anyhow!("in-process app-server shutdown failed: {err}"))?;
+             event_processor.print_final_output(bound_output)?;
+             if event_processor.output().truncated() {
+-                std::process::exit(1);
++                (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+             }
+             return Ok(());
+         }
+@@ -1865,7 +1865,7 @@ async fn finish_turn(
+         event_processor.print_final_output(bound_output)?;
      }
-     event_processor.print_final_output();
-     if error_seen {
+     if error_seen || event_processor.output().truncated() {
 -        std::process::exit(1);
 +        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
      }
  
      Ok(())
-@@ -2236,7 +2236,7 @@ fn load_output_schema(path: Option<PathBuf>) -> Option<Value> {
+@@ -2874,7 +2874,7 @@ fn load_output_schema(path: Option<PathBuf>) -> Option<Value> {
                  "Failed to read output schema file {}: {err}",
                  path.display()
              );
@@ -5885,7 +6202,7 @@ index a5b9eb2e68..914d7b9cfd 100644
          }
      };
  
-@@ -2247,7 +2247,7 @@ fn load_output_schema(path: Option<PathBuf>) -> Option<Value> {
+@@ -2885,7 +2885,7 @@ fn load_output_schema(path: Option<PathBuf>) -> Option<Value> {
                  "Output schema file {} is not valid JSON: {err}",
                  path.display()
              );
@@ -5894,7 +6211,7 @@ index a5b9eb2e68..914d7b9cfd 100644
          }
      }
  }
-@@ -2335,7 +2335,7 @@ fn read_prompt_from_stdin(behavior: StdinPromptBehavior) -> Option<String> {
+@@ -2969,7 +2969,7 @@ fn read_prompt_from_stdin(behavior: StdinPromptBehavior) -> Option<String> {
              eprintln!(
                  "No prompt provided. Either specify one as an argument or pipe the prompt into stdin."
              );
@@ -5903,7 +6220,7 @@ index a5b9eb2e68..914d7b9cfd 100644
          }
          StdinPromptBehavior::RequiredIfPiped => {
              eprintln!("Reading prompt from stdin...");
-@@ -2350,14 +2350,14 @@ fn read_prompt_from_stdin(behavior: StdinPromptBehavior) -> Option<String> {
+@@ -2984,14 +2984,14 @@ fn read_prompt_from_stdin(behavior: StdinPromptBehavior) -> Option<String> {
      let mut bytes = Vec::new();
      if let Err(e) = std::io::stdin().read_to_end(&mut bytes) {
          eprintln!("Failed to read prompt from stdin: {e}");
@@ -5920,7 +6237,7 @@ index a5b9eb2e68..914d7b9cfd 100644
          }
      };
  
-@@ -2366,7 +2366,7 @@ fn read_prompt_from_stdin(behavior: StdinPromptBehavior) -> Option<String> {
+@@ -3000,7 +3000,7 @@ fn read_prompt_from_stdin(behavior: StdinPromptBehavior) -> Option<String> {
              StdinPromptBehavior::OptionalAppend => None,
              StdinPromptBehavior::RequiredIfPiped | StdinPromptBehavior::Forced => {
                  eprintln!("No prompt provided via stdin.");
@@ -5966,10 +6283,10 @@ index 1e2e22f08d..c7b49c5eb7 100644
              watcher,
              watched_paths: HashMap::new(),
 diff --git a/codex-rs/http-client/Cargo.toml b/codex-rs/http-client/Cargo.toml
-index fa144cbb70..eada2c966b 100644
+index a6fbecfe3f..223808b4db 100644
 --- a/codex-rs/http-client/Cargo.toml
 +++ b/codex-rs/http-client/Cargo.toml
-@@ -31,6 +31,9 @@ zstd = { workspace = true }
+@@ -35,6 +35,9 @@ rustls-platform-verifier = "0.7.0"
  [target.'cfg(target_os = "macos")'.dependencies]
  system-configuration = { workspace = true }
  
@@ -5978,9 +6295,9 @@ index fa144cbb70..eada2c966b 100644
 +
  [target.'cfg(target_os = "windows")'.dependencies]
  curl = { version = "0.4.50", features = ["static-curl", "ntlm"] }
- rustls-platform-verifier = "0.7.0"
+ socket2 = "0.6"
 diff --git a/codex-rs/http-client/src/custom_ca.rs b/codex-rs/http-client/src/custom_ca.rs
-index 6b706b9478..0e01857c0c 100644
+index 5e0952a58a..537fce7843 100644
 --- a/codex-rs/http-client/src/custom_ca.rs
 +++ b/codex-rs/http-client/src/custom_ca.rs
 @@ -245,6 +245,18 @@ fn build_rustls_client_config(
@@ -6017,10 +6334,10 @@ index f500e15d41..589f89d6c2 100644
  const SET_RLIMIT_CORE_FAILED_EXIT_CODE: i32 = 7;
  
 diff --git a/codex-rs/tui/Cargo.toml b/codex-rs/tui/Cargo.toml
-index 47968b8694..139f66b511 100644
+index 8ce18094e2..006e710873 100644
 --- a/codex-rs/tui/Cargo.toml
 +++ b/codex-rs/tui/Cargo.toml
-@@ -167,7 +167,7 @@ winsplit = "0.1"
+@@ -195,7 +195,7 @@ winsplit = "0.1"
  
  # Clipboard support via `arboard` is not available on Android/Termux.
  # Only include it for non-Android targets so the crate builds on Android.
@@ -6030,19 +6347,19 @@ index 47968b8694..139f66b511 100644
  
  
 diff --git a/codex-rs/tui/src/clipboard_copy.rs b/codex-rs/tui/src/clipboard_copy.rs
-index 4d229364bc..cdc104f5f0 100644
+index 9b018482b8..40d66bb066 100644
 --- a/codex-rs/tui/src/clipboard_copy.rs
 +++ b/codex-rs/tui/src/clipboard_copy.rs
-@@ -106,7 +106,7 @@ fn copy_to_clipboard(
+@@ -109,7 +109,7 @@ fn copy_to_clipboard(
+         forwarded_x11: capabilities.forwarded_x11,
          wsl_session: is_wsl_session(),
-         tmux_session: is_tmux_session(),
      };
 -    #[cfg(not(target_os = "android"))]
 +    #[cfg(not(any(target_os = "android", target_os = "ios")))]
      let native_copy = {
-         // Never contact WSLg before trying Windows: even native setup can block forever.
-         let clipboard = (!environment.wsl_session).then(arboard::Clipboard::new);
-@@ -118,7 +118,7 @@ fn copy_to_clipboard(
+         // Bound WSL native setup: even initialization can block forever.
+         let clipboard = (environment.uses_native(text) && !environment.wsl_session)
+@@ -122,7 +122,7 @@ fn copy_to_clipboard(
              arboard_copy(clipboard, text, html)
          }
      };
@@ -6051,7 +6368,7 @@ index 4d229364bc..cdc104f5f0 100644
      let native_copy = |_text: &str, _html: Option<&str>| {
          Err("native clipboard unavailable on Android".to_string())
      };
-@@ -266,7 +266,7 @@ pub(crate) fn is_wsl_session() -> bool {
+@@ -275,7 +275,7 @@ fn copy_to_clipboard_with(
  }
  
  /// Write to the native clipboard. The TUI owns any process-wide stderr redirection.
@@ -6061,10 +6378,10 @@ index 4d229364bc..cdc104f5f0 100644
      mut clipboard: arboard::Clipboard,
      text: &str,
 diff --git a/codex-rs/tui/src/clipboard_copy/wsl.rs b/codex-rs/tui/src/clipboard_copy/wsl.rs
-index d1c89cc9e3..2e57adc3b4 100644
+index bce25d6a7f..ebd2c636d4 100644
 --- a/codex-rs/tui/src/clipboard_copy/wsl.rs
 +++ b/codex-rs/tui/src/clipboard_copy/wsl.rs
-@@ -102,7 +102,7 @@ fn read_only_setup<T: Send + 'static>(
+@@ -192,7 +192,7 @@ fn read_only_setup<T: Send + 'static>(
      result.map_err(|error| format!("clipboard setup: {error}"))?
  }
  
@@ -6074,47 +6391,56 @@ index d1c89cc9e3..2e57adc3b4 100644
      Err("WSL native clipboard unavailable on this platform".into())
  }
 diff --git a/codex-rs/tui/src/clipboard_paste.rs b/codex-rs/tui/src/clipboard_paste.rs
-index ff291801ea..3e8d5bb612 100644
+index 1f0654a606..20a8d9d294 100644
 --- a/codex-rs/tui/src/clipboard_paste.rs
 +++ b/codex-rs/tui/src/clipboard_paste.rs
-@@ -51,7 +51,7 @@ pub struct PastedImageInfo {
+@@ -168,7 +168,7 @@ impl EncodedImageFormat {
  }
  
- /// Capture image from system clipboard, encode to PNG, and return bytes + info.
+ /// Recognize the first image before checking model support so text pastes still fall back.
 -#[cfg(not(target_os = "android"))]
 +#[cfg(not(any(target_os = "android", target_os = "ios")))]
- pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageError> {
-     let _span = tracing::debug_span!("paste_image_as_png").entered();
-     tracing::debug!("attempting clipboard image read");
-@@ -117,7 +117,7 @@ pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageErro
+ pub(crate) fn read_clipboard_images(
+     keep_reading: impl Fn() -> bool + Copy,
+ ) -> Result<impl Iterator<Item = image::DynamicImage>, PasteImageError> {
+@@ -214,7 +214,7 @@ pub(crate) fn stage_images(
+ }
+ 
+ /// A clipboard bitmap may be a preview of the copied files. Use it only if none decode.
+-#[cfg(not(target_os = "android"))]
++#[cfg(not(any(target_os = "android", target_os = "ios")))]
+ fn clipboard_images(
+     files: impl IntoIterator<Item = PathBuf>,
+     bitmap: impl FnOnce() -> Result<image::DynamicImage, PasteImageError>,
+@@ -233,7 +233,7 @@ fn clipboard_images(
+     Ok(std::iter::once(first).chain(images))
+ }
+ 
+-#[cfg(not(target_os = "android"))]
++#[cfg(not(any(target_os = "android", target_os = "ios")))]
+ fn read_clipboard_bitmap(
+     clipboard: &mut arboard::Clipboard,
+ ) -> Result<image::DynamicImage, PasteImageError> {
+@@ -275,7 +275,7 @@ fn read_clipboard_bitmap(
  }
  
  /// Android/Termux does not support arboard; return a clear error.
 -#[cfg(target_os = "android")]
 +#[cfg(any(target_os = "android", target_os = "ios"))]
- pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageError> {
-     Err(PasteImageError::ClipboardUnavailable(
-         "clipboard image paste is unsupported on Android".into(),
-@@ -125,7 +125,7 @@ pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageErro
+ pub(crate) fn read_clipboard_images(
+     _keep_reading: impl Fn() -> bool,
+ ) -> Result<std::iter::Empty<image::DynamicImage>, PasteImageError> {
+@@ -537,7 +537,7 @@ pub fn pasted_image_format(path: &Path) -> EncodedImageFormat {
+     }
  }
  
- /// Convenience: write to a temp file and return its path + info.
--#[cfg(not(target_os = "android"))]
-+#[cfg(not(any(target_os = "android", target_os = "ios")))]
- pub fn paste_image_to_temp_png() -> Result<(PathBuf, PastedImageInfo), PasteImageError> {
-     // First attempt: read image from system clipboard via arboard (native paths or image data).
-     match paste_image_as_png() {
-@@ -236,7 +236,7 @@ fn try_dump_windows_clipboard_image() -> Option<String> {
-     None
- }
+-#[cfg(all(test, not(target_os = "android")))]
++#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+ #[path = "clipboard_paste_tests.rs"]
+ mod tests;
  
--#[cfg(target_os = "android")]
-+#[cfg(any(target_os = "android", target_os = "ios"))]
- pub fn paste_image_to_temp_png() -> Result<(PathBuf, PastedImageInfo), PasteImageError> {
-     // Keep error consistent with paste_image_as_png.
-     Err(PasteImageError::ClipboardUnavailable(
 diff --git a/codex-rs/tui/src/clipboard_paste/text.rs b/codex-rs/tui/src/clipboard_paste/text.rs
-index 17eee61566..f751c7bd14 100644
+index be02ee90bb..3c61e76c01 100644
 --- a/codex-rs/tui/src/clipboard_paste/text.rs
 +++ b/codex-rs/tui/src/clipboard_paste/text.rs
 @@ -69,21 +69,21 @@ pub(crate) fn reader() -> impl FnMut(Instant) -> Result<String, String> {
@@ -6143,10 +6469,10 @@ index 17eee61566..f751c7bd14 100644
      result: Result<String, arboard::Error>,
      deadline: Instant,
 diff --git a/codex-rs/tui/src/lib.rs b/codex-rs/tui/src/lib.rs
-index 147ff230b0..2a3689c222 100644
+index ce4c4166a3..b55b229ba0 100644
 --- a/codex-rs/tui/src/lib.rs
 +++ b/codex-rs/tui/src/lib.rs
-@@ -1211,6 +1211,11 @@ async fn run_ratatui_app(
+@@ -1294,6 +1294,11 @@ async fn run_ratatui_app(
      let backend_id = crate::backend_id::BackendId::new();
      let uses_remote_workspace = app_server_target.uses_remote_workspace();
      let workload_identity_selected = is_workload_identity_selected();
@@ -6158,7 +6484,7 @@ index 147ff230b0..2a3689c222 100644
      color_eyre::install()?;
  
      tooltips::announcement::prewarm(initial_config.http_client_factory());
-@@ -2349,7 +2354,7 @@ async fn load_config_or_exit_with_fallback_cwd(
+@@ -2667,7 +2672,7 @@ async fn load_config_or_exit_with_fallback_cwd(
              if let Some(worktree) = worktree {
                  worktree.report_startup_failure();
              }
@@ -6167,7 +6493,7 @@ index 147ff230b0..2a3689c222 100644
          }
      }
  }
-@@ -2424,7 +2429,7 @@ async fn load_bootstrap_config_or_exit(
+@@ -2742,7 +2747,7 @@ async fn load_bootstrap_config_or_exit(
              } else {
                  eprintln!("Error loading config.toml: {err}");
              }
@@ -6176,13 +6502,53 @@ index 147ff230b0..2a3689c222 100644
          }
      }
  }
+diff --git a/codex-rs/tui/src/startup_orchestration.rs b/codex-rs/tui/src/startup_orchestration.rs
+index fd19471d8d..0a27a664f3 100644
+--- a/codex-rs/tui/src/startup_orchestration.rs
++++ b/codex-rs/tui/src/startup_orchestration.rs
+@@ -130,7 +130,7 @@ pub(super) async fn run_main_inner(
+         #[allow(clippy::print_stderr)]
+         Err(e) => {
+             eprintln!("Error parsing -c overrides: {e}");
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     };
+     if explicit_remote_endpoint.is_some()
+@@ -150,7 +150,7 @@ pub(super) async fn run_main_inner(
+         Ok(codex_home) => codex_home.to_path_buf(),
+         Err(err) => {
+             eprintln!("Error finding codex home: {err}");
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     };
+ 
+@@ -1033,7 +1033,7 @@ pub(super) async fn run_main_inner(
+                     .shutdown_with_timeout(INTERACTIVE_OTEL_SHUTDOWN_TIMEOUT)
+                     .await;
+             }
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     }
+ 
+@@ -1054,7 +1054,7 @@ pub(super) async fn run_main_inner(
+                     .shutdown_with_timeout(INTERACTIVE_OTEL_SHUTDOWN_TIMEOUT)
+                     .await;
+             }
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     }
+ 
 diff --git a/codex-rs/tui/src/terminal_program_status.rs b/codex-rs/tui/src/terminal_program_status.rs
-index 427b47d81d..54841bbe8f 100644
+index 9b41b99364..8de0f0f4d1 100644
 --- a/codex-rs/tui/src/terminal_program_status.rs
 +++ b/codex-rs/tui/src/terminal_program_status.rs
-@@ -18,7 +18,12 @@ use codex_terminal_detection::terminal_info;
- use crossterm::Command;
- use ratatui::crossterm::execute;
+@@ -16,7 +16,12 @@ use std::io::stdout;
+ use std::sync::Mutex;
+ use std::sync::OnceLock;
  
 +#[cfg(not(target_os = "ios"))]
  static SESSION_STATUS_STATE: SessionStatusState = SessionStatusState::new();
@@ -6192,9 +6558,9 @@ index 427b47d81d..54841bbe8f 100644
 +    codex_arg0::InstanceLocal::new(SessionStatusState::new);
  static TERMINAL_PROGRAM_STATUS_SUPPORT: OnceLock<TerminalProgramStatusSupport> = OnceLock::new();
  
- struct SessionStatusState {
+ fn current_terminal_program_status_support() -> TerminalProgramStatusSupport {
 diff --git a/codex-rs/tui/src/tui.rs b/codex-rs/tui/src/tui.rs
-index 2a573f1e97..b332cb3325 100644
+index 72d7e01753..60cb92254b 100644
 --- a/codex-rs/tui/src/tui.rs
 +++ b/codex-rs/tui/src/tui.rs
 @@ -3,10 +3,16 @@ use std::future::Future;
@@ -6214,7 +6580,7 @@ index 2a573f1e97..b332cb3325 100644
  use std::panic;
  use std::pin::Pin;
  use std::sync::Arc;
-@@ -470,7 +476,7 @@ pub(crate) fn init() -> Result<InitializedTerminal> {
+@@ -516,7 +522,7 @@ pub(crate) fn init() -> Result<InitializedTerminal> {
      if !stdin().is_terminal() {
          return Err(std::io::Error::other("stdin is not a terminal"));
      }
@@ -6222,8 +6588,8 @@ index 2a573f1e97..b332cb3325 100644
 +    if !std::io::stdout().is_terminal() {
          return Err(std::io::Error::other("stdout is not a terminal"));
      }
-     let mut restore_guard = TerminalInitializationGuard { active: true };
-@@ -1581,3 +1587,49 @@ fn ensure_virtual_terminal_processing() -> Result<()> {
+     custom_terminal::STDOUT_CURSOR_STYLED.store(false, Ordering::Relaxed);
+@@ -2021,3 +2027,56 @@ fn ensure_virtual_terminal_processing() -> Result<()> {
  fn ensure_virtual_terminal_processing() -> Result<()> {
      Ok(())
  }
@@ -6246,6 +6612,13 @@ index 2a573f1e97..b332cb3325 100644
 +
 +    pub fn stdout() -> Stdout {
 +        Stdout
++    }
++
++    impl Stdout {
++        /// `std::io::Stdout::lock` stand-in: the buffer is locked per write.
++        pub fn lock(&self) -> Stdout {
++            Stdout
++        }
 +    }
 +
 +    fn drain(buffer: &mut Vec<u8>) -> io::Result<()> {
@@ -6274,11 +6647,11 @@ index 2a573f1e97..b332cb3325 100644
 +    }
 +}
 diff --git a/codex-rs/tui/src/tui/alternate_screen.rs b/codex-rs/tui/src/tui/alternate_screen.rs
-index 2313da69df..5dd645751f 100644
+index 9a0a721094..ec491c1c4d 100644
 --- a/codex-rs/tui/src/tui/alternate_screen.rs
 +++ b/codex-rs/tui/src/tui/alternate_screen.rs
 @@ -27,6 +27,11 @@ use super::keyboard_modes;
- use super::tmux::MouseCapture;
+ use crate::terminal_capabilities;
  
  // Panic and exit cleanup cannot borrow Tui. Track the actual screen independently of its owner.
 +// Berrry iOS: several Codex runs share the process, one terminal each.
@@ -6510,7 +6883,7 @@ index 0000000000..b87dcfc8fe
 +    }))
 +}
 diff --git a/codex-rs/utils/pty/src/lib.rs b/codex-rs/utils/pty/src/lib.rs
-index c2a0629156..4a55ebd42e 100644
+index 96df72b0ae..f1d500d961 100644
 --- a/codex-rs/utils/pty/src/lib.rs
 +++ b/codex-rs/utils/pty/src/lib.rs
 @@ -8,6 +8,8 @@ pub use child_command::ProcessMode;
@@ -6523,10 +6896,10 @@ index c2a0629156..4a55ebd42e 100644
  mod process;
  pub mod process_group;
 diff --git a/codex-rs/utils/pty/src/pipe.rs b/codex-rs/utils/pty/src/pipe.rs
-index 802dfa5280..c8040f15f4 100644
+index 990ebe0a66..0dad38e13f 100644
 --- a/codex-rs/utils/pty/src/pipe.rs
 +++ b/codex-rs/utils/pty/src/pipe.rs
-@@ -143,6 +143,19 @@ async fn spawn_process_with_stdin_mode(
+@@ -147,6 +147,19 @@ async fn spawn_process_with_stdin_mode(
          anyhow::bail!("missing program for pipe spawn");
      }
  
@@ -6547,19 +6920,19 @@ index 802dfa5280..c8040f15f4 100644
      let _ = inherited_fds;
  
 diff --git a/codex-rs/utils/pty/src/pty.rs b/codex-rs/utils/pty/src/pty.rs
-index 035fad8841..81bcbcd6b3 100644
+index 47d330e169..4e133669db 100644
 --- a/codex-rs/utils/pty/src/pty.rs
 +++ b/codex-rs/utils/pty/src/pty.rs
-@@ -157,6 +157,12 @@ pub async fn spawn_process(
+@@ -142,6 +142,12 @@ pub async fn spawn_process(
          anyhow::bail!("missing program for PTY spawn");
      }
  
 +    #[cfg(target_os = "ios")]
 +    {
 +        let _ = (arg0, size, &inherited_fds);
-+        return crate::ios::spawn_process(std::ffi::OsStr::new(program), args, cwd, env, true).await;
++        return crate::ios::spawn_process(program, args, cwd, env, true).await;
 +    }
 +
-     #[cfg(not(unix))]
-     let _ = inherited_fds;
- 
+     // portable-pty silently substitutes HOME when cwd is missing. Let the OS
+     // enter the requested directory as part of spawning the child.
+     #[cfg(unix)]
