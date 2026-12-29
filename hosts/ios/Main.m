@@ -610,6 +610,9 @@ static BOOL berrry_canvas_to_bottom(void) {
         [canvas.bottomAnchor constraintEqualToAnchor:berrry_canvas_to_bottom() ? self.view.bottomAnchor : safe.bottomAnchor]]];
 }
 - (UIStatusBarStyle)preferredStatusBarStyle { return self.barStyle; }
+// iPad: no status bar, its strip goes to the canvas (pinned to the safe
+// area, which no longer reserves it). The iPhone keeps clock and battery.
+- (BOOL)prefersStatusBarHidden { return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return berrry_canvas_to_bottom(); }
 // iPad keyboards (Magic Keyboard, Smart Keyboard Folio) have no Escape key.
 // Command-[ is the iPadOS Back shortcut; it sends Escape, which blurs a
