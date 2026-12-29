@@ -10,6 +10,8 @@ Feasibility study, December 2026. Inputs: `build/claude-ios/2.1.339/claude-linux
 
 **Naming experiment (section 7.y, added later).** The public canary names 95.6% of Claude 2.1.339's 4.5 M static stub call sites with high confidence, and Claude's v5 ProgramTables decode with the v6 layout. The share of functions that call an unnamed stub falls from 88% to 32%, and the share with an unknown layout from 81% to 68%. Functions that raise with no fallback rise from 5.6% to 11.5%, the same as a v6 image with a full map. What is left is raise rules, not names: ~95–170 agent-hours to the TUI prompt.
 
+**How much is left (section 7.z25, round 27).** For outside readers, `docs/bun-aot-raising.md` summarizes the method, the numbers and the estimate without the round log. Estimated agent time from the round-27 state: `--help` printing 15–40 h, `claude -p` 40–110 h, the interactive TUI 100–310 h. Each Claude release costs ~1–2 h of regeneration on the same Bun build; a Bun build change costs 2–8 agent-hours more.
+
 ## 1. What Bun's AOT is
 
 **Version.** `.note.bun`/strings: `Bun v1.4.6 (7fbdb3354) Linux arm64`; `.bun_aot` `BUNAOTHO` holds the full hash `7fbdb33545828784d5e429e5db951a296ce0dfd5`. Neither oven-sh/bun nor oven-sh/WebKit has that commit (`gh api .../commits/<sha>` → 422). The newest public release is bun-v1.4.5 (2026-11-19). So Claude ships an unpublished Bun, and public `main` is the closest source. Its image format is v6, while the binary's header says v5.
@@ -2156,6 +2158,105 @@ Next:
 - Trace the receiver of the runtime field lookup through the direct caller and the callee's entry. The raised code reaches the lookup with a receiver that has no matching layout field at byte 24.
 - Re-rank the remaining both-runs sites after that stop. Untyped branches, direct calls with frames, and literal RegExp matches are two sites each in the final try.
 - After strict `--help`, test `-p` with a user-provided credential, then the interactive TUI.
+
+### 7.z25 Round 27 — how much is left
+
+**Goal.** An estimate of the work left to get `--help` printing (a), `claude -p` (b) and the interactive TUI (c) from the raised program, with the evidence behind it, plus a few cheap fixes to measure a fresh rate. A standalone summary for outside readers is in `docs/bun-aot-raising.md`.
+
+**Conditions.** The Mac was shared with several iOS and cargo builds: load average 70–190 throughout, swap 12.2 of 13.3 GB used, ~4 GB of disk free. An uncapped raise (4–5 GiB resident) was not attempted. Docker Desktop was killed twice by memory pressure while building a QEMU with plugins (below), so no new native trace was taken. Measurements reuse the round-26 final uncapped program (on the RAM disk), its site files, the round-21 native `--help` trace, the section-6 native trace to the TUI prompt, and one-function raises.
+
+**Reproduction (step 1).** The round-26 program reproduced exactly: strict 2,433 functions and 377 / 1,046 module bodies, stopping at "heap word 24 of an object with no field there"; keep-going 3,468 functions, 1,007 / 1,046 module bodies, 79 fallback events, 24 distinct stops. Wall time 992 s for the pair (keep-going 534 s, strict 455 s) at load 89–122, against 14 s each at low load in round 26.
+
+**Where the `--help` path stands (a).** The native run enters 3,996 functions. The raised keep-going run enters 3,421 of them, plus 45 the native run never enters, so 575 native functions are not reached yet (they sit behind stops or in module bodies that threw). The 750 executed fallback sites split as follows:
+
+| Functions with executed fallback sites | Functions | Sites |
+| --- | --- | --- |
+| entered by the raised run (both-runs) | 18 | 22 |
+| not entered by the raised run yet | 147 | 728 |
+
+The not-entered functions sit at native entry ranks 0–3,995 (median 1,739), so they are spread over the whole run, not one late module. Six of them (13 sites) are Bun's own builtin JS; the rest are application code. By reason, the executed sites are `alu:operand-not-int` 178 (69 functions), `GetById-name` 153 (57), `branch:untyped-condition` 83 (29), `mem:heap-load` 68 (27), `cmp:untyped` 40 (23), `mem:heap-store` 40 (8), `statics:store-symbolic` 34 (21), `NativeBinding` 27 (27), `inline` stubs 20 (17), `GetGlobalBinding-number` 18 (18), and 89 sites in 35 smaller reasons.
+
+The 24 keep-going stops fall into categories:
+
+| Category | Distinct stops | One rule covers the category? |
+| --- | --- | --- |
+| Named runtime operation without a rule (string replace / replace-all, define-accessors, separator search, tail operation, template allocation, own-keys mode) | 8 | No: one rule per operation, each ~0.2–0.5 h; two fixed this round |
+| Untyped value or condition (`branch:untyped-condition`, inline compare stubs) | 3 | No: each is a different source shape whose type the raise lost |
+| Direct call with a frame, RegExp literal match | 4 | Probably one rule each (both stops of each are the same stub form) |
+| Operand recovery (closure captures, symbolic call argument, pair load) | 3 | No |
+| Runtime field lookup finds no field (heap word N) | 2 | One cause, likely a receiver mix-up in a direct call |
+| Module body threw (host or semantic gaps: wrong argument type, not a constructor, cannot convert to object, a stop inside a catch) | 5 | No: each is a separate host or rule bug |
+
+**Rates from the rounds.** Rounds 22–26 added ~54 rules (round 22 ~12, 23 5, 24 21, 25 9, 26 7; ~11 per round) in 2–5 agent-hours per round (0.2–0.45 h per rule including a corpus program and a one-function check):
+
+| Round | Strict module bodies | Keep-going distinct stops | Both-runs sites | Executed sites | Rules |
+| --- | --- | --- | --- | --- | --- |
+| 21 | 141 | — | — | 1,855 | — |
+| 22 | 204 | 54 | 117 | 1,406 | ~12 |
+| 24 | 210 | 35 | 55 | 883 | 21 (+5 in round 23) |
+| 25 | 377 | 29 | 36 | 729 | 9 |
+| 26 | 377 | 24 | 22 | 750 | 7 |
+
+Per rule that is ~2.1–2.4 both-runs sites and ~0.7 distinct stops. Executed sites fell ~20 per rule while the raised run was shallow (rounds 21–25) and stopped falling in round 26, when deeper runs exposed as many new sites as the rules removed. The strict yardstick moves in steps (141 → 204 → 210 → 377 → 377), so it is a poor per-round rate.
+
+**Fixes this round.** Two raise rules, three runtime operations, all signatures from `aot/runtime/AOTStringOperations.cpp` at oven-sh/WebKit 2a55c697:
+
+- `StringReplaceString` / `StringReplaceAllString` (instance, string `x1`, search `x2`, replacement `x3`) → `String.prototype.replace` / `replaceAll` with a string pattern, `$` substitutions included.
+- `StringHasAt` (instance, string `x1`, other `x2`, position `w3`) → `startsWith(other, position)`, 0 for a negative position.
+
+`m27-string-replace` covers both replace forms with empty, repeated, non-ASCII and `$&`/`` $` ``/`$'` replacements; it raises with no fallback and matches node on node, QuickJS and claude-qjs. A canary `startsWith(s, k)` program with a computed position did emit `StringHasAt`, but its other fallbacks (`alu:eor64`, `cmp:untyped`, `select:untyped-condition` around the position) are unrelated to this rule, so the rule was checked on the binary instead. One-function raises of the binary:
+
+| Function (both-runs) | Before | After | Raise time (load) |
+| --- | --- | --- | --- |
+| replace-all site | 1 fallback | clean | 60 s (~100) |
+| replace site | 1 fallback | clean | 31 s (~100) |
+| has-at site | 5 fallbacks | 4 (the `StringHasAt` one gone; `alu:operand-not-int`, two `alu:eor64`, `branch:untyped-condition` left) | 216 s (~190; a first try at 6 GB heap was killed under memory pressure) |
+
+Measured rate: 3 of 22 both-runs sites and 2 of 24 keep-going stops cleared by 2 rules, ~0.4 agent-hours for both including the source reading and the corpus program. Image-wide the same rules match 372 fallback sites in 259 functions of the uncapped raise (250 `Slot` has-at, 94 replace-all, 17 replace, 11 other call forms of has-at); 55 functions become clean. A third candidate, the multi-accessor definition operation, was not emitted by a canary object literal with three accessors (that raised clean through other paths), so it needs a source shape that forces it first. The full corpus (115 programs) passes on every engine it runs on with the new rules (729 s at load 80–100). Expected after these rules: keep-going 22 distinct stops, both-runs 19 sites (not re-measured with a full run because of the memory pressure).
+
+**The `-p` path (b).** No native trace (see Conditions). Instead the round-26 program ran `-p hi` in keep-going mode with an empty home and no credential (307 s at load ~100):
+
+| Raised keep-going run | `--help` | `-p hi`, no credential |
+| --- | --- | --- |
+| Functions entered | 3,468 | 4,002 |
+| Module bodies entered (of 3,120 with a body) | 1,007 | 1,417 |
+| Fallback events / distinct stops | 79 / 24 | 202 / 46 |
+
+The 534 functions only `-p` entered are all in the uncapped raise; 513 of them (96%) are clean. The run ends without printing anything: it stops before the credential check would report. Its 22 new distinct stops add one new category, unresolved module requires (`RequireModule-unit`, 4 events), and the rest are the known ones: more module-body throws (property of undefined, `length` of undefined, a stack overflow, a syntax error), an object-spread copy with unrecovered arguments, a copy-on-write array literal from an image cell, one heap load and one untyped compare. With a credential, the path continues into the HTTP client, response streaming and the tool loop, which nothing has measured yet.
+
+**The TUI path (c).** The section-6 native trace to an idle TUI prompt (dummy key, no network) entered 18,234 functions, 4.6× the 3,996 of `--help`; that trace file was not kept, so only its totals are used. The uncapped raise covers 129,303 function bodies, of which 103,847 (80.3%) raise with no fallback; the `--help` path is cleaner (95.9%) because rounds 17–26 targeted it. At 80–83% for the ~14,200 functions the TUI adds, ~2,400–2,900 of them have fallbacks. Features the TUI needs that `--help` barely touches: async functions and generators (`AwaitBySavingFrame` and other await/generator stubs: 919 sites in 799 functions of the uncapped raise), the React/Ink renderer (closures, classes, Map/Set iteration: `NextSetElement` falls back in 1,410 functions), raw TTY input and resize, child processes and file watching in the host.
+
+Image-wide the remaining 107,219 sites in 25,456 functions have 446 distinct reasons; 17,743 of those functions have a single reason. If one rule per reason were enough, the top 50 reasons would leave 95.0% of the raised functions clean and the top 100 97.5%. That is an upper bound on rule leverage: large reasons such as `branch:untyped-condition` (3,197 functions) and `mem:heap-load` (3,297) cover many unrelated shapes.
+
+**Estimate.**
+
+| Goal | Rules left | Agent-hours | Main uncertainty |
+| --- | --- | --- | --- |
+| (a) `--help` prints | 40–80 | 15–40 | how many of the 728 not-yet-hit executed sites share a rule; the 5 module-body throws are host or semantic bugs of unknown size |
+| (b) `-p` answers, with a user-provided credential | +60–150 | +25–70 | no native `-p` trace yet; the raised run without a credential already shows 22 more distinct stops (46 vs 24); network, streaming and the HTTP client in the host |
+| (c) interactive TUI to the prompt | +150–400 | +60–200 | 14,200 more functions; async, generators and the renderer; TTY host |
+
+Cumulative from today: (a) 15–40 h, (b) 40–110 h, (c) 100–310 h. The (a) range takes 750 executed sites at the observed ~10–20 sites per rule (the lower rate once new sites appear behind cleared stops) plus ~5–10 host fixes, at 0.2–0.45 h per rule. The (b) and (c) ranges scale the fallback functions on each path by the image-wide clean rate and assume rules keep clearing 5–15 path functions each, which is what the whole-image numbers of this round's rules (55 functions per 2 rules, ~11% of them on the TUI path) suggest. Section 7's earlier figure of 95–170 agent-hours to the TUI prompt sits inside this range.
+
+**Maintenance per release.** Header-level comparison of 2.1.339 (linux-arm64) with nine later releases cached locally (darwin-arm64, 2.1.345 to 2.1.358, December 9–25):
+
+| Releases | Image format | Bun build | Functions | Image / code / ProgramTables (MB) |
+| --- | --- | --- | --- | --- |
+| 2.1.339 | v5 | 1.4.6 (7fbdb3354) | 286,500 | 220.8 / 169.6 / 19.3 |
+| 2.1.345, 2.1.346 | v5 | 1.4.6 (61d735301) | 301,762–304,197 | — |
+| 2.1.347 | v6 | 1.5.0 (c7e9f9674) | 309,100 | — |
+| 2.1.354–2.1.358 (4 releases) | v6 | 1.5.0 (6a65ecb61) | 327,198–327,278 | 248.6 / 191.9 / 23.4 |
+
+All ten keep the same 28 sections, and the keyed stub table keeps its size (0.015 MB). The descriptors' 377 stub families are identical, in order, between the v5 descriptor and the v6 canary one. So:
+
+- **Per Claude release, same Bun build:** function ids shift and every per-image file is regenerated (stub-name map, builtin and function names, use/def summary cache, profiles, native trace): ~1–2 h of machine time at low load, no new rules expected beyond those new application code needs (not measured).
+- **Per Bun build (3 in these 10 releases, ~16 days):** `aotimage.mjs` refuses the unknown build until a descriptor is checked, the builtin table is re-read with `builtintable.mjs --from`, and stub signatures are re-matched against a canary of the same Bun: 2–8 agent-hours, more if a stub's calling convention changed. The v5 → v6 format change came with Bun 1.5.0; the raiser already reads v6 canary images.
+
+Next:
+
+- Take a native trace of `-p` (no credential, to the authentication failure) and of the TUI to its first screen with the QEMU-with-plugins image, on a machine with memory to spare, to replace the scaled figures for (b) and (c).
+- Re-run the full uncapped try with this round's rules and re-rank the both-runs sites.
+- Keep (a) as the target: the runtime field lookup at heap word 24, the two direct-call-with-frame and RegExp-literal forms, then the five module-body throws.
 
 ## Reproducing the numbers
 
