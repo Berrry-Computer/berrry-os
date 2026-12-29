@@ -10,7 +10,7 @@ Feasibility study, December 2026. Inputs: `build/claude-ios/2.1.339/claude-linux
 
 **Naming experiment (section 7.y, added later).** The public canary names 95.6% of Claude 2.1.339's 4.5 M static stub call sites with high confidence, and Claude's v5 ProgramTables decode with the v6 layout. The share of functions that call an unnamed stub falls from 88% to 32%, and the share with an unknown layout from 81% to 68%. Functions that raise with no fallback rise from 5.6% to 11.5%, the same as a v6 image with a full map. What is left is raise rules, not names: ~95–170 agent-hours to the TUI prompt.
 
-**How much is left (section 7.z25, round 27).** For outside readers, `docs/bun-aot-raising.md` summarizes the method, the numbers and the estimate without the round log. Estimated agent time from the round-27 state: `--help` printing 15–40 h, `claude -p` 40–110 h, the interactive TUI 100–310 h. Each Claude release costs ~1–2 h of regeneration on the same Bun build; a Bun build change costs 2–8 agent-hours more.
+**How much is left (sections 7.z25 and 7.z26, rounds 27–28).** For outside readers, `docs/bun-aot-raising.md` summarizes the method, the numbers and the estimate without the round log. Round 28 replaced per-operation rules with a JS library of runtime operations (272 of 623 operations); it cleared every named-operation stop with plain JS semantics but moved the paths little (`--help` keep-going 24 → 21 distinct stops with round 27, `-p` 46 → 40). Estimated agent time from the round-28 state: `--help` printing 14–39 h, `claude -p` 36–100 h, the interactive TUI 90–285 h. Each Claude release costs ~1–2 h of regeneration on the same Bun build; a Bun build change costs 2–8 agent-hours more.
 
 ## 1. What Bun's AOT is
 
@@ -2258,6 +2258,213 @@ Next:
 - Re-run the full uncapped try with this round's rules and re-rank the both-runs sites.
 - Keep (a) as the target: the runtime field lookup at heap word 24, the two direct-call-with-frame and RegExp-literal forms, then the five module-body throws.
 
+### 7.z26 Round 28 — a runtime library in place of per-operation rules
+
+**Question.** Until round 27, each runtime operation the raiser met needed its own rule: a stop such as `stub:CallOperation.Slot->DefineAccessors` stayed a stop until someone read the C++ and wrote the JS for that one operation (0.2–0.45 agent-hours each). Round 28 replaces that with a JS library of the operations, so the raiser can emit a call for any operation the library implements. It measures how many stops, sites and functions that clears.
+
+**Conditions.** No cargo, rustc or xcodebuild ran during the measurements. Load was 7–40, and swap 10.4–10.9 of 11–12 GB was used throughout. One-function raises took 2–7 s each with the warm use/def summary cache, against 31–216 s in round 27 at load ~100–190.
+
+**What was built.**
+
+- `rtinventory.mjs` reads the public WebKit sources:
+  - the runtime-operation declarations (`ir/schema/runtime-*.def`, 623 operations at oven-sh/WebKit 2a55c697);
+  - the stub family rows (`stubs/*Families.def`, the same 377 families as the descriptors);
+  - the C++ definitions (`runtime/`, `builtins/`).
+
+  It writes `runtime/aotops-sigs.json` (return type, parameters, and whether the C++ takes `Instance*`) and prints an inventory table by kind: rule or not, library or not.
+- `runtime/aotops.js` (457 lines, CommonJS, no dependencies) has one function per operation, named after it. Each takes the arguments in the C++ order. It delegates to the built-in the operation implements, with the C++ edge cases:
+  - negative and clamped positions, holes, ToPropertyKey, accessor merging in DefineAccessors, the species constructor, the `$` patterns of replace;
+  - enum arguments decoded:
+    - TrimmedEnds and URICoding were found by canary probes and match the C++ switch order;
+    - MethodKind and ECMAMode come from `program-records.def`;
+    - ErrorType is in JSC order.
+
+  Engine-only operations that JS cannot observe are no-ops: write barriers, capacity reservation, storage conversion, execution counters, allocation preparation. `$status(name)` returns `supported`, or `unsupported:<reason>` for the rest.
+- `rules-rtlib.mjs` is the generic rule. `raise.mjs` calls it from `callStub` after every specific rule has declined, before the `stub:` fallback. Existing rules keep priority: they emit cleaner code (a method call instead of `$rt.Op(...)`).
+  - **Name matching.** It matches `CallOperation*`, `CallOperationPreservingRegisters*` and `TailCallOperation*` with a named operation.
+  - **Reading the arguments.** It reads them by the signature:
+    - **Non-preserving forms:** `x0` is the instance, then `x1..`. Doubles go in `d0..`.
+    - **Preserving trampoline:** `x10`, `x11`, `x13`, `x14`, then `x5..` passed through, as the disassembly showed.
+    - **Integers** become numbers.
+    - **Names:** `key`/`name` become the identifier's text, and `binding` becomes the global's name, with its typeof/throws flags.
+    - **Lists:** a `const EncodedJSValue*` after a count is read from the caller's spill slots. DefineAccessors reads two words per accessor.
+  - **Output.** It sets the result register: `x10` for the preserving form, otherwise `x0`, or `d0` for a double.
+  - **Prelude.** The raised program inlines the library as `$rt` in its prelude, only when a call uses it.
+  - **Failure.** A failed read becomes an `rtlib:<what>:<Op>` fallback, so the stop is still named.
+  - **A/B switch.** `RAISE_RTLIB=0` turns the rule off.
+
+**Inventory.** Of the 377 stub families, 170 have a raise rule. Three of them dispatch to runtime operations: `CallOperation`, its preserving form and `TailCallOperation`. The runtime library works at that level: it implements operations, not families. Of the 623 operations, 272 (44%) are in the library, 69 of them also with a specific rule. The other 351 are unsupported, for these reasons:
+
+| Reason | Operations | Why JS semantics are not enough |
+| --- | --- | --- |
+| not written | 139 | clear semantics, not done this round (generators, promises' internal jobs, rarer Intl/Date, typed-array internals, ...) |
+| raw memory | 54 | the arguments are character pointers or stack buffers (separator search, string builders, flat RegExp programs, read-group rows): the raiser would have to model the bytes, not values |
+| layout internal | 48 | the operation reads or writes compiled layouts, slots, review sites or member guards |
+| control flow | 47 | throw/catch, await/resume, heap frames, generator creation: handled by the raiser's own control-flow rules |
+| module table | 30 | module records, requires, live bindings: the host's module loader |
+| image table | 29 | the argument is an index into an image table (native bindings, string/key constants, template objects, RegExp literals) |
+| int64 sentinel | 4 | the result encodes "not an integer" as a sentinel the raiser would have to branch on |
+
+By kind (operations: total / in the library / with a specific rule):
+
+| Kind | Operations | Library | Rule |
+| --- | --- | --- | --- |
+| string | 109 | 45 | 22 |
+| object/property | 127 | 58 | 40 |
+| array | 88 | 59 | 19 |
+| number/math | 88 | 56 | 8 |
+| class/function/call | 46 | 19 | 11 |
+| iterator/async | 60 | 12 | 10 |
+| regexp | 24 | 13 | 7 |
+| module | 33 | 0 | 5 |
+| runtime internal | 48 | 10 | 11 |
+
+**Corpus.** There are two new programs:
+
+- `m28-rt-string` covers trim/trimStart/trimEnd, padStart/padEnd, split and replace/replaceAll by RegExp with a function or `$1`, the four URI codings and localeCompare. It makes 33 library calls.
+- `m28-rt-array` covers unshift, indexOf/includes/lastIndexOf, at, copyWithin, join/reverse, typed-array subarray and propertyIsEnumerable/isPrototypeOf. It makes 12 library calls.
+
+All 117 programs match node on node, QuickJS and claude-qjs. With `RAISE_RTLIB=0` the other 115 are unchanged, and both new ones fail on their first operation (StringTrim / StringSplitRegExp, ArrayUnshift).
+
+Several probes were left out of the corpus because their stops are not library-shaped:
+
+- `repeat` gives `""` with or without the library, which is an earlier raiser bug.
+- `match(/g)` stops on `RegExpMatchLiteral.MatchGlobal`.
+- Splice of a freshly pushed array stops on `mem:pair-heap`.
+- Map/Set from an array stops on `NewArrayOfLength`.
+- Object spread order is wrong with no fallback: the copied properties come after the literal's own. This earlier raiser bug matches the round-27 `CopyAllDataProperties-args` stop on `-p`.
+- Class `super` reads stop on `GetSuperBaseOfClass`.
+
+**One-function raises (the binary).** The sample is 23 functions:
+
+- 22 whose only fallback in the round-26 uncapped raise was a supported operation, one per operation;
+- one function that also has the inline global-cache loads.
+
+Results:
+
+- All 23 named stops are gone.
+- 16 functions became clean, counting the DefineAccessors function after the fix below.
+- Six now show the stop that used to sit behind the operation: `NativeBinding`, `inline@`, `end:br`, `CallWithArray.InTailPosition`, untyped compares around a power, a heap load.
+- In the global-cache function, `GetGlobalBinding` is gone and the cache-check loads stay.
+- The `--help`-path DefineAccessors function first failed to read its list: the rule took the object as the count. After the fix it is clean: two accessors, read from four spill slots.
+
+**Image-wide, offline (round-26 uncapped sites).**
+
+- The 129,329 functions have 107,125 fallback sites. Of these, 5,916 (5.5%) are a named runtime operation, and 3,836 of those are operations the library supports.
+- These 3,836 sites are in 2,152 functions, but only 589 functions have no other fallback.
+- **Upper bound:** the clean share goes from 80.3% to 80.7% (+0.46 points).
+- **Largest supported operations by sites:**
+
+| Operation | Sites |
+| --- | --- |
+| GetGlobalBinding | 1,401 |
+| TypedArrayPut | 548 |
+| ToObject | 279 |
+| StringHasAt | 261 (already a round-27 rule) |
+| RememberStructureOfClass | 173 |
+| TryCopyTwoObjects | 144 |
+| NewArgumentList | 114 |
+| PromiseThen | 87 |
+
+- **Largest unsupported operations by sites:** `ClaimReadGroupRow` and the string builders (raw memory), `NewGenerator`, and the layout-internal guards.
+
+**Capped `--help` A/B.** The method is the 7.z24 capped comparison: a 9,000-function reach, `RAISE_MAX_PASSES=1`, the same hot list, a clean home, and the same raiser with the library on and off.
+
+| | Library off | Library on |
+| --- | --- | --- |
+| Raise / try | 82 s / 86 s | 85 s / 90 s |
+| Clean functions of 9,000 | 8,029 (89.21%) | 8,053 (89.48%) |
+| Fallback sites / named-operation sites | 2,257 / 104 | 2,209 / 48 (174 library calls) |
+| Strict: functions / module bodies, first stop | 2,433 / 377, unraised function (cap) | same |
+| Keep-going: functions / module bodies | 3,440 / 1,007 | 3,440 / 1,007 |
+| Keep-going: events / distinct stops | 76 / 24 | 76 / 23 |
+| Executed sites (native `--help` blocks) / functions | 745 / 161 | 741 / 158 |
+
+The one keep-going stop that vanished is `DefineAccessors`. It is the only named runtime operation among the `--help` stops that the library can take.
+
+The other named operations among the `--help` stops are not library-shaped:
+
+- the separator search takes a character pointer and a bounds buffer;
+- the template cell allocation reads a layout;
+- `OwnKeys-mode` is a raiser rule, and so is the anonymous `TailCallOperation`.
+
+Of the 48 named-operation sites left in the capped raise:
+
+| Operation | Sites | Reason |
+| --- | --- | --- |
+| `NativeBinding` | 29 | image table: a host binding |
+| `NewGenerator` | 3 | control flow |
+| member guards | 3 | layout internal |
+| arrays with holes | 4 | layout internal |
+| read-group rows, string builders, separator search | 6 | raw memory |
+| `GetGlobalBinding` whose binding number the raise lost | 2 | |
+| an integer bound, a store check, a throw address | 1 each | |
+
+**Uncapped raise with the library (7.z24 default full measurement).** This is the first full raise since round 26, so it also includes round 27's two rules. Round 27 measured those offline: 372 sites and 55 functions. The raise took 1,153 s at load ~10 and 3.9 GiB RSS, and its program is 375 MB.
+
+| | Round 26 uncapped (round-27 runs) | Round 28 uncapped |
+| --- | --- | --- |
+| Function bodies raised | 129,329 | 131,380 (+2,051 reached) |
+| ... with no fallback | 103,824 (80.28%) | 105,976 (80.66%) |
+| Fallback sites / distinct reasons | 107,125 / 1,680 | 106,365 / 1,618 |
+| Named-operation sites | 5,916 | 2,115 (22,542 library calls; 37 `rtlib:` reads failed: 33 global bindings whose number the raise lost, 4 list arguments) |
+| Same 129,326 functions: newly clean / newly fallback | — | 524 / 0 |
+| `--help` strict: functions / module bodies, first stop | 2,433 / 377, heap word 24 | same |
+| `--help` keep-going: functions / module bodies | 3,468 / 1,007 | 3,465 / 1,007 |
+| `--help` keep-going: events / distinct stops | 79 / 24 | 74 / 21 |
+| `--help` executed sites / functions (native blocks) | 750 / 165 | 741 / 158 |
+| `--help` both-runs sites / functions | 22 / 18 | 18 / 14 |
+| `-p hi`, no credential, keep-going: functions / module bodies | 4,002 / 1,417 | 3,999 / 1,417 |
+| `-p hi` keep-going: events / distinct stops | 202 / 46 | 186 / 40 |
+
+Some numbers moved: 129,303 / 103,847 in 7.z25 versus 129,329 / 103,824 here. They are the same run, counted from its sites file instead of its log.
+
+The 524 newly clean functions are within the offline upper bound of 589. Round 27's rules account for 55 of them, so ~470 come from the library.
+
+The three distinct `--help` stops that vanished are replace, replace-all (round 27) and DefineAccessors (library). The six `-p` ones are the same three operations at more sites: replace-all 3, replace 1, DefineAccessors 2. No stop is new on either path.
+
+The strict run still stops at the same heap-word lookup, so the library does not move strict module bodies.
+
+
+**Which stop categories vanished.** The round-27 table had a category for a named runtime operation without a rule: 8 distinct `--help` stops.
+
+- Two were cleared by round-27 rules (replace and replace-all).
+- One was cleared this round by the library (DefineAccessors).
+- Five remain, and none is a missing operation body:
+  - separator search: raw memory;
+  - template allocation: layout;
+  - own-keys mode: a raiser rule's argument recovery;
+  - the anonymous tail operation: the raiser does not name it;
+  - the RegExp literal match: image table plus an unknown form enum.
+
+So the category "add one rule per operation" is closed for the ~270 operations with plain JS semantics. What stops runs now is the raiser's own value and layout recovery (untyped conditions, heap loads, pair loads, captures) and host gaps.
+
+**Effect on the estimate.**
+
+- **(a) `--help`:** −1 distinct stop and −4 executed sites, measured on the capped A/B. The library saves the ~0.5–1 h the named-operation stops on this path would still have cost. The estimate moves from 15–40 h to 14–39 h, which is within noise.
+- **(b) `-p`:** −2 distinct stops (DefineAccessors twice); separator search and template allocation stay. The direct saving is ~1 h. The larger effect is that new named operations behind the current stops will not need rules. Image-wide, 2,152 of 25,505 functions with fallbacks (8.4%) had a supported operation among their stops. At round-27 rates that is ~5–15 rules not written on the way to (b), so (b) moves from +25–70 h to +22–62 h, cumulative 36–100 h.
+- **(c) TUI:** the same 8.4% share applied to the +150–400 rules gives ~13–34 rules less. Many of the supported operations already seen image-wide are ones the TUI path will meet: global bindings, promises, `ToObject`, argument lists, typed-array stores, structure-of-class. That is −5–15 h, so (c) is +55–185 h and cumulative 90–285 h.
+
+The library does not touch the categories that dominate (b) and (c):
+
+| Reason | Functions |
+| --- | --- |
+| `branch:untyped-condition` | 3,197 |
+| `mem:heap-load` | 3,297 |
+| await/generator stubs | 799 |
+| `NextSetElement` | 1,410 |
+
+`GetGlobalBinding`'s 1,401 sites shrink to the inline global-cache loads in front of them. A raiser rule for that cache shape is the next lever with image-wide reach.
+
+**Levers 3 and 4.**
+
+- **Lever 3 (fan-out: one agent per distinct stop) is now worth setting up.** The remaining stops are independent shapes. A one-function raise takes 2–7 s and a capped `--help` try 90 s, so many agents can each check a stop in parallel without stepping on each other. The library also removed the shared hot spot of edits to `callStub` for new operations.
+- **Lever 4 (a bigger machine) is worth it for two jobs, not for raising:**
+  - the uncapped raise (1,153 s and 3.9 GiB RSS here, 4–8 GB peak footprint in earlier rounds) and its swap pressure;
+  - the missing native traces of `-p` and the TUI. They need QEMU with plugins in Docker, which this 16 GB Mac could not keep alive in round 27.
+
+  Those traces are what would turn the (b) and (c) ranges from scaled guesses into path tables. Raising and checking rules fit this machine.
+
 ## Reproducing the numbers
 
 - Sections and segments: `objdump -h` / `objdump -p` on the binary. The image header follows `aot/image/AOTImageFormat.h` (magic `BUNAOT01`; section table at +112, 8 bytes per section; `Functions` word 2 = count).
@@ -2280,5 +2487,6 @@ Next:
   12. Profile-guided tries (7.z17): run the raised program with `BUNAOT_PROFILE=FILE` (the functions it entered, `cN` for an unraised closure it called) and `BUNAOT_TRACE=1` (each exception a raised catch takes, each module start; stderr), merge the profiles, then raise with `--reach-hot FILE --budget 120`. Set `RAISE_FN_SCOPE=N` to test the function array on a small program. Statics share one object binding. The profile names the binary's functions and belongs in a scratch directory.
   13. Module yardstick (7.z19): trace the real binary under qemu-user with `aotcalltrace.c` and `execmin=N` (the first executable mapping of at least N bytes is the code), then `node modcount.mjs BIN ENTRIES [OUT]` counts the module bodies entered; the same script takes a raised run's `BUNAOT_PROFILE` file. Both outputs name the binary's functions: keep them in a scratch directory.
   14. Keep-going tries and the executed-path table (7.z20): add `--sites FILE` to step 9 (writes FILE, FILE.reach, FILE.host); run the raised program with `AOT_KEEP_GOING=1 AOT_KG_OUT=KG.json [AOT_KG_MAX=N]` for the stop list (measuring only; raise with `RAISE_KG=0` for a raise without the wrapper); then `node fbsites.mjs BIN FILE TRACE_PREFIX --out TABLE.tsv` with the step-13 trace of the real binary on the same arguments. All three outputs name the binary's functions: keep them in a scratch directory.
-  15. Both-runs split (7.z21): `node fbsites.mjs BIN FILE TRACE_PREFIX --ran KG.kprof` keeps only the sites in functions the raised run entered (KG.kprof = the keep-going run's profile). One-function check of a rule: step 9 with `--reach-hot F --reach-max 1 --no-records --sites ONE.sites`.
+  15. Both-runs split (7.z21): `node fbsites.mjs BIN FILE TRACE_PREFIX --ran KG.kprof` keeps only the sites in functions the raised run entered (KG.kprof = the keep-going run's profile). One-function check of a rule: step 9 with `--reach --reach-hot F --reach-max 1 --no-records --sites ONE.sites` (F = a file with the function number; without `--reach`, `--reach-max` is ignored and the whole image is raised).
   16. Default full measurement (7.z24). Use step 9 with `--reach --reach-hot FILE --budget 1800 --no-records --sites SITES` and let the cross-function passes run. Use steps 13–15 to measure both runs. A capped comparison adds `--reach-max 9000` and sets `RAISE_MAX_PASSES=1`.
+  17. Runtime library (7.z26): `node rtinventory.mjs sigs WEBKIT_AOT_DIR runtime/aotops-sigs.json` (WEBKIT_AOT_DIR = `Source/JavaScriptCore/aot` of oven-sh/WebKit; `ir/schema/runtime-*.def` plus the `runtime/`, `builtins/` and `stubs/` files), `node rtinventory.mjs table WEBKIT_AOT_DIR` (the inventory by kind). `raise.mjs` uses the library by default; `RAISE_RTLIB=0` raises without it for an A/B, `RTLIB_DEBUG=1` prints how list arguments were read.

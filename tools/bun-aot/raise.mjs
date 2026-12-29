@@ -39,6 +39,7 @@ import { stubKind, slotName } from './bunops.mjs';
 import { structureFunction, splitWebs, aliasBuiltins } from './structure.mjs';
 import { refineStub, stubRule, siteTable, stubEntryReads } from './rules-stubs.mjs';
 import { HeapRules } from './rules-heap.mjs';
+import { rtlibRule, rtlibPrelude } from './rules-rtlib.mjs';
 import { moduleTable as bunfsTable } from './bunfs.mjs';
 // the environment read once: a process.env read is a call into the host (a property lookup on a
 // native object), and the fixpoint's debug switches were read per edge per register
@@ -5701,6 +5702,7 @@ export class Raiser {
     }
     if (stubRule(this, name, { F, F0, val, set, fail, st, emitting, usedLocal, target })) return;
     if (this.heap.stub({ name, F, F0, val, set, st, usedLocal, emitting })) return;   // rules-heap.mjs: value arithmetic stubs
+    if (rtlibRule(this, name, { F, F0, val, set, fail, st, emitting, usedLocal })) return;   // rules-rtlib.mjs: the JS runtime library
     fail('stub:' + name.replace(/#\d+$/, '#N'));
     for (const r of ['x0', 'x1', 'd0']) F0[r] = RT('?');
   }
@@ -6210,7 +6212,7 @@ ${this.heap.prelude()}  const G = {};
   // a value the raiser could not build (a data node of an unknown kind): it is not null, and any other use is the fallback
   const $opaque = (why) => new Proxy({}, { get(t, k) { if (k === Symbol.toPrimitive || k === "then") return undefined; $fb(why); }, set() { $fb(why); }, has() { $fb(why); }, ownKeys() { $fb(why); }, getPrototypeOf() { $fb(why); } });
   const $wide = (bits) => undefined;
-  // ++ / -- on any value: ToNumeric, then one step (a BigInt steps by 1n)
+${this.rtlibUsed ? rtlibPrelude() : ''}  // ++ / -- on any value: ToNumeric, then one step (a BigInt steps by 1n)
   const $bigLen = (v) => { if (v < 0n) v = -v; let n = 0; while (v) { v >>= 64n; n++; } return n; };
   const $templates = new Map();
   const $template = (site, cooked, raw) => {

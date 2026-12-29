@@ -1,7 +1,7 @@
 # Raising Bun AOT machine code back to JavaScript
 
 A summary for readers who have not followed the round-by-round log in
-`docs/claude-aot-translation-feasibility.md` (section 7 and 7.z1-7.z25). Status as of December 2026.
+`docs/claude-aot-translation-feasibility.md` (section 7 and 7.z1-7.z26). Status as of December 2026.
 
 ## What Bun AOT is
 
@@ -37,7 +37,10 @@ binary's own tables plus public Bun/WebKit source. It is a generic tool: nothing
    each recognized idiom with the JS it implements: tag checks become `typeof`, shape guards become property
    reads, stubs and runtime operations become the operation (`String.prototype.replace`, `Object.defineProperty`,
    an await, a generator step, ...), Bun's frame and register conventions disappear. Each rule is checked against
-   the public source of the operation and a small program compiled with the public canary.
+   the public source of the operation and a small program compiled with the public canary. A runtime operation
+   with no rule of its own becomes a call into `runtime/aotops.js`, a JS library with one function per operation
+   (272 of the 623 in WebKit's schema), its arguments read by the operation's public C++ signature
+   (`rules-rtlib.mjs`, `RAISE_RTLIB=0` to turn it off).
 4. **Fallback, never guess.** Anything not understood becomes a named fallback (`stub:X`, `mem:heap-load`,
    `branch:untyped-condition`, ...). In strict mode the first executed fallback throws; in keep-going mode
    (`AOT_KEEP_GOING=1`) it is recorded and the enclosing call returns, so one run lists many stops.
@@ -48,7 +51,7 @@ binary's own tables plus public Bun/WebKit source. It is a generic tool: nothing
    module bodies entered (the yardstick), and `fbsites.mjs` intersects the raise's fallback sites with the blocks
    that actually ran.
 
-Ground truth is our own corpus: 115 programs in `tools/bun-aot/corpus/{ladder,speed,programs}/`, each compiled with the public
+Ground truth is our own corpus: 117 programs in `tools/bun-aot/corpus/{ladder,speed,programs}/`, each compiled with the public
 canary and checked byte-for-byte against node's output on node, QuickJS and the host runtime
 (`corpus-check.sh`).
 
@@ -58,38 +61,48 @@ On a 220 MB image with 286,500 compiled functions (format v5, Bun 1.4.6):
 
 | | |
 | --- | --- |
-| Corpus programs that raise and match node on node, QuickJS and the host (round 26 full run + round 27 program) | 115 / 115 |
-| Function bodies raised by a whole-program reach from the entry | 129,303 |
-| ... of them with no fallback at all | 103,847 (80.3%) |
-| Fallback sites left in the other 25,456 | 107,219 (446 distinct reasons) |
+| Corpus programs that raise and match node on node, QuickJS and the host (round 28 full run) | 117 / 117 |
+| Function bodies raised by a whole-program reach from the entry | 131,380 |
+| ... of them with no fallback at all | 105,976 (80.7%) |
+| Fallback sites left in the other 25,404 | 106,365 (2,115 of them a runtime operation the library cannot take) |
 | Functions the real binary enters for `--help` | 3,996 (1,046 module bodies) |
-| ... raised with no fallback | 3,819 of 3,984 (95.9%; 12 are host code) |
+| ... raised with no fallback | 3,826 of 3,984 (96.0%; 12 are host code) |
 | Raised `--help`, strict: module bodies entered before the first fallback | 377 / 1,046 |
 | Raised `--help`, keep-going: module bodies entered | 1,007 / 1,046 |
-| Raised `--help`, keep-going: fallback events / distinct stops | 79 / 24 |
-| Raised `-p`, no credential, keep-going: functions / module bodies / distinct stops | 4,002 / 1,417 / 46 |
-| Raise time, whole reach, shared 16 GB Mac | ~1,000-1,400 s, 4.1-5.1 GiB RSS, 349 MiB of JS |
+| Raised `--help`, keep-going: fallback events / distinct stops | 74 / 21 |
+| Raised `-p`, no credential, keep-going: functions / module bodies / distinct stops | 3,999 / 1,417 / 40 |
+| Raise time, whole reach, shared 16 GB Mac | ~1,000-1,400 s, 3.9-5.1 GiB RSS, 357 MiB of JS |
 | Raised code speed vs the original JS, own programs | 1.3-4.5x slower (QuickJS: 50-150x faster than a per-instruction lift) |
 
 `--help` does not print yet. Every remaining stop is a missing raise rule or a host gap, not an unknown format.
 
-## How much is left (estimate, round 27)
+## How much is left (estimate, round 28)
 
-Rates measured over rounds 22-27 (`docs/claude-aot-translation-feasibility.md`, 7.z20-7.z25): ~11 rules per round, 2-5 agent-hours per
-round (0.2-0.45 h per rule including a corpus program and a one-function check). On the `--help` path each rule
-cleared ~2 sites that the raised run actually hit and ~0.7 distinct keep-going stops; over the whole image a
-rule clears tens to hundreds of sites (round 27: 2 rules, 372 sites in 259 functions, 55 functions became clean).
+Rates measured over rounds 22-27 (`docs/claude-aot-translation-feasibility.md`, 7.z20-7.z25):
+
+- ~11 rules per round, at 2-5 agent-hours per round.
+- 0.2-0.45 h per rule, including a corpus program and a one-function check.
+- On the `--help` path, each rule cleared ~2 sites that the raised run actually hit, and ~0.7 distinct keep-going stops.
+- Over the whole image, a rule clears tens to hundreds of sites. Round 27 wrote 2 rules: they cleared 372 sites in 259 functions and made 55 functions clean.
+
+Round 28 (7.z26) replaced "one rule per runtime operation" with a library of 272 operations:
+
+- **Whole image:** 3,800 named-operation sites are gone (5,916 -> 2,115) and ~470 more functions are clean.
+- **Paths:** the gain is small. The only named operations among the path stops were three: replace and replace-all (round-27 rules) and the accessor definition (the library).
+- **What remains:** what stops the paths now is the raiser's value and layout recovery and host gaps. Missing operation bodies no longer stop them.
 
 | Goal | Functions on the path | Not raised clean today | Rules left | Agent-hours | Basis |
 | --- | --- | --- | --- | --- | --- |
-| (a) `--help` prints | 3,996 | 165 functions, 750 executed sites (19 hit by the raised run) | 40-80 | 15-40 | executed-path table, keep-going stops, measured rule rates |
-| (b) one-shot prompt mode (`-p`) answers, with a credential | ~6,000-10,000 (no native trace yet; the raised run without a credential enters 4,002 and 1,417 module bodies) | ~400-1,200 functions; 46 distinct stops already without a credential | +60-150 | +25-70 | raised keep-going run of `-p`, image-wide clean rate, network/streaming host work |
-| (c) interactive TUI to the prompt | 18,234 (native trace) | ~2,500-3,000 functions (at 80-83% clean) | +150-400 | +60-200 | trace size, image-wide clean rate and reason Pareto, async/generator share |
+| (a) `--help` prints | 3,996 | 158 functions, 741 executed sites (18 hit by the raised run); 21 keep-going stops | 38-78 | 14-39 | executed-path table, keep-going stops, measured rule rates |
+| (b) one-shot prompt mode (`-p`) answers, with a credential | ~6,000-10,000 (no native trace yet; the raised run without a credential enters 3,999 and 1,417 module bodies) | ~400-1,200 functions; 40 distinct stops already without a credential | +55-135 | +22-62 | raised keep-going run of `-p`, image-wide clean rate, network/streaming host work |
+| (c) interactive TUI to the prompt | 18,234 (native trace) | ~2,500-3,000 functions (at 80-83% clean) | +135-365 | +55-185 | trace size, image-wide clean rate and reason Pareto, async/generator share |
 
-Totals from today: (a) 15-40 h, (b) 40-110 h, (c) 100-310 h of agent time. The wide ranges come from two
-unknowns: how many new stops appear behind each cleared one (the executed-site count stayed ~730-880 for three
-rounds while the raised run went deeper), and how much host-runtime work (Node APIs, TTY, TLS, child processes)
-the later paths need beyond raise rules.
+Totals from today: (a) 14-39 h, (b) 36-100 h, (c) 90-285 h of agent time. Against round 27 (15-40, 40-110,
+100-310), the library saves ~1 h on (a), ~4-10 h on (b) and ~10-25 h on (c).
+
+- Basis of the saving: 8.4% of the functions with fallbacks had a supported operation among their stops, and those rules no longer have to be written.
+- What the ranges depend on: how many new stops appear behind each cleared one, and how much host-runtime work (Node APIs, TTY, TLS, child processes) the later paths need.
+- What the library does not touch: the largest categories, untyped conditions (3,197 functions), heap loads (3,297), await/generator stubs (799) and Set iteration (1,410).
 
 The whole-image picture says the tail is long but not open-ended: if one rule per fallback *reason* were
 enough, the top 50 reasons would make 95% of raised functions clean and the top 100 97.5%. They are not enough:
@@ -154,8 +167,9 @@ node fbsites.mjs BIN SITES t --ran kg.prof --out table.tsv
 
 # 5. one rule at a time: a canary program that emits the stub, then a one-function raise of the binary
 ./corpus-check.sh PROGRAM
-node raise.mjs BIN ... --reach-hot ONE_FN --reach-max 1 --no-records --sites one.sites
+echo FN > one.hot   # --reach is needed: without it --reach-max is ignored and the whole image is raised
+node raise.mjs BIN ... --reach --reach-hot one.hot --reach-max 1 --no-records --sites one.sites
 ```
 
-The full step list (16 steps, with the environment variables each script reads) is at the end of
+The full step list (17 steps, with the environment variables each script reads) is at the end of
 `docs/claude-aot-translation-feasibility.md`, "Reproducing the numbers".
