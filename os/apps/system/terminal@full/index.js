@@ -2018,6 +2018,13 @@ function handleTerminalKeyInput(env, s, tab, frame) {
     return keyHandled || !!(hit || key || text || mod);
 }
 
+// The soft keyboard is re-requested every frame while it is open. Embedded
+// (a split pane beside an app) only while the pane holds focus: a tap on the
+// host app blurs it, and re-asking here would pop the keyboard straight back.
+function wantsKeyboard(env, s) {
+    return !!(s.keyboardOpen && env.showKeyboard && (!env.embedded || hasFocus(env)));
+}
+
 function handleTerminalInput(env, frame, ev) {
     var s = env.state;
     if (!s || !inputHasValue(env.input)) return false;
@@ -2217,7 +2224,7 @@ function handleTerminalInput(env, frame, ev) {
     }
 
     if (handleTerminalKeyInput(env, s, tab, frame)) changed = true;
-    if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('terminal');
+    if (wantsKeyboard(env, s)) env.showKeyboard('terminal');
     // An Escape that got this far (the keyboard's kbd:escape) went to the PTY:
     // claim it, or the runtime's default Back pops the terminal off the stack.
     if (key === 'Escape') return claimed(changed);
@@ -2272,7 +2279,7 @@ function termTick(env) {
     bell.viewed(env, tab);
     publishTerminalAgentStatus(env, s, tab, frame);
 
-    if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('terminal');
+    if (wantsKeyboard(env, s)) env.showKeyboard('terminal');
     termUrls(env, s, tab, frameTermAlive(frame, env, tab) ? frameTermScreen(frame, env, tab) : null);
     return { frame: frame, tab: tab };
 }

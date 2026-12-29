@@ -29,6 +29,7 @@ var _px = new Uint32Array(_buf);
 var _img = { width: SW, height: SH, format: 'rgba', data: new Uint8Array(_buf) };
 var _clock = { t: 0, acc: 0, fps: 0, n: 0, t0: 0 };
 var _pad = null;       // pad geometry from the last render (for onInput taps)
+var _split = null;     // the split divider from the last render (for drags)
 var _out = null;       // PCM stream
 var _revived = {};     // carts whose session this process already resumed
 
@@ -338,23 +339,22 @@ function padLayout(env, p, side) {
     L.btn.push({ bit: 11, label: 'SELECT', pill: true, x: p.left.x + Math.floor((colW - pw) / 2), y: bot + GAP, w: pw, h: t });
     L.btn.push({ bit: 10, label: 'START', pill: true, x: p.right.x + Math.floor((colW - pw) / 2), y: bot + GAP, w: pw, h: t });
   } else {
-    var B2 = Math.max(t * 2, Math.min(p.h - sh - GAP * 2, Math.floor(p.w * 0.36), t * 4.2));
-    var sw = Math.round(B2 * 0.9);
-    L.btn.push({ bit: 8, label: 'L', x: p.x + Math.round((B2 - sw) / 2), y: p.y, w: sw, h: sh });
-    L.btn.push({ bit: 9, label: 'R', x: p.x + p.w - B2 + Math.round((B2 - sw) / 2), y: p.y, w: sw, h: sh });
-    // shoulders + clusters as one group, centred in what the screen left
-    var gtop = p.y + Math.max(0, Math.round((p.h - sh - GAP - B2) / 2));
-    L.btn[0].y = L.btn[1].y = gtop;
-    var cy2 = gtop + sh + GAP + Math.round(B2 / 2);
+    // No shoulder row: L/R sit in the middle column over SELECT/START, so
+    // the wells take the pad's whole height.
+    var B2 = Math.max(t * 2, Math.min(p.h - GAP * 2, Math.floor(p.w * 0.36), t * 4.2));
+    var cy2 = p.y + Math.round(Math.max(B2, p.h - GAP) / 2);
     L.dpad = cluster(p.x + B2 / 2, cy2, B2);
     L.abxy = cluster(p.x + p.w - B2 / 2, cy2, B2);
-    var midX = p.x + B2 + GAP, midW = p.x + p.w - B2 - GAP - midX;
-    var pw2 = Math.min(Math.floor((midW - GAP) / 2), Math.round(t * 1.5)), cx = midX + midW / 2;
-    var py = cy2 - Math.round(pillH / 2);
-    L.btn.push({ bit: 11, label: 'SELECT', pill: true, x: Math.round(cx - pw2 - GAP / 2), y: py, w: pw2, h: t });
-    L.btn.push({ bit: 10, label: 'START', pill: true, x: Math.round(cx + GAP / 2), y: py, w: pw2, h: t });
-    var gy = py + pillH + GAP, gh = Math.min(p.y + p.h - gy - GAP, U(env, 48));
-    if (gh > U(env, 20) && midW > U(env, 40)) L.grille = { x: midX + Math.floor(midW * 0.25), y: gy, w: Math.floor(midW * 0.5), h: gh };
+    var midX = p.x + B2 + GAP, midW = p.x + p.w - B2 - GAP - midX, cx = midX + midW / 2;
+    var bw2 = Math.min(Math.floor((midW - GAP) / 2), Math.round(t * 1.5));
+    var sh2 = Math.min(sh, Math.round(B2 * 0.36));
+    var tp = Math.max(U(env, 24), Math.min(t, B2 - sh2 - GAP * 2 - FONT.label));
+    var gtop = cy2 - Math.round((sh2 + GAP + tp + FONT.label) / 2);
+    L.btn.push({ bit: 8, label: 'L', x: Math.round(cx - bw2 - GAP / 2), y: gtop, w: bw2, h: sh2 });
+    L.btn.push({ bit: 9, label: 'R', x: Math.round(cx + GAP / 2), y: gtop, w: bw2, h: sh2 });
+    var py = gtop + sh2 + GAP;
+    L.btn.push({ bit: 11, label: 'SELECT', pill: true, x: Math.round(cx - bw2 - GAP / 2), y: py, w: bw2, h: tp });
+    L.btn.push({ bit: 10, label: 'START', pill: true, x: Math.round(cx + GAP / 2), y: py, w: bw2, h: tp });
   }
   // A B X Y as on the SNES: X top, Y left, A right, B bottom.
   var q = L.abxy, c = q.w / 3;
@@ -374,12 +374,25 @@ function dpadBits(L, x, y) {
   if (dy < -th) b |= 1 << 0; else if (dy > th) b |= 1 << 1;
   return b;
 }
+// The whole round well reacts: anywhere in the d-pad's well steers, and in
+// the face well the nearest cap wins.
+function inWell(c, x, y) {
+  var dx = x - (c.x + c.w / 2), dy = y - (c.y + c.h / 2);
+  return dx * dx + dy * dy <= c.well * c.well;
+}
+function wellRect(c) {
+  return { x: c.x + c.w / 2 - c.well, y: c.y + c.h / 2 - c.well, w: c.well * 2, h: c.well * 2 };
+}
 function padBitsAt(L, x, y) {
   if (!L) return 0;
-  if (inRect(L.dpad, x, y)) return dpadBits(L, x, y);
-  for (var i = 0; i < L.face.length; i++) {
-    var f = L.face[i], dx = x - f.cx, dy = y - f.cy;
-    if (dx * dx + dy * dy <= f.r * f.r * 1.6) return 1 << f.bit;
+  if (inWell(L.dpad, x, y)) return dpadBits(L, x, y);
+  if (inWell(L.abxy, x, y)) {
+    var best = null, bd = 0;
+    for (var i = 0; i < L.face.length; i++) {
+      var f = L.face[i], dx = x - f.cx, dy = y - f.cy, dd = dx * dx + dy * dy;
+      if (!best || dd < bd) { best = f; bd = dd; }
+    }
+    return 1 << best.bit;
   }
   for (var j = 0; j < L.btn.length; j++) {
     var b = L.btn[j];
@@ -438,7 +451,10 @@ function drawPad(ctx, env, L, bits) {
   ctx.setLineWidth(1);
   ctx.setAntialias(false);
   ctx.setColor(THEME.ink);
-  env.hitZone(d.x, d.y, d.w, d.h, 'pad:dpad');
+  // keep: ids are focus-neutral, so the pad plays while the agent pane
+  // keeps the keyboard.
+  var dw = wellRect(d);
+  env.hitZone(dw.x, dw.y, dw.w, dw.h, 'keep:pad:dpad');
 
   // face caps in their own well: black when up, white (pressed in) when held
   var q = L.abxy;
@@ -461,9 +477,10 @@ function drawPad(ctx, env, L, bits) {
     ctx.fillText(f.label, f.cx, f.cy);
     ctx.setTextAlign('left'); ctx.setTextBaseline('top');
     ctx.setColor(THEME.ink);
-    env.hitZone(f.cx - f.r, f.cy - f.r, f.r * 2, f.r * 2, 'pad:' + f.bit);
   }
   ctx.setAntialias(false);
+  var qw = wellRect(q);
+  env.hitZone(qw.x, qw.y, qw.w, qw.h, 'keep:pad:face');
 
   for (var k = 0; k < L.btn.length; k++) {
     var b = L.btn[k], hb = bits & (1 << b.bit);
@@ -472,11 +489,11 @@ function drawPad(ctx, env, L, bits) {
       var ph = Math.max(U(env, 12), Math.round(b.h * 0.32)), pyy = b.y + Math.floor((b.h - ph) / 2);
       if (hb) { ctx.setLineWidth(RULE); ctx.strokeRect(b.x, pyy, b.w, ph); ctx.setLineWidth(1); }
       else ctx.fillRoundRect(b.x, pyy, b.w, ph, Math.floor(ph / 2));
-      ctx.setFont(FONT.label, 'mono');
+      fitFont(ctx, b.label, b.w + GAP - 2, FONT.label, FONT.tiny, 'mono', 1);  // side by side: SELECT must not run into START
       ctx.setTextAlign('center');
       ctx.fillText(b.label, b.x + b.w / 2, b.y + b.h);
       ctx.setTextAlign('left');
-      env.hitZone(b.x, b.y, b.w, b.h + FONT.label + GAP, 'pad:' + b.bit);
+      env.hitZone(b.x, b.y, b.w, b.h + FONT.label + GAP, 'keep:pad:' + b.bit);
     } else {
       // shoulder key: a bumper with a rounded top edge
       var r2 = Math.floor(b.h / 2);
@@ -493,18 +510,18 @@ function drawPad(ctx, env, L, bits) {
       ctx.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2);
       ctx.setTextAlign('left'); ctx.setTextBaseline('top');
       ctx.setColor(THEME.ink);
-      env.hitZone(b.x, b.y, b.w, b.h, 'pad:' + b.bit);
+      env.hitZone(b.x, b.y, b.w, b.h, 'keep:pad:' + b.bit);
     }
   }
   if (L.grille) grille(ctx, env, L.grille.x, L.grille.y, L.grille.w, L.grille.h);
   ctx.setLineWidth(1);
 }
 
-// What the pad needs: below the screen (shoulders + a well of 3 touch
-// sizes), or beside it (a column a well wide on each side).
+// What the pad needs: below the screen (a well of 3 touch sizes, L/R in
+// the middle), or beside it (a column a well wide on each side).
 function padNeeds(env) {
-  var t = uiTouchSize(env, 52, { min: 44, max: 96 }), sh = Math.max(40, Math.round(t * 0.8));
-  return { t: t, below: sh + GAP * 3 + t * 3, col: t * 3 + GAP * 2 };
+  var t = uiTouchSize(env, 52, { min: 44, max: 96 });
+  return { t: t, below: GAP * 3 + t * 3, col: t * 3 + GAP * 2 };
 }
 
 // Pad below or beside the screen: whichever gives the bigger screen.
@@ -539,7 +556,7 @@ function consoleHeight(env, w) {
   var d = bezelDims(env), inner = w - GAP * 2 - U(env, 26) * 2;
   var tabH = uiTouchSize(env, 44, { min: 40, max: 72 });
   return Math.ceil((inner - d.b * 2) / SW * SH) + d.b + d.lab + padNeeds(env).below +
-    FONT.label + GAP * 2 + tabH + GAP * 2 + U(env, 20) + GAP;
+    uiTouchSize(env, 40, { min: 36, max: 56 }) + GAP + tabH + GAP * 2 + U(env, 20) + GAP;
 }
 
 function drawRepl(ctx, env, m, r) {
@@ -712,10 +729,19 @@ module.exports = {
       if (hit === 'ai') { if (s.split) s.split = false; else openAgent(env, false); return true; }
       if (hit === 'ai:new') { openAgent(env, true); return true; }
       if (hit === 'ai:hide') { s.split = false; return true; }
-      if (hit && hit.indexOf('pad:') === 0) {
-        var p = hit.slice(4);
-        if (p === 'dpad') { var t = inp.touch || {}, b = _pad ? dpadBits(_pad, t.x, t.y) : 0; for (var i = 0; i < 4; i++) if (b & (1 << i)) m.press(i, 5); }
-        else m.press(+p, 5);
+      // The split's divider: a drag moves it, remembered as a fraction.
+      var dg = inp.drag;
+      if (_split && dg && (dg.active || dg.ended) && inRect(_split.zone, dg.startX, dg.startY)) {
+        var f = ((_split.wide ? dg.x : dg.y) - _split.from) / _split.span;
+        s.splitFrac = Math.round(Math.max(0.3, Math.min(0.85, f)) * 1000) / 1000;
+        return true;
+      }
+      if (hit === 'keep:split') return false;
+      if (hit === 'keep:hidepad') { s.hidePad = !s.hidePad; return true; }
+      if (hit && hit.indexOf('keep:pad:') === 0) {
+        var p = hit.slice(9), t = inp.touch || {};
+        var b = p === 'dpad' || p === 'face' ? padBitsAt(_pad, t.x, t.y) : 1 << +p;
+        for (var i = 0; i < 12; i++) if (b & (1 << i)) m.press(i, 5);
         return true;
       }
       if (hit && hit.indexOf('cart:') === 0) {
@@ -770,16 +796,25 @@ module.exports = {
     var showBack = !isEmbedded(env) && !atStandaloneRoot(env);
     var top = uiHeaderTopInset(env) + Math.floor(GAP / 2);
     var game = { x: 0, y: top, w: W, h: H - top }, term = null;
+    _split = null;
     if (s.split) {
-      if (W >= H) {
-        var gw = Math.floor(W * 0.52);
-        game = { x: 0, y: top, w: gw, h: H - top };
-        term = { x: gw, y: top, w: W - gw, h: H - top };
-      } else {
+      var wide = W >= H, kb = wide ? 0 : Math.max(0, (env.system && env.system.keyboardInset) || 0);
+      var span = wide ? W : H - top, frac = s.splitFrac;
+      if (!frac) frac = wide ? 0.56
         // the console as tall as a full-width screen wants, the agent the rest
-        var gh = Math.max(Math.floor((H - top) * 0.45), Math.min(Math.floor((H - top) * 0.68), consoleHeight(env, W)));
-        game = { x: 0, y: top, w: W, h: gh };
-        term = { x: 0, y: top + gh, w: W, h: H - top - gh };
+        : Math.max(0.55, Math.min(0.72, consoleHeight(env, W) / span));
+      var cut = Math.round(span * frac);
+      // Soft keyboard up: the split moves above it, so the agent stays seen.
+      if (kb) cut = Math.min(cut, Math.floor((H - top - kb) * 0.55));
+      var gz = U(env, 8);
+      if (wide) {
+        game = { x: 0, y: top, w: cut, h: H - top };
+        term = { x: cut, y: top, w: W - cut, h: H - top };
+        _split = { wide: true, from: 0, span: span, zone: { x: cut - GAP - gz, y: top, w: GAP + gz * 2, h: H - top } };
+      } else {
+        game = { x: 0, y: top, w: W, h: cut };
+        term = { x: 0, y: top + cut, w: W, h: H - top - cut };
+        _split = { wide: false, from: top, span: span, zone: { x: 0, y: top + cut - GAP - gz, w: W, h: GAP + gz * 2 } };
       }
     }
 
@@ -787,12 +822,19 @@ module.exports = {
     var face = plate(ctx, env, { x: game.x + GAP, y: game.y, w: game.w - GAP * 2, h: game.h - GAP });
     var running = !m.paused && !m.halted && m.lookup('update') >= 0;
     ctx.setColor(THEME.ink);
-    var rowH = showBack ? uiTouchSize(env, 40, { min: 36, max: 56 }) : FONT.label + GAP;
+    var padKey = s.tab === 'play';
+    var rowH = showBack || padKey ? uiTouchSize(env, 40, { min: 36, max: 56 }) : FONT.label + GAP;
     var ty = face.y + Math.floor((rowH - FONT.label) / 2), bx = face.x;
     if (showBack) {
       var bkW = Math.round(rowH * 1.4);
       capKey(ctx, env, '◀', face.x, face.y, bkW, rowH, 'back_btn', false);
       bx += bkW + GAP;
+    }
+    if (padKey) {
+      // PAD latched = the pad is out; off = the screen alone.
+      var pkW = Math.round(rowH * 1.6);
+      capKey(ctx, env, 'PAD', bx, face.y, pkW, rowH, 'keep:hidepad', !s.hidePad);
+      bx += pkW + GAP;
     }
     var lx = lamp(ctx, env, face.x + face.w, ty, m.halted, 'HALT');
     lx = lamp(ctx, env, lx, ty, running, m.paused ? 'PAUSE' : 'RUN');
@@ -817,7 +859,13 @@ module.exports = {
     } else m.held = 0;
     runFrames(env, m, showsScreen);
 
-    if (s.tab === 'play') {
+    if (s.tab === 'play' && s.hidePad) {
+      // PAD off: the screen alone, as big as the faceplate allows (keys play).
+      _pad = null;
+      var so = screenIn(env, inner, inner.h), sdy = Math.floor((inner.h - so.outer.h) / 2);
+      so.y += sdy; so.outer.y += sdy;
+      drawScreen(ctx, env, m, so);
+    } else if (s.tab === 'play') {
       var padArea = drawPlay(ctx, env, m, inner);
       _pad = padLayout(env, padArea, padArea.side);
       drawPad(ctx, env, _pad, m.cur | bits);
@@ -862,6 +910,12 @@ module.exports = {
       ctx.fillRoundRect(glass.x, glass.y, glass.w, glass.h, U(env, 10));
       var bz = U(env, 6);
       env.render('app.terminal@full()', { x: glass.x + bz, y: glass.y + bz, w: glass.w - bz * 2, h: H - glass.y - bz, embedded: true });
+      // The divider's grip, over both plates' edges (registered last: it wins).
+      var z = _split.zone, gl = U(env, 48), gt = Math.max(3, U(env, 4));
+      ctx.setColor(THEME.ink);
+      if (_split.wide) ctx.fillRoundRect(z.x + Math.floor((z.w - gt) / 2), z.y + Math.floor((z.h - gl) / 2), gt, gl, Math.floor(gt / 2));
+      else ctx.fillRoundRect(Math.floor((z.w - gl) / 2), z.y + Math.floor((z.h - gt) / 2), gl, gt, Math.floor(gt / 2));
+      env.hitZone(z.x, z.y, z.w, z.h, 'keep:split');
     }
 
     if (showsScreen && running) env.timer(ink(env) ? 250 : 16);

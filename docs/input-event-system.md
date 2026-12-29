@@ -1335,6 +1335,9 @@ with:
                                                     none of them)
   tap               focus = owner of the zone under the finger
                     no zone / a nav-top zone -> blur
+                    a "keep:x" zone           -> unchanged, still a tap
+                                                   for its owner (a game pad
+                                                   beside a terminal pane)
                     a "kbd:x" zone            -> unchanged (see below)
   key               addressed to the focused owner, exactly as a tap is
                     addressed to a zone owner: current_hit_owner / hit_owner

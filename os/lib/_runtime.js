@@ -101,6 +101,10 @@ var __runtime = (function () {
     return typeof hit === 'string' && hit.lastIndexOf('kbd:', 0) === 0;
   }
 
+  function isKeepHit(hit) {
+    return typeof hit === 'string' && hit.lastIndexOf('keep:', 0) === 0;
+  }
+
   // A key carries no position: no hit id at all (a hardware key) or a "kbd:x"
   // id belonging to the on-screen keyboard, which is the mechanism and not the
   // reader. `touch` is what tells a hardware key from a finger that landed on
@@ -161,7 +165,9 @@ var __runtime = (function () {
       // A tap moves focus to whoever owns the zone under it -- including
       // nobody, which blurs. A cancel is not a new choice; nor are presses,
       // drags and swipes.
-      if (kind === 'tap' || kind === 'hold') {
+      // A "keep:" zone is focus-neutral: a game pad beside a terminal plays
+      // without taking the keyboard away from it.
+      if ((kind === 'tap' || kind === 'hold') && !isKeepHit(hit)) {
         focus = owner ? String(owner) : '';
         focusFromTap = focus !== '';
       }
