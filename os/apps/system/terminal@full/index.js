@@ -1047,7 +1047,7 @@ function sbInput(env, s, frame, tab, ev) {
     if (g && g.gid !== gid) { sbDiscard(env); g = null; }
     var dx = (drag.x || 0) - (drag.startX || 0), dy = (drag.y || 0) - (drag.startY || 0);
     if (!g) {
-        if ((input.pressed && !isTermLinkHit(input.pressed)) || s.menuOpen || terminalSelection(env, tab)) return undefined;
+        if ((input.pressed && input.pressed !== 'term_body' && !isTermLinkHit(input.pressed)) || s.menuOpen || terminalSelection(env, tab)) return undefined;
         if (drag.startY < R.y || drag.startY >= R.y + R.h) return undefined;
         g = _sb = { gid: gid, tab: tab, dy: dy, horizontal: Math.abs(dx) > Math.abs(dy),
                     layered: false, pending: false, built: false };
@@ -2108,6 +2108,16 @@ function handleTerminalInput(env, frame, ev) {
         s.infoPage = 0;
         return true;
     }
+    // Embedded (an app's split pane, app.forthstation): no header, so no
+    // keyboard button. A tap on the output takes the keyboard focus (the zone
+    // is ours) and, on a touch-only host, opens the soft keyboard.
+    if (hit === 'term_body' && ev && ev.kind === 'tap') {
+        if (env.system && env.system.hardwareKeyboard === false) {
+            s.keyboardOpen = true;
+            env.showKeyboard && env.showKeyboard('terminal');
+        }
+        return true;
+    }
     if (hit === 'keyboard_btn') {
         s.menuOpen = false;
         s.keyboardOpen = true;
@@ -2655,6 +2665,17 @@ module.exports = {
         s._termCellH = ctx.measureText('M').height + TERM_CELL_LEAD;
 
         var screen = null;
+        if (isEmbedded(env)) {
+            // Under the link / inline-widget zones (last match wins): a tap on
+            // plain output focuses this pane (handleTerminalInput). The frame
+            // says where the keys go.
+            env.hitZone(0, headerY, env.w, termH, 'term_body');
+            if (hasFocus(env)) {
+                ctx.setLineWidth(RULE);
+                ctx.strokeRect(1, headerY, env.w - 2, Math.max(0, termH - 1));
+                ctx.setLineWidth(1);
+            }
+        }
         if (frameTermAlive(frame, env, tab)) {
             screen = frameTermScreen(frame, env, tab);
             drawTermLines(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, screen, frame);

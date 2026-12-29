@@ -266,6 +266,15 @@ function parseKvArgs(extra) {
       i += 2;
     }
   }
+  // --<key>-file PATH sends the file's text as <key>, read here on the
+  // caller's side: vibe-data forth flash --code-file game.4th (no $(cat ...),
+  // which the shell inside the iOS app does not have).
+  for (const k of Object.keys(out)) {
+    if (!/^[a-z][\w]*-file$/i.test(k) || typeof out[k] !== 'string') continue;
+    try { out[k.slice(0, -5)] = fs.readFileSync(out[k], 'utf8'); }
+    catch (e) { throw new UsageExit(`--${k}: ${e.message}`, 1); }
+    delete out[k];
+  }
   return out;
 }
 

@@ -4,7 +4,8 @@
 //
 //   vibe-data forth eval --code ': sq dup * ; 7 sq .'     REPL line(s)
 //   vibe-data forth flash --cart snake                      built-in or saved cart
-//   vibe-data forth flash --code "$(cat game.4th)" --name game [--save 1]
+//   vibe-data forth flash --code-file game.4th --name game [--save 1]
+//        (--<key>-file PATH: vibe-data reads the file on the caller's side)
 //   vibe-data forth status                                 cart, frame, stack, error, pad
 //   vibe-data forth source                                  the flashed cart's source
 //   vibe-data forth save --name game                        to vibe/data/forth/carts/game.4th

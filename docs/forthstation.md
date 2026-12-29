@@ -26,7 +26,7 @@ node scripts/vibe-data forth spec                      # the vocabulary
 node scripts/vibe-data forth status                    # cart, frame, stack, error, pad, live
 node scripts/vibe-data forth eval --code ': sq dup * ; 7 sq .'
 node scripts/vibe-data forth flash --cart snake
-node scripts/vibe-data forth flash --code "$(cat game.4th)" --name game --save 1
+node scripts/vibe-data forth flash --code-file game.4th --name game --save 1
 node scripts/vibe-data forth step --n 60 --keys right,a
 node scripts/vibe-data forth pad --key start            # --action down|up|release
 node scripts/vibe-data forth shot --scale 2             # path relative to the data dir
@@ -36,6 +36,9 @@ node scripts/vibe-data forth source | log | carts | words | save --name x | paus
 The VM stops runaway code. `update` gets 100k ops per frame (`turbo` gives
 4x for one frame); past that the cart halts with an error on screen. A REPL
 line or a flash gets 5M ops.
+
+`--<key>-file PATH` (any provider) makes vibe-data read a local file and send its
+text as `<key>`; the shell inside the iOS app has no `$(cat ...)`.
 
 Inside the iOS app there are no loopback sockets, so `vibe-data` uses the
 trigger files in `Documents/data` (it detects this from `XPC_SERVICE_NAME`).
@@ -54,6 +57,23 @@ Loading another cart while the split is open switches the pane to that
 cart's session. A cart without one shows "No AI session for <cart>" and a
 Start button: the app never starts an agent by itself, so an agent flashing
 carts from the shell does not spawn more agents.
+
+Typing: the embedded terminal registers a zone over its output
+(`term_body`, under its link and inline-widget zones), so a tap there gives
+it the keyboard focus. On a touch-only host the tap also opens the soft
+keyboard. A focused pane gets a black frame. Hardware keys go to whichever
+side was tapped last: the pane, or the game (its pad, keys and REPL field).
+
+## The faceplate
+
+The UI is drawn as hardware, in the radio's idiom (`app.music` Dial,
+`dial.js`): a thick rounded black plate with screws, a mono brand strip with
+RUN/HALT lamps, the screen in a black bezel that has the cart and score printed
+on it, a raised d-pad and round A/B/X/Y caps in recessed wells, L/R shoulder
+keys, rubber SELECT/START pills, a speaker grille, cassette keys for the tabs,
+and cartridges (notched shell, grip ridges, a label sticker with the cart's
+first comment line) on the Carts shelf. The AI pane is a second plate with a
+LINK lamp and the terminal behind black glass. Black on white only.
 
 ## Hardware notes (our choices where the web page is silent)
 

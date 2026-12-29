@@ -90,7 +90,8 @@ function agentPrompt(m) {
   return 'You are paired with FORTHSTATION 16, a BerrrForth fantasy console running next to you ' +
     '(app.forthstation, cart: ' + (m.name || 'none') + '). Drive it from this shell with ' +
     'node scripts/vibe-data forth <method>: spec (the vocabulary), status, source, log, carts, ' +
-    "eval --code '<forth>' (REPL), flash --code '<cart source>' --name NAME --save 1, flash --cart snake, " +
+    "eval --code '<forth>' (REPL), flash --code-file game.4th --name NAME --save 1 (write the cart to a file first; " +
+    "any --<key>-file PATH sends that file as <key>), flash --cart snake, " +
     'step --n 60 --keys right,a (run frames), pad --key a, shot (a PNG; its path is relative to the data dir: ' +
     'vibe/data on Android, ../data next to the checkout on iOS; read it to see the screen). ' +
     'Carts define init and update (called every frame). Read spec and status first, then wait for my request.';
@@ -154,43 +155,173 @@ function screenRect(r, maxH) {
   return { x: r.x + Math.floor((r.w - w) / 2), y: r.y, w: w, h: h, s: s };
 }
 
-// Pad geometry inside rect p: side = columns left/right of the screen.
-function padLayout(env, p, side) {
-  var t = uiTouchSize(env, 52, { min: 44, max: 96 });
-  var L = {};
-  if (side) {
-    var colW = p.left.w, d = Math.min(colW - GAP * 2, p.left.h - t * 2 - GAP * 4, t * 3.2);
-    L.dpad = { x: p.left.x + Math.floor((colW - d) / 2), y: p.left.y + Math.floor((p.left.h - d) / 2), w: d, h: d };
-    L.abxy = { x: p.right.x + Math.floor((colW - d) / 2), y: L.dpad.y, w: d, h: d };
-    var bw = Math.min(colW - GAP * 2, t * 2.2);
-    L.btn = [
-      { bit: 8, label: 'L', x: p.left.x + Math.floor((colW - bw) / 2), y: p.left.y + GAP, w: bw, h: t },
-      { bit: 9, label: 'R', x: p.right.x + Math.floor((colW - bw) / 2), y: p.right.y + GAP, w: bw, h: t },
-      { bit: 11, label: 'Select', x: p.left.x + Math.floor((colW - bw) / 2), y: p.left.y + p.left.h - t - GAP, w: bw, h: t },
-      { bit: 10, label: 'Start', x: p.right.x + Math.floor((colW - bw) / 2), y: p.right.y + p.right.h - t - GAP, w: bw, h: t },
-    ];
-  } else {
-    var d2 = Math.min(p.h - GAP * 2, Math.floor(p.w * 0.36), t * 3.6);
-    var midW = p.w - d2 * 2 - PAD * 2;
-    L.dpad = { x: p.x + PAD, y: p.y + Math.floor((p.h - d2) / 2), w: d2, h: d2 };
-    L.abxy = { x: p.x + p.w - PAD - d2, y: L.dpad.y, w: d2, h: d2 };
-    var bw2 = Math.max(40, Math.min(midW - GAP, t * 2.2)), cx = p.x + Math.floor((p.w - bw2) / 2);
-    var bh = Math.min(t, Math.floor((p.h - GAP * 5) / 4));
-    var y0 = p.y + Math.floor((p.h - (bh * 4 + GAP * 3)) / 2);
-    L.btn = [
-      { bit: 8, label: 'L', x: cx, y: y0, w: bw2, h: bh },
-      { bit: 9, label: 'R', x: cx, y: y0 + bh + GAP, w: bw2, h: bh },
-      { bit: 11, label: 'Select', x: cx, y: y0 + (bh + GAP) * 2, w: bw2, h: bh },
-      { bit: 10, label: 'Start', x: cx, y: y0 + (bh + GAP) * 3, w: bw2, h: bh },
-    ];
+// ---- the faceplate --------------------------------------------------------------------
+// The console as hardware, in the radio's idiom (app.music Dial): a thick
+// rounded black faceplate with screws, a mono brand strip and lamps, the
+// screen in a black bezel, a raised d-pad in a well, round face caps, rubber
+// SELECT/START pills, cassette keys for the tabs, cartridges on the shelf.
+// Black on white only: e-ink first, the paper palette warms it on LCD.
+function U(env, n) { return uiPx(env, n); }
+
+function screw(ctx, env, cx, cy, r) {
+  ctx.setAntialias(true);
+  ctx.setLineWidth(uiLine(env, 2));
+  ctx.drawCircle(cx, cy, r);
+  ctx.drawLine(cx - r * 0.6, cy + r * 0.6, cx + r * 0.6, cy - r * 0.6);
+  ctx.setLineWidth(1);
+  ctx.setAntialias(false);
+}
+
+// A rounded plate (thick ink edge) with a screw in each corner; returns its
+// rounded-in content rect.
+function plate(ctx, env, r) {
+  var t = uiLine(env, 3), rad = U(env, 18);
+  ctx.setColor(THEME.ink);
+  ctx.fillRoundRect(r.x, r.y, r.w, r.h, rad);
+  ctx.setColor(THEME.bg);
+  ctx.fillRoundRect(r.x + t, r.y + t, r.w - t * 2, r.h - t * 2, Math.max(0, rad - t));
+  ctx.setColor(THEME.ink);
+  var o = U(env, 13), sr = U(env, 4);
+  screw(ctx, env, r.x + o, r.y + o, sr); screw(ctx, env, r.x + r.w - o, r.y + o, sr);
+  screw(ctx, env, r.x + o, r.y + r.h - o, sr); screw(ctx, env, r.x + r.w - o, r.y + r.h - o, sr);
+  var ip = U(env, 26);
+  return { x: r.x + ip, y: r.y + U(env, 10), w: r.w - ip * 2, h: r.h - U(env, 20) };
+}
+
+// Indicator lamp, right-aligned at xr (as the radio's ON AIR lamp).
+function lamp(ctx, env, xr, y, on, label) {
+  var r = Math.floor(FONT.label / 2);
+  ctx.setFont(FONT.label, 'mono');
+  var tw = ctx.measureText(label).width, lx = xr - tw - r * 2 - GAP;
+  ctx.setAntialias(true);
+  if (on) ctx.fillCircle(lx + r, y + r, r);
+  else { ctx.setLineWidth(uiLine(env, 2)); ctx.drawCircle(lx + r, y + r, r - 1); ctx.setLineWidth(1); }
+  ctx.setAntialias(false);
+  ctx.fillText(label, xr - tw, y);
+  return lx - GAP;
+}
+
+// Cassette key: a bevelled block, latched (or held) = filled.
+function capKey(ctx, env, label, x, y, w, h, id, latched) {
+  var bevel = Math.max(3, U(env, 5));
+  var down = pressing(env, x, y, w, h) || pressedId(env, id);
+  var show = latched ? !down : down;
+  ctx.setColor(THEME.ink);
+  if (show) ctx.fillRect(x, y, w, h);
+  else { ctx.setLineWidth(RULE); ctx.strokeRect(x, y, w, h); }
+  ctx.setColor(show ? THEME.bg : THEME.ink);
+  ctx.setLineWidth(uiLine(env, 1));
+  ctx.strokeRect(x + bevel, y + bevel, w - bevel * 2, h - bevel * 2);
+  ctx.setLineWidth(1);
+  ctx.setFont(Math.min(FONT.label, Math.max(FONT.tiny, Math.floor(h * 0.4))), 'mono');
+  var t = truncateText(ctx, label, w - bevel * 2 - 4);
+  ctx.setTextAlign('center'); ctx.setTextBaseline('middle');
+  ctx.fillText(t, x + w / 2, y + h / 2);
+  ctx.setTextAlign('left'); ctx.setTextBaseline('top');
+  ctx.setColor(THEME.ink);
+  env.hitZone(x, y, w, h, id);
+}
+
+// A bank of touching cassette keys across r: [{label, id, on}].
+function keyBank(ctx, env, r, keys) {
+  var gap = U(env, 4), w = Math.floor((r.w - gap * (keys.length - 1)) / keys.length);
+  for (var i = 0; i < keys.length; i++)
+    capKey(ctx, env, keys[i].label, r.x + i * (w + gap), r.y, i === keys.length - 1 ? r.x + r.w - (r.x + i * (w + gap)) : w, r.h,
+      keys[i].id, keys[i].on);
+}
+
+function grille(ctx, env, x, y, w, h) {
+  var slot = Math.max(3, U(env, 4)), step = slot * 2 + U(env, 2), n = Math.floor((h + step - slot) / step);
+  ctx.setColor(THEME.ink);
+  for (var i = 0; i < n && i < 12; i++) ctx.fillRoundRect(x, y + i * step, w, slot, Math.floor(slot / 2));
+}
+
+// Screen rect for the bezel: the bezel takes b around and a label strip below.
+function bezelDims(env) { var b = U(env, 10); return { b: b, lab: FONT.label + U(env, 10) }; }
+function screenIn(env, r, maxH) {
+  var d = bezelDims(env);
+  var sc = screenRect({ x: r.x + d.b, y: r.y + d.b, w: r.w - d.b * 2, h: 0 }, maxH - d.b - d.lab);
+  sc.outer = { x: sc.x - d.b, y: r.y, w: sc.w + d.b * 2, h: sc.h + d.b + d.lab };
+  return sc;
+}
+
+function drawScreen(ctx, env, m, sc) {
+  var o = sc.outer, d = bezelDims(env);
+  ctx.setColor(THEME.ink);
+  ctx.fillRoundRect(o.x, o.y, o.w, o.h, U(env, 12));
+  m.present(_px);
+  if (ctx.setPaper) ctx.setPaper(false);
+  if (ctx.setImageSmoothing) ctx.setImageSmoothing(false);
+  ctx.drawImage(_img, sc.x, sc.y, sc.w, sc.h);
+  if (ctx.setPaper) ctx.setPaper(true);
+  // Printed on the bezel: the cart in the slot, score, speed.
+  ctx.setColor(THEME.bg);
+  ctx.setFont(FONT.label, 'mono');
+  var ty = sc.y + sc.h + Math.floor((d.lab - FONT.label) / 2), hi = (env.state.hi || {})[m.name] || 0;
+  var right = 'SCORE ' + m.score + (hi ? '  HI ' + hi : '') + (_clock.fps ? '  ' + _clock.fps + 'FPS' : '');
+  var rw = ctx.measureText(right).width;
+  ctx.fillText(right, sc.x + sc.w - rw, ty);
+  ctx.fillText(('▶ ' + (m.name || '-')).toUpperCase(), sc.x, ty, Math.max(10, sc.w - rw - GAP * 2));
+  ctx.setColor(THEME.ink);
+  if (m.halted && m.error) {
+    ctx.setFont(FONT.small);
+    var lines = wrapText(ctx, 'HALT  ' + m.error, sc.w - GAP * 4, 3);
+    var bh = lines.length * (FONT.small + 4) + GAP * 2, by = sc.y + sc.h - bh - GAP;
+    ctx.setColor('#FFFFFF'); ctx.fillRect(sc.x + GAP, by, sc.w - GAP * 2, bh);
+    ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(sc.x + GAP, by, sc.w - GAP * 2, bh); ctx.setLineWidth(1);
+    for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], sc.x + GAP * 2, by + GAP + i * (FONT.small + 4));
   }
-  // ABXY diamond (SNES): X top, Y left, A right, B bottom.
+}
+
+// Pad geometry inside p: side = a column each side of the screen. B is the
+// diameter of the round well each cluster sits in; the d-pad and the face
+// caps fill 84% of it.
+function padLayout(env, p, side) {
+  var t = uiTouchSize(env, 52, { min: 44, max: 96 }), sh = Math.max(40, Math.round(t * 0.8));
+  var pillH = t + FONT.label + GAP;     // a pill and its printed name
+  var L = { btn: [] };
+  function cluster(cx, cy, B) {
+    var d = Math.round(B * 0.84);
+    return { x: Math.round(cx - d / 2), y: Math.round(cy - d / 2), w: d, h: d, well: B / 2 };
+  }
+  if (side) {
+    var colW = p.left.w;
+    var B = Math.max(t * 2, Math.min(colW - GAP, p.left.h - sh - pillH - GAP * 4, t * 4));
+    var bw = Math.min(colW - GAP, Math.round(B * 0.9));
+    L.btn.push({ bit: 8, label: 'L', x: p.left.x + Math.floor((colW - bw) / 2), y: p.left.y, w: bw, h: sh });
+    L.btn.push({ bit: 9, label: 'R', x: p.right.x + Math.floor((colW - bw) / 2), y: p.right.y, w: bw, h: sh });
+    var top = p.left.y + sh + GAP, bot = p.left.y + p.left.h - pillH - GAP, cy = Math.round((top + bot) / 2);
+    L.dpad = cluster(p.left.x + colW / 2, cy, B);
+    L.abxy = cluster(p.right.x + colW / 2, cy, B);
+    var pw = Math.min(colW - GAP * 2, Math.round(t * 1.6));
+    L.btn.push({ bit: 11, label: 'SELECT', pill: true, x: p.left.x + Math.floor((colW - pw) / 2), y: bot + GAP, w: pw, h: t });
+    L.btn.push({ bit: 10, label: 'START', pill: true, x: p.right.x + Math.floor((colW - pw) / 2), y: bot + GAP, w: pw, h: t });
+  } else {
+    var B2 = Math.max(t * 2, Math.min(p.h - sh - GAP * 2, Math.floor(p.w * 0.36), t * 4.2));
+    var sw = Math.round(B2 * 0.9);
+    L.btn.push({ bit: 8, label: 'L', x: p.x + Math.round((B2 - sw) / 2), y: p.y, w: sw, h: sh });
+    L.btn.push({ bit: 9, label: 'R', x: p.x + p.w - B2 + Math.round((B2 - sw) / 2), y: p.y, w: sw, h: sh });
+    // shoulders + clusters as one group, centred in what the screen left
+    var gtop = p.y + Math.max(0, Math.round((p.h - sh - GAP - B2) / 2));
+    L.btn[0].y = L.btn[1].y = gtop;
+    var cy2 = gtop + sh + GAP + Math.round(B2 / 2);
+    L.dpad = cluster(p.x + B2 / 2, cy2, B2);
+    L.abxy = cluster(p.x + p.w - B2 / 2, cy2, B2);
+    var midX = p.x + B2 + GAP, midW = p.x + p.w - B2 - GAP - midX;
+    var pw2 = Math.min(Math.floor((midW - GAP) / 2), Math.round(t * 1.5)), cx = midX + midW / 2;
+    var py = cy2 - Math.round(pillH / 2);
+    L.btn.push({ bit: 11, label: 'SELECT', pill: true, x: Math.round(cx - pw2 - GAP / 2), y: py, w: pw2, h: t });
+    L.btn.push({ bit: 10, label: 'START', pill: true, x: Math.round(cx + GAP / 2), y: py, w: pw2, h: t });
+    var gy = py + pillH + GAP, gh = Math.min(p.y + p.h - gy - GAP, U(env, 48));
+    if (gh > U(env, 20) && midW > U(env, 40)) L.grille = { x: midX + Math.floor(midW * 0.25), y: gy, w: Math.floor(midW * 0.5), h: gh };
+  }
+  // A B X Y as on the SNES: X top, Y left, A right, B bottom.
   var q = L.abxy, c = q.w / 3;
   L.face = [
-    { bit: 6, label: 'X', cx: q.x + q.w / 2, cy: q.y + c / 2, r: c * 0.48 },
-    { bit: 7, label: 'Y', cx: q.x + c / 2, cy: q.y + q.h / 2, r: c * 0.48 },
-    { bit: 4, label: 'A', cx: q.x + q.w - c / 2, cy: q.y + q.h / 2, r: c * 0.48 },
-    { bit: 5, label: 'B', cx: q.x + q.w / 2, cy: q.y + q.h - c / 2, r: c * 0.48 },
+    { bit: 6, label: 'X', cx: q.x + q.w / 2, cy: q.y + c / 2, r: c * 0.46 },
+    { bit: 7, label: 'Y', cx: q.x + c / 2, cy: q.y + q.h / 2, r: c * 0.46 },
+    { bit: 4, label: 'A', cx: q.x + q.w - c / 2, cy: q.y + q.h / 2, r: c * 0.46 },
+    { bit: 5, label: 'B', cx: q.x + q.w / 2, cy: q.y + q.h - c / 2, r: c * 0.46 },
   ];
   return L;
 }
@@ -209,7 +340,10 @@ function padBitsAt(L, x, y) {
     var f = L.face[i], dx = x - f.cx, dy = y - f.cy;
     if (dx * dx + dy * dy <= f.r * f.r * 1.6) return 1 << f.bit;
   }
-  for (var j = 0; j < L.btn.length; j++) if (inRect(L.btn[j], x, y)) return 1 << L.btn[j].bit;
+  for (var j = 0; j < L.btn.length; j++) {
+    var b = L.btn[j];
+    if (inRect({ x: b.x, y: b.y, w: b.w, h: b.h + (b.pill ? FONT.label + GAP : 0) }, x, y)) return 1 << b.bit;
+  }
   return 0;
 }
 // Bits held by the fingers down right now (every finger where the host has
@@ -223,112 +357,130 @@ function touchBits(env, L) {
   return b;
 }
 
-// ---- drawing -------------------------------------------------------------------------
-function drawScreen(ctx, env, m, r) {
-  ctx.setColor('#000000');
-  ctx.fillRect(r.x - 2, r.y - 2, r.w + 4, r.h + 4);
-  m.present(_px);
-  if (ctx.setPaper) ctx.setPaper(false);
-  if (ctx.setImageSmoothing) ctx.setImageSmoothing(false);
-  ctx.drawImage(_img, r.x, r.y, r.w, r.h);
-  if (ctx.setPaper) ctx.setPaper(true);
-  if (m.halted && m.error) {
-    ctx.setFont(FONT.small);
-    var lines = wrapText(ctx, 'HALTED: ' + m.error, r.w - GAP * 4, 3);
-    var bh = lines.length * (FONT.small + 4) + GAP * 2;
-    ctx.setColor('#FFFFFF'); ctx.fillRect(r.x + GAP, r.y + r.h - bh - GAP, r.w - GAP * 2, bh);
-    ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(r.x + GAP, r.y + r.h - bh - GAP, r.w - GAP * 2, bh); ctx.setLineWidth(1);
-    for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], r.x + GAP * 2, r.y + r.h - bh + i * (FONT.small + 4));
-  }
+function arrow(ctx, cx, cy, s, dir) {
+  var p = dir === 0 ? [cx, cy - s, cx - s, cy + s * 0.6, cx + s, cy + s * 0.6]
+    : dir === 1 ? [cx, cy + s, cx - s, cy - s * 0.6, cx + s, cy - s * 0.6]
+    : dir === 2 ? [cx - s, cy, cx + s * 0.6, cy - s, cx + s * 0.6, cy + s]
+    : [cx + s, cy, cx - s * 0.6, cy - s, cx - s * 0.6, cy + s];
+  ctx.fillPolygon(p);
 }
 
 function drawPad(ctx, env, L, bits) {
+  var lw = uiLine(env, 2);
   ctx.setColor(THEME.ink);
-  ctx.setLineWidth(RULE);
-  // d-pad: a plus of 3x3 cells
-  var d = L.dpad, c = d.w / 3;
-  var arms = [[1, 0, 0], [1, 2, 1], [0, 1, 2], [2, 1, 3]];
+  // d-pad: a raised black cross in a round well; a held arm goes white
+  var d = L.dpad, c = d.w / 3, cx = d.x + d.w / 2, cy = d.y + d.h / 2, rr = Math.max(2, Math.round(c * 0.18));
+  ctx.setAntialias(true);
+  ctx.setLineWidth(lw);
+  ctx.drawCircle(cx, cy, d.well - 1);
+  ctx.setLineWidth(1);
+  ctx.setAntialias(false);
+  ctx.fillRoundRect(Math.round(d.x), Math.round(d.y + c), Math.round(d.w), Math.round(c), rr);
+  ctx.fillRoundRect(Math.round(d.x + c), Math.round(d.y), Math.round(c), Math.round(d.h), rr);
+  var arms = [[1, 0, 0], [1, 2, 1], [0, 1, 2], [2, 1, 3]], ins = Math.max(2, U(env, 3)), as = c * 0.22;
   for (var i = 0; i < arms.length; i++) {
-    var ax = Math.round(d.x + arms[i][0] * c), ay = Math.round(d.y + arms[i][1] * c), cw = Math.round(c);
-    if (bits & (1 << arms[i][2])) ctx.fillRect(ax, ay, cw, cw);
-    else ctx.strokeRect(ax, ay, cw, cw);
+    var ax = d.x + arms[i][0] * c, ay = d.y + arms[i][1] * c, held = bits & (1 << arms[i][2]);
+    if (held) {
+      ctx.setColor(THEME.bg);
+      ctx.fillRect(Math.round(ax + ins), Math.round(ay + ins), Math.round(c - ins * 2), Math.round(c - ins * 2));
+      ctx.setColor(THEME.ink);
+    } else ctx.setColor(THEME.bg);
+    ctx.setAntialias(true);
+    arrow(ctx, ax + c / 2, ay + c / 2, as, arms[i][2]);
+    ctx.setAntialias(false);
+    ctx.setColor(THEME.ink);
   }
-  ctx.strokeRect(Math.round(d.x + c), Math.round(d.y + c), Math.round(c), Math.round(c));
+  ctx.setColor(THEME.bg);
+  ctx.setAntialias(true);
+  ctx.setLineWidth(uiLine(env, 1));
+  ctx.drawCircle(cx, cy, c * 0.22);
+  ctx.setLineWidth(1);
+  ctx.setAntialias(false);
+  ctx.setColor(THEME.ink);
   env.hitZone(d.x, d.y, d.w, d.h, 'pad:dpad');
-  ctx.setFont(Math.max(FONT.small, Math.min(FONT.title, Math.floor(c * 0.45))), 'bold');
+
+  // face caps in their own well: black when up, white (pressed in) when held
+  var q = L.abxy;
+  ctx.setAntialias(true);
+  ctx.setLineWidth(lw);
+  ctx.drawCircle(q.x + q.w / 2, q.y + q.h / 2, q.well - 1);
+  ctx.setLineWidth(1);
+  ctx.setFont(Math.max(FONT.small, Math.min(FONT.title, Math.floor(c * 0.42))), 'bold');
   for (var j = 0; j < L.face.length; j++) {
     var f = L.face[j], on = bits & (1 << f.bit);
     ctx.setAntialias(true);
-    if (on) ctx.fillCircle(f.cx, f.cy, f.r); else ctx.drawCircle(f.cx, f.cy, f.r);
+    if (on) {
+      ctx.setLineWidth(Math.max(RULE, uiLine(env, 3)));
+      ctx.drawCircle(f.cx, f.cy, f.r - 1);
+      ctx.setLineWidth(1);
+    } else ctx.fillCircle(f.cx, f.cy, f.r);
     ctx.setAntialias(false);
-    ctx.setColor(on ? THEME.bg : THEME.ink);
+    ctx.setColor(on ? THEME.ink : THEME.bg);
     ctx.setTextAlign('center'); ctx.setTextBaseline('middle');
     ctx.fillText(f.label, f.cx, f.cy);
     ctx.setTextAlign('left'); ctx.setTextBaseline('top');
     ctx.setColor(THEME.ink);
     env.hitZone(f.cx - f.r, f.cy - f.r, f.r * 2, f.r * 2, 'pad:' + f.bit);
   }
-  ctx.setFont(FONT.small);
+  ctx.setAntialias(false);
+
   for (var k = 0; k < L.btn.length; k++) {
     var b = L.btn[k], hb = bits & (1 << b.bit);
-    if (hb) ctx.fillRoundRect(b.x, b.y, b.w, b.h, Math.floor(b.h / 2));
-    else { ctx.setLineWidth(RULE); ctx.strokeRect(b.x, b.y, b.w, b.h); }
-    ctx.setColor(hb ? THEME.bg : THEME.ink);
-    ctx.setTextAlign('center'); ctx.setTextBaseline('middle');
-    ctx.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2);
-    ctx.setTextAlign('left'); ctx.setTextBaseline('top');
-    ctx.setColor(THEME.ink);
-    env.hitZone(b.x, b.y, b.w, b.h, 'pad:' + b.bit);
+    if (b.pill) {
+      // rubber pill, its name printed under it
+      var ph = Math.max(U(env, 12), Math.round(b.h * 0.32)), pyy = b.y + Math.floor((b.h - ph) / 2);
+      if (hb) { ctx.setLineWidth(RULE); ctx.strokeRect(b.x, pyy, b.w, ph); ctx.setLineWidth(1); }
+      else ctx.fillRoundRect(b.x, pyy, b.w, ph, Math.floor(ph / 2));
+      ctx.setFont(FONT.label, 'mono');
+      ctx.setTextAlign('center');
+      ctx.fillText(b.label, b.x + b.w / 2, b.y + b.h);
+      ctx.setTextAlign('left');
+      env.hitZone(b.x, b.y, b.w, b.h + FONT.label + GAP, 'pad:' + b.bit);
+    } else {
+      // shoulder key: a bumper with a rounded top edge
+      var r2 = Math.floor(b.h / 2);
+      if (hb) ctx.fillRoundRect(b.x, b.y, b.w, b.h, r2);
+      else {
+        ctx.fillRoundRect(b.x, b.y, b.w, b.h, r2);
+        ctx.setColor(THEME.bg);
+        ctx.fillRoundRect(b.x + RULE, b.y + RULE, b.w - RULE * 2, b.h - RULE * 2, Math.max(0, r2 - RULE));
+        ctx.setColor(THEME.ink);
+      }
+      ctx.setColor(hb ? THEME.bg : THEME.ink);
+      ctx.setFont(FONT.body, 'bold');
+      ctx.setTextAlign('center'); ctx.setTextBaseline('middle');
+      ctx.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2);
+      ctx.setTextAlign('left'); ctx.setTextBaseline('top');
+      ctx.setColor(THEME.ink);
+      env.hitZone(b.x, b.y, b.w, b.h, 'pad:' + b.bit);
+    }
   }
+  if (L.grille) grille(ctx, env, L.grille.x, L.grille.y, L.grille.w, L.grille.h);
   ctx.setLineWidth(1);
 }
 
-function statusLine(ctx, env, m, x, y, w) {
-  ctx.setFont(FONT.small);
-  ctx.setColor(THEME.ink);
-  var hi = (env.state.hi || {})[m.name] || 0;
-  var t = (m.name || '-') + (m.paused ? '  paused' : m.halted ? '  halted' : '') + '   score ' + m.score +
-    (hi ? '  hi ' + hi : '') + '   ' + (_clock.fps ? _clock.fps + ' fps' : '') + '   ' + m.lastOps + ' ops';
-  ctx.fillText(t, x, y, w);
-}
-
-function smallBtn(ctx, env, label, x, y, w, h, id, on) {
-  drawButton(ctx, env, label, x, y, w, h, id, { filled: !!on });
-}
-
-function drawTabs(ctx, env, r) {
-  var s = env.state, h = r.h, n = TABS.length + 1;
-  var aiW = Math.max(64, Math.floor(r.w / (n + 1)));
-  var tw = Math.floor((r.w - aiW - GAP * n) / TABS.length);
-  for (var i = 0; i < TABS.length; i++)
-    smallBtn(ctx, env, TABS[i][1], r.x + i * (tw + GAP), r.y, tw, h, 'tab:' + TABS[i][0], s.tab === TABS[i][0]);
-  smallBtn(ctx, env, 'AI', r.x + r.w - aiW, r.y, aiW, h, 'ai', s.split);
-}
-
-function drawPlay(ctx, env, m, r, bits) {
-  var lh = FONT.small + GAP;
+function drawPlay(ctx, env, m, r) {
   var wide = r.w >= r.h * 1.25;
   if (wide) {
     var colW = Math.max(uiTouchSize(env, 52) * 2, Math.floor(r.w * 0.2));
     var mid = { x: r.x + colW, y: r.y, w: r.w - colW * 2, h: r.h };
-    var sc = screenRect(mid, r.h - lh - GAP);
-    sc.y = r.y + Math.floor((r.h - lh - sc.h) / 2);
+    var sc = screenIn(env, mid, r.h);
+    var dy = Math.floor((r.h - sc.outer.h) / 2);
+    sc.y += dy; sc.outer.y += dy;
     drawScreen(ctx, env, m, sc);
-    statusLine(ctx, env, m, sc.x, sc.y + sc.h + GAP, sc.w);
     return { left: { x: r.x, y: r.y, w: colW, h: r.h }, right: { x: r.x + r.w - colW, y: r.y, w: colW, h: r.h }, side: true };
   }
   var t = uiTouchSize(env, 52, { min: 44, max: 96 });
-  var padH = Math.max(Math.min(t * 3.4, Math.floor(r.h * 0.4)), Math.floor(r.h * 0.3));
-  var sc2 = screenRect(r, r.h - padH - lh - GAP);
+  var padH = Math.max(Math.min(t * 4.4, Math.floor(r.h * 0.46)), Math.floor(r.h * 0.34));
+  var sc2 = screenIn(env, r, r.h - padH - GAP);
   drawScreen(ctx, env, m, sc2);
-  statusLine(ctx, env, m, r.x + PAD, sc2.y + sc2.h + GAP, r.w - PAD * 2);
-  var py = sc2.y + sc2.h + lh + GAP;
+  var py = sc2.outer.y + sc2.outer.h + GAP * 2;
   return { x: r.x, y: py, w: r.w, h: r.y + r.h - py, side: false };
 }
 
 function drawRepl(ctx, env, m, r) {
   var s = env.state;
-  var sc = screenRect({ x: r.x, y: r.y, w: r.w, h: r.h }, Math.floor(r.h * 0.38));
+  var sc = screenIn(env, r, Math.floor(r.h * 0.42));
   drawScreen(ctx, env, m, sc);
   var fh = uiTouchSize(env, 52, { min: 44, max: 80 });
   var kb = (env.system && env.system.keyboardInset) || 0;
@@ -337,11 +489,13 @@ function drawRepl(ctx, env, m, r) {
   drawTextField(ctx, env, s.draft || '', r.x, fy, r.w - runW - GAP, fh, 'repl',
     { focused: s.focus === 'repl', placeholder: ': sq dup * ;  7 sq .' });
   env.cache('_fieldRect:repl', [r.x, fy, r.w - runW - GAP, fh]);
-  drawButton(ctx, env, 'Run', r.x + r.w - runW, fy, runW, fh, 'repl:run', { filled: true });
-  // log, newest at the bottom; s.logBack lines scrolled up
+  capKey(ctx, env, 'RUN', r.x + r.w - runW, fy, runW, fh, 'repl:run', true);
+  // the console's printout: a paper strip, newest line at the bottom
+  var top = sc.outer.y + sc.outer.h + GAP, bot = fy - GAP;
+  ctx.setLineWidth(RULE); ctx.strokeRect(r.x, top, r.w, bot - top); ctx.setLineWidth(1);
   ctx.setFont(FONT.small, 'mono');
-  var lh = FONT.small + 4, top = sc.y + sc.h + GAP, rows = Math.max(1, Math.floor((fy - GAP - top) / lh));
-  var log = [], cw = ctx.measureText('M').width, cols = Math.max(10, Math.floor(r.w / cw));
+  var lh = FONT.small + 4, inner = GAP, rows = Math.max(1, Math.floor((bot - top - inner * 2) / lh));
+  var log = [], cw = ctx.measureText('M').width, cols = Math.max(10, Math.floor((r.w - inner * 2) / cw));
   for (var i = 0; i < m.log.length; i++) {
     var l = m.log[i];
     do { log.push(l.slice(0, cols)); l = l.slice(cols); } while (l.length);
@@ -349,36 +503,35 @@ function drawRepl(ctx, env, m, r) {
   var back = Math.max(0, Math.min(s.logBack || 0, log.length - rows));
   var start = Math.max(0, log.length - rows - back);
   ctx.setColor(THEME.ink);
-  for (var k = 0; k < rows && start + k < log.length; k++) ctx.fillText(log[start + k], r.x, top + k * lh);
-  env.hitZone(r.x, top, r.w, fy - top, 'repl:log');
-  ctx.setFont(FONT.body);
+  for (var k = 0; k < rows && start + k < log.length; k++) ctx.fillText(log[start + k], r.x + inner, top + inner + k * lh);
+  env.hitZone(r.x, top, r.w, bot - top, 'repl:log');
 }
 
 function drawCode(ctx, env, m, r) {
   var s = env.state, bh = uiTouchSize(env, 48, { min: 44, max: 72 });
   ctx.setFont(FONT.small, 'mono');
-  var lh = FONT.small + 4, cw = ctx.measureText('M').width, cols = Math.max(10, Math.floor((r.w - cw * 4) / cw));
+  var inner = GAP, lh = FONT.small + 4, cw = ctx.measureText('M').width;
+  var cols = Math.max(10, Math.floor((r.w - inner * 2 - cw * 4) / cw));
   var lines = [], src = String(m.src || '').split('\n');
   for (var i = 0; i < src.length; i++) {
     var l = src[i], first = true;
     do { lines.push({ n: first ? i + 1 : 0, t: l.slice(0, cols) }); l = l.slice(cols); first = false; } while (l.length);
   }
-  var rows = Math.max(1, Math.floor((r.h - bh - GAP * 2) / lh)), pages = Math.max(1, Math.ceil(lines.length / rows));
+  var boxH = r.h - bh - GAP * 2;
+  ctx.setLineWidth(RULE); ctx.strokeRect(r.x, r.y, r.w, boxH); ctx.setLineWidth(1);
+  var rows = Math.max(1, Math.floor((boxH - inner * 2) / lh)), pages = Math.max(1, Math.ceil(lines.length / rows));
   var page = Math.max(0, Math.min(s.codePage || 0, pages - 1));
   s.codePage = page;
   ctx.setColor(THEME.ink);
   for (var k = 0; k < rows; k++) {
     var ln = lines[page * rows + k];
     if (!ln) break;
-    if (ln.n) rightText(ctx, String(ln.n), r.y + k * lh, r.x + cw * 3);
-    ctx.fillText(ln.t, r.x + cw * 4, r.y + k * lh);
+    if (ln.n) ctx.fillText(String(ln.n), r.x + inner + cw * 3 - ctx.measureText(String(ln.n)).width, r.y + inner + k * lh);
+    ctx.fillText(ln.t, r.x + inner + cw * 4, r.y + inner + k * lh);
   }
-  var by = r.y + r.h - bh, w4 = Math.floor((r.w - GAP * 3) / 4);
-  smallBtn(ctx, env, '<', r.x, by, w4, bh, 'code:prev');
-  ctx.setFont(FONT.small);
-  centerTextIn(ctx, (page + 1) + '/' + pages, r.x + w4 + GAP, by, w4, bh);
-  smallBtn(ctx, env, '>', r.x + (w4 + GAP) * 2, by, w4, bh, 'code:next');
-  smallBtn(ctx, env, 'Reflash', r.x + (w4 + GAP) * 3, by, w4, bh, 'code:flash');
+  keyBank(ctx, env, { x: r.x, y: r.y + r.h - bh, w: r.w, h: bh }, [
+    { label: '◀', id: 'code:prev' }, { label: (page + 1) + '/' + pages, id: 'code:page' },
+    { label: '▶', id: 'code:next' }, { label: 'REFLASH', id: 'code:flash' }]);
 }
 
 function centerTextIn(ctx, t, x, y, w, h) {
@@ -387,23 +540,66 @@ function centerTextIn(ctx, t, x, y, w, h) {
   ctx.setTextAlign('left'); ctx.setTextBaseline('top');
 }
 
+// A cartridge: notched top corners, grip ridges, a label sticker. The one in
+// the slot has its sticker inverted.
+// "\ SNAKE -- d-pad steers, A restarts" -> "d-pad steers, A restarts"
+var _blurbs = {};
+function blurb(env, name) {
+  if (_blurbs[name] != null) return _blurbs[name];
+  var src = Forth.readCart(env, name) || '', m = /^\s*\\\s*(.*)$/m.exec(src), t = m ? m[1] : '';
+  t = t.replace(/^[A-Z0-9 _-]+--\s*/, '');
+  return (_blurbs[name] = t);
+}
+
+function cartridge(ctx, env, x, y, w, h, c, inSlot, hi) {
+  var n = Math.round(Math.min(w, h) * 0.12), t = uiLine(env, 3);
+  var outer = [x + n, y, x + w - n, y, x + w, y + n, x + w, y + h, x, y + h, x, y + n];
+  var inner = [x + n + t * 0.4, y + t, x + w - n - t * 0.4, y + t, x + w - t, y + n + t * 0.4, x + w - t, y + h - t, x + t, y + h - t, x + t, y + n + t * 0.4];
+  ctx.setColor(THEME.ink); ctx.fillPolygon(outer);
+  ctx.setColor(THEME.bg); ctx.fillPolygon(inner);
+  ctx.setColor(THEME.ink);
+  var rg = Math.max(3, U(env, 4)), gy = y + U(env, 10);
+  for (var i = 0; i < 3; i++) ctx.fillRect(x + w * 0.3, gy + i * rg * 2, w * 0.4, Math.max(2, Math.round(rg / 2)));
+  var sx = x + w * 0.1, sy = gy + rg * 6, sw = w * 0.8, sh = y + h - sy - U(env, 10);
+  if (inSlot) ctx.fillRect(sx, sy, sw, sh);
+  else { ctx.setLineWidth(RULE); ctx.strokeRect(sx, sy, sw, sh); ctx.setLineWidth(1); }
+  ctx.setColor(inSlot ? THEME.bg : THEME.ink);
+  ctx.setFont(Math.min(FONT.title, Math.max(FONT.small, Math.floor(sh * 0.3))), 'bold');
+  ctx.setTextAlign('center');
+  ctx.fillText(String(c.title).toUpperCase(), sx + sw / 2, sy + U(env, 6), sw - GAP);
+  var bl = blurb(env, c.name);
+  if (bl) {
+    ctx.setFont(FONT.small);
+    var tl = Math.min(FONT.title, Math.max(FONT.small, Math.floor(sh * 0.3))) + U(env, 12);
+    var maxL = Math.max(0, Math.floor((sh - tl - FONT.label - U(env, 12)) / (FONT.small + 4)));
+    var bls = maxL ? wrapText(ctx, bl, sw - GAP * 2, maxL) : [];
+    for (var bi = 0; bi < bls.length; bi++) ctx.fillText(bls[bi], sx + sw / 2, sy + tl + bi * (FONT.small + 4));
+  }
+  ctx.setFont(FONT.label, 'mono');
+  ctx.fillText((c.builtin ? 'FS-16' : 'SAVED') + (hi ? '  HI ' + hi : '') + (inSlot ? '  ▶' : ''),
+    sx + sw / 2, sy + sh - FONT.label - U(env, 6), sw - GAP);
+  ctx.setTextAlign('left');
+  ctx.setColor(THEME.ink);
+  env.hitZone(x, y, w, h, 'cart:' + c.name);
+}
+
 function drawCarts(ctx, env, m, r) {
-  var s = env.state, list = Forth.listCarts(env), bh = uiTouchSize(env, 56, { min: 48, max: 88 });
-  var per = Math.max(1, Math.floor((r.h - bh - GAP) / (bh + GAP)));
+  var s = env.state, list = Forth.listCarts(env), bh = uiTouchSize(env, 52, { min: 44, max: 80 });
+  var cols = r.w >= U(env, 560) ? 4 : r.w >= U(env, 380) ? 3 : 2;
+  var cw = Math.floor((r.w - GAP * (cols - 1)) / cols), ch = Math.min(Math.round(cw * 1.1), r.h - bh - GAP * 2);
+  var rowsN = Math.max(1, Math.floor((r.h - bh - GAP * 2 + GAP) / (ch + GAP))), per = rowsN * cols;
   var pages = Math.max(1, Math.ceil(list.length / per)), page = Math.max(0, Math.min(s.cartPage || 0, pages - 1));
   s.cartPage = page;
   for (var i = 0; i < per; i++) {
     var c = list[page * per + i];
     if (!c) break;
-    var hi = (s.hi || {})[c.name];
-    smallBtn(ctx, env, c.title + (c.builtin ? '' : '  (saved)') + (hi ? '   hi ' + hi : ''), r.x, r.y + i * (bh + GAP), r.w, bh,
-      'cart:' + c.name, c.name === m.name);
+    cartridge(ctx, env, r.x + (i % cols) * (cw + GAP), r.y + Math.floor(i / cols) * (ch + GAP), cw, ch, c,
+      c.name === m.name, (s.hi || {})[c.name]);
   }
-  var by = r.y + r.h - bh, w3 = Math.floor((r.w - GAP * 2) / 3);
-  smallBtn(ctx, env, s.mute ? 'Sound off' : 'Sound on', r.x, by, w3, bh, 'mute');
-  smallBtn(ctx, env, m.paused ? 'Resume' : 'Pause', r.x + w3 + GAP, by, w3, bh, 'pause');
-  if (pages > 1) smallBtn(ctx, env, 'More ' + (page + 1) + '/' + pages, r.x + (w3 + GAP) * 2, by, w3, bh, 'carts:next');
-  else smallBtn(ctx, env, 'Save cart', r.x + (w3 + GAP) * 2, by, w3, bh, 'carts:save');
+  keyBank(ctx, env, { x: r.x, y: r.y + r.h - bh, w: r.w, h: bh }, [
+    { label: s.mute ? 'SOUND OFF' : 'SOUND ON', id: 'mute', on: !s.mute },
+    { label: m.paused ? 'PAUSED' : 'PAUSE', id: 'pause', on: m.paused },
+    pages > 1 ? { label: 'MORE ' + (page + 1) + '/' + pages, id: 'carts:next' } : { label: 'SAVE', id: 'carts:save' }]);
 }
 
 // ---- the frame clock --------------------------------------------------------------------
@@ -469,6 +665,7 @@ module.exports = {
       if (hit === 'pause') { m.paused = !m.paused; return true; }
       if (hit === 'code:prev') { s.codePage = Math.max(0, (s.codePage || 0) - 1); return true; }
       if (hit === 'code:next') { s.codePage = (s.codePage || 0) + 1; return true; }
+      if (hit === 'code:page') return false;
       if (hit === 'code:flash') { flashCart(env, m.src, m.name); s.tab = 'play'; return true; }
 
       if (s.tab === 'repl') {
@@ -504,25 +701,39 @@ module.exports = {
     var s = env.state, m = Forth.boot(env), W = env.w, H = env.h;
     ctx.clear(THEME.bg);
     var top = drawHeader(ctx, env, 'ForthStation');
-    var full = { x: 0, y: top, w: W, h: H - top };
-    var game = full, term = null;
+    var game = { x: 0, y: top, w: W, h: H - top }, term = null;
     if (s.split) {
       if (W >= H) {
         var gw = Math.floor(W * 0.52);
-        game = { x: 0, y: top, w: gw - GAP, h: H - top };
-        term = { x: gw + RULE, y: top, w: W - gw - RULE, h: H - top };
+        game = { x: 0, y: top, w: gw, h: H - top };
+        term = { x: gw, y: top, w: W - gw, h: H - top };
       } else {
-        var gh = Math.floor((H - top) * 0.56);
-        game = { x: 0, y: top, w: W, h: gh - GAP };
-        term = { x: 0, y: top + gh + RULE, w: W, h: H - top - gh - RULE };
+        var gh = Math.floor((H - top) * 0.58);
+        game = { x: 0, y: top, w: W, h: gh };
+        term = { x: 0, y: top + gh, w: W, h: H - top - gh };
       }
     }
+
+    // The console: faceplate, brand strip + lamps, content, the key bank.
+    var face = plate(ctx, env, { x: game.x + GAP, y: game.y, w: game.w - GAP * 2, h: game.h - GAP });
+    var running = !m.paused && !m.halted && m.lookup('update') >= 0;
+    ctx.setColor(THEME.ink);
+    var lx = lamp(ctx, env, face.x + face.w, face.y, m.halted, 'HALT');
+    lx = lamp(ctx, env, lx, face.y, running, m.paused ? 'PAUSE' : 'RUN');
+    ctx.setFont(FONT.label, 'bold');
+    ctx.fillText('FORTHSTATION 16', face.x, face.y, Math.max(10, lx - face.x - GAP));
+    var bw0 = ctx.measureText('FORTHSTATION 16 ').width;
+    ctx.setFont(FONT.label, 'mono');
+    if (face.x + bw0 + ctx.measureText('· BERRRFORTH').width < lx - GAP) ctx.fillText('· BERRRFORTH', face.x + bw0, face.y);
     var tabH = uiTouchSize(env, 44, { min: 40, max: 72 });
-    var inner = { x: game.x + GAP, y: game.y, w: game.w - GAP * 2, h: game.h - tabH - GAP * 2 };
-    drawTabs(ctx, env, { x: inner.x, y: game.y + game.h - tabH - GAP, w: inner.w, h: tabH });
+    var inner = { x: face.x, y: face.y + FONT.label + GAP * 2, w: face.w, h: 0 };
+    inner.h = face.y + face.h - tabH - GAP * 2 - inner.y;
+    var keys = TABS.map(function (t) { return { label: t[1].toUpperCase(), id: 'tab:' + t[0], on: s.tab === t[0] }; });
+    keys.push({ label: 'AI', id: 'ai', on: s.split });
+    keyBank(ctx, env, { x: face.x, y: face.y + face.h - tabH, w: face.w, h: tabH }, keys);
 
     var showsScreen = s.tab === 'play' || s.tab === 'repl';
-    var bits = 0, padArea = null;
+    var bits = 0;
     if (s.tab === 'play') {
       // Fingers on the pad first (from the last layout), then the vblanks.
       bits = touchBits(env, _pad);
@@ -531,7 +742,7 @@ module.exports = {
     runFrames(env, m, showsScreen);
 
     if (s.tab === 'play') {
-      padArea = drawPlay(ctx, env, m, inner, bits);
+      var padArea = drawPlay(ctx, env, m, inner);
       _pad = padLayout(env, padArea, padArea.side);
       drawPad(ctx, env, _pad, m.cur | bits);
     } else {
@@ -542,31 +753,35 @@ module.exports = {
     }
 
     if (term) {
-      ctx.setColor(THEME.ink);
-      if (W >= H) ctx.fillRect(term.x - RULE, top, RULE, H - top);
-      else ctx.fillRect(0, term.y - RULE, W, RULE);
-      // drawButton never draws shorter than 48 / FONT.body + PAD.
-      var bh = Math.max(48, FONT.body + PAD, uiTouchSize(env, 44, { min: 40, max: 64 })) + GAP;
-      // Another cart is in the slot: show its session, if it has one.
+      // The agent's monitor: a plate with a LINK lamp, NEW / HIDE keys and
+      // the terminal behind the glass. It runs to the screen's bottom edge,
+      // which the terminal's soft-keyboard math assumes.
       var a = agentOf(env, m.name);
       if (s.splitCart !== m.name) {
+        // Another cart is in the slot: show its session, if it has one.
         s.splitCart = m.name;
         if (a && a.sessionId) resumeAgent(env, a);
       }
       var tab = a ? agentTab(env, a) : null;
       if (a && tab != null) a.tab = tab;
-      ctx.setFont(FONT.small);
-      var label = a ? AGENTS.label(a.provider) + ' for ' + m.name + (a.sessionId ? '  ' + a.sessionId.slice(0, 8) : '') +
-        (tab != null ? '  tab ' + (tab + 1) : '') : 'No AI session for ' + m.name;
-      var bw = Math.max(64, Math.floor(term.w * 0.18));
-      ctx.fillText(label, term.x + GAP, term.y + Math.floor((bh - FONT.small) / 2), term.w - bw * 2 - GAP * 4);
-      drawButton(ctx, env, a ? 'New' : 'Start', term.x + term.w - bw * 2 - GAP * 2, term.y + GAP / 2, bw, bh - GAP, 'ai:new', { filled: !a });
-      drawButton(ctx, env, 'Hide', term.x + term.w - bw - GAP, term.y + GAP / 2, bw, bh - GAP, 'ai:hide');
-      env.render('app.terminal@full()', { x: term.x, y: term.y + bh, w: term.w, h: term.h - bh, embedded: true });
+      var mon = plate(ctx, env, { x: term.x + (W >= H ? 0 : GAP), y: term.y, w: term.w - (W >= H ? GAP : GAP * 2), h: term.h + U(env, 30) });
+      var kh = uiTouchSize(env, 40, { min: 36, max: 60 }), kw = Math.max(64, Math.floor(mon.w * 0.16));
+      capKey(ctx, env, a ? 'NEW' : 'START', mon.x + mon.w - kw * 2 - U(env, 4), mon.y, kw, kh, 'ai:new', !a);
+      capKey(ctx, env, 'HIDE', mon.x + mon.w - kw, mon.y, kw, kh, 'ai:hide', false);
+      var ly = mon.y + Math.floor((kh - FONT.label) / 2);
+      var lr = lamp(ctx, env, mon.x + mon.w - kw * 2 - GAP * 2, ly, tab != null, 'LINK');
+      ctx.setFont(FONT.label, 'mono');
+      var label = a ? (AGENTS.label(a.provider) + ' · ' + m.name + (a.sessionId ? ' · ' + a.sessionId.slice(0, 8) : '')).toUpperCase()
+        : ('NO AI SESSION FOR ' + m.name).toUpperCase();
+      ctx.fillText(label, mon.x, ly, Math.max(10, lr - mon.x));
+      var gy = mon.y + kh + GAP, glass = { x: mon.x - U(env, 6), y: gy, w: mon.w + U(env, 12), h: H - gy };
+      ctx.setColor(THEME.ink);
+      ctx.fillRoundRect(glass.x, glass.y, glass.w, glass.h, U(env, 10));
+      var bz = U(env, 6);
+      env.render('app.terminal@full()', { x: glass.x + bz, y: glass.y + bz, w: glass.w - bz * 2, h: H - glass.y - bz, embedded: true });
     }
 
-    var running = showsScreen && !m.paused && !m.halted && m.lookup('update') >= 0;
-    if (running) env.timer(ink(env) ? 250 : 16);
+    if (showsScreen && running) env.timer(ink(env) ? 250 : 16);
   },
 
   destroy: function (env) {

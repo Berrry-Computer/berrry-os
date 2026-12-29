@@ -501,6 +501,8 @@ un('not', function (a) { return flag(a === 0); });
 un('0<>', function (a) { return flag(a !== 0); });
 un('0<', function (a) { return flag(a < 0); });
 un('0>', function (a) { return flag(a > 0); });
+un('0<=', function (a) { return flag(a <= 0); });
+un('0>=', function (a) { return flag(a >= 0); });
 bin('u<', function (a, b) { return flag((a & 0xffff) < (b & 0xffff)); });
 def('within', function (m) { var hi = m.pop(), lo = m.pop(), n = m.pop(); m.push(flag(n >= lo && n < hi)); });
 bin('and', function (a, b) { return a & b; });
