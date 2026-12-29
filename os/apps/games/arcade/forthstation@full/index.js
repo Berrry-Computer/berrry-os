@@ -150,7 +150,9 @@ function openAgent(env, fresh) {
 // ---- layout ------------------------------------------------------------------------
 function screenRect(r, maxH) {
   var s = Math.min(r.w / SW, maxH / SH);
-  if (s >= 2) s = Math.floor(s);
+  // Whole pixels when that costs little; a big screen keeps the fraction
+  // (5.98x as 5x left a sixth of an iPad empty).
+  if (s >= 1 && Math.floor(s) / s >= 0.9) s = Math.floor(s);
   var w = Math.floor(SW * s), h = Math.floor(SH * s);
   return { x: r.x + Math.floor((r.w - w) / 2), y: r.y, w: w, h: h, s: s };
 }
@@ -459,10 +461,26 @@ function drawPad(ctx, env, L, bits) {
   ctx.setLineWidth(1);
 }
 
+// What the pad needs: below the screen (shoulders + a well of 3 touch
+// sizes), or beside it (a column a well wide on each side).
+function padNeeds(env) {
+  var t = uiTouchSize(env, 52, { min: 44, max: 96 }), sh = Math.max(40, Math.round(t * 0.8));
+  return { t: t, below: sh + GAP * 3 + t * 3, col: t * 3 + GAP * 2 };
+}
+
+// Pad below or beside the screen: whichever gives the bigger screen.
+function playLayout(env, r) {
+  var n = padNeeds(env), d = bezelDims(env);
+  var sBelow = Math.min((r.w - d.b * 2) / SW, (r.h - n.below - d.b - d.lab) / SH);
+  var colW = Math.max(n.col, Math.floor(r.w * 0.16));
+  var sSide = Math.min((r.w - colW * 2 - d.b * 2) / SW, (r.h - d.b - d.lab) / SH);
+  return sSide > sBelow * 1.05 ? { side: true, colW: colW } : { side: false };
+}
+
 function drawPlay(ctx, env, m, r) {
-  var wide = r.w >= r.h * 1.25;
-  if (wide) {
-    var colW = Math.max(uiTouchSize(env, 52) * 2, Math.floor(r.w * 0.2));
+  var L = playLayout(env, r);
+  if (L.side) {
+    var colW = L.colW;
     var mid = { x: r.x + colW, y: r.y, w: r.w - colW * 2, h: r.h };
     var sc = screenIn(env, mid, r.h);
     var dy = Math.floor((r.h - sc.outer.h) / 2);
@@ -470,12 +488,19 @@ function drawPlay(ctx, env, m, r) {
     drawScreen(ctx, env, m, sc);
     return { left: { x: r.x, y: r.y, w: colW, h: r.h }, right: { x: r.x + r.w - colW, y: r.y, w: colW, h: r.h }, side: true };
   }
-  var t = uiTouchSize(env, 52, { min: 44, max: 96 });
-  var padH = Math.max(Math.min(t * 4.4, Math.floor(r.h * 0.46)), Math.floor(r.h * 0.34));
-  var sc2 = screenIn(env, r, r.h - padH - GAP);
+  var sc2 = screenIn(env, r, r.h - padNeeds(env).below);
   drawScreen(ctx, env, m, sc2);
   var py = sc2.outer.y + sc2.outer.h + GAP * 2;
   return { x: r.x, y: py, w: r.w, h: r.y + r.h - py, side: false };
+}
+
+// Height the console wants at width w: a full-width screen, the pad below,
+// the brand strip and the key bank (for sizing the split).
+function consoleHeight(env, w) {
+  var d = bezelDims(env), inner = w - GAP * 2 - U(env, 26) * 2;
+  var tabH = uiTouchSize(env, 44, { min: 40, max: 72 });
+  return Math.ceil((inner - d.b * 2) / SW * SH) + d.b + d.lab + padNeeds(env).below +
+    FONT.label + GAP * 2 + tabH + GAP * 2 + U(env, 20) + GAP;
 }
 
 function drawRepl(ctx, env, m, r) {
@@ -708,7 +733,8 @@ module.exports = {
         game = { x: 0, y: top, w: gw, h: H - top };
         term = { x: gw, y: top, w: W - gw, h: H - top };
       } else {
-        var gh = Math.floor((H - top) * 0.58);
+        // the console as tall as a full-width screen wants, the agent the rest
+        var gh = Math.max(Math.floor((H - top) * 0.45), Math.min(Math.floor((H - top) * 0.68), consoleHeight(env, W)));
         game = { x: 0, y: top, w: W, h: gh };
         term = { x: 0, y: top + gh, w: W, h: H - top - gh };
       }
