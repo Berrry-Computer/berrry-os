@@ -33,7 +33,7 @@ static NSUInteger lineWidth(NSString *text);
     BOOL _previousCR, _finishInput;
     int _escape, _screenInterrupts;
     int _columns, _rows;
-    BerrryShellTab *_shell; // BERRRY_TERMINAL_SHELL=just-bash: this tab's shell
+    BerrryShellTab *_shell; // just-bash (unless BERRRY_TERMINAL_SHELL=legacy): this tab's shell
 #if BERRRY_CLAUDE_HOST
     // BERRRY_CLAUDE_WARM=1: Claude Code pre-run for this tab while it is idle
     // (CommandClaude.h), with the directory and environment it was made for.
@@ -273,7 +273,10 @@ static NSUInteger lineWidth(NSString *text);
         _rawJobInput = _screenJob = NO; _screenInterrupts = 0; [self clearInputLine];
         NSArray<NSArray<NSString *> *> *stages;
         NSArray<NSDictionary *> *items;
-        if (BerrryTerminalShellUsesJustBash(_environment)) {
+        // just-bash runs the line unless it is one terminal program alone
+        // (BerrryShellLineWantsTerminal): claude, codex, fx, js... keep the
+        // native starters below, with the warm Claude context and raw keys.
+        if (BerrryTerminalShellUsesJustBash(_environment) && !BerrryShellLineWantsTerminal(command)) {
             if (!_shell) _shell = [[BerrryShellTab alloc] initInteractive:YES];
             _job = [_shell startLine:command directory:_directory environment:_environment columns:_columns rows:_rows error:&error];
         } else if (BerrryParseCommandList(command, &items, &error)) {

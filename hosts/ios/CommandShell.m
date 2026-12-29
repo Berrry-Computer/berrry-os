@@ -6,6 +6,7 @@
 #import "CommandCodex.h"
 #import "CommandClaude.h"
 #import "VirtualPaths.h"
+#import <ios_system/ios_system.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -31,12 +32,46 @@ static NSString *shellScript(void) {
 
 BOOL BerrryTerminalShellUsesJustBash(NSDictionary<NSString *, NSString *> *environment) {
 #if BERRRY_CLAUDE_HOST
+    // just-bash is the default; BERRRY_TERMINAL_SHELL=legacy opts out.
     const char *global = getenv("BERRRY_TERMINAL_SHELL");
     NSString *choice = environment[@"BERRRY_TERMINAL_SHELL"] ?: (global ? @(global) : nil);
-    return [choice isEqual:@"just-bash"] && shellScript() != nil;
+    return ![choice isEqual:@"legacy"] && shellScript() != nil;
 #else
     (void)environment; return NO;
 #endif
+}
+
+BOOL BerrryShellLineWantsTerminal(NSString *line) {
+    // Programs that want the terminal itself: raw keys, size, Ctrl-C.
+    static NSSet<NSString *> *own, *ifRegistered;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        own = [NSSet setWithArray:@[@"claude", @"codex", @"fx", @"js"]]; // TerminalSession's own starters
+        ifRegistered = [NSSet setWithArray:@[@"node", @"agy", @"linux", @"ssh", @"less", @"more", @"vim", @"vi", @"nano", @"top"]];
+    });
+    NSMutableString *first = [NSMutableString string];
+    NSUInteger words = 0;
+    unichar quote = 0;
+    BOOL inWord = NO;
+    for (NSUInteger i = 0; i < line.length; i++) {
+        unichar c = [line characterAtIndex:i];
+        if (quote == '\'') { if (c == quote) quote = 0; else if (words == 1) [first appendFormat:@"%C", c]; continue; }
+        if (quote == '"') {
+            if (c == '$' || c == '`' || c == '\\') return NO;
+            if (c == quote) quote = 0; else if (words == 1) [first appendFormat:@"%C", c];
+            continue;
+        }
+        if (c == ' ' || c == '\t') { inWord = NO; continue; }
+        // Anything the shell would expand, redirect, chain or group.
+        if (c < 32 || (c < 128 && strchr("|&;<>()$`\\*?[]{}", (int)c))) return NO;
+        if (!inWord) { inWord = YES; words++; if (c == '~' || c == '#') return NO; }
+        if (words == 1 && c == '=') return NO; // VAR=value prefix
+        if (c == '\'' || c == '"') { quote = c; continue; }
+        if (words == 1) [first appendFormat:@"%C", c];
+    }
+    if (quote || !words) return NO;
+    if ([own containsObject:first]) return YES;
+    return [ifRegistered containsObject:first] && [commandsAsArray() containsObject:first];
 }
 
 // Names the terminal runs as agents rather than ios_system commands. They

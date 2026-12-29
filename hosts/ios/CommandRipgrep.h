@@ -31,5 +31,6 @@ BOOL BerrryRipgrepNativeAvailable(void);
 // programs locate by scanning $PATH (Claude Code resolves `rg` with
 // Bun.which). Prepend it to such a program's PATH. ios_system treats an empty
 // file as "run the registered command of that name", and berrry_process_start
-// maps an argv[0] inside this directory back to the bare name.
+// maps an argv[0] inside this directory back to the bare name. Installed
+// WASI tools (Documents/bin, wasi-bin) get placeholders too.
 NSString *BerrryCommandStubDirectory(void);

@@ -15,6 +15,7 @@ int berrry_ensure_git_identity(const char *config_path, const char *device_label
 #import "CommandTestbed.h"
 void BerrryRegisterFdsCommand(void);   // CommandFds.m
 void BerrryRegisterSshCommands(void);  // CommandSsh.m
+#import "CommandDevTools.h"
 #import "CommandNode.h"
 #import "MapTestFixture.h"
 #import "KeyboardInput.h"
@@ -268,6 +269,7 @@ static void trace_step(int kind, double ms) {
     BerrryRegisterTestbedCommand();
     BerrryRegisterFdsCommand();
     BerrryRegisterSshCommands();
+    BerrryRegisterDevToolCommands();
     BerrryRegisterNodeCommand();
 #endif
     BerrryInstallMapTestFixture();

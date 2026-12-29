@@ -1,4 +1,5 @@
 #import "CommandJob.h"
+#import "CommandDevTools.h"
 #import "CommandJS.h"
 #import "CommandRipgrep.h"
 #import "CommandGh.h"
@@ -96,6 +97,7 @@ static void registerNativeCommands(void) {
         BerrryRegisterSshCommands();
         BerrryRegisterLinuxCommands();
         BerrryRegisterTestbedCommand();
+        BerrryRegisterDevToolCommands();
         BerrryRegisterNodeCommand();
         runningNativeJobs = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality
                                                   valueOptions:NSPointerFunctionsStrongMemory];
