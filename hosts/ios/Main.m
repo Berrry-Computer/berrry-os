@@ -19,6 +19,7 @@ void BerrryRegisterFdsCommand(void);   // CommandFds.m
 #import "KeyboardInput.h"
 #import "LayerPresenter.h"
 #import "WidgetSurface.h"
+#import "SpotlightSessions.h"
 #include <dlfcn.h>
 #include <mach/mach.h>
 #include <pthread.h>
@@ -303,6 +304,7 @@ static void trace_step(int kind, double ms) {
     }
     // Home Screen widget pictures (WidgetSurface.h): once the tree is up.
     BerrryWidgetSurfaceRefresh(@"start");
+    BerrrySpotlightIndexSessions();
     self.ready = YES;
     CGFloat scale = self.contentScaleFactor;
     [self becomeFirstResponder];
@@ -820,6 +822,12 @@ void berrry_keepalive_native(int delta) {
 #endif
     return YES;
 }
+// A Spotlight result (SpotlightSessions.h): resume that agent session.
+- (BOOL)application:(UIApplication *)application continueUserActivity:(NSUserActivity *)activity
+ restorationHandler:(void (^)(NSArray<id<UIUserActivityRestoring>> *))restorationHandler {
+    NSString *link = BerrrySpotlightLinkForActivity(activity);
+    return link ? berrry_open_link(link.UTF8String) != 0 : NO;
+}
 - (BOOL)application:(UIApplication *)application openURL:(NSURL *)url options:(NSDictionary *)options {
     // Open in Berrry (CFBundleDocumentTypes): the file goes into the inbox
     // and the chooser opens (OpenIn.h, app.openin@full).
@@ -844,6 +852,7 @@ static void collect_shared(void) {
     berrry_set_foreground(0);
     // Leaving the app is when the Home Screen widget shows: redraw it.
     BerrryWidgetSurfaceRefresh(@"background");
+    BerrrySpotlightIndexSessions();
     keep_background = 1; keepalive_apply();
     // The save runs on the JS thread; keep the process alive until it lands.
     __block UIBackgroundTaskIdentifier task = [application beginBackgroundTaskWithExpirationHandler:^{

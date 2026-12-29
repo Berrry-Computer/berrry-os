@@ -45,7 +45,7 @@ function _pushRecent(s, spec) {
   var i = s.recent.indexOf(spec);
   if (i >= 0) s.recent.splice(i, 1);
   s.recent.unshift(spec);
-  if (s.recent.length > 5) s.recent.length = 5;
+  if (s.recent.length > 6) s.recent.length = 6;
 }
 
 function _labelForSpec(apps, spec) {
@@ -84,6 +84,23 @@ function _syncRecent(env, apps) {
   visits.sort(function(a, b) { return a.at - b.at; }).forEach(function(visit) {
     if (_recentAvailable(apps, visit.spec)) _pushRecent(s, visit.spec);
   });
+  _publishRecent(env, apps);
+}
+
+// data/widgets/recent.json for the iOS recent-apps widget (widgets/home/
+// recent@large): Berrry apps only, newest first. Written when it changed.
+var _recentPublished = null;
+function _publishRecent(env, apps) {
+  if (!(env.capabilities && env.capabilities.ios)) return;
+  var out = [];
+  (env.state.recent || []).forEach(function(spec) {
+    if (spec.indexOf('app.') !== 0) return;
+    out.push({ spec: spec, label: _labelForSpec(apps, spec) });
+  });
+  var body = JSON.stringify(out);
+  if (body === _recentPublished) return;
+  _recentPublished = body;
+  env.fs.write('widgets/recent.json', body);
 }
 
 var _capLabels = {

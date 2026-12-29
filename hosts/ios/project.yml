@@ -70,6 +70,8 @@ targets:
       - WidgetSurface.h
       - WidgetSurface.m
       - WidgetReload.swift
+      - SpotlightSessions.m
+      - AskBerrry.swift
       # App icon, launch background and launch logo (UILaunchScreen below).
       - Assets.xcassets
       - MapTestFixture.h
@@ -391,6 +393,8 @@ targets:
         embed: true
         link: false
       - sdk: Security.framework
+      - sdk: CoreSpotlight.framework
+      - sdk: AppIntents.framework
       - sdk: OpenGLES.framework
       - sdk: CoreVideo.framework
       - sdk: QuartzCore.framework

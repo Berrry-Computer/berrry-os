@@ -140,6 +140,21 @@ struct SurfaceView: View {
                     }
                     .foregroundColor(.white).padding()
                 }
+                if let meta = entry.meta, meta.w > 0, meta.h > 0 {
+                    let sx = geo.size.width / meta.w, sy = geo.size.height / meta.h
+                    ForEach(Array(meta.zones.enumerated()), id: \.offset) { _, zone in
+                        if zone.id.hasPrefix("time:"), let ms = Double(zone.id.dropFirst(5)) {
+                            // iOS keeps this current ("2 min ago") between redraws.
+                            Text(Date(timeIntervalSince1970: ms / 1000), style: .relative)
+                                .font(.system(size: max(9, zone.h * sy * 0.4)))
+                                .foregroundColor(Color(white: 0.6))
+                                .lineLimit(1).minimumScaleFactor(0.6)
+                                .multilineTextAlignment(.trailing)
+                                .frame(width: zone.w * sx, height: zone.h * sy, alignment: .trailing)
+                                .offset(x: zone.x * sx, y: zone.y * sy)
+                        }
+                    }
+                }
                 // A small widget takes one link for the whole face (WidgetKit rule).
                 if family != .systemSmall, let meta = entry.meta, meta.w > 0, meta.h > 0 {
                     let sx = geo.size.width / meta.w, sy = geo.size.height / meta.h

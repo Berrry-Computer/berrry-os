@@ -617,6 +617,13 @@ function agentTree(self, env) {
 
   // A tapped-in field asserts the keyboard every frame (inputField does it
   // while drawing; a retained card does not draw every frame).
+  // A Home Screen widget's search bar / Spotlight (app.agentlink@full?search=1)
+  // asks for the field with the keyboard up, once.
+  var wantSearch = env.cacheShared && env.cacheShared('_agentSearchFocus');
+  if (wantSearch && !isEmbedded(env)) {
+    env.cacheShared('_agentSearchFocus', null);
+    if (Date.now() - wantSearch < 10000) fs.focus = 'search';
+  }
   var focused = autoFocus || fs.focus === 'search';
   if (focused && env.showKeyboard) env.showKeyboard('prose');
 

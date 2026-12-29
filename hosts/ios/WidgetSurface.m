@@ -84,10 +84,16 @@ static void renderAll(NSString *reason) {
     NSMutableDictionary *jobs = [NSMutableDictionary dictionary];
     NSDictionary *wanted = readJSON([dir stringByAppendingPathComponent:@"wanted.json"]);
     if ([wanted isKindOfClass:NSDictionary.class]) [jobs addEntriesFromDictionary:wanted];
-    if (!jobs.count && catalog.count) {
-        NSString *spec = [catalog.firstObject isKindOfClass:NSDictionary.class] ? catalog.firstObject[@"spec"] : nil;
-        for (NSString *family in @[@"small", @"medium", @"large"])
-            if (spec) jobs[[NSString stringWithFormat:@"%@|%@", spec, family]] = @[];
+    // Every catalog widget at every size, so one picked in Edit Widget has a
+    // picture right away; sizes the widget reported (wanted.json) win.
+    BOOL pad = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
+    for (NSDictionary *item in catalog) {
+        NSString *spec = [item isKindOfClass:NSDictionary.class] ? item[@"spec"] : nil;
+        if (![spec isKindOfClass:NSString.class]) continue;
+        for (NSString *family in pad ? @[@"small", @"medium", @"large", @"extraLarge"] : @[@"small", @"medium", @"large"]) {
+            NSString *key = [NSString stringWithFormat:@"%@|%@", spec, family];
+            if (!jobs[key]) jobs[key] = @[];
+        }
     }
     double scale = UIScreen.mainScreen.scale;
     NSString *box = [NSTemporaryDirectory() stringByAppendingPathComponent:@"surface-render"];

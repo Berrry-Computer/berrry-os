@@ -1,3 +1,5 @@
 [
+  {"spec": "home.sessions@large", "title": "Agent sessions", "open": "app.claude@full"},
+  {"spec": "home.recent@large", "title": "Recent apps", "open": "app.home.launcher@full"},
   {"spec": "home.words@large", "title": "Words (launcher)", "open": "app.home.launcher@full"}
 ]
