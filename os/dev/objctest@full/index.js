@@ -246,7 +246,9 @@ function run(env) {
   check('constant missing -> null; constantNumber', function () {
     var lvl = O.constantNumber('AVCaptureMaxAvailableTorchLevel', 'f');
     return (O.constant('BerrryNoSuchSymbol') === null && lvl > 1e38 &&
-            O.constantNumber('CHHapticTimeImmediate', 'd') === 0) || ('torch level ' + lvl);
+            Math.abs(O.constantNumber('UIFontWeightBold', 'd') - 0.4) < 1e-6) ||
+           ('torch ' + lvl + ' missing ' + JSON.stringify(O.constant('BerrryNoSuchSymbol')) +
+            ' bold ' + O.constantNumber('UIFontWeightBold', 'd'));
   });
   check('raw NSString handle (callRaw, raw)', function () {
     var h = O.cls('NSString').callRaw('stringWithString:', 'abc');
