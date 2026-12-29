@@ -330,6 +330,12 @@ int BerrrySurfaceRenderSpec(NSString *spec, int w, int h, double scale, NSString
         NSString *vibe = nil;
         NSString *jsRoot = widgetRoot(&vibe);
         NSString *widget = resolveSpec(spec, jsRoot);
+        if (!widget) {
+            // A checkout older than the app (no such widget yet): the bundled tree.
+            vibe = documentsDirectory();
+            jsRoot = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"widgets"];
+            widget = resolveSpec(spec, jsRoot);
+        }
         if (!widget) return 2;
         NSFileManager *files = NSFileManager.defaultManager;
         NSString *fonts = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"fonts"];

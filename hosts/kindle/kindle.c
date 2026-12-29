@@ -3405,6 +3405,18 @@ static int runner_main(int argc, char **argv) {
                hold_target.hit[0] ? hold_target.hit : "(none)");
     }
     printf("hit_zones=%d dropped=%d\n", r.hit_zone_count, r.hit_zone_dropped);
+#ifdef BERRRY_RUNNER_LIBRARY
+    /* --dump-zones prints from engine/runtime.c, whose printf is the process's
+     * stdout, not the stream this call was handed: repeat the last frame's
+     * zones here so the caller sees them (iOS widget surfaces read them). */
+    if (r.dump_zones) {
+        printf("zones=%d dropped=%d\n", r.hit_zone_count, r.hit_zone_dropped);
+        for (int i = 0; i < r.hit_zone_count; i++)
+            printf("zone id=%s rect=%d,%d,%d,%d owner=%s\n", r.hit_zones[i].id, r.hit_zones[i].x,
+                   r.hit_zones[i].y, r.hit_zones[i].w, r.hit_zones[i].h,
+                   r.hit_zones[i].owner[0] ? r.hit_zones[i].owner : "(top)");
+    }
+#endif
     printf("timer_ms=%d\n", r.timer_ms);
     if (opts.out_pgm_path) {
         printf("pgm=%s\n", opts.out_pgm_path);
