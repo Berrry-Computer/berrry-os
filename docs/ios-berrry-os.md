@@ -1305,7 +1305,7 @@ The generated project and Info.plist are ignored; edit `project.yml` instead.
 Signing and installing do not require uninstalling an existing app.
 
 `BERRRY_IOS_SLIM=1` builds a phone-sized app: 87 MB instead of 523 MB (iPhone,
-Debug, with Wine). It leaves out Codex (347 MB), `gh` (37 MB) and Fx's three
+Debug, with Wine). It leaves out Codex (401 MB), `gh` (37 MB) and Fx's three
 extra copies (one `fx` run at a time), and uses its own derived data
 (`build/ios-slim`), so test bundles from earlier test runs are not embedded.
 Each missing part reports "not bundled" when run. Install it with
@@ -2130,17 +2130,19 @@ Pipelines without an fx/js stage, and all other compound shell commands,
 still use the existing ios_system path. The direct parser preserves quoted
 arguments without pretending to provide shell expansion.
 
-### Codex CLI as an in-process command (2026-10-19, spike; 0.164.0 on 2026-10-25)
+### Codex CLI as an in-process command (2026-10-19, spike; 0.164.0 on 2026-10-25; 0.180.0 on 2026-12-29)
 
 `codex` runs in the iOS terminal. It is built from OpenAI's codex-rs, pinned
-to `rust-v0.164.0` (`6aaac694`, tag object `fe3b2945`). There is no child process: the `codex` bin
+to `rust-v0.180.0` (`cc8ab2ea`, tag object `3faccb32`). There is no child process: the `codex` bin
 is linked as a Mach-O dylib, packaged as `CodexEmbedded.framework`, and
 dlopened the same way as Fx.
 
 - Build: `tools/ios/fetch-codex.sh` clones into `build/codex-src` and applies
   `tools/ios/patches/codex-ios-embedded.patch`. `tools/ios/build-codex-framework.sh
-  iphonesimulator|iphoneos` runs `cargo +1.95.0 rustc --bin codex -- -C
-  link-arg=-dynamiclib` and writes
+  iphonesimulator|iphoneos` runs `cargo +<toolchain> rustc --bin codex -- -C
+  link-arg=-dynamiclib` (the toolchain is the channel in codex-rs's
+  `rust-toolchain.toml`: 1.99.1 for 0.180, which needs newer `VecDeque`
+  APIs than 1.95; `CODEX_TOOLCHAIN` overrides) and writes
   `build/ios-codex-products/Debug-<sdk>/CodexEmbedded.framework`.
   `scripts/build-ios.sh` calls it after Fx.
 - Code mode: upstream runs its JS tool host as a separate
@@ -2148,6 +2150,34 @@ dlopened the same way as Fx.
   the patch adds a QuickJS backend to `code-mode-runtime` (rquickjs, behind
   the `quickjs` feature) and an in-process host over an in-memory duplex; the
   iOS `cli` build turns both on. Other targets keep V8.
+  - Since 0.180 core talks to the host over gRPC
+    (`core/src/code_mode_host.rs`, `ProcessOwnedGrpcCodeModeSessionProvider`,
+    spawning `codex-code-mode-host --listen grpc+stdio://`); the old framed
+    `remote_session` protocol is gone. The patch keeps the gRPC protocol
+    unchanged: when `codex_code_mode::set_in_process_code_mode_host` has
+    installed a host, `HostConnection::spawn` opens a 1 MiB
+    `tokio::io::duplex` and runs `codex_code_mode_host::run_io` (the
+    `grpc+stdio` server, made generic over the stream) on a tokio task
+    instead of spawning, and `availability()` is Ok without an executable.
+  - The QuickJS backend follows the 0.180 runtime contract: the bounded
+    event channel (`runtime/event_channel.rs`, shared), `CreateCellRequest`
+    with a shared tool catalog and tool preloads, `ALL_TOOLS[].signature`,
+    the `content()` helper with `content.js`, MCP blocks through
+    `McpToolOutput::from_content_block`, and `text()` dropping the
+    redundant text fallback of an untouched MCP call result
+    (`runtime_quickjs/mcp_result.rs`: a WeakSet registry captured before cell
+    code, in place of V8's private marker). `tools`/`ALL_TOOLS` are built
+    eagerly (V8 builds them lazily on first read).
+  - 0.180's UI sandbox (`ui/`, V8 isolates for plugin UI) is not built with
+    QuickJS; `run_ui_sandbox` returns an error there.
+  - Host check (Mac, no device): `cargo +1.99.1 test -p
+    codex-code-mode-runtime --no-default-features --features quickjs` in the
+    patched `codex-rs` runs the crate's own tests against the QuickJS
+    backend: 113 + 1 + 7 + 3 passed, 2 ignored
+    (`build/codex-host-runtime-tests-0180.log`). Helper scripts compile, then
+    run (`JS_EVAL_FLAG_COMPILE_ONLY` + `JS_EvalFunction`), so a broken tool
+    preload reports "failed to compile" like V8 rather than "failed to
+    execute". The patch adds one test for the MCP text-fallback marker.
 - Opt-out: remove the framework dependency in `hosts/ios/project.yml`. With
   the framework absent, `codex` prints "Codex is not bundled with this build"
   and CodexCommandTests skip.
@@ -2199,6 +2229,21 @@ dlopened the same way as Fx.
   `fetch-codex.sh` clones it at the pinned rev into `build/codex-ios-mxc`,
   applies `tools/ios/patches/mxc-sdk-ios.patch`, and the Codex patch adds a
   `[patch."https://github.com/microsoft/mxc"]` entry pointing at that copy.
+  The crossterm fork is handled the same way (`build/codex-ios-crossterm`,
+  `crossterm-ios.patch`). 0.180 pins mxc `d666552e` and crossterm
+  `dba8a0c3`. The crossterm patch applied unchanged; d666552e added a
+  third ungated `run::log_policy_hash` call in `dispatch.rs`, so the mxc patch
+  now gates three call sites.
+- 0.180 adds a `[patch.crates-io]` git fork of rusty_v8. Cargo checks out
+  every submodule of a git dependency (V8, ICU, Chromium's
+  `third_party/rust`: many GB) just to resolve the lockfile, although iOS
+  never builds V8, so the patch comments that entry out: other targets of the
+  patched tree get crates.io `v8 =152.2.0`, the version 0.164 used.
+- Upgrading: `fetch-codex.sh` refuses a `build/codex-src` at another rev.
+  Move it (and `build/codex-ios-{mxc,crossterm}`) aside, or build in a
+  separate worktree. The 0.180 port was done by committing the old patch on
+  the 0.164 tag and cherry-picking it onto the 0.180 tag; the patch file is
+  `git diff rust-v0.180.0` of the result, Cargo.lock included.
 - Login (ChatGPT account): `codex login --device-auth` prints the
   `https://auth.openai.com/codex/device` URL and a one-time code, then polls
   for up to 15 minutes; finish it in any browser. Credentials go to
@@ -2249,13 +2294,25 @@ dlopened the same way as Fx.
   - The 0.164.0 `iphoneos` framework (809 MB) builds incrementally on top of the
     0.163 target in 15 minutes (`build/codex-fw-iphoneos-0164.log`). It has not
     been run on the iPad yet.
+  - 0.180.0 (2026-12-29): the `iphoneos` framework builds with all four
+    `berrry_codex_*` exports (`build/codex-fw-iphoneos-0180.log`, version
+    `0.180.0` in its Info.plist), and `env BERRRY_APP_GROUP=1
+    scripts/build-ios.sh iphoneos` succeeds with it (`build/ios-app-0180-2.log`).
+    The toolchain moved to 1.99.1, so the first build is a cold one. Not run on
+    a device or simulator yet; the CodexCommandTests have not run on 0.180.
+    Besides the port, the patch turns the four `process::exit(1)` calls in
+    `tui/src/startup_orchestration.rs` into unwinds (they would end the whole
+    app) and gives the per-run `Stdout` stand-in a `lock()` (0.180 calls
+    `stdout().lock()`).
   - 0.163.0 results: `build/ios-codex-tests-5.log` (4/4). Full suite on a private
     iPhone 16 Pro simulator: 131 tests, 5 skipped, 0 failures
     (`build/ios-codex-native-isolated.log`).
   - Two agents sharing one simulator kill each other's test host: the
     CommandJob watchdog tests then "fail", which is not a regression.
 - Limits:
-  - The debug dylib is 813 MB (0.164.0 simulator; 836 MB for 0.163.0).
+  - The debug dylib is 813 MB (0.164.0 simulator; 836 MB for 0.163.0). The
+    0.180.0 `iphoneos` framework is 401 MB (`-C strip=debuginfo`; 347 MB for
+    0.164.0), 895 MB before the strip.
   - Swapping fds 0/1/2 process-wide also captures the app's own stderr lines
     (`frame_timing ...`) in Codex output, and only one Codex runs at a time.
   - Ctrl-C cancels at the next 100 ms poll, but a synchronous call that
