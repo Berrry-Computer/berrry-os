@@ -89,7 +89,18 @@ private func entry(_ configuration: SurfaceIntent, _ context: TimelineProviderCo
     var meta: Meta?
     if let dir = surfacesDir {
         let base = dir.appendingPathComponent("\(safeName(spec))-\(family)")
-        image = UIImage(contentsOfFile: base.appendingPathExtension("png").path)
+        // Data, not UIImage(contentsOfFile:): that one reads "@..." in a file
+        // name as a scale suffix (home.words@large-large.png).
+        let png = base.appendingPathExtension("png")
+        if let data = try? Data(contentsOf: png) { image = UIImage(data: data, scale: 1) }
+        // What the widget saw last, per family: debugging aid read off the device.
+        let seen: [String: Any] = ["png": png.lastPathComponent, "exists": FileManager.default.fileExists(atPath: png.path),
+                                   "image": image.map { "\(Int($0.size.width))x\(Int($0.size.height))" } ?? "nil",
+                                   "preview": context.isPreview, "size": [context.displaySize.width, context.displaySize.height],
+                                   "at": Date().timeIntervalSince1970]
+        if let data = try? JSONSerialization.data(withJSONObject: seen) {
+            try? data.write(to: dir.appendingPathComponent("seen-\(family).json"), options: .atomic)
+        }
         if let data = try? Data(contentsOf: base.appendingPathExtension("json")) {
             meta = try? JSONDecoder().decode(Meta.self, from: data)
         }
