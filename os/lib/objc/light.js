@@ -13,21 +13,26 @@
 // Torch and AVCaptureDevice calls run on the JS thread; UIScreen and
 // UIApplication go through main(). Ownership (did we turn the torch on, the
 // brightness to restore) lives in env.cacheShared, so it survives a hot
-// reload like the native object does. README.md lists what is not covered.
+// reload like the native object does. Like the native service, the light
+// resets at the end of a frame in which nobody called status/torch/
+// brightness after a frame that did (the kernel's frameService, lib/
+// _runtime.js), so leaving the screen turns it off. README.md lists what is
+// not covered.
 
 var Objc = require('_objc');
 var C = require('./_common.js');
 
-var AV_MEDIA_VIDEO = 'vide';            // AVMediaTypeVideo (a C constant: no symbol lookup)
 var TORCH_OFF = 0;                      // AVCaptureTorchModeOff
 var AUTH_NOT_DETERMINED = 0, AUTH_AUTHORIZED = 3;
 var APP_ACTIVE = 0;                     // UIApplicationStateActive
-var FLT_MAX = 3.4028234663852886e38;    // AVCaptureMaxAvailableTorchLevel
+var FLT_MAX = 3.4028234663852886e38;    // AVCaptureMaxAvailableTorchLevel in the headers
 var OWN = '_objcLightOwn';
 
 function create(env) {
   if (!Objc.available(env)) return null;
   var O = env.objc;
+  var AV_MEDIA_VIDEO = Objc.constant(env, 'AVMediaTypeVideo', 'vide');
+  var MAX_LEVEL = Objc.constantNumber(env, 'AVCaptureMaxAvailableTorchLevel', 'f', FLT_MAX);
   var Device = O.cls('AVCaptureDevice');
   var device = Device ? Device.call('defaultDeviceWithMediaType:', AV_MEDIA_VIDEO) : null;
   var screen = O.cls('UIScreen').main('mainScreen');
@@ -52,8 +57,8 @@ function create(env) {
     if (on) {
       err = [];
       var ok;
-      // The constant is FLT_MAX in the SDK headers; 1.0 if this one refuses it.
-      try { ok = device.call('setTorchModeOnWithLevel:error:', FLT_MAX, err); }
+      // AVCaptureMaxAvailableTorchLevel (FLT_MAX); 1.0 if this device refuses it.
+      try { ok = device.call('setTorchModeOnWithLevel:error:', MAX_LEVEL, err); }
       catch (e) { err = []; ok = device.call('setTorchModeOnWithLevel:error:', 1.0, err); }
       if (!ok) error = Objc.errorText(err[0]) || 'Torch unavailable';
       else own({ torch: true });
@@ -108,8 +113,15 @@ function create(env) {
 
   function reset() { torch(false); brightness(-1); }
 
-  C.observe(env, '_objcLightObs', 'UIApplicationDidEnterBackgroundNotification', null, reset);
-  return { status: status, torch: function (on) { return torch(!!on); }, brightness: brightness, reset: reset };
+  C.observe(env, '_objcLightObs', Objc.constant(env, 'UIApplicationDidEnterBackgroundNotification',
+                                                'UIApplicationDidEnterBackgroundNotification'), null, reset);
+  var touch = C.frameService('objc.light', reset);
+  return {
+    status: function () { touch(); return status(); },
+    torch: function (on) { touch(); return torch(!!on); },
+    brightness: function (level) { touch(); return brightness(level); },
+    reset: reset
+  };
 }
 
 var inst = null;

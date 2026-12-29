@@ -3,10 +3,28 @@
 
 // --- Haptics ---
 
+// iOS: the JS port over env.objc (lib/objc/haptics.js) in the DIY build, else
+// env.haptics (hosts/ios/HapticController.m); Objc.portsOn (lib/_objc.js) has
+// the kill switch. Android has neither and uses the Vibrator below.
+var _hapticsPortFailed = false;
+function _haptics(env) {
+  if (!_hapticsPortFailed && require('_objc').portsOn(env)) {
+    try {
+      var port = require('objc/haptics').get(env);
+      if (port) return port;
+    } catch (e) {
+      _hapticsPortFailed = true;
+      env.log('haptics: objc port failed, using env.haptics: ' + (e && e.message || e));
+    }
+  }
+  return (env && env.haptics && env.haptics.play) ? env.haptics : null;
+}
+
 // android.vibrate(env, ms) — single vibration pulse
 function vibrate(env, ms) {
   if (!ms || ms <= 0) return;
-  if (env && env.haptics && env.haptics.play) return env.haptics.play([0, ms]);
+  var hap = _haptics(env);
+  if (hap) return hap.play([0, ms]);
   if (!env || !env.jni) return;
   env.jni.getService('vibrator', function(err, vib) {
     if (err) return;
@@ -24,7 +42,8 @@ function vibrate(env, ms) {
 // android.vibratePattern(env, pattern) — pattern: [wait, vibe, wait, vibe, ...]
 function vibratePattern(env, pattern) {
   if (!pattern || pattern.length === 0) return;
-  if (env && env.haptics && env.haptics.play) return env.haptics.play(pattern);
+  var hap = _haptics(env);
+  if (hap) return hap.play(pattern);
   if (!env || !env.jni) return;
 
   env.jni.newArray('long', pattern.length, function(err, arr) {
@@ -57,6 +76,15 @@ function vibratePattern(env, pattern) {
 }
 
 // --- Screen ---
+
+// android.stopVibrate(env) — stop a pattern now (iOS: the port and env.haptics;
+// nothing on Android, as before).
+function stopVibrate(env) {
+  if (!_hapticsPortFailed && require('_objc').portsOn(env)) {
+    try { var port = require('objc/haptics').get(env); if (port) port.stop(); } catch (e) { /* native below */ }
+  }
+  if (env && env.haptics && env.haptics.stop) env.haptics.stop();
+}
 
 // android.keepScreenOn(env, on) — hold the screen on (navigation), or let it
 // sleep again. A SCREEN_DIM wake lock through PowerManager: it can be taken
@@ -1124,6 +1152,7 @@ function requestStoragePermission(env, cb) {
 module.exports = {
   vibrate: vibrate,
   vibratePattern: vibratePattern,
+  stopVibrate: stopVibrate,
   keepScreenOn: keepScreenOn,
   scheduleAlarm: scheduleAlarm,
   cancelAlarm: cancelAlarm,

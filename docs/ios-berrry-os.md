@@ -1174,6 +1174,8 @@ the other hosts' backends.
   O.cls('UIDevice')                 class handle, or null
   h.call(sel, ...args)              = O.call(h, sel, ...args), on the JS thread
   h.main(sel, ...args)              = O.main(h, sel, ...args), dispatch_sync on main
+  h.callRaw(sel, ...), h.mainRaw    = O.raw / O.mainRaw: an object result stays a
+                                    handle (NSString, NSNumber too)
   h.responds(sel)                   = O.responds(h, sel)
   h.toJS()                          = O.toJS(h): deep NSArray/NSDictionary/NSData/NSDate
   h.className(), h.toString()       class name, -description
@@ -1181,6 +1183,9 @@ the other hosts' backends.
   O.block(shape, fn)                a native block that calls fn on the JS thread
   O.delegate(protocol, {sel: fn})   an object answering those protocol methods
   O.pin(h) -> n, O.fromPin(n) -> h, O.release(n) -> bool
+  O.constant(name)                  an exported NSString/object constant, or null
+  O.constantNumber(name, type='d')  an exported scalar constant ('f', 'i', 'q'...)
+  O.color(h)                        CGColor/UIColor handle -> {r, g, b, a}, or null
 ```
 
 Example (`lib/_objc.js` keepScreenOn, which `lib/_android.js` keepScreenOn
@@ -1211,13 +1216,52 @@ SELs and the structs above become JS values; every other object (NSArray and
 NSDictionary included) comes back as a handle; `toJS()` converts deeply.
 `alloc`/`new`/`copy`/`mutableCopy`/`init` results follow the ARC ownership
 rules, so `O.cls('NSMutableArray').call('alloc').call('init')` leaks nothing.
+`callRaw` (and `O.raw`, `mainRaw`) keeps an object result as a handle, so an
+NSString can be the receiver of the next call:
+
+```js
+var name = O.cls('NSString').callRaw('stringWithString:', 'Zoë');
+name.call('rangeOfString:options:', 'zoe', 1 | 128).length   // 3: case + diacritic insensitive
+```
+
+An integer argument past 2^53 rides a double; an unsigned 64-bit one up to
+2^64 (a mask, `NSUIntegerMax`) converts through `uint64_t`. A JS number turns
+into an integer NSNumber only when it is finite, integral and below 2^53;
+NaN, Infinity and the rest stay doubles.
+
+**Core Foundation handles.** A pointer to an opaque CF struct (`^{CGColor=}`,
+`^{CGImage=}`, `^{CGPath=}`, `^{__CFString=}`, `^{__CVBuffer=}`,
+`^{__SecTrust=}`, `^{opaqueCMSampleBuffer=}` ...: names starting `__CF`, `CG`,
+`__CG`, `__CT`, `__CV`, `__Sec`, `__IOSurface`, `opaqueCM`, minus CGPDF's
+non-CF types) is passed and returned as a handle. A CF object is an
+Objective-C object at run time, so the handle retains and releases it like any
+other (CFRetain/CFRelease underneath); `copy`/`new`/`create` results are taken
+as owned. A toll-free bridged one converts like its Foundation twin (a
+`^{__CFString=}` result is a JS string). `O.color(h)` reads a CGColor (or
+UIColor) handle as `{r, g, b, a}` in extended sRGB, the values
+`-[UIColor getRed:green:blue:alpha:]` gives:
+
+```js
+var c = O.color(calendar.call('CGColor'));   // {r: 0.2, g: 0.6, b: 1, a: 1}
+```
+
+**Constants.** `O.constant('AVMediaTypeVideo')` is `dlsym(RTLD_DEFAULT, name)`
+read as an `id` and converted like a result ('vide'); likewise `CNLabelHome`,
+`EKEventStoreChangedNotification`, `UIApplicationDidBecomeActiveNotification`.
+`O.constantNumber('AVCaptureMaxAvailableTorchLevel', 'f')` reads a scalar of
+that type. Both are null when the symbol is not there (its framework is not
+loaded); `lib/_objc.js` `constant(env, name, fallback)` /
+`constantNumber(env, name, type, fallback)` add the header value as a fallback.
+Enum values are not symbols: write them as numbers.
+
 An unsupported type (a C array, a union, an unknown struct, another pointer, a
 varargs method), a wrong argument count or an unknown selector throws a JS
 TypeError before the call; an NSException raised by the call becomes a JS
 error with its name and reason. Nothing crashes on bad input from JS.
 
 **Handles.** A QuickJS class whose finalizer releases the object (on main for
-a UIResponder). Pin what must outlive its handle or a hot reload (an observer,
+a UIResponder or a UIGestureRecognizer; everything else, CALayer included,
+where the last handle goes). Pin what must outlive its handle or a hot reload (an observer,
 a weakly held delegate): `pin(h)` retains it under a number, `fromPin(n)` makes
 a new handle, `release(n)` lets it go. Pins survive hot reload.
 
@@ -1240,6 +1284,11 @@ written natively. The shape is the block's encoding without the block itself:
   'v@@'  void (^)(id, NSError *)
   'vq'   void (^)(NSInteger)       ('vl' accepted)
   'vd'   void (^)(double)
+answering (below):
+  'v@^B'   void (^)(id, BOOL *stop)                 fn(obj) -> true stops
+  'v@Q^B'  void (^)(id, NSUInteger, BOOL *stop)     fn(obj, idx)  ('v@L^B' accepted)
+  'v@@^B'  void (^)(id key, id obj, BOOL *stop)     fn(key, obj)
+  'q@@'    NSComparator                            fn(a, b) -> <0, 0, >0  ('l@@' accepted)
 ```
 
 `O.block('vB@', function (ok, err) { ... })` returns a handle to pass where
@@ -1248,6 +1297,28 @@ null; a bare JS function throws). Whatever thread the framework calls it on,
 the block boxes its arguments and posts the JS function to the JS thread, then
 the screen repaints, like an `env.http` reply. JS never runs on main. Another
 shape is a new case in `js_block`.
+
+The answering shapes return something the caller reads the moment the block
+returns (a stop flag, a comparison), so they run fn synchronously instead,
+when the block is called on the JS thread. That is the case for synchronous
+enumerators and sorts called with `h.call`: `-[CNContactStore
+enumerateContactsWithFetchRequest:error:usingBlock:]`, `-[NSArray
+enumerateObjectsUsingBlock:]`, `sortedArrayUsingComparator:`.
+
+```js
+store.call('enumerateContactsWithFetchRequest:error:usingBlock:', req, err,
+  O.block('v@^B', function (contact) { out.push(contact.call('identifier')); return out.length >= 10; }));
+var sorted = arr.call('sortedArrayUsingComparator:', O.block('q@@', function (a, b) { return a - b; }));
+```
+
+Called on any other thread, the JS thread is busy: inside this very call (the
+callee handed the block to other threads and waits, as
+`NSEnumerationConcurrent` does) or in a `dispatch_sync` to main (`h.main`).
+Blocking that thread until JS ran would deadlock, so there a stop block posts fn
+like any other block and answers stop=NO, and a comparator answers
+NSOrderedSame without JS; each logs once. If fn throws during the call, the rest
+is skipped (stop=YES, comparisons 0) and the call rethrows the exception when
+the method returns.
 
 **Delegates.** `O.delegate('NSCacheDelegate', {'cache:willEvictObject:':
 function (cache, obj) {}})` checks each key against the protocol (required and
@@ -1265,15 +1336,25 @@ nothing.
 
 **Limits.** Only what the Objective-C runtime can see: no Swift-only APIs
 (SwiftUI, Swift structs/enums, async functions), no C functions (Core
-Graphics, Core Foundation calls), no varargs methods, fixed block shapes,
-no struct types beyond the list above. Delegate methods cannot return a value
-to their caller.
+Graphics, Core Foundation calls; CF objects pass through as handles, and
+`O.color` is the one CG read), no varargs methods, fixed block shapes,
+no struct types beyond the list above, no pointer arguments other than null,
+`NSError **` and CF handles. Delegate methods cannot return a value to their
+caller. Answering blocks answer only on the JS thread.
+
+**Timing.** `performance.now()` (installed by the shared engine on every host,
+`engine/runtime.c`, unless QuickJS has its own) is ms since the first JS
+context as a double, CLOCK_MONOTONIC, sub-microsecond resolution; it ignores
+the testbed's virtual clock. `app.objcbench@full()` times with it.
 
 **Test.** `app.objctest@full()` (`os/dev/objctest@full/index.js`, a Dev-mode
-widget) runs about 30 checks (classes, scalars, strings, arrays,
+widget) runs 43 checks (classes, scalars, strings, arrays,
 dictionaries, NSData, structs, out-errors, exceptions, ownership, pins,
-`main()`, the `v`/`v@`/`vB` blocks and an NSCacheDelegate) and draws PASS/FAIL
-per line; Run again repeats them. The same checks run on the Mac against
+`main()`, the `v`/`v@`/`vB` blocks, an NSCacheDelegate, the stop blocks and a
+throw inside one, a comparator sort, a concurrent enumeration posted off the JS
+thread, CGColor handles and `color()`, constants, `callRaw`, unsigned 64-bit
+and NaN/Infinity arguments, `performance.now`) and draws PASS/FAIL per line;
+Run again repeats them. Results also go to `data/objctest.json`. The same checks run on the Mac against
 QuickJS with Foundation and AppKit standing in for UIKit (the `main()` check
 then uses NSProcessInfo; only the UIView `vB` check fails there).
 

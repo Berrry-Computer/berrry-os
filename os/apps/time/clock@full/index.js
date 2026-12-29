@@ -1329,7 +1329,7 @@ module.exports = {
     var s = env.state;
     var input = env.input || {};
     var a = s.alarmRinging;
-    if (env.haptics && (input.hit === 'alarm_snooze' || input.hit === 'alarm_dismiss' || input.key === 'Escape' || input.key === 'Enter')) env.haptics.stop();
+    if (input.hit === 'alarm_snooze' || input.hit === 'alarm_dismiss' || input.key === 'Escape' || input.key === 'Enter') android.stopVibrate(env);
     if (input.hit === 'alarm_snooze' && !(a && a.timer)) {
       s.snoozeAlarm = a;
       s.snoozeAt = Date.now() + 5 * 60 * 1000;
@@ -1431,7 +1431,7 @@ module.exports = {
   },
 
   destroy(env) {
-    if (env.haptics) env.haptics.stop();
+    android.stopVibrate(env);
     nativeAlarmGeneration++; nativeAlarmBusy = false;
     env.cancelTimers();
   }

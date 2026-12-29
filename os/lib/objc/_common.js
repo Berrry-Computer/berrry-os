@@ -13,6 +13,10 @@
 //                                            field the native side would see)
 //   C.text(v)                                v if a string, else ''
 //   C.message(e, fallback)                   an Error/string as reject text
+//   C.frameService(name, stop)               touch(): stop() runs at the end of
+//                                            a frame that did not touch after
+//                                            one that did (lib/_runtime.js);
+//                                            a no-op touch without the kernel
 
 var Objc = require('_objc');
 
@@ -56,4 +60,11 @@ function has(obj, key) {
 
 function text(v) { return typeof v === 'string' ? v : ''; }
 
-module.exports = { observe: observe, access: access, has: has, text: text, message: message };
+function frameService(name, stop) {
+  if (typeof __runtime !== 'undefined' && __runtime && typeof __runtime.frameService === 'function')
+    return __runtime.frameService(name, stop);
+  return function () {};
+}
+
+module.exports = { observe: observe, access: access, has: has, text: text, message: message,
+                   frameService: frameService };

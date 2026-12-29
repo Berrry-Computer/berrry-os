@@ -23,7 +23,6 @@ var C = require('./_common.js');
 
 var ENTITY_EVENT = 0;                   // EKEntityTypeEvent
 var SPAN_FUTURE = 1;                    // EKSpanFutureEvents
-var NO_COLOR = 0xff000000;              // what native reports without a CGColor
 var DAY = 86400000, YEAR = 365 * DAY;
 var MIN_MS = -62135596800000, MAX_MS = 253402300799000;
 var DENIED = 'Calendar permission denied', FAILED = 'Calendar operation failed';
@@ -32,6 +31,13 @@ function calDate(v) { return typeof v === 'number' && isFinite(v) && v >= MIN_MS
 // Shared all-day dates are UTC midnights; EventKit uses floating local dates.
 function toUTCDay(ms) { var d = new Date(ms); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()); }
 function toLocalDay(ms) { var d = new Date(ms); return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()).getTime(); }
+// CalendarProvider.m: 0xff000000 | (uint32_t)(red*255) << 16 | ..., from
+// -[UIColor getRed:green:blue:alpha:] (extended sRGB, which env.objc.color
+// reports too); no color or no RGB answer leaves the components at 0.
+function argb(c) {
+  function u(v) { v = Math.trunc((c ? v : 0) * 255); return v > 0 ? v : 0; }
+  return (0xff000000 | (u(c && c.r) << 16) | (u(c && c.g) << 8) | u(c && c.b)) >>> 0;
+}
 
 function create(env) {
   if (!Objc.available(env)) return null;
@@ -41,7 +47,8 @@ function create(env) {
   var store = Store.call('new');
   var NSDate = O.cls('NSDate'), NSTimeZone = O.cls('NSTimeZone');
   var revision = 0;
-  C.observe(env, '_objcCalendarObs', 'EKEventStoreChangedNotification', store, function () { revision++; });
+  C.observe(env, '_objcCalendarObs', Objc.constant(env, 'EKEventStoreChangedNotification', 'EKEventStoreChangedNotification'),
+            store, function () { revision++; });
 
   function fail(msg) { throw new Error(msg); }
   function date(ms) { return NSDate.call('dateWithTimeIntervalSince1970:', ms / 1000); }
@@ -55,8 +62,9 @@ function create(env) {
     var accounts = column(cals, 'source.title'), writable = column(cals, 'allowsContentModifications');
     var tz = localName();
     return ids.map(function (id, i) {
-      // CGColor is a CGColorRef: the bridge passes no such pointer (README.md).
-      return { id: id, name: titles[i] || '(unnamed)', account: accounts[i] || '', color: NO_COLOR,
+      // CGColor is a CGColorRef: a CF handle (bridges without color() give black).
+      var cg = O.color ? cals.call('objectAtIndex:', i).call('CGColor') : null;
+      return { id: id, name: titles[i] || '(unnamed)', account: accounts[i] || '', color: argb(cg ? O.color(cg) : null),
                tz: tz, writable: !!writable[i], visible: true };
     });
   }

@@ -1111,8 +1111,32 @@ int reload_js_app(JSRuntime **rtp, JSContext **ctxp, Runner *r,
     return 0;
 }
 
+/* performance.now(): ms since the first JS context of this process, as a
+ * double with sub-microsecond resolution, CLOCK_MONOTONIC. Real time even
+ * under the testbed's virtual clock (monotonic_us follows that one): it is
+ * for measuring. Only installed when QuickJS has no `performance` itself. */
+static struct timespec g_perf_origin;
+static JSValue js_performance_now(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return JS_NewFloat64(ctx, (double)(ts.tv_sec - g_perf_origin.tv_sec) * 1000.0 +
+                              (double)(ts.tv_nsec - g_perf_origin.tv_nsec) / 1e6);
+}
+static void set_global_performance(JSContext *ctx, JSValue global) {
+    JSValue existing = JS_GetPropertyStr(ctx, global, "performance");
+    int have = !JS_IsUndefined(existing);
+    JS_FreeValue(ctx, existing);
+    if (have) return;
+    if (!g_perf_origin.tv_sec && !g_perf_origin.tv_nsec) clock_gettime(CLOCK_MONOTONIC, &g_perf_origin);
+    JSValue perf = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, perf, "now", JS_NewCFunction(ctx, js_performance_now, "now", 0));
+    JS_SetPropertyStr(ctx, global, "performance", perf);
+}
+
 static void set_global_console(JSContext *ctx) {
     JSValue global = JS_GetGlobalObject(ctx);
+    set_global_performance(ctx, global);
     JS_SetPropertyStr(ctx, global, "print", JS_NewCFunction(ctx, js_print, "print", 1));
     JSValue console = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, console, "log", JS_NewCFunction(ctx, js_print, "log", 1));

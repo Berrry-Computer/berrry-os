@@ -291,10 +291,34 @@ var __runtime = (function () {
     return 1;
   }
 
+  // Frame-scoped services: a lib registers stop() under a name and calls the
+  // returned touch() whenever a widget uses it; one that was touched and then
+  // sits a whole frame untouched is stopped at that frame's end. The JS twin of
+  // the iOS host's per-frame services (Runtime.m note_service / frame.stop), for
+  // the lib/objc ports (objc/light.js). Re-registering a name (hot reload of the
+  // lib) replaces its stop().
+  var frameSvc = {};
+  function frameService(name, stop) {
+    var svc = frameSvc[name] || (frameSvc[name] = { used: false, active: false });
+    svc.stop = stop;
+    return function () { svc.used = true; svc.active = true; };
+  }
+  function frameServicesEnd() {
+    for (var name in frameSvc) {
+      var svc = frameSvc[name];
+      if (svc.active && !svc.used) {
+        svc.active = false;
+        try { svc.stop(); } catch (e) { /* a stop that throws must not end the frame */ }
+      }
+      svc.used = false;
+    }
+  }
+
   // Focus lives for a frame at a time: a holder that stopped rendering (a row
   // scrolled off, a tab switched, an instance a reload dropped) loses it.
   function frameBegin() { focusSeen = false; }
   function frameEnd() {
+    frameServicesEnd();
     if (focus && !focusSeen) {
       focus = '';
       focusFromTap = false;
@@ -704,6 +728,7 @@ var __runtime = (function () {
     back: back,
     frameBegin: frameBegin,
     frameEnd: frameEnd,
+    frameService: frameService,
     statusBar: statusBar,
     navigated: navigated,
     overlay: overlay,

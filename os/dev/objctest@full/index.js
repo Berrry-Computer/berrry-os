@@ -182,6 +182,96 @@ function run(env) {
   check('delegate rejects unknown method', function () {
     return throws(function () { O.delegate('NSCacheDelegate', { 'nope:': function () {} }); }, 'not a method');
   });
+
+  // ---- answering blocks, CF handles, constants, raw results, clocks ----
+  check('stop block v@Q^B (NSArray enumerate, stop at 2)', function () {
+    var seen = [];
+    O.cls('NSArray').call('arrayWithArray:', ['a', 'b', 'c', 'd']).call('enumerateObjectsUsingBlock:',
+      O.block('v@Q^B', function (o, i) { seen.push(o + i); return i === 2; }));
+    return seen.join(',') === 'a0,b1,c2' || seen.join(',');
+  });
+  check('stop block v@^B (NSSet enumerate, stop at once)', function () {
+    var n = 0;
+    O.cls('NSSet').call('setWithArray:', [1, 2, 3]).call('enumerateObjectsUsingBlock:',
+      O.block('v@^B', function (o) { n++; return typeof o === 'number'; }));
+    return n === 1 || n;
+  });
+  check('stop block v@@^B (NSDictionary enumerate)', function () {
+    var got = {};
+    O.cls('NSDictionary').call('dictionaryWithDictionary:', { x: 1, y: 2 }).call('enumerateKeysAndObjectsUsingBlock:',
+      O.block('v@@^B', function (k, v) { got[k] = v; return false; }));
+    return (got.x === 1 && got.y === 2) || JSON.stringify(got);
+  });
+  check('stop block: a throw stops and rethrows', function () {
+    var n = 0;
+    var arr = O.cls('NSArray').call('arrayWithArray:', [1, 2, 3, 4]);
+    var r = throws(function () {
+      arr.call('enumerateObjectsUsingBlock:', O.block('v@Q^B', function () { n++; if (n === 2) throw new Error('boom'); }));
+    }, 'boom');
+    return (r === true && n === 2) || ('n=' + n + ' ' + r);
+  });
+  check('comparator q@@ (sortedArrayUsingComparator:)', function () {
+    var sorted = O.cls('NSArray').call('arrayWithArray:', [3, 1, 2, 5, 4])
+      .call('sortedArrayUsingComparator:', O.block('q@@', function (a, b) { return b - a; })).toJS();
+    return sorted.join(',') === '5,4,3,2,1' || sorted.join(',');
+  });
+  later('stop block off the JS thread is posted (concurrent)', TIMEOUT_MS, function (done) {
+    var items = [], n = 0;
+    for (var i = 0; i < 64; i++) items.push(i);
+    // NSEnumerationConcurrent: other threads call the block; those run later.
+    O.cls('NSArray').call('arrayWithArray:', items).call('enumerateObjectsWithOptions:usingBlock:', 1,
+      O.block('v@Q^B', function () { if (++n === 64) done(true); }));
+  }, env);
+  check('CGColor handle + color()', function () {
+    var UIColor = O.cls('UIColor');
+    if (!UIColor) return 'no UIColor (not iOS)';
+    var cg = UIColor.call('colorWithRed:green:blue:alpha:', 1, 0.5, 0, 0.25).call('CGColor');
+    if (!O.isHandle(cg)) return 'CGColor not a handle: ' + cg;
+    var c = O.color(cg), back = O.color(UIColor.call('colorWithCGColor:', cg));
+    function near(a, b) { return Math.abs(a - b) < 0.002; }
+    return (c && near(c.r, 1) && near(c.g, 0.5) && near(c.b, 0) && near(c.a, 0.25) && back && near(back.g, 0.5)) ||
+      JSON.stringify([c, back]);
+  });
+  check('color() of a gray converts to RGB', function () {
+    var UIColor = O.cls('UIColor');
+    if (!UIColor) return 'no UIColor (not iOS)';
+    var c = O.color(UIColor.call('colorWithWhite:alpha:', 0.5, 1));
+    return (c && Math.abs(c.r - c.b) < 0.002 && c.a === 1) || JSON.stringify(c);
+  });
+  check('constant(AVMediaTypeVideo)', function () { return O.constant('AVMediaTypeVideo') === 'vide' || O.constant('AVMediaTypeVideo'); });
+  check('constant(UIApplicationDidBecomeActiveNotification)', function () {
+    var v = O.constant('UIApplicationDidBecomeActiveNotification');
+    return v === 'UIApplicationDidBecomeActiveNotification' || v;
+  });
+  check('constant missing -> null; constantNumber', function () {
+    var lvl = O.constantNumber('AVCaptureMaxAvailableTorchLevel', 'f');
+    return (O.constant('BerrryNoSuchSymbol') === null && lvl > 1e38 &&
+            O.constantNumber('CHHapticTimeImmediate', 'd') === 0) || ('torch level ' + lvl);
+  });
+  check('raw NSString handle (callRaw, raw)', function () {
+    var h = O.cls('NSString').callRaw('stringWithString:', 'abc');
+    if (!O.isHandle(h)) return 'not a handle: ' + h;
+    var up = O.raw(h, 'uppercaseString');
+    var r = h.call('rangeOfString:options:', 'B', 1);
+    return (h.call('length') === 3 && O.isHandle(up) && up.toJS() === 'ABC' && r.location === 1 && r.length === 1) ||
+      JSON.stringify(r);
+  });
+  check('unsigned 64-bit arg above 2^63', function () {
+    var big = 18446744073709549568;   // 2^64 - 2048, exact as a double
+    return O.cls('NSNumber').call('numberWithUnsignedLongLong:', big) === big ||
+      O.cls('NSNumber').call('numberWithUnsignedLongLong:', big);
+  });
+  check('NaN / Infinity / 1e300 -> NSNumber', function () {
+    var js = O.cls('NSArray').call('arrayWithArray:', [NaN, Infinity, 1e300, -0.5]).toJS();
+    return (js[0] !== js[0] && js[1] === Infinity && js[2] === 1e300 && js[3] === -0.5) || JSON.stringify(js);
+  });
+  check('performance.now monotonic, sub-ms', function () {
+    if (typeof performance === 'undefined' || typeof performance.now !== 'function') return 'no performance.now';
+    var a = performance.now(), b = a, d = 0;
+    for (var i = 0; i < 100000 && d === 0; i++) { b = performance.now(); d = b - a; }
+    var c = performance.now();
+    return (d > 0 && d < 1 && c >= b) || ('step ' + d);
+  });
   return results;
 }
 

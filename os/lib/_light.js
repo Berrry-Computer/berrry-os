@@ -18,12 +18,30 @@
 // Backends:
 //   Android  CameraManager.setTorchMode on the first camera id, after a CAMERA
 //            grant; Activity.setScreenBrightnessLevel(F). All through env.jni.
-//   iOS      env.light.{status,torch,brightness} (hosts/ios/LightController.m).
+//   iOS      the JS port over env.objc (lib/objc/light.js) in the DIY build,
+//            else env.light.{status,torch,brightness} (hosts/ios/LightController.m).
+//            Same API; Objc.portsOn (lib/_objc.js) has the kill switch.
 //   Kindle   none: available() is false and every call is a no-op.
 
 var Android = require('_android');
+var Objc = require('_objc');
+var LightPort = require('objc/light');
 
-function nativeLight(env) { return !!(env && env.light); }
+// The iOS light API: the objc port when it is on and builds, else env.light.
+var _portFailed = false;
+function nativeApi(env) {
+  if (!_portFailed && Objc.portsOn(env)) {
+    try {
+      var port = LightPort.get(env);
+      if (port) return port;
+    } catch (e) {
+      _portFailed = true;
+      env.log('light: objc port failed, using env.light: ' + (e && e.message || e));
+    }
+  }
+  return (env && env.light) || null;
+}
+function nativeLight(env) { return !!nativeApi(env); }
 function jniTorch(env) { return hasJni(env, 'flashlight'); }
 
 function available(env) { return nativeLight(env) || jniTorch(env); }
@@ -70,7 +88,7 @@ function torch() {
 
   function init(env) {
     if (nativeLight(env)) {
-      var st = env.light.status() || {};
+      var st = nativeApi(env).status() || {};
       ready = !!st.available;
       text = ready ? 'Ready' : 'No torch on this device';
       return;
@@ -107,7 +125,7 @@ function torch() {
   // what this session learned from its own calls.
   function status(env) {
     if (nativeLight(env)) {
-      var st = env.light.status() || {};
+      var st = nativeApi(env).status() || {};
       ready = !!st.available;
       text = st.pending ? 'Waiting for permission' : (ready ? 'Ready' : 'No torch on this device');
       return { ready: ready, on: !!st.on, error: st.error || '', pending: !!st.pending,
@@ -119,7 +137,7 @@ function torch() {
   function set(env, on, cb) {
     cb = cb || function() {};
     if (nativeLight(env)) {
-      var st = env.light.torch(on);
+      var st = nativeApi(env).torch(on);
       cb(st.error || null);
       env.timer(500);
       return;
@@ -155,7 +173,8 @@ function torch() {
 // frame while the screen light is up); iOS forwards every call, as before.
 var _appliedBrightness = null;
 function brightness(env, level) {
-  if (nativeLight(env)) { env.light.brightness(level); return; }
+  var api = nativeApi(env);
+  if (api) { api.brightness(level); return; }
   if (!env || !env.jni || _appliedBrightness === level) return;
   _appliedBrightness = level;
   var activity = env.jni.getActivity();

@@ -8,18 +8,31 @@
  * on the JS thread; env.objc.main() hops to main with dispatch_sync (main
  * never waits for JS, docs/threading.md). Blocks and delegates may be called
  * on any thread: they box their arguments as Objective-C objects and post
- * the JS callback to the JS thread, so JS never runs on main. */
+ * the JS callback to the JS thread, so JS never runs on main. The blocks
+ * that answer (a stop flag, a comparator) run JS at once instead, but only
+ * when they are called on the JS thread (see "answering blocks"). */
 #import "ObjcBridge.h"
 #if BERRRY_OBJC_BRIDGE
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #include <ctype.h>
+#include <dlfcn.h>
 #include <math.h>
+#include <pthread.h>
 #include "../../engine/engine.h"
 
 static JSClassID objc_class_id;
 static void (^g_post)(dispatch_block_t);
 static void (^g_after)(void);
+static pthread_t g_js_thread;   // set by install, which runs on the JS thread
+static int g_call_depth;        // bridge calls running on the JS thread right now
+/* An exception an answering block's JS raised during a call: the call
+ * rethrows it when the method returns (JS thread only). */
+static JSContext *g_block_exc_ctx;
+static JSValue g_block_exc;
+static int g_block_exc_depth;   // the g_call_depth of the call it belongs to
+
+static BOOL on_js_thread(void) { return g_js_thread && pthread_equal(pthread_self(), g_js_thread); }
 
 /* ---- callbacks: JS functions that blocks and delegates call ----
  * Only the JS thread touches the table. A token (captured by its block or
@@ -40,6 +53,7 @@ static void callback_free(NSUInteger cid) {
 }
 void berrry_objc_forget_all(void) {
     for (NSNumber *key in g_callbacks.allKeys) callback_free(key.unsignedIntegerValue);
+    if (g_block_exc_ctx) { JS_FreeValue(g_block_exc_ctx, g_block_exc); g_block_exc_ctx = NULL; }
 }
 static NSUInteger callback_add(JSContext *ctx, JSValueConst fn) {
     if (!g_callbacks) g_callbacks = [NSMutableDictionary dictionary];
@@ -71,14 +85,20 @@ static NSUInteger callback_add(JSContext *ctx, JSValueConst fn) {
 @end
 
 /* ---- handles ---- */
+/* UIKit objects that must dealloc on main: views, view controllers and the
+ * rest of the responder chain, and gesture recognizers. Conservative: other
+ * objects (CALayer included) release where their last handle goes. */
+static void release_where_safe(id obj) {
+    if (!obj || NSThread.isMainThread) return;
+    if ([obj isKindOfClass:UIResponder.class] || [obj isKindOfClass:UIGestureRecognizer.class])
+        dispatch_async(dispatch_get_main_queue(), ^{ (void)obj; });
+}
 static void handle_finalizer(JSRuntime *rt, JSValue val) {
     (void)rt;
     void *p = JS_GetOpaque(val, objc_class_id);
     if (!p) return;
     id obj = (__bridge_transfer id)p;
-    // UIKit objects dealloc on main.
-    if (!NSThread.isMainThread && [obj isKindOfClass:UIResponder.class])
-        dispatch_async(dispatch_get_main_queue(), ^{ (void)obj; });
+    release_where_safe(obj);
 }
 static JSClassDef handle_class = { "ObjcHandle", .finalizer = handle_finalizer };
 
@@ -111,7 +131,8 @@ static id js_to_object(JSContext *ctx, JSValueConst v, NSString **err, int depth
     if (JS_IsBool(v)) return JS_ToBool(ctx, v) ? @YES : @NO;
     if (JS_IsNumber(v)) {
         double d; JS_ToFloat64(ctx, &d, v);
-        if (d == (double)(long long)d && fabs(d) < 9007199254740992.0) return @((long long)d);
+        // Range first: casting NaN, Inf or a huge double to an integer is UB.
+        if (isfinite(d) && fabs(d) < 9007199254740992.0 && d == trunc(d)) return @((long long)d);
         return @(d);
     }
     if (JS_IsString(v)) return js_nsstring(ctx, v);
@@ -220,6 +241,24 @@ static StructKind struct_kind(const char *t) {
     return ST_NONE;
 }
 static BOOL scalar_type(char c) { return c && strchr("cCsSiIlLqQfdB", c) != NULL; }
+/* A Core Foundation type: a pointer to an opaque struct ("^{CGColor=}",
+ * "^{__CFString=}") from a CF-based framework. Every CF object is an
+ * Objective-C object at runtime (__NSCFType or its bridged class), so a
+ * handle holds it like any other id and ARC's retain/release are
+ * CFRetain/CFRelease. CGPDF's dictionary/array/object/stream/string/scanner
+ * types are plain pointers, not CF objects: not handles. */
+static BOOL cf_type(const char *t) {
+    t = skip_qualifiers(t);
+    if (t[0] != '^' || t[1] != '{') return NO;
+    const char *name = t + 2, *eq = strchr(name, '=');
+    if (eq && eq[1] != '}') return NO;   // has fields: a real struct
+    static const char *const prefixes[] = { "__CF", "CG", "__CG", "__CT", "__CV", "__Sec", "__IOSurface", "opaqueCM", NULL };
+    BOOL ok = NO;
+    for (int i = 0; prefixes[i] && !ok; i++) ok = !strncmp(name, prefixes[i], strlen(prefixes[i]));
+    if (ok && !strncmp(name, "CGPDF", 5))
+        ok = !strncmp(name, "CGPDFDocument", 13) || !strncmp(name, "CGPDFPage", 9);
+    return ok;
+}
 /* What the bridge can pass (arg) or return. */
 static BOOL supported(const char *t, BOOL arg) {
     t = skip_qualifiers(t);
@@ -227,7 +266,7 @@ static BOOL supported(const char *t, BOOL arg) {
     case '@': case '#': case ':': case '*': return YES;
     case 'v': return !arg;
     case '{': return struct_kind(t) != ST_NONE;
-    case '^': return arg;   // NULL, or an out slot for ^@
+    case '^': return arg || cf_type(t);   // NULL, an out slot for ^@, a CF handle
     default: return scalar_type(t[0]);
     }
 }
@@ -291,6 +330,11 @@ static id box_raw(const char *t, const void *buf) {
     case 'f': return @(*(const float *)buf);
     case 'd': return @(*(const double *)buf);
     case '{': { StructKind k = struct_kind(t); return k ? struct_box(k, buf) : NSNull.null; }
+    case '^': {
+        if (!cf_type(t)) return NSNull.null;
+        id o = (__bridge id)*(void *const *)buf;
+        return o ?: NSNull.null;
+    }
     default: return NSNull.null;
     }
 }
@@ -305,9 +349,19 @@ static BOOL returns_owned(const char *sel) {
     return in_family(sel, "alloc") || in_family(sel, "new") || in_family(sel, "copy") ||
            in_family(sel, "mutableCopy") || in_family(sel, "init");
 }
+/* A CF result is owned by the same naming rule, plus "create"
+ * (-[CIContext createCGImage:fromRect:]); every other one is borrowed. */
+static BOOL returns_owned_cf(const char *sel) {
+    return in_family(sel, "new") || in_family(sel, "copy") || in_family(sel, "mutableCopy") ||
+           in_family(sel, "create");
+}
 
 /* ---- calls ---- */
-static JSValue invoke(JSContext *ctx, id target, JSValueConst selv, int argc, JSValueConst *argv, BOOL onMain) {
+/* mode: CALL_MAIN runs it on main; CALL_RAW leaves an object result as a
+ * handle (an NSString or NSNumber too, which otherwise become JS values). */
+enum { CALL_MAIN = 1, CALL_RAW = 2 };
+static JSValue invoke(JSContext *ctx, id target, JSValueConst selv, int argc, JSValueConst *argv, int mode) {
+    BOOL onMain = (mode & CALL_MAIN) != 0;
     if (!target) return JS_ThrowTypeError(ctx, "objc: call on a null handle");
     NSString *selName = JS_IsString(selv) ? js_nsstring(ctx, selv) : nil;
     if (!selName.length) return JS_ThrowTypeError(ctx, "objc: selector must be a string");
@@ -376,6 +430,15 @@ static JSValue invoke(JSContext *ctx, id target, JSValueConst selv, int argc, JS
         case '{': js_to_struct(ctx, v, struct_kind(t), buf); break;
         case '^':
             if (JS_IsNull(v) || JS_IsUndefined(v)) { *(void **)buf = NULL; break; }
+            if (cf_type(t)) {
+                if (!is_handle(v))
+                    return JS_ThrowTypeError(ctx, "objc: %s argument %lu is a %s: pass a handle or null",
+                                             selName.UTF8String, (unsigned long)i + 1, t);
+                id o = handle_object(v);
+                if (o) [keep addObject:o];
+                *(void **)buf = (__bridge void *)o;
+                break;
+            }
             if (t[1] == '@' && JS_IsArray(ctx, v) && outCount < 16) {
                 outSlots[outCount] = NULL;
                 outArg[outCount] = (int)i;
@@ -391,7 +454,13 @@ static JSValue invoke(JSContext *ctx, id target, JSValueConst selv, int argc, JS
         case 'B': *(bool *)buf = JS_ToBool(ctx, v); break;
         default: {
             int64_t n = 0;
+            double d = 0;
             if (JS_IsBool(v)) n = JS_ToBool(ctx, v);
+            // An unsigned 64-bit value past 2^63 (a mask, NSUIntegerMax):
+            // ToInt64 would clamp it, so convert through uint64_t.
+            else if ((t[0] == 'Q' || (t[0] == 'L' && sizeof(long) == 8)) && JS_IsNumber(v) &&
+                     !JS_ToFloat64(ctx, &d, v) && d >= 9223372036854775808.0 && d < 18446744073709551616.0)
+                n = (int64_t)(uint64_t)d;
             else if (JS_ToInt64Ext(ctx, &n, v) < 0) return JS_EXCEPTION;
             switch (t[0]) {
             case 'c': *(signed char *)buf = (signed char)n; break;
@@ -410,11 +479,13 @@ static JSValue invoke(JSContext *ctx, id target, JSValueConst selv, int argc, JS
         [inv setArgument:buf atIndex:(NSInteger)i + 2];
     }
     [inv retainArguments];
-    BOOL owned = returns_owned(sel_getName(sel));
+    BOOL cfResult = cf_type(rtype);
+    BOOL owned = cfResult ? returns_owned_cf(sel_getName(sel)) : returns_owned(sel_getName(sel));
     BOOL consumesSelf = in_family(sel_getName(sel), "init");
     NSUInteger rlen = sig.methodReturnLength;
     __block id result = nil;
     __block NSString *thrown = nil;
+    int depth = 0;
     NSMutableArray *outs = [NSMutableArray array];
     void (^run)(void) = ^{
         @autoreleasepool {
@@ -424,7 +495,7 @@ static JSValue invoke(JSContext *ctx, id target, JSValueConst selv, int argc, JS
                 if (consumesSelf) CFRetain((__bridge CFTypeRef)target);
                 [inv invoke];
                 if (rtype[0] == 'v') result = nil;
-                else if (rtype[0] == '@' || rtype[0] == '#') {
+                else if (rtype[0] == '@' || rtype[0] == '#' || cfResult) {
                     void *p = NULL;
                     [inv getReturnValue:&p];
                     id o = owned ? (__bridge_transfer id)p : (__bridge id)p;
@@ -445,13 +516,22 @@ static JSValue invoke(JSContext *ctx, id target, JSValueConst selv, int argc, JS
         }
     };
     if (onMain && !NSThread.isMainThread) dispatch_sync(dispatch_get_main_queue(), run);
-    else run();
+    else { depth = ++g_call_depth; run(); g_call_depth--; }
+    // An answering block's JS threw during this call: rethrow that.
+    if (g_block_exc_ctx && depth && g_block_exc_depth == depth) {
+        JSContext *ec = g_block_exc_ctx;
+        g_block_exc_ctx = NULL;
+        if (ec == ctx) return JS_Throw(ctx, g_block_exc);
+        JS_FreeValue(ec, g_block_exc);
+    }
     if (thrown) return JS_ThrowInternalError(ctx, "objc: %s raised %s", selName.UTF8String, thrown.UTF8String);
     for (int k = 0; k < (int)outs.count; k++) {
         JSValue v = object_to_js(ctx, outs[k], NO, 0);
         JS_SetPropertyUint32(ctx, argv[outArg[k]], 0, v);
     }
     if (rtype[0] == 'v') return JS_UNDEFINED;
+    if ((mode & CALL_RAW) && (rtype[0] == '@' || rtype[0] == '#' || cfResult))
+        return result == (id)NSNull.null ? JS_NULL : new_handle(ctx, result);
     return object_to_js(ctx, result, NO, 0);
 }
 
@@ -515,6 +595,65 @@ static JSValue js_is_handle(JSContext *ctx, JSValueConst this_val, int argc, JSV
     return JS_NewBool(ctx, argc > 0 && is_handle(argv[0]));
 }
 
+/* ---- exported constants: dlsym(RTLD_DEFAULT, name) ----
+ * constant(name): an `NSString *const` / `id const` symbol (AVMediaTypeVideo,
+ * CNLabelHome, UIApplicationDidBecomeActiveNotification), converted like a
+ * call result. constantNumber(name, type = "d"): a scalar symbol of that
+ * type encoding (CHHapticTimeImmediate "d", AVCaptureMaxAvailableTorchLevel
+ * "f"). null when the symbol is not there (its framework is not loaded). */
+static void *symbol(JSContext *ctx, JSValueConst name) {
+    if (!JS_IsString(name)) return NULL;
+    const char *s = JS_ToCString(ctx, name);
+    if (!s) return NULL;
+    void *p = *s ? dlsym(RTLD_DEFAULT, s) : NULL;
+    JS_FreeCString(ctx, s);
+    return p;
+}
+static JSValue js_constant(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    void *p = argc > 0 ? symbol(ctx, argv[0]) : NULL;
+    if (!p) return JS_NULL;
+    __unsafe_unretained id o = *(__unsafe_unretained id *)p;
+    return object_to_js(ctx, o, NO, 0);
+}
+static JSValue js_constant_number(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    NSString *type = argc > 1 && JS_IsString(argv[1]) ? js_nsstring(ctx, argv[1]) : @"d";
+    if (type.length != 1 || !scalar_type(type.UTF8String[0]))
+        return JS_ThrowTypeError(ctx, "objc: constantNumber(name, type): type is one of c C s S i I l L q Q f d B");
+    void *p = argc > 0 ? symbol(ctx, argv[0]) : NULL;
+    return p ? object_to_js(ctx, box_raw(type.UTF8String, p), NO, 0) : JS_NULL;
+}
+
+/* ---- color(h): a CGColor or UIColor handle -> {r, g, b, a} ----
+ * Components in extended sRGB (what -[UIColor getRed:green:blue:alpha:]
+ * reports: 0..1, beyond that for wide-gamut colors); null for a pattern
+ * color or anything else that does not convert. */
+static JSValue js_color(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    id o = argc > 0 && is_handle(argv[0]) ? handle_object(argv[0]) : nil;
+    if (!o) return JS_NULL;
+    CGColorRef c = NULL;
+    if ([o isKindOfClass:UIColor.class]) c = ((UIColor *)o).CGColor;
+    else if (CFGetTypeID((__bridge CFTypeRef)o) == CGColorGetTypeID()) c = (__bridge CGColorRef)o;
+    if (!c) return JS_NULL;
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceExtendedSRGB);
+    CGColorRef m = space ? CGColorCreateCopyByMatchingToColorSpace(space, kCGRenderingIntentDefault, c, NULL) : NULL;
+    CGColorSpaceRelease(space);
+    if (!m) return JS_NULL;
+    JSValue out = JS_NULL;
+    if (CGColorGetNumberOfComponents(m) == 4) {
+        const CGFloat *k = CGColorGetComponents(m);
+        out = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, out, "r", JS_NewFloat64(ctx, k[0]));
+        JS_SetPropertyStr(ctx, out, "g", JS_NewFloat64(ctx, k[1]));
+        JS_SetPropertyStr(ctx, out, "b", JS_NewFloat64(ctx, k[2]));
+        JS_SetPropertyStr(ctx, out, "a", JS_NewFloat64(ctx, k[3]));
+    }
+    CGColorRelease(m);
+    return out;
+}
+
 /* ---- pins: objects kept past their handle, a hot reload included ---- */
 static NSMutableDictionary<NSNumber *, id> *g_pins;
 static int g_next_pin = 1;
@@ -539,8 +678,7 @@ static JSValue js_release(JSContext *ctx, JSValueConst this_val, int argc, JSVal
     if (argc < 1 || JS_ToInt32(ctx, &n, argv[0]) < 0 || !g_pins[@(n)]) return JS_FALSE;
     id o = g_pins[@(n)];
     [g_pins removeObjectForKey:@(n)];
-    if (!NSThread.isMainThread && [o isKindOfClass:UIResponder.class])
-        dispatch_async(dispatch_get_main_queue(), ^{ (void)o; });
+    release_where_safe(o);
     return JS_TRUE;
 }
 
@@ -567,10 +705,71 @@ static void fire(NSUInteger cid, NSArray *args) {
     });
 }
 
+/* ---- answering blocks: run the JS now, on the JS thread ----
+ * A stop flag or a comparator result is read the moment the block returns,
+ * so posting the JS for later cannot answer it. These blocks call fn
+ * synchronously when they are invoked on the JS thread, which is the case
+ * for the synchronous enumerators and sorts (-[CNContactStore
+ * enumerateContactsWithFetchRequest:error:usingBlock:], -[NSArray
+ * enumerateObjectsUsingBlock:], sortedArrayUsingComparator:) called with
+ * h.call. Anywhere else the JS thread is busy: it is either inside this very
+ * call (the callee handed the block to another thread and waits for it, e.g.
+ * NSEnumerationConcurrent) or in a dispatch_sync to main (h.main), so
+ * blocking the caller until JS ran would deadlock. There a stop block posts
+ * fn like any other block and answers stop=NO, and a comparator answers
+ * NSOrderedSame; both log once. If fn throws during a call, the rest of the
+ * enumeration is skipped (stop=YES, comparators answer 0 without JS) and
+ * the call rethrows the exception when the method returns. */
+typedef struct { BOOL ran, truthy; double num; } SyncResult;
+static SyncResult deliver_sync(NSUInteger cid, NSArray *args, const char *shape, BOOL postIfAway) {
+    SyncResult res = { NO, NO, 0 };
+    if (!on_js_thread()) {
+        static BOOL warned;
+        if (!warned) {
+            warned = YES;
+            NSLog(@"objc: a %s block ran off the JS thread: %s", shape,
+                  postIfAway ? "JS runs later, stop=NO" : "answered 0 without JS");
+        }
+        if (postIfAway) fire(cid, args);
+        return res;
+    }
+    if (g_block_exc_ctx) { res.truthy = YES; return res; }   // fn threw earlier in this call
+    NSValue *v = g_callbacks[@(cid)];
+    if (!v) return res;
+    ObjcCallback *cb = v.pointerValue;
+    JSContext *ctx = cb->ctx;
+    JSValue fn = JS_DupValue(ctx, cb->fn);
+    int n = (int)args.count;
+    JSValue jsargs[4];
+    for (int i = 0; i < n && i < 4; i++) jsargs[i] = object_to_js(ctx, args[i], NO, 0);
+    JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, n, jsargs);
+    for (int i = 0; i < n && i < 4; i++) JS_FreeValue(ctx, jsargs[i]);
+    JS_FreeValue(ctx, fn);
+    res.ran = YES;
+    if (JS_IsException(r)) {
+        res.truthy = YES;   // stop
+        if (g_call_depth > 0) {
+            g_block_exc_ctx = ctx;
+            g_block_exc = JS_GetException(ctx);
+            g_block_exc_depth = g_call_depth;
+        } else dump_exception(ctx);
+    } else {
+        res.truthy = JS_ToBool(ctx, r);
+        if (JS_IsNumber(r)) JS_ToFloat64(ctx, &res.num, r);
+        else res.num = res.truthy;
+        JS_FreeValue(ctx, r);
+    }
+    if (g_call_depth == 0 && g_after) g_after();   // not inside a call: an event of its own
+    return res;
+}
+
 /* ---- blocks: a fixed set of shapes (no runtime code generation on iOS) ----
  * Shapes are the block's type encoding without the "@?" for the block
  * itself: "v" void(^)(void), "vB" (BOOL), "vB@" (BOOL, NSError*), "v@"
- * (id), "v@@" (id, NSError*), "vq" (NSInteger), "vd" (double). */
+ * (id), "v@@" (id, NSError*), "vq" (NSInteger), "vd" (double). Answering
+ * shapes (above): "v@^B" (id, BOOL *stop), "v@Q^B" (id, NSUInteger,
+ * BOOL *stop), "v@@^B" (key, value, BOOL *stop): fn returns true to stop;
+ * "q@@" NSComparator: fn(a, b) returns <0, 0 or >0. */
 static JSValue js_block(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 2 || !JS_IsString(argv[0]) || !JS_IsFunction(ctx, argv[1]))
@@ -578,6 +777,8 @@ static JSValue js_block(JSContext *ctx, JSValueConst this_val, int argc, JSValue
     NSString *shape = [js_nsstring(ctx, argv[0]) stringByReplacingOccurrencesOfString:@"@?" withString:@""];
     // NSInteger is "l" or "q" depending on the platform; accept both.
     if ([shape isEqualToString:@"vl"]) shape = @"vq";
+    if ([shape isEqualToString:@"v@L^B"]) shape = @"v@Q^B";
+    if ([shape isEqualToString:@"l@@"]) shape = @"q@@";
     BerrryObjcToken *tok = nil;
     id blk = nil;
 #define TOKEN() (tok = [[BerrryObjcToken alloc] initWithId:callback_add(ctx, argv[1])])
@@ -590,9 +791,27 @@ static JSValue js_block(JSContext *ctx, JSValueConst this_val, int argc, JSValue
         TOKEN(); blk = [^(id o, id e) { fire(tok.cid, @[o ?: NSNull.null, e ?: NSNull.null]); } copy];
     } else if ([shape isEqualToString:@"vq"]) { TOKEN(); blk = [^(NSInteger n) { fire(tok.cid, @[@(n)]); } copy]; }
     else if ([shape isEqualToString:@"vd"]) { TOKEN(); blk = [^(double d) { fire(tok.cid, @[@(d)]); } copy]; }
+    else if ([shape isEqualToString:@"v@^B"]) {
+        TOKEN(); blk = [^(id o, BOOL *stop) {
+            if (deliver_sync(tok.cid, @[o ?: NSNull.null], "v@^B", YES).truthy && stop) *stop = YES;
+        } copy];
+    } else if ([shape isEqualToString:@"v@Q^B"]) {
+        TOKEN(); blk = [^(id o, NSUInteger i, BOOL *stop) {
+            if (deliver_sync(tok.cid, @[o ?: NSNull.null, @(i)], "v@Q^B", YES).truthy && stop) *stop = YES;
+        } copy];
+    } else if ([shape isEqualToString:@"v@@^B"]) {
+        TOKEN(); blk = [^(id k, id o, BOOL *stop) {
+            if (deliver_sync(tok.cid, @[k ?: NSNull.null, o ?: NSNull.null], "v@@^B", YES).truthy && stop) *stop = YES;
+        } copy];
+    } else if ([shape isEqualToString:@"q@@"]) {
+        TOKEN(); blk = [^NSComparisonResult(id a, id b) {
+            SyncResult r = deliver_sync(tok.cid, @[a ?: NSNull.null, b ?: NSNull.null], "q@@", NO);
+            return !r.ran ? NSOrderedSame : r.num < 0 ? NSOrderedAscending : r.num > 0 ? NSOrderedDescending : NSOrderedSame;
+        } copy];
+    }
 #undef TOKEN
-    if (!blk) return JS_ThrowTypeError(ctx, "objc: block shape %s is not one of v, vB, vB@, v@, v@@, vq, vd",
-                                       shape.UTF8String);
+    if (!blk) return JS_ThrowTypeError(ctx, "objc: block shape %s is not one of v, vB, vB@, v@, v@@, vq, vd, "
+                                       "v@^B, v@Q^B, v@@^B, q@@", shape.UTF8String);
     return new_handle(ctx, blk);
 }
 
@@ -694,12 +913,15 @@ static JSValue js_delegate(JSContext *ctx, JSValueConst this_val, int argc, JSVa
 void berrry_objc_install(JSContext *ctx, JSValue env, void (^post)(dispatch_block_t), void (^after)(void)) {
     g_post = [post copy];
     g_after = [after copy];
+    g_js_thread = pthread_self();
     if (!objc_class_id) JS_NewClassID(&objc_class_id);
     JSRuntime *rt = JS_GetRuntime(ctx);
     if (!JS_IsRegisteredClass(rt, objc_class_id)) JS_NewClass(rt, objc_class_id, &handle_class);
     JSValue proto = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, proto, "call", JS_NewCFunctionMagic(ctx, js_handle_call, "call", 1, JS_CFUNC_generic_magic, 0));
-    JS_SetPropertyStr(ctx, proto, "main", JS_NewCFunctionMagic(ctx, js_handle_call, "main", 1, JS_CFUNC_generic_magic, 1));
+    JS_SetPropertyStr(ctx, proto, "main", JS_NewCFunctionMagic(ctx, js_handle_call, "main", 1, JS_CFUNC_generic_magic, CALL_MAIN));
+    JS_SetPropertyStr(ctx, proto, "callRaw", JS_NewCFunctionMagic(ctx, js_handle_call, "callRaw", 1, JS_CFUNC_generic_magic, CALL_RAW));
+    JS_SetPropertyStr(ctx, proto, "mainRaw", JS_NewCFunctionMagic(ctx, js_handle_call, "mainRaw", 1, JS_CFUNC_generic_magic, CALL_MAIN | CALL_RAW));
     JS_SetPropertyStr(ctx, proto, "responds", JS_NewCFunction(ctx, js_handle_responds, "responds", 1));
     JS_SetPropertyStr(ctx, proto, "toJS", JS_NewCFunction(ctx, js_handle_tojs, "toJS", 0));
     JS_SetPropertyStr(ctx, proto, "toString", JS_NewCFunction(ctx, js_handle_tostring, "toString", 0));
@@ -709,7 +931,12 @@ void berrry_objc_install(JSContext *ctx, JSValue env, void (^post)(dispatch_bloc
     JSValue objc = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, objc, "cls", JS_NewCFunction(ctx, js_cls, "cls", 1));
     JS_SetPropertyStr(ctx, objc, "call", JS_NewCFunctionMagic(ctx, js_call, "call", 2, JS_CFUNC_generic_magic, 0));
-    JS_SetPropertyStr(ctx, objc, "main", JS_NewCFunctionMagic(ctx, js_call, "main", 2, JS_CFUNC_generic_magic, 1));
+    JS_SetPropertyStr(ctx, objc, "main", JS_NewCFunctionMagic(ctx, js_call, "main", 2, JS_CFUNC_generic_magic, CALL_MAIN));
+    JS_SetPropertyStr(ctx, objc, "raw", JS_NewCFunctionMagic(ctx, js_call, "raw", 2, JS_CFUNC_generic_magic, CALL_RAW));
+    JS_SetPropertyStr(ctx, objc, "mainRaw", JS_NewCFunctionMagic(ctx, js_call, "mainRaw", 2, JS_CFUNC_generic_magic, CALL_MAIN | CALL_RAW));
+    JS_SetPropertyStr(ctx, objc, "constant", JS_NewCFunction(ctx, js_constant, "constant", 1));
+    JS_SetPropertyStr(ctx, objc, "constantNumber", JS_NewCFunction(ctx, js_constant_number, "constantNumber", 2));
+    JS_SetPropertyStr(ctx, objc, "color", JS_NewCFunction(ctx, js_color, "color", 1));
     JS_SetPropertyStr(ctx, objc, "responds", JS_NewCFunction(ctx, js_responds, "responds", 2));
     JS_SetPropertyStr(ctx, objc, "toJS", JS_NewCFunction(ctx, js_tojs, "toJS", 1));
     JS_SetPropertyStr(ctx, objc, "isHandle", JS_NewCFunction(ctx, js_is_handle, "isHandle", 1));

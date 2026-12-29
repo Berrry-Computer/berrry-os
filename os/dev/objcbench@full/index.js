@@ -4,9 +4,10 @@
 // Open app.objcbench@full() on the DIY iOS build. Each row times the same
 // side-effect-free read through (a) the native env path (JSON args, a
 // dispatch_sync to main in call_native, JSON back) and (b) the lib/objc port
-// or a raw env.objc call: N calls after WARMUP. QuickJS here has no
-// performance.now, so with the 1 ms Date.now clock a row repeats rounds of N
-// until MIN_MS have passed (n says how many calls were timed). "first" rows
+// or a raw env.objc call: N calls after WARMUP, timed with performance.now
+// (the engine installs it on every host). Without it (an older engine) the
+// 1 ms Date.now clock is used and a row repeats rounds of N until MIN_MS
+// have passed (n says how many calls were timed). "first" rows
 // time one call: the first in this JS context (native objects are created
 // lazily, once per process), measured once and kept across reruns.
 // ratio = bridge_us / native_us (above 1: the bridge is slower).
@@ -134,6 +135,16 @@ function run(env) {
     row(rows, 'cls(NSProcessInfo)', 'raw', per, null, function () { O.cls('NSProcessInfo'); });
     row(rows, 'cls + processInfo + processorCount', 'raw', per, null,
         function () { O.cls('NSProcessInfo').call('processInfo').call('processorCount'); });
+    row(rows, 'NSString stringWithString: (callRaw)', 'raw', per, null,
+        function () { NSString.callRaw('stringWithString:', 'berrry'); });
+    row(rows, 'constant(AVMediaTypeVideo)', 'raw', per, null, function () { O.constant('AVMediaTypeVideo'); });
+    var ten = O.cls('NSArray').call('arrayWithArray:', [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
+    var visit = O.block('v@Q^B', function () { return false; });
+    row(rows, 'enumerate 10 (v@Q^B, per array)', 'raw', per, null,
+        function () { ten.call('enumerateObjectsUsingBlock:', visit); });
+    var cmp = O.block('q@@', function (a, b) { return a - b; });
+    row(rows, 'sort 10 (q@@, per array)', 'raw', per, null,
+        function () { ten.call('sortedArrayUsingComparator:', cmp); });
   } catch (e) {
     failed = String(e && e.message || e);
     env.log('objcbench: ' + failed);

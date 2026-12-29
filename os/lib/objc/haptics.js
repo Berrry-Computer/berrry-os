@@ -16,14 +16,15 @@
 var Objc = require('_objc');
 var C = require('./_common.js');
 
-var INTENSITY = 'HapticIntensity';      // CHHapticEventParameterIDHapticIntensity
-var CONTINUOUS = 'HapticContinuous';    // CHHapticEventTypeHapticContinuous
-var IMMEDIATE = 0;                      // CHHapticTimeImmediate
 var APP_ACTIVE = 0;                     // UIApplicationStateActive
 
 function create(env) {
   if (!Objc.available(env)) return null;
   var O = env.objc;
+  // Exported constants; the values in the SDK headers if a symbol is missing.
+  var INTENSITY = Objc.constant(env, 'CHHapticEventParameterIDHapticIntensity', 'HapticIntensity');
+  var CONTINUOUS = Objc.constant(env, 'CHHapticEventTypeHapticContinuous', 'HapticContinuous');
+  var IMMEDIATE = Objc.constantNumber(env, 'CHHapticTimeImmediate', 'd', 0);
   var Engine = O.cls('CHHapticEngine');
   var app = O.cls('UIApplication').main('sharedApplication');
   var engine = null, player = null, generation = 0;
@@ -80,7 +81,8 @@ function create(env) {
     return true;
   }
 
-  C.observe(env, '_objcHapticsObs', 'UIApplicationDidEnterBackgroundNotification', null, stop);
+  C.observe(env, '_objcHapticsObs', Objc.constant(env, 'UIApplicationDidEnterBackgroundNotification',
+                                                  'UIApplicationDidEnterBackgroundNotification'), null, stop);
   return { supported: supported, play: play, stop: function () { stop(); } };
 }
 
