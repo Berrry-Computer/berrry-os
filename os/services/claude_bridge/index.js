@@ -44,7 +44,8 @@ var providers = {
   jobs:     'jobs',
   wine:     'wine',
   office:   'office',
-  calls:    'calls'
+  calls:    'calls',
+  forth:    'forth'
 };
 
 // Methods the bridge answers itself (a host may answer more before it gets

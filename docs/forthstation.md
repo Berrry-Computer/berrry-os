@@ -1,0 +1,65 @@
+# FORTHSTATION 16
+
+`app.forthstation@full` (Games) is a BerrrForth fantasy console after
+forthstation-forth-powered-fantasy.berrry.app: a 16-bit Forth VM driving a
+256x224 screen with 2 tile layers, 128 sprites, a 12-button pad and 8 sound
+channels. Carts are Forth source: they define `init` (run once) and
+`update` (run every vblank, 60/s).
+
+| File | What |
+| --- | --- |
+| `os/lib/_forth.js` | the machine: VM, video, input, carts on disk, `SPEC`, PNG shots |
+| `os/lib/_forth_carts.js` | built-in carts (hello, snake, tiles, tones) |
+| `os/apps/games/arcade/forthstation@full/` | screen, pad, REPL, code, cart shelf, AI split |
+| `os/providers/forth/` | `vibe-data forth ...` |
+
+There is one machine per process. The app and the provider share it, so a
+line an agent evals shows up in the app's REPL and on its screen. The app
+steps frames only while it is on screen; without it, `step` advances the
+cart. A JS hot reload makes a new machine, booted from the last flashed cart
+(`data/forth/current.json`), so REPL-only definitions are lost.
+
+## Driving it from an agent
+
+```sh
+node scripts/vibe-data forth spec                      # the vocabulary
+node scripts/vibe-data forth status                    # cart, frame, stack, error, pad, live
+node scripts/vibe-data forth eval --code ': sq dup * ; 7 sq .'
+node scripts/vibe-data forth flash --cart snake
+node scripts/vibe-data forth flash --code "$(cat game.4th)" --name game --save 1
+node scripts/vibe-data forth step --n 60 --keys right,a
+node scripts/vibe-data forth pad --key start            # --action down|up|release
+node scripts/vibe-data forth shot --scale 2             # path relative to the data dir
+node scripts/vibe-data forth source | log | carts | words | save --name x | pause | resume | reset
+```
+
+The VM stops runaway code. `update` gets 100k ops per frame (`turbo` gives
+4x for one frame); past that the cart halts with an error on screen. A REPL
+line or a flash gets 5M ops.
+
+Inside the iOS app there are no loopback sockets, so `vibe-data` uses the
+trigger files in `Documents/data` (it detects this from `XPC_SERVICE_NAME`).
+Each call takes about 4 s.
+
+## The AI split
+
+The AI tab button splits the screen: the game on the left (top on a portrait
+screen), and the terminal (`app.terminal@full`, embedded) on the other side.
+The first time, it hands off a new session for the default agent
+(`AGENTS.defaultProvider`) with a prompt that explains `vibe-data forth`.
+The session is kept in `state.agent`; the button reopens it (resume, or a
+switch to its live tab), and New starts a fresh one.
+
+## Hardware notes (our choices where the web page is silent)
+
+- Layers back to front: the bitmap (`cls pset rect text num`), BG0, BG1,
+  sprites. Pixel value 0 in tiles and sprites is transparent.
+- Palette: 0-15 are PICO-8, 16-231 a 6x6x6 cube, 232-255 grays. Sprite and
+  tile flags pick a bank of 16 (`bank<<4` for sprites, `bank<<8` in map
+  entries).
+- `spr16` draws tiles t..t+3 as a 2x2 block. `sin`/`cos` take 1/256 turns and
+  return -127..127.
+- Sound: `tone` plays a short note and `sfx` plays one of 8 presets, synthesized
+  to PCM through `lib/_tone.js`. Nothing is sustained.
+- Hardware keys only send presses, so a pressed key reads as held for 8 frames.
+  The on-screen pad reads every finger each frame (`env.touches`).

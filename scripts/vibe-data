@@ -136,7 +136,16 @@ Exits 0 on ok, 1 on error or timeout. Writes raw .data to stdout by default
 (JSON-encoded for non-string values).
 `;
 
-const VIBE_ROOT = '/sdcard/berry-os/vibe';
+// Inside the Berrry iOS app (an agent in its terminal) there are no sockets,
+// only the trigger files, and they live in Documents/data next to the
+// checkout (Runtime.m bridge_poll), not under /sdcard.
+const IOS_APP_DATA = (() => {
+  const d = path.resolve(__dirname, '..', '..', 'data');
+  return /com\.berrry/.test(process.env.XPC_SERVICE_NAME || '') && !fs.existsSync('/sdcard') &&
+    fs.existsSync(d) ? d : null;
+})();
+const VIBE_ROOT = IOS_APP_DATA || '/sdcard/berry-os/vibe';
+const VIBE_DATA_DIR = IOS_APP_DATA || path.join(VIBE_ROOT, 'data');
 const QUERY_PATH = path.join(VIBE_ROOT, 'claude-query.json');
 const REPLY_PATH = path.join(VIBE_ROOT, 'claude-reply.json');
 const LOCK_DIR = path.join(VIBE_ROOT, '.claude-query.lock');
@@ -755,7 +764,7 @@ function makeTransport(args) {
       rel = pullSource(rel);
       const local = pullTarget(dir, rel);
       fs.mkdirSync(dir, { recursive: true });
-      fs.copyFileSync(path.join(VIBE_ROOT, 'data', rel), local);
+      fs.copyFileSync(path.join(VIBE_DATA_DIR, rel), local);
       return local;
     },
   };

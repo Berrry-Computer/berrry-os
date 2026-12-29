@@ -736,6 +736,7 @@ module.exports = {
       { spec: 'app.synthwave@full()', label: 'Synthwave', section: 'Games' },
       { spec: 'app.neonvice@full()', label: 'Neon Vice', section: 'Games' },
       { spec: 'app.lighthouse@full()', label: 'Lighthouse', section: 'Games' },
+      { spec: 'app.forthstation@full()', label: 'ForthStation', section: 'Games' },
       // Visual demos
       { spec: 'app.lantern@full()', label: 'Lantern', section: 'Visual demos' },
       { spec: 'app.tidepool@full()', label: 'Tide Garden', section: 'Visual demos' },
