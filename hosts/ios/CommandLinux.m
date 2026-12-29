@@ -47,6 +47,10 @@ void BerrryRegisterLinuxCommands(void) {
         if (!BerrryLinuxkitAvailable()) return;
         replaceCommand(@"linux", @"berrry_linux_main", false);
         replaceCommand(@"agy", @"berrry_linux_main", false);
+        // The official Claude Code linux-arm64-musl binary (2.1.339+ is Bun AOT,
+        // no JS for the native `claude`), unmodified in the guest when the user
+        // put it at /usr/local/bin/claude (docs/ios-berrry-os.md, "Linux guest").
+        replaceCommand(@"claude-latest", @"berrry_linux_main", false);
 #if DEBUG
         // Test hook (LinuxkitBackgroundTests): a guest command started at
         // launch, outside any terminal, its output in Documents/linux/probe-bg.log.
@@ -104,8 +108,10 @@ static void linuxRaw(void *context, int raw) {
 // Guest environment: Linux paths, not the app's. TERM and LANG carry over;
 // the GODEBUG/GOMAXPROCS defaults match linuxkit's CLI (Go under the
 // interpreter); BERRRY_LINUX_ENV="K=V K=V" adds or overrides.
-static char **guestEnvironment(void) {
+static char **guestEnvironment(BOOL claude) {
     NSMutableDictionary<NSString *, NSString *> *env = [NSMutableDictionary dictionary];
+    // Claude's native updater would fetch a new 340 MB binary into the guest.
+    if (claude) env[@"DISABLE_AUTOUPDATER"] = @"1";
     env[@"HOME"] = @"/root";
     env[@"USER"] = @"root";
     env[@"PATH"] = @"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -164,11 +170,13 @@ int berrry_linux_main(int argc, char **argv) {
         int output = thread_stdout ? fileno(thread_stdout) : -1;
         int errors = thread_stderr ? fileno(thread_stderr) : -1;
         if (output < 0 || errors < 0) return 126;
-        // Guest argv: `agy ARGS` or `linux CMD ARGS`; bare `linux` is a shell.
+        // Guest argv: `agy ARGS`, `claude-latest ARGS` or `linux CMD ARGS`;
+        // bare `linux` is a shell.
         NSString *name = @(argv[0]).lastPathComponent;
+        BOOL claude = [name isEqualToString:@"claude-latest"];
         NSMutableArray<NSString *> *guest = [NSMutableArray array];
-        if ([name isEqualToString:@"agy"]) {
-            [guest addObject:@"/usr/local/bin/agy"];
+        if ([name isEqualToString:@"agy"] || claude) {
+            [guest addObject:claude ? @"/usr/local/bin/claude" : @"/usr/local/bin/agy"];
             for (int i = 1; i < argc; i++) [guest addObject:@(argv[i])];
         } else if (argc > 1) {
             for (int i = 1; i < argc; i++) [guest addObject:@(argv[i])];
@@ -177,7 +185,7 @@ int berrry_linux_main(int argc, char **argv) {
         }
         const char **gargv = calloc(guest.count + 1, sizeof(char *));
         for (NSUInteger i = 0; i < guest.count; i++) gargv[i] = guest[i].UTF8String;
-        char **envp = guestEnvironment();
+        char **envp = guestEnvironment([guest.firstObject.lastPathComponent isEqualToString:@"claude"]);
         int terminal = 0;
         int streams[] = {input, output, errors};
         for (int i = 0; i < 3; i++)
@@ -201,14 +209,85 @@ int berrry_linux_main(int argc, char **argv) {
 }
 
 #if DEBUG
+#include <mach/mach.h>
+static uint64_t probeFootprint(void) {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0;
+    return info.phys_footprint;
+}
+
+// Timing mode (BERRRY_LINUX_PROBE_BG="cmd A; T=20 cmd B; ..."): the commands
+// run one after another, any Berrry command (`claude-latest --version`,
+// `agy`, the native `claude`). Each chunk of output is logged with its time;
+// per run: wall time, first output, peak phys_footprint (sampled every
+// 20 ms). `T=N` gives a run N seconds, then two Ctrl-C, then cancel.
+static void runProbeSequence(NSString *sequence, void (^note)(NSString *)) {
+    NSArray<NSString *> *parts = [sequence componentsSeparatedByString:@";"];
+    note([NSString stringWithFormat:@"sequence: %lu runs, footprint %.0f MB", (unsigned long)parts.count,
+          probeFootprint() / 1048576.0]);
+    int index = 0;
+    for (NSString *raw in parts) {
+        NSString *part = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if (!part.length) continue;
+        index++;
+        double limit = 300;
+        if ([part hasPrefix:@"T="]) {
+            NSRange space = [part rangeOfString:@" "];
+            if (space.location == NSNotFound) continue;
+            limit = [part substringWithRange:NSMakeRange(2, space.location - 2)].doubleValue;
+            part = [part substringFromIndex:space.location + 1];
+        }
+        NSArray<NSString *> *arguments = [part componentsSeparatedByString:@" "];
+        NSError *error = nil;
+        uint64_t peak = probeFootprint();
+        CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+        BerrryCommandJob *job = [BerrryCommandJob startArguments:arguments directory:NSTemporaryDirectory()
+                                                     environment:nil columns:100 rows:30 error:&error];
+        if (!job) { note([NSString stringWithFormat:@"run %d start failed: %@", index, error]); continue; }
+        note([NSString stringWithFormat:@"run %d start: %@", index, part]);
+        double first = -1, interrupted = -1;
+        NSUInteger bytes = 0;
+        while (!job.finished) {
+            NSData *data = [job readOutput];
+            double now = CFAbsoluteTimeGetCurrent() - t0;
+            if (data.length) {
+                if (first < 0) first = now;
+                bytes += data.length;
+                note([NSString stringWithFormat:@"run %d +%.3f out: %@", index, now,
+                      [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"<bytes>"]);
+            }
+            uint64_t f = probeFootprint();
+            if (f > peak) peak = f;
+            if (interrupted < 0 && now > limit) {
+                interrupted = now;
+                [job writeInput:[NSData dataWithBytes:"\x03" length:1]];
+                usleep(600000);
+                [job writeInput:[NSData dataWithBytes:"\x03" length:1]];
+            }
+            if (interrupted >= 0 && now > interrupted + 15) [job cancel];
+            usleep(20000);
+        }
+        NSData *rest = [job readOutput];
+        if (rest.length) {
+            bytes += rest.length;
+            note([NSString stringWithFormat:@"run %d out: %@", index,
+                  [[NSString alloc] initWithData:rest encoding:NSUTF8StringEncoding] ?: @"<bytes>"]);
+        }
+        note([NSString stringWithFormat:@"run %d end: status %d wall %.3f first_output %.3f bytes %lu "
+              "interrupted_at %.3f peak_footprint %.0f MB now %.0f MB", index, job.exitStatus,
+              CFAbsoluteTimeGetCurrent() - t0, first, (unsigned long)bytes, interrupted,
+              peak / 1048576.0, probeFootprint() / 1048576.0]);
+    }
+    note(@"sequence: done");
+}
+
 static NSMutableArray<BerrryCommandJob *> *probeJobs;
 static void startProbe(NSString *command) {
     NSArray<NSString *> *arguments = [command componentsSeparatedByString:@" "];
     NSString *log = [BerrryLinuxRoot().stringByDeletingLastPathComponent stringByAppendingPathComponent:@"probe-bg.log"];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSError *error = nil;
-        BerrryCommandJob *job = [BerrryCommandJob startArguments:arguments directory:NSTemporaryDirectory()
-                                                     environment:nil columns:80 rows:24 error:&error];
         [NSFileManager.defaultManager createFileAtPath:log contents:nil attributes:nil];
         NSFileHandle *out = [NSFileHandle fileHandleForWritingAtPath:log];
         void (^note)(NSString *) = ^(NSString *text) { @synchronized (out) {
@@ -216,6 +295,9 @@ static void startProbe(NSString *command) {
             [out writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
             [out synchronizeFile];
         } };
+        if ([command containsString:@";"]) { runProbeSequence(command, note); return; }
+        BerrryCommandJob *job = [BerrryCommandJob startArguments:arguments directory:NSTemporaryDirectory()
+                                                     environment:nil columns:80 rows:24 error:&error];
         if (!job) { note([NSString stringWithFormat:@"start failed: %@", error]); return; }
         @synchronized ([BerrryCommandJob class]) {
             if (!probeJobs) probeJobs = [NSMutableArray array];
