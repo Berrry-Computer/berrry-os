@@ -9,8 +9,10 @@ WINE_ASSEMBLY_REV=3fdef0cc2
 # Our fixes on top, until wine-assembly has them (then drop both lines):
 # cursor masks, console fill, CRT find attributes (Liquid War), _ftime,
 # CW_USEDEFAULT sized from the screen and an empty
-# SetWindowPlacement rect ignored (WordPad opened as a 112x27 stub).
-WINE_ASSEMBLY_PATCHES="wine-assembly-fill-console-character-a.patch wine-assembly-crt-finddata-normal.patch wine-assembly-ftime.patch wine-assembly-cursor-planes.patch wine-assembly-default-window-size.patch wine-assembly-empty-placement.patch"
-WINE_ASSEMBLY_TAG=-p2
-WINE_WASM_URL=file://${ROOT}/build/wa-3fdef0cc2-p2/build/wine-assembly.compat.wasm
-WINE_WASM_SHA256=5f8a231a0a7b5cc28aaac31b47e480e32b04b87a37122be01e04d3cad7947668
+# SetWindowPlacement rect ignored (WordPad opened as a 112x27 stub),
+# a dialog painted whole when first shown and thin lines on 256-color
+# surfaces, a child frame clipped to its parent (SimCity 2000).
+WINE_ASSEMBLY_PATCHES="wine-assembly-fill-console-character-a.patch wine-assembly-crt-finddata-normal.patch wine-assembly-ftime.patch wine-assembly-cursor-planes.patch wine-assembly-default-window-size.patch wine-assembly-empty-placement.patch wine-assembly-dialog-first-show.patch wine-assembly-8bpp-lines.patch wine-assembly-child-frame-clip.patch"
+WINE_ASSEMBLY_TAG=-p3
+WINE_WASM_URL=file://${ROOT}/build/wa-3fdef0cc2-p3/build/wine-assembly.compat.wasm
+WINE_WASM_SHA256=d7afdc6bdd4ea1686fdaf3cf24e7febb6b014d218cc4c0617bf296d10a06aa3b

@@ -128,6 +128,8 @@ static struct {
     /* Thread 0 is parked in wine_rpc in the middle of a guest call (its
      * WAT state half done): see js_settle. */
     _Atomic int t0_in_rpc;
+    /* js_settle is waiting: thread 0 stops before its next batch. */
+    _Atomic uint32_t settle_want;
     int rpc_idx, rpc_argc;
     uint64_t rpc_args[16], rpc_ret;
     _Atomic uint32_t bell;
@@ -293,9 +295,17 @@ void wine_lock_unwind(int saved) {
 }
 
 static void runner_lock(void) {
-    /* Let a waiting JS thread in first: macOS mutexes are not fair. */
-    while (atomic_load(&W.t0_want) && !atomic_load(&W.stopping)) sched_yield();
-    pthread_mutex_lock(&W.t0_m);
+    for (;;) {
+        /* Let a waiting JS thread in first: macOS mutexes are not fair. */
+        while (atomic_load(&W.t0_want) && !atomic_load(&W.stopping)) sched_yield();
+        pthread_mutex_lock(&W.t0_m);
+        /* Suspended (wine_thr_suspend_thread): thread 0 runs no guest code
+         * until ResumeThread, wherever it was parked. */
+        int s = atomic_load(&W.t[0].suspend);
+        if (s <= 0 || atomic_load(&W.stopping) || atomic_load(&W.t[0].terminate)) break;
+        pthread_mutex_unlock(&W.t0_m);
+        berrry_futex_wait32((volatile void *)&W.t[0].suspend, (uint32_t)s, 20000000);
+    }
     t_runner_holds = 1;
 }
 
@@ -397,6 +407,7 @@ uint64_t wine_rpc(struct w2c_host *h, int idx, int argc, const uint64_t *av) {
 }
 
 /* Run the posted import's JS function (JS thread). */
+static int js_serving;   /* JS thread: inside an import thread 0 or a worker posted */
 static int serve_one(JSContext *c) {
     if (atomic_load(&W.rpc_state) != 1) return 0;
     struct w2c_host *h = W.h0;
@@ -413,7 +424,9 @@ static int serve_one(JSContext *c) {
         }
     }
     uint64_t ret = 0;
+    js_serving++;
     JSValue r = JS_IsFunction(c, h->fn[idx]) ? JS_Call(c, h->fn[idx], JS_UNDEFINED, argc, av) : JS_UNDEFINED;
+    js_serving--;
     for (int i = 0; i < argc; i++) JS_FreeValue(c, av[i]);
     if (JS_IsException(r)) {
         JSValue e = JS_GetException(c);
@@ -895,24 +908,36 @@ uint32_t wine_thr_resume_thread(struct w2c_host *h, uint32_t handle) {
     WThread *t = thread_of(handle);
     uint32_t prev = 0xFFFFFFFFu;
     int start = 0;
-    if (t && t->slot) {
+    if (t && t->state != T_EXITED) {
         prev = (uint32_t)t->suspend;
         if (t->suspend > 0) t->suspend--;
-        if (!t->suspend && t->state == T_PENDING) start = 1;
+        if (t->slot && !t->suspend && t->state == T_PENDING) start = 1;
     }
     pthread_mutex_unlock(&W.lock);
+    if (prev != 0xFFFFFFFFu && !t->slot) berrry_futex_notify((volatile void *)&t->suspend, 1);
     if (start) start_pthread(t);
     return prev;
 }
 
+/* A worker stops at its next slice boundary. Thread 0 on its own pthread has
+ * stopped by the time this returns: the Miles Sound System's 5 ms timer thread
+ * suspends the main thread around every mix, and mixes nothing at all when
+ * this fails (Heroes III was silent after its intro). Thread 0 inline runs on
+ * the JS thread, which must not stop, so there it only counts: under
+ * WINE_SERIAL the caller's slice already excludes it. */
 uint32_t wine_thr_suspend_thread(struct w2c_host *h, uint32_t handle) {
-    (void)h;
     pthread_mutex_lock(&W.lock);
     WThread *t = thread_of(handle);
     uint32_t prev = 0xFFFFFFFFu;
-    /* Honoured at the next slice boundary; never for the main thread. */
-    if (t && t->slot && t->state != T_EXITED) prev = (uint32_t)atomic_fetch_add(&t->suspend, 1);
+    int self = t == &W.t[h->tid];
+    if (t && t->state != T_EXITED && !(self && !t->slot && !W.threaded)) prev = (uint32_t)atomic_fetch_add(&t->suspend, 1);
     pthread_mutex_unlock(&W.lock);
+    if (prev == 0xFFFFFFFFu || t->slot || !W.threaded) return prev;
+    if (self) return prev | 0x80000000u;    /* WAT ends this slice; runner_lock then waits */
+    atomic_fetch_add(&W.t0_want, 1);
+    pthread_mutex_lock(&W.t0_m);
+    atomic_fetch_sub(&W.t0_want, 1);
+    pthread_mutex_unlock(&W.t0_m);
     return prev;
 }
 
@@ -1303,8 +1328,16 @@ static void run_loop(WThread *t) {
     int warned5 = 0, msg_idle = 0;
     for (;;) {
         if (atomic_load(&W.stopping) || atomic_load(&t->terminate)) break;
-        if (atomic_load(&t->suspend) > 0) { Parked p = park_begin(); sleep_ms(5); park_end(p); continue; }
-        if (is_t0) { WHERE(WH_T0LK); runner_lock(); }
+        if (!is_t0 && atomic_load(&t->suspend) > 0) { Parked p = park_begin(); sleep_ms(5); park_end(p); continue; }
+        if (is_t0) {
+            WHERE(WH_T0LK);
+            if (atomic_load(&W.settle_want)) {
+                ring_bell();
+                while (atomic_load(&W.settle_want) && !atomic_load(&W.stopping))
+                    berrry_futex_wait32(&W.settle_want, 1, 2000000);
+            }
+            runner_lock();
+        }
         wasm_rt_jmp_buf saved = g_wasm_rt_jmp_buf;
         g_wasm_rt_jmp_buf.initialized = true;
         int code = sigsetjmp(g_wasm_rt_jmp_buf.buffer, 0);
@@ -1564,23 +1597,31 @@ static JSValue js_serve(JSContext *c, JSValueConst this_val, int argc, JSValueCo
  * parked in wine_rpc in the middle of a guest call, they would run on its
  * half-done state: WAT's DrawText decodes into one shared text scratch, so
  * Calculator's labels came out as the menu bar's "Help" ("He", "H").
- * Answer its imports until it is back between batches, up to ms. Leaves the
+ * Ask it to stop before its next batch and answer its imports until then,
+ * up to ms. (Without asking, a program that draws all the time was never
+ * caught between batches: SimCity 2000's menu bar stayed blank.) Leaves the
  * t0 lock held, as any export call does. -> true when settled. */
 static JSValue js_settle(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     double ms = 0;
     if (argc > 0) JS_ToFloat64(c, &ms, argv[0]);
     if (!W.live || !W.threaded || !wine_on_js_thread) return JS_TRUE;
+    /* Inside an import thread 0 waits for this very call: no way forward. */
+    if (js_serving) return JS_NewBool(c, !atomic_load(&W.t0_in_rpc));
     double deadline = now_ms() + ms;
+    int ok;
     for (;;) {
+        uint32_t b = atomic_load(&W.bell);
         wine_t0_enter();
         wine_t0_leave();
-        if (!atomic_load(&W.t0_in_rpc)) return JS_TRUE;
-        if (now_ms() >= deadline) return JS_FALSE;
+        ok = !atomic_load(&W.t0_in_rpc);
+        if (ok || now_ms() >= deadline) break;
+        atomic_store(&W.settle_want, 1);
         js_release_t0();
-        uint32_t b = atomic_load(&W.bell);
         if (!serve_one(c)) berrry_futex_wait32(&W.bell, b, 1000000);
     }
+    if (atomic_exchange(&W.settle_want, 0)) berrry_futex_notify(&W.settle_want, 1);
+    return JS_NewBool(c, ok);
 }
 
 static JSValue js_release(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {

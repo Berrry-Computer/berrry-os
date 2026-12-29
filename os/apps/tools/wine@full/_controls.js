@@ -418,9 +418,9 @@ function reset() {
 // corners inset 18 px (16 px at the top). Held: a white wash and a 92-94 %
 // scale.
 var CSS = {
-  key: [18, 20, 26, 0.30], keyEdge: [220, 220, 215, 0.16],
+  key: [18, 20, 26, 0.46], keyEdge: [220, 220, 215, 0.22],
   down: [255, 255, 255, 0.30], downEdge: [255, 255, 255, 0.55],
-  text: [220, 220, 215, 0.72], textShadow: [0, 0, 0, 0.4],
+  text: [235, 235, 230, 0.90], textShadow: [0, 0, 0, 0.5],
   disc: [18, 20, 26, 0.26], discEdge: [220, 220, 215, 0.14],
   // The edge pad's keys, over a backing plate: it always lies on the map.
   padKey: [220, 220, 215, 0.14], padKeyEdge: [220, 220, 215, 0.28], padText: [230, 230, 225, 0.85],
