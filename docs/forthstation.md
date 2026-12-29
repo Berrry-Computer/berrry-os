@@ -53,6 +53,9 @@ a cart hands off a new session for the default agent
 (`AGENTS.defaultProvider`) with a prompt that names the cart and explains
 `vibe-data forth`. After that the AI button brings that session back (it
 switches to the session's live tab, or resumes it), and New replaces it.
+The sessions are in env.state, so they outlive the app: after a restart, the
+split (if it was open) resumes the cart's session on its first frame, once
+per process.
 Loading another cart while the split is open switches the pane to that
 cart's session. A cart without one shows "No AI session for <cart>" and a
 Start button: the app never starts an agent by itself, so an agent flashing

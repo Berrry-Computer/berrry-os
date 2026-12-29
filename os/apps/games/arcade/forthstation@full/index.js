@@ -30,6 +30,7 @@ var _img = { width: SW, height: SH, format: 'rgba', data: new Uint8Array(_buf) }
 var _clock = { t: 0, acc: 0, fps: 0, n: 0, t0: 0 };
 var _pad = null;       // pad geometry from the last render (for onInput taps)
 var _out = null;       // PCM stream
+var _revived = {};     // carts whose session this process already resumed
 
 function ink(env) { return !layersAnimate(env); }
 
@@ -136,6 +137,7 @@ function openAgent(env, fresh) {
   var s = env.state, m = Forth.boot(env);
   var a = agentOf(env, m.name);
   s.splitCart = m.name;
+  _revived[m.name] = true;
   if (fresh || !a) {
     var provider = AGENTS.defaultProvider(env);
     var id = provider === 'claude' ? uuid() : '';
@@ -786,10 +788,16 @@ module.exports = {
       if (s.splitCart !== m.name) {
         // Another cart is in the slot: show its session, if it has one.
         s.splitCart = m.name;
-        if (a && a.sessionId) resumeAgent(env, a);
+        if (a && a.sessionId) { _revived[m.name] = true; resumeAgent(env, a); }
       }
       var tab = a ? agentTab(env, a) : null;
       if (a && tab != null) a.tab = tab;
+      // After a restart the session is saved (state.agents) but no tab runs
+      // it (sessionTabs dies with the process): resume it, once per process.
+      if (a && a.sessionId && tab == null && !_revived[m.name]) {
+        _revived[m.name] = true;
+        resumeAgent(env, a);
+      }
       var mon = plate(ctx, env, { x: term.x + (W >= H ? 0 : GAP), y: term.y, w: term.w - (W >= H ? GAP : GAP * 2), h: term.h + U(env, 30) });
       var kh = uiTouchSize(env, 40, { min: 36, max: 60 }), kw = Math.max(64, Math.floor(mon.w * 0.16));
       capKey(ctx, env, a ? 'NEW' : 'START', mon.x + mon.w - kw * 2 - U(env, 4), mon.y, kw, kh, 'ai:new', !a);
