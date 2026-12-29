@@ -1153,6 +1153,130 @@ Permissions considered and left out, because no feature uses them yet: media
 library (music has no Apple Music browser), motion, speech recognition,
 reminders. Local network is already declared for the BCP bridge.
 
+## env.objc: calling Objective-C from JS
+
+The iOS counterpart of Android's `env.jni` (`hosts/ios/ObjcBridge.m`): a lib
+under `os/lib/` calls any Objective-C API by name and picks up edits with hot
+reload, no app rebuild. Calls go through `NSMethodSignature` +
+`NSInvocation`; nothing is generated at run time.
+
+**Gate.** DIY build only. `hosts/ios/project.yml` defines
+`BERRRY_OBJC_BRIDGE=1`; `ObjcBridge.h` turns it off for a store build
+(`BERRRY_STORE=1 scripts/build-ios.sh`), the Mac host and any build that does
+not set it, and `tools/ios/standalone-project.rb` sets it to 0 for standalone
+apps. Where it is on, `env.capabilities.objc` is true and `env.objc` exists;
+everywhere else both are absent/false. Widgets do not call it directly: the
+feature goes in a lib (`lib/_objc.js` and its callers), which falls back to
+the other hosts' backends.
+
+```
+  var O = env.objc;
+  O.cls('UIDevice')                 class handle, or null
+  h.call(sel, ...args)              = O.call(h, sel, ...args), on the JS thread
+  h.main(sel, ...args)              = O.main(h, sel, ...args), dispatch_sync on main
+  h.responds(sel)                   = O.responds(h, sel)
+  h.toJS()                          = O.toJS(h): deep NSArray/NSDictionary/NSData/NSDate
+  h.className(), h.toString()       class name, -description
+  O.isHandle(v)
+  O.block(shape, fn)                a native block that calls fn on the JS thread
+  O.delegate(protocol, {sel: fn})   an object answering those protocol methods
+  O.pin(h) -> n, O.fromPin(n) -> h, O.release(n) -> bool
+```
+
+Example (`lib/_objc.js` keepScreenOn, which `lib/_android.js` keepScreenOn
+uses on iOS, so `app.map@full` directions keep the iPad awake):
+
+```js
+var app = env.objc.cls('UIApplication').main('sharedApplication');
+app.main('setIdleTimerDisabled:', true);
+```
+
+**Conversions.** Arguments: `id` takes a handle, a string (NSString), a number
+(NSNumber), a boolean, null/undefined (nil), an array (NSArray) or plain object
+(NSDictionary), recursively, and an ArrayBuffer or typed array (NSData). `Class`
+also takes a class name. `SEL` takes a selector string. Integer, float,
+double, BOOL and `char *` scalars convert from numbers/booleans/strings.
+Structs: CGRect `{x, y, w, h}` (also `width`/`height`), CGPoint `{x, y}`,
+CGSize `{w, h}`, NSRange `{location, length}`, UIEdgeInsets `{top, left,
+bottom, right}`, CGVector `{dx, dy}`. A pointer argument takes null, and an
+`NSError **` (`^@`) also takes an array that receives the value in `[0]`:
+
+```js
+var err = [];
+var ok = dev.call('lockForConfiguration:', err);   // err[0]: NSError handle or null
+```
+
+Results: NSString, NSNumber (CFBoolean as a boolean), nil/NSNull, scalars,
+SELs and the structs above become JS values; every other object (NSArray and
+NSDictionary included) comes back as a handle; `toJS()` converts deeply.
+`alloc`/`new`/`copy`/`mutableCopy`/`init` results follow the ARC ownership
+rules, so `O.cls('NSMutableArray').call('alloc').call('init')` leaks nothing.
+An unsupported type (a C array, a union, an unknown struct, another pointer, a
+varargs method), a wrong argument count or an unknown selector throws a JS
+TypeError before the call; an NSException raised by the call becomes a JS
+error with its name and reason. Nothing crashes on bad input from JS.
+
+**Handles.** A QuickJS class whose finalizer releases the object (on main for
+a UIResponder). Pin what must outlive its handle or a hot reload (an observer,
+a weakly held delegate): `pin(h)` retains it under a number, `fromPin(n)` makes
+a new handle, `release(n)` lets it go. Pins survive hot reload.
+
+**Threading** (`docs/threading.md`). Every `env.objc` call runs on the JS
+thread. `call` runs the method there too, which is right for Foundation and
+most framework objects; UIKit (anything a UIView, UIApplication, UIDevice or
+the main window touches) goes through `main()`, which converts the arguments
+on the JS thread, runs the invocation in `dispatch_sync` on main and returns
+its result. Main never waits for the JS thread, so that cannot deadlock; with
+`BERRRY_JS_THREAD=0` it just runs inline. Keep main-thread calls short.
+
+**Blocks.** iOS forbids generating code, so blocks come in fixed shapes,
+written natively. The shape is the block's encoding without the block itself:
+
+```
+  'v'    void (^)(void)
+  'vB'   void (^)(BOOL)
+  'vB@'  void (^)(BOOL, NSError *)
+  'v@'   void (^)(id)              (also NSNotification *, ...)
+  'v@@'  void (^)(id, NSError *)
+  'vq'   void (^)(NSInteger)       ('vl' accepted)
+  'vd'   void (^)(double)
+```
+
+`O.block('vB@', function (ok, err) { ... })` returns a handle to pass where
+the method wants the block (an `@?` argument takes only these handles or
+null; a bare JS function throws). Whatever thread the framework calls it on,
+the block boxes its arguments and posts the JS function to the JS thread, then
+the screen repaints, like an `env.http` reply. JS never runs on main. Another
+shape is a new case in `js_block`.
+
+**Delegates.** `O.delegate('NSCacheDelegate', {'cache:willEvictObject:':
+function (cache, obj) {}})` checks each key against the protocol (required and
+optional instance methods; unknown keys throw) and returns an object that
+conforms to it and answers only those selectors, through
+`forwardInvocation:`. The JS function runs later on the JS thread, so a
+delegate method with a result returns zero (nil, 0, NO) to its caller: use it
+for notifications, not for questions the framework needs answered now. Most
+delegate properties are weak: keep the handle (a module variable, or `pin`).
+
+**Hot reload.** The JS functions behind blocks and delegates are freed with
+the context (`berrry_objc_forget_all`, next to `http_forget_all` in
+`Runtime.m`); a native block or delegate still held by UIKit then calls
+nothing.
+
+**Limits.** Only what the Objective-C runtime can see: no Swift-only APIs
+(SwiftUI, Swift structs/enums, async functions), no C functions (Core
+Graphics, Core Foundation calls), no varargs methods, fixed block shapes,
+no struct types beyond the list above. Delegate methods cannot return a value
+to their caller.
+
+**Test.** `app.objctest@full()` (`os/dev/objctest@full/index.js`, a Dev-mode
+widget) runs about 30 checks (classes, scalars, strings, arrays,
+dictionaries, NSData, structs, out-errors, exceptions, ownership, pins,
+`main()`, the `v`/`v@`/`vB` blocks and an NSCacheDelegate) and draws PASS/FAIL
+per line; Run again repeats them. The same checks run on the Mac against
+QuickJS with Foundation and AppKit standing in for UIKit (the `main()` check
+then uses NSProcessInfo; only the UIView `vB` check fails there).
+
 ## Build
 
 Requires Xcode with iOS platform support and `xcodegen` on PATH. The build
