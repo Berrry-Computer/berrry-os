@@ -6,8 +6,10 @@
 // the cart source and the cart shelf. The `forth` provider drives the same
 // machine from the shell (vibe-data forth eval|flash|step|pad|shot|...), and
 // the AI button splits the screen with an agent session in the terminal
-// (embedded app.terminal) that is told how to use it. The session is
-// remembered per app (state.agent), so the button brings the same one back.
+// (embedded app.terminal) that is told how to use it. Each cart has its own
+// session (state.agents[cart]): the button brings it back, and loading a
+// cart while the split is open switches the pane to that cart's session (it
+// never starts one by itself: an agent flashing carts would spawn agents).
 //
 // Keys (PLAY tab): arrows = d-pad, x = A, z = B, s = X, a = Y, q/w = L/R,
 // Enter = Start, Space = Select. A tapped key reads as held for KEY_FRAMES.
@@ -101,9 +103,17 @@ function uuid() {
   });
 }
 
-// The tab our session runs in, from the terminal's sessionTabs.
-function agentTab(env) {
-  var a = env.state.agent, st = env.cacheShared('sessionTabs') || {};
+// The session that belongs to a cart (state.agent was the one-per-app form).
+function agentOf(env, cart) {
+  var s = env.state;
+  if (!s.agents) s.agents = {};
+  if (s.agent) { if (!s.agents[cart]) s.agents[cart] = s.agent; s.agent = null; }
+  return s.agents[cart] || null;
+}
+
+// The tab a session runs in, from the terminal's sessionTabs.
+function agentTab(env, a) {
+  var st = env.cacheShared('sessionTabs') || {};
   if (!a) return null;
   if (st[a.key] != null) return st[a.key];
   // A codex session's key turns from codex:new:<ts> into codex:<id> once the
@@ -115,21 +125,24 @@ function agentTab(env) {
   return null;
 }
 
+function resumeAgent(env, a) {
+  // Running: the terminal switches to its tab. Gone: resumed in a new one.
+  AGENTS.handoff(env, { provider: a.provider, action: 'resume', sessionId: a.sessionId,
+    cwd: AGENTS.agentCwd(env, a.provider) || '' });
+}
+
 function openAgent(env, fresh) {
   var s = env.state, m = Forth.boot(env);
-  var a = s.agent;
+  var a = agentOf(env, m.name);
+  s.splitCart = m.name;
   if (fresh || !a) {
     var provider = AGENTS.defaultProvider(env);
     var id = provider === 'claude' ? uuid() : '';
     var ts = Date.now();
-    a = s.agent = { provider: provider, sessionId: id, key: provider + ':' + (id || 'new:' + ts), tab: null, ts: ts };
+    a = s.agents[m.name] = { provider: provider, sessionId: id, key: provider + ':' + (id || 'new:' + ts), tab: null, ts: ts };
     AGENTS.handoff(env, { provider: provider, action: 'new', sessionId: id, prompt: agentPrompt(m),
       cwd: AGENTS.agentCwd(env, provider) || '', ts: ts });
-  } else if (a.sessionId) {
-    // Running: the terminal switches to its tab. Gone: resumed in a new one.
-    AGENTS.handoff(env, { provider: a.provider, action: 'resume', sessionId: a.sessionId,
-      cwd: AGENTS.agentCwd(env, a.provider) || '' });
-  }
+  } else if (a.sessionId) resumeAgent(env, a);
   s.split = true;
 }
 
@@ -428,7 +441,7 @@ module.exports = {
   name: 'app.forthstation',
 
   init: function (env) {
-    initState(env, { tab: 'play', split: false, mute: false, hi: {}, draft: '', focus: null, agent: null, logBack: 0 });
+    initState(env, { tab: 'play', split: false, mute: false, hi: {}, draft: '', focus: null, agents: {}, logBack: 0 });
     Forth.boot(env);
   },
 
@@ -532,16 +545,23 @@ module.exports = {
       ctx.setColor(THEME.ink);
       if (W >= H) ctx.fillRect(term.x - RULE, top, RULE, H - top);
       else ctx.fillRect(0, term.y - RULE, W, RULE);
-      var bh = uiTouchSize(env, 40, { min: 36, max: 60 });
-      var a = s.agent || {}, tab = agentTab(env);
-      if (tab != null) a.tab = tab;
+      // drawButton never draws shorter than 48 / FONT.body + PAD.
+      var bh = Math.max(48, FONT.body + PAD, uiTouchSize(env, 44, { min: 40, max: 64 })) + GAP;
+      // Another cart is in the slot: show its session, if it has one.
+      var a = agentOf(env, m.name);
+      if (s.splitCart !== m.name) {
+        s.splitCart = m.name;
+        if (a && a.sessionId) resumeAgent(env, a);
+      }
+      var tab = a ? agentTab(env, a) : null;
+      if (a && tab != null) a.tab = tab;
       ctx.setFont(FONT.small);
-      var label = AGENTS.label(a.provider || AGENTS.defaultProvider(env)) +
-        (a.sessionId ? ' ' + a.sessionId.slice(0, 8) : '') + (tab != null ? '  tab ' + (tab + 1) : '');
+      var label = a ? AGENTS.label(a.provider) + ' for ' + m.name + (a.sessionId ? '  ' + a.sessionId.slice(0, 8) : '') +
+        (tab != null ? '  tab ' + (tab + 1) : '') : 'No AI session for ' + m.name;
       var bw = Math.max(64, Math.floor(term.w * 0.18));
       ctx.fillText(label, term.x + GAP, term.y + Math.floor((bh - FONT.small) / 2), term.w - bw * 2 - GAP * 4);
-      drawButton(ctx, env, 'New', term.x + term.w - bw * 2 - GAP * 2, term.y + 2, bw, bh - 4, 'ai:new');
-      drawButton(ctx, env, 'Hide', term.x + term.w - bw - GAP, term.y + 2, bw, bh - 4, 'ai:hide');
+      drawButton(ctx, env, a ? 'New' : 'Start', term.x + term.w - bw * 2 - GAP * 2, term.y + GAP / 2, bw, bh - GAP, 'ai:new', { filled: !a });
+      drawButton(ctx, env, 'Hide', term.x + term.w - bw - GAP, term.y + GAP / 2, bw, bh - GAP, 'ai:hide');
       env.render('app.terminal@full()', { x: term.x, y: term.y + bh, w: term.w, h: term.h - bh, embedded: true });
     }
 

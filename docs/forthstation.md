@@ -45,10 +45,15 @@ Each call takes about 4 s.
 
 The AI tab button splits the screen: the game on the left (top on a portrait
 screen), and the terminal (`app.terminal@full`, embedded) on the other side.
-The first time, it hands off a new session for the default agent
-(`AGENTS.defaultProvider`) with a prompt that explains `vibe-data forth`.
-The session is kept in `state.agent`; the button reopens it (resume, or a
-switch to its live tab), and New starts a fresh one.
+Every cart has its own session (`state.agents[cart]`). The first Start for
+a cart hands off a new session for the default agent
+(`AGENTS.defaultProvider`) with a prompt that names the cart and explains
+`vibe-data forth`. After that the AI button brings that session back (it
+switches to the session's live tab, or resumes it), and New replaces it.
+Loading another cart while the split is open switches the pane to that
+cart's session. A cart without one shows "No AI session for <cart>" and a
+Start button: the app never starts an agent by itself, so an agent flashing
+carts from the shell does not spawn more agents.
 
 ## Hardware notes (our choices where the web page is silent)
 
