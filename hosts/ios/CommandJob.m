@@ -9,6 +9,8 @@
 #import "ThreadDirectory.h"
 #import "VirtualPaths.h"
 #import <ios_system/ios_system.h>
+
+void BerrryRegisterSshCommands(void);  // CommandSsh.m
 #include <sys/socket.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -91,6 +93,7 @@ static void registerNativeCommands(void) {
         BerrryRegisterWasiCommands();
         BerrryRegisterRipgrepCommand();
         BerrryRegisterGhCommand();
+        BerrryRegisterSshCommands();
         BerrryRegisterLinuxCommands();
         BerrryRegisterTestbedCommand();
         BerrryRegisterNodeCommand();
