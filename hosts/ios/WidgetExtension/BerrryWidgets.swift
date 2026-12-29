@@ -1,0 +1,165 @@
+// Home Screen widget surface: shows the pictures the Berrry app rendered into
+// the app group (hosts/ios/WidgetSurface.h has the layout and the why) and
+// puts a link on each hit zone. Runs no JS: a widget extension has ~30 MB.
+import AppIntents
+import SwiftUI
+import WidgetKit
+
+private let appGroup = "group.com.berrry.os"
+
+private var surfacesDir: URL? {
+    FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)?
+        .appendingPathComponent("surfaces", isDirectory: true)
+}
+
+struct CatalogItem: Codable { let spec: String; let title: String?; let open: String? }
+
+private func catalog() -> [CatalogItem] {
+    if let dir = surfacesDir, let data = try? Data(contentsOf: dir.appendingPathComponent("catalog.json")),
+       let items = try? JSONDecoder().decode([CatalogItem].self, from: data), !items.isEmpty { return items }
+    return [CatalogItem(spec: "home.words@large", title: "Words (launcher)", open: "app.home.launcher@full")]
+}
+
+struct SurfaceEntity: AppEntity {
+    let id: String
+    let title: String
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Berrry widget"
+    static var defaultQuery = SurfaceQuery()
+    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(title)") }
+}
+
+struct SurfaceQuery: EntityQuery {
+    private func all() -> [SurfaceEntity] { catalog().map { SurfaceEntity(id: $0.spec, title: $0.title ?? $0.spec) } }
+    func entities(for identifiers: [String]) async throws -> [SurfaceEntity] { all().filter { identifiers.contains($0.id) } }
+    func suggestedEntities() async throws -> [SurfaceEntity] { all() }
+    func defaultResult() async -> SurfaceEntity? { all().first }
+}
+
+struct SurfaceIntent: WidgetConfigurationIntent {
+    static var title: LocalizedStringResource = "Berrry widget"
+    static var description = IntentDescription("Which Berrry widget this shows.")
+    @Parameter(title: "Widget") var surface: SurfaceEntity?
+}
+
+struct Zone: Codable { let id: String; let x: Double; let y: Double; let w: Double; let h: Double }
+struct Meta: Codable { let w: Double; let h: Double; let zones: [Zone] }
+
+struct SurfaceEntry: TimelineEntry {
+    let date: Date
+    let spec: String
+    let open: String
+    let image: UIImage?
+    let meta: Meta?
+}
+
+private func familyName(_ family: WidgetFamily) -> String {
+    switch family {
+    case .systemSmall: return "small"
+    case .systemMedium: return "medium"
+    case .systemExtraLarge: return "extraLarge"
+    default: return "large"
+    }
+}
+
+private func safeName(_ spec: String) -> String {
+    let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._@+-")
+    return String(spec.map { allowed.contains($0) ? $0 : "_" })
+}
+
+// Tells the app what to draw: spec and family at this widget's point size.
+private func recordWanted(spec: String, family: String, size: CGSize) {
+    guard let dir = surfacesDir else { return }
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let url = dir.appendingPathComponent("wanted.json")
+    var wanted = (try? JSONSerialization.jsonObject(with: Data(contentsOf: url))) as? [String: [Double]] ?? [:]
+    let key = "\(spec)|\(family)"
+    let value = [Double(size.width.rounded()), Double(size.height.rounded())]
+    if wanted[key] == value { return }
+    wanted[key] = value
+    if let data = try? JSONSerialization.data(withJSONObject: wanted) { try? data.write(to: url, options: .atomic) }
+}
+
+private func entry(_ configuration: SurfaceIntent, _ context: TimelineProviderContext) -> SurfaceEntry {
+    let items = catalog()
+    let spec = configuration.surface?.id ?? items.first?.spec ?? "home.words@large"
+    let open = items.first { $0.spec == spec }?.open ?? "app.home.launcher@full"
+    let family = familyName(context.family)
+    if !context.isPreview { recordWanted(spec: spec, family: family, size: context.displaySize) }
+    var image: UIImage?
+    var meta: Meta?
+    if let dir = surfacesDir {
+        let base = dir.appendingPathComponent("\(safeName(spec))-\(family)")
+        image = UIImage(contentsOfFile: base.appendingPathExtension("png").path)
+        if let data = try? Data(contentsOf: base.appendingPathExtension("json")) {
+            meta = try? JSONDecoder().decode(Meta.self, from: data)
+        }
+    }
+    return SurfaceEntry(date: Date(), spec: spec, open: open, image: image, meta: meta)
+}
+
+struct Provider: AppIntentTimelineProvider {
+    func placeholder(in context: Context) -> SurfaceEntry {
+        SurfaceEntry(date: Date(), spec: "", open: "app.home.launcher@full", image: nil, meta: nil)
+    }
+    func snapshot(for configuration: SurfaceIntent, in context: Context) async -> SurfaceEntry {
+        entry(configuration, context)
+    }
+    func timeline(for configuration: SurfaceIntent, in context: Context) async -> Timeline<SurfaceEntry> {
+        // The app reloads timelines after each render; this re-read is the
+        // fallback for a picture it wrote while the reload budget was spent.
+        Timeline(entries: [entry(configuration, context)], policy: .after(Date().addingTimeInterval(30 * 60)))
+    }
+}
+
+private func link(_ spec: String) -> URL? { URL(string: "berrry://\(spec)") }
+
+struct SurfaceView: View {
+    @Environment(\.widgetFamily) var family
+    let entry: SurfaceEntry
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                if let image = entry.image {
+                    Image(uiImage: image).resizable().frame(width: geo.size.width, height: geo.size.height)
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Berrry").font(.headline)
+                        Text("Open Berrry once to draw this widget.").font(.caption)
+                    }
+                    .foregroundColor(.white).padding()
+                }
+                // A small widget takes one link for the whole face (WidgetKit rule).
+                if family != .systemSmall, let meta = entry.meta, meta.w > 0, meta.h > 0 {
+                    let sx = geo.size.width / meta.w, sy = geo.size.height / meta.h
+                    ForEach(Array(meta.zones.enumerated()), id: \.offset) { _, zone in
+                        if zone.id.hasPrefix("app."), zone.id.contains("@"), let url = link(zone.id) {
+                            Link(destination: url) { Color.clear.contentShape(Rectangle()) }
+                                .frame(width: zone.w * sx, height: zone.h * sy)
+                                .offset(x: zone.x * sx, y: zone.y * sy)
+                        }
+                    }
+                }
+            }
+        }
+        .widgetURL(link(entry.open))
+        .containerBackground(Color.black, for: .widget)
+    }
+}
+
+struct SurfaceWidget: Widget {
+    var body: some WidgetConfiguration {
+        AppIntentConfiguration(kind: "BerrrySurface", intent: SurfaceIntent.self, provider: Provider()) { entry in
+            SurfaceView(entry: entry)
+        }
+        .configurationDisplayName("Berrry")
+        .description("A Berrry widget on the Home Screen.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
+        .contentMarginsDisabled()
+    }
+}
+
+@main
+struct BerrryWidgets: WidgetBundle {
+    var body: some Widget { SurfaceWidget() }
+}

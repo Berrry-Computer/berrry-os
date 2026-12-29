@@ -320,3 +320,52 @@ int berrry_vibe_testbed_main(int argc, char **argv) {
         return status;
     }
 }
+
+// One offscreen render for the Home Screen widget surface (WidgetSurface.m):
+// SPEC at w x h pixels and `scale`, LCD colors, the app's own state for SPEC
+// copied in (never written back), zones dumped to the log. No terminal: the
+// runner's banner and errors stay in the log files under `box`.
+int BerrrySurfaceRenderSpec(NSString *spec, int w, int h, double scale, NSString *png, NSString *box) {
+    @autoreleasepool {
+        NSString *vibe = nil;
+        NSString *jsRoot = widgetRoot(&vibe);
+        NSString *widget = resolveSpec(spec, jsRoot);
+        if (!widget) return 2;
+        NSFileManager *files = NSFileManager.defaultManager;
+        NSString *fonts = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"fonts"];
+        static dispatch_once_t fontsOnce;
+        dispatch_once(&fontsOnce, ^{
+            setenv("BERRRY_KINDLE_FONTS_DIR", fonts.fileSystemRepresentation, 0);
+            NSString *mono = [fonts stringByAppendingPathComponent:@"DroidSansMono.ttf"];
+            if ([files fileExistsAtPath:mono]) setenv("BERRRY_KINDLE_MONO_FONT", mono.fileSystemRepresentation, 0);
+        });
+        [files removeItemAtPath:box error:NULL];
+        if (![files createDirectoryAtPath:box withIntermediateDirectories:YES attributes:nil error:NULL]) return 1;
+        [files createDirectoryAtPath:png.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSString *name = [spec hasSuffix:@"()"] ? [spec substringToIndex:spec.length - 2] : spec;
+        NSString *state = [box stringByAppendingPathComponent:@"state.json"];
+        NSString *live = [documentsDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"state/%@.json", name]];
+        if ([files isReadableFileAtPath:live]) [files copyItemAtPath:live toPath:state error:NULL];
+        NSString *data = [documentsDirectory() stringByAppendingPathComponent:@"data"];
+        NSMutableArray<NSString *> *args = [NSMutableArray arrayWithObject:@"berrry-surface"];
+        if ([files fileExistsAtPath:data]) [args addObjectsFromArray:@[@"--data-root", data]];
+        NSString *font = [fonts stringByAppendingPathComponent:@"Inter-Regular.ttf"];
+        if ([files fileExistsAtPath:font]) [args addObjectsFromArray:@[@"--font", font]];
+        [args addObjectsFromArray:@[@"--stdlib", [jsRoot stringByAppendingPathComponent:@"lib/_stdlib.js"],
+                                    @"--module-root", jsRoot,
+                                    @"--w", @(w).stringValue, @"--h", @(h).stringValue,
+                                    @"--scale", [NSString stringWithFormat:@"%.2f", scale],
+                                    @"--color", @"--dump-zones", @"--no-frame-report",
+                                    @"--state", state, @"--no-restore", @"--out-png", png, widget]];
+        NSString *log = [box stringByAppendingPathComponent:@"runner.log"], *err = [box stringByAppendingPathComponent:@"runner.err"];
+        [files removeItemAtPath:png error:NULL];
+        setenv("BERRRY_PANEL_EINK", "0", 1);
+        pthread_mutex_lock(&renderLock);
+        renderJob = nil;
+        int rc = runRunner(args, log, err, box);
+        pthread_mutex_unlock(&renderLock);
+        unsetenv("BERRRY_PANEL_EINK");
+        if (rc) return rc;
+        return [[files attributesOfItemAtPath:png error:NULL] fileSize] ? 0 : 1;
+    }
+}

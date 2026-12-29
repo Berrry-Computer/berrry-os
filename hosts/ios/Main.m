@@ -18,6 +18,7 @@ void BerrryRegisterFdsCommand(void);   // CommandFds.m
 #import "MapTestFixture.h"
 #import "KeyboardInput.h"
 #import "LayerPresenter.h"
+#import "WidgetSurface.h"
 #include <dlfcn.h>
 #include <mach/mach.h>
 #include <pthread.h>
@@ -300,6 +301,8 @@ static void trace_step(int kind, double ms) {
         self.startErrorLabel = label;
         return;
     }
+    // Home Screen widget pictures (WidgetSurface.h): once the tree is up.
+    BerrryWidgetSurfaceRefresh(@"start");
     self.ready = YES;
     CGFloat scale = self.contentScaleFactor;
     [self becomeFirstResponder];
@@ -839,6 +842,8 @@ static void collect_shared(void) {
 }
 - (void)applicationDidEnterBackground:(UIApplication *)application {
     berrry_set_foreground(0);
+    // Leaving the app is when the Home Screen widget shows: redraw it.
+    BerrryWidgetSurfaceRefresh(@"background");
     keep_background = 1; keepalive_apply();
     // The save runs on the JS thread; keep the process alive until it lands.
     __block UIBackgroundTaskIdentifier task = [application beginBackgroundTaskWithExpirationHandler:^{

@@ -46,7 +46,7 @@ mkdir -p build/ios-resources/widgets build/ios-resources/fonts
 # Bundle source only. Never copy personal data, caches, credentials or state,
 # nor the Windows programs a host run fetched into data/wine/ (app.wine
 # downloads those on the device: docs/berrry-wine.md, "Windows content").
-rsync -a --delete --exclude='data/wine/' --include='*/' --include='*.js' --include='link-params' --exclude='*' \
+rsync -a --delete --exclude='data/wine/' --include='*/' --include='*.js' --include='link-params' --include='/surfaces.json' --exclude='*' \
   os/ build/ios-resources/widgets/
 # Our license and the third-party notices, in the bundle under legal/.
 rm -rf build/ios-resources/legal && mkdir -p build/ios-resources/legal
