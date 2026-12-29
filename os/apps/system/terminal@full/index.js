@@ -2142,7 +2142,8 @@ function handleTerminalInput(env, frame, ev) {
     if (hit === 'term_body' && ev && ev.kind === 'tap') {
         var touchOnly = env.system && env.system.hardwareKeyboard === false;
         var ios = env.capabilities && env.capabilities.ios;
-        var nearPrompt = env.embedded || !_termRect || (ev.touch && ev.touch.y >= _termRect.y + _termRect.h * 0.6);
+        var ty = ev.touch && ev.touch.y != null ? ev.touch.y : env.input.touch && env.input.touch.y;
+        var nearPrompt = env.embedded || !_termRect || ty == null || ty >= _termRect.y + _termRect.h * 0.6;
         if ((touchOnly || ios) && nearPrompt) {
             s.keyboardOpen = true;
             env.showKeyboard && env.showKeyboard('terminal');
@@ -2495,6 +2496,11 @@ function termTree(env, t) {
         msg = 'Press Enter to start shell';
     }
 
+    // A tap on the output (under the rows: a link row's own zone wins) is
+    // term_body: near the prompt it opens the soft keyboard
+    // (handleTerminalInput). render() registers the same zone when painted.
+    nodes.push(ui.group({ key: 'tapbody', x: 0, y: headerY, w: W, h: Math.max(1, termH),
+                          hit: 'term_body', transition: _UI_CUT }, []).enter({ opacity: 1, scale: 1 }));
     nodes.push(ui.group({ key: 'view', x: 0, y: headerY, w: W, h: Math.max(1, termH),
                           clip: { x: 0, y: 0, w: W, h: Math.max(1, termH) }, transition: _UI_CUT }, [])
                .enter({ opacity: 1, scale: 1 }));
