@@ -2450,7 +2450,7 @@ function termTree(env, t) {
     var usableH = env.h - keyboardInset;
     var pagerIndicatorH = uiCompactPagerHeight(env);
     var showPager = showTerminalPager(env, s);
-    var pagerH = showPager ? (pagerIndicatorH + GAP) : 0;
+    var pagerH = showPager ? pagerIndicatorH : 0;
     var termH = Math.max(0, usableH - headerY - pagerH);
     var cellW = cellM.width, cellH = cellM.height + TERM_CELL_LEAD;
     s._termCellH = cellH;
@@ -2523,7 +2523,7 @@ function termTree(env, t) {
     }).enter({ opacity: 1, scale: 1 }));
 
     if (showPager) {
-        var py = usableH - GAP - pagerIndicatorH;
+        var py = usableH - pagerIndicatorH;
         // ui.pagerIndicator, not a cached ui.canvas around drawPageIndicator:
         // on VSYNC the filled dot is a layer card, declared only while the
         // canvas redraws, so a deps-cached canvas left every dot empty.
@@ -2697,7 +2697,7 @@ module.exports = {
         var usableH = env.h - keyboardInset;
         var pagerIndicatorH = uiCompactPagerHeight(env);
         var showPager = showTerminalPager(env, s);
-        var pagerH = showPager ? (pagerIndicatorH + GAP) : 0;  // reserve bottom pager strip only on tall screens
+        var pagerH = showPager ? pagerIndicatorH : 0;  // reserve bottom pager strip only on tall screens
         var termH = Math.max(0, usableH - headerY - pagerH);
         ctx.setFont(TERM_FONT, 'mono');
         s._termCellH = ctx.measureText('M').height + TERM_CELL_LEAD;
@@ -2745,7 +2745,7 @@ module.exports = {
         // Tab pager: short screens keep the rows for terminal output; swipe and
         // RS+1..4 still switch tabs.
         if (showPager) {
-            drawPageIndicator(ctx, env, pos, s.tabCount, PAD, usableH - GAP - pagerIndicatorH, env.w - PAD * 2, pagerIndicatorH);
+            drawPageIndicator(ctx, env, pos, s.tabCount, PAD, usableH - pagerIndicatorH, env.w - PAD * 2, pagerIndicatorH);
         }
 
         // Overflow menu overlay — drawn last so it sits above terminal + pager.
