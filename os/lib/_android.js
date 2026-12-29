@@ -63,10 +63,13 @@ function vibratePattern(env, pattern) {
 // from the JS thread, where the window flag (FLAG_KEEP_SCREEN_ON) would need
 // the UI thread and a Java change. The pinned lock is parked in
 // cacheShared('_screenWake') so it survives a hot reload and anyone can let
-// it go; it lapses by itself after 4 h. Returns false with no Android.
+// it go; it lapses by itself after 4 h. On iOS (DIY build) it is
+// UIApplication.idleTimerDisabled through env.objc (lib/_objc.js). Returns
+// false where neither exists.
 var SCREEN_DIM_WAKE_LOCK = 6, SCREEN_WAKE_MAX_MS = 4 * 3600 * 1000;
 var _wakePending = false, _wakeOff = false;
 function keepScreenOn(env, on) {
+  if (env && !env.jni && env.objc) return require('_objc').keepScreenOn(env, on);
   if (!env || !env.jni || !env.jni.getService || !env.jni.pin || !env.cacheShared) return false;
   var held = env.cacheShared('_screenWake');
   if (!on) {

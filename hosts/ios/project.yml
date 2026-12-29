@@ -29,6 +29,9 @@ settings:
       # Claude Code host (hosts/ios/ClaudeHost, CommandClaude). Set to 0 for a
       # build without it; its sources then compile to nothing.
       - BERRRY_CLAUDE_HOST=1
+      # env.objc, the JS-to-Objective-C bridge (ObjcBridge.h): DIY builds only.
+      # A store build (BERRRY_STORE=1) and standalone apps compile it out.
+      - BERRRY_OBJC_BRIDGE=1
       # App shader layers use OpenGL ES (LayerGL.m, engine/layers/gles/).
       - GLES_SILENCE_DEPRECATION=1
       - COREVIDEO_SILENCE_GL_DEPRECATION=1
@@ -53,6 +56,7 @@ settings:
         - DEBUG=1
         - CONFIG_VERSION=\"2026-06-04\"
         - BERRRY_CLAUDE_HOST=1
+        - BERRRY_OBJC_BRIDGE=1
         - GLES_SILENCE_DEPRECATION=1
         - COREVIDEO_SILENCE_GL_DEPRECATION=1
 targets:
@@ -170,6 +174,9 @@ targets:
       - LocationProvider.m
       - LightController.h
       - LightController.m
+      # env.objc (DIY builds; BERRRY_OBJC_BRIDGE above).
+      - ObjcBridge.h
+      - ObjcBridge.m
       - NetworkStatus.h
       - NetworkStatus.m
       - ContactsProvider.h

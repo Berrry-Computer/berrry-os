@@ -17,6 +17,7 @@
 #import "LayerGL.h"
 #import "PCMPlayer.h"
 #import "VirtualPaths.h"   // BerrryUserHome
+#import "ObjcBridge.h"     // env.objc (DIY builds: BERRRY_OBJC_BRIDGE)
 #include <pthread.h>
 #include <stdatomic.h>
 
@@ -274,6 +275,9 @@ static void http_forget_all(void) {
         b->ctx = NULL;
     }
     js_generation++;
+#if BERRRY_OBJC_BRIDGE
+    berrry_objc_forget_all();   // env.objc blocks and delegates hold JS functions too
+#endif
 }
 static int down_x, down_y, dragging, touching;
 static long long down_time;
@@ -1583,6 +1587,12 @@ static void mac_term_setup(void) {
 
 void berrry_ios_install_services(JSContext *ctx, JSValue env) {
     berrry_wine_install(ctx, env);
+#if BERRRY_OBJC_BRIDGE
+    // env.objc (ObjcBridge.m): callbacks from blocks and delegates run on the
+    // JS thread, then ask for a repaint, like an env.http reply.
+    berrry_objc_install(ctx, env, ^(dispatch_block_t block) { js_post(block); },
+                        ^{ engine.pending_render = 1; });
+#endif
     if (!native_handler) return;
     JSValue system = JS_GetPropertyStr(ctx, env, "system");
     NSString *home = BerrryUserHome(); // what commands get as HOME
@@ -1878,6 +1888,8 @@ static void ios_describe(JSContext *ctx, Runner *r, JSValue system, JSValue caps
 #ifndef BERRRY_STORE
     JS_SetPropertyStr(ctx, caps, "bgAgent", JS_NewBool(ctx, 1));
 #endif
+    // env.objc: the DIY build's Objective-C bridge (ObjcBridge.h).
+    JS_SetPropertyStr(ctx, caps, "objc", JS_NewBool(ctx, BERRRY_OBJC_BRIDGE));
 }
 // UIKit points times ui_scale, and a finger on glass: a wider fling window
 // than the e-ink hosts, every move reported while dragging. UIKit sends no

@@ -56,6 +56,8 @@ terminal = p['terminal'] ? true : false
 claude = "BERRRY_CLAUDE_HOST=#{p['claudeHost'] && terminal ? 1 : 0}"
 [base['GCC_PREPROCESSOR_DEFINITIONS'], spec['settings']['configs']['Debug']['GCC_PREPROCESSOR_DEFINITIONS']].each do |defs|
   defs.map! { |d| d.to_s.start_with?('BERRRY_CLAUDE_HOST=') ? claude : d }
+  # env.objc (hosts/ios/ObjcBridge.h) is the DIY OS build's alone.
+  defs.map! { |d| d.to_s.start_with?('BERRRY_OBJC_BRIDGE=') ? 'BERRRY_OBJC_BRIDGE=0' : d }
   # Runtime.h: no terminal, no PTY, no commands (default 1 when unset).
   defs << 'BERRRY_TERMINAL=0' unless terminal
 end
