@@ -39,9 +39,8 @@ module.exports = {
 
   render(ctx, env) {
     var W = env.w, H = env.h;
-    ctx.setPaper(false);
-    ctx.clear('#000000');
-    ctx.setColor('#FFFFFF');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
     var list = words(env);
     var pad = uiPx(env, 14);
     // As many rows as fit at a readable size; a small widget shows the first few.
