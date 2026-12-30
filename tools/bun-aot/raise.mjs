@@ -43,6 +43,7 @@ import { HeapRules } from './rules-heap.mjs';
 import { guardedEntryLayouts, instanceTablePair, mergeCompressed, privateLayoutSlots, shapeWordPair } from './rules-layout.mjs';
 import { rtlibRule, rtlibPrelude } from './rules-rtlib.mjs';
 import { stropsRule, stropsPrelude } from './rules-strops.mjs';
+import { imageRule } from './rules-image.mjs';
 import { moduleTable as bunfsTable } from './bunfs.mjs';
 // the environment read once: a process.env read is a call into the host (a property lookup on a
 // native object), and the fixpoint's debug switches were read per edge per register
@@ -4224,6 +4225,7 @@ export class Raiser {
     const val = (r) => { const fe = F[r]; if (fe && fe.k === 'c') return this.constAs(fe.v, 'v', r); if (fe && fe.k === 'rt') return usedLocal(fe.alias || r); return null; };
     const set = (r, t, e) => { F0[r] = RT(t); if (emitting) { usedLocal(r); st(`${r} = ${e};`); } };
     if (stropsRule(this, name, { F, F0, val, set, fail, st, emitting, usedLocal, target, spSlot })) return;
+    if (imageRule(this, name, target, { F, F0, val, set, fail, programTable, jsConst, numText })) return;
     let m;
     // ---- a property read through an access site (name from x9's site), the object in x2 after the thunk
     if ((m = /^CallValue(Cell)?(WithoutThis)?(?:Lending)?(?:\.\w+?)*\.n(\d+)$/.exec(name))) {
