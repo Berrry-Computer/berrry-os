@@ -14,6 +14,7 @@
 import { programTable } from './raise.mjs';
 import { decode, format } from './arm64-decode.mjs';
 import { captureCarrier } from './rules-layout.mjs';
+import { tailCapturePrelude } from './rules-throws.mjs';
 const HEAP_OFF = (process.env.RAISE_HEAP_OFF || '').split(',');   // read once (off() runs per rule per instruction)
 
 const M32 = 0xffffffffn, M64 = (1n << 64n) - 1n;
