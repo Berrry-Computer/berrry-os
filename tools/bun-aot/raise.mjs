@@ -40,6 +40,7 @@ import { structureFunction, splitWebs, aliasBuiltins } from './structure.mjs';
 import { refineStub, stubRule, siteTable, stubEntryReads } from './rules-stubs.mjs';
 import { HeapRules } from './rules-heap.mjs';
 import { rtlibRule, rtlibPrelude } from './rules-rtlib.mjs';
+import { directFunctionCell, preservedSuperBase } from './rules-throws.mjs';
 import { moduleTable as bunfsTable } from './bunfs.mjs';
 // the environment read once: a process.env read is a call into the host (a property lookup on a
 // native object), and the fixpoint's debug switches were read per edge per register
@@ -4361,7 +4362,8 @@ export class Raiser {
     // v5 also names a per-register GetSuperBase thunk bare: `mov x1, xN; mov x2, #0; b BODY`, the body
     // `mov x10, x1; ...; ldur x10, [x10, #0x38]; ... ret` (the [[Prototype]] of xN -> x10; 2.1.339 f67147, a
     // derived class's default constructor)
-    if (name === 'CallOperationPreservingRegisters' && (m = this.superBaseThunk(target))) { const c = val(m); if (c === null) return fail('stub:GetSuperBase-args'); return set('x10', 'v', `Object.getPrototypeOf(${c})`); }
+    const home = preservedSuperBase(this, name, target, val);
+    if (home !== undefined) return home === null ? fail('stub:GetSuperBase-args') : set('x10', 'v', `Object.getPrototypeOf(${home})`);
     if (/->GetSuperBase$/.test(name)) { const c = val('x0'); if (c === null) return fail('stub:GetSuperBase-args'); return set('x10', 'v', `Object.getPrototypeOf(${c})`); }
     // `new Set(iterable)` / `new Map(iterable)`: x1 = the iterable
     if ((m = /->New(Set|Map)From(?:Iterable|Entries)$/.exec(name))) {
@@ -4626,18 +4628,7 @@ export class Raiser {
     // [static]; cbz xA, L` where L calls BuiltinCell#n), and that cell is the function called (2.1.339 f144:
     // Object.entries, w9 = 0x608 at 216 of the 260 sites in the first 60,000 functions)
     if (name === 'CallDirectFunction.WithFrame' && this.curCallAt !== undefined) {
-      let cell = null;
-      for (let a = this.curCallAt - 4; a > this.curCallAt - 4 * 16 && cell === null; a -= 4) {
-        const i = decode(this.img.word(a), a);
-        if (i.mnemonic !== 'cbz' || !i.sem.br) continue;
-        for (let b = i.sem.br.target, q = 0; q < 3; q++, b += 4) {
-          const j = decode(this.img.word(b), b);
-          if (j.mnemonic !== 'bl' || !j.sem.br) continue;
-          const mm = /^BuiltinCell#(\d+)$/.exec(refineStub(this, this.stubName(j.sem.br.target) || '', j.sem.br.target) || '');
-          if (mm) cell = this.cellName(+mm[1]);
-          break;
-        }
-      }
+      const cell = directFunctionCell(this, this.curCallAt, refineStub);
       // the function is the builtin's fast form, not the builtin itself: Object.entries' (w9 = 0x608) answers the
       // pairs flattened, [k0, v0, k1, v1, ..], which the caller's destructuring loop walks two at a time (canary
       // m17-clone, the same index there); descriptor directFunctions: w9 -> form
