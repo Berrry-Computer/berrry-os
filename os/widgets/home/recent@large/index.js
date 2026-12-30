@@ -23,9 +23,8 @@ module.exports = {
 
   render(ctx, env) {
     var W = env.w, H = env.h, k = uiScale(env);
-    ctx.setPaper(false);
-    ctx.clear('#000000');
-    ctx.setColor('#FFFFFF');
+    ctx.clear(THEME.bg);
+    ctx.setColor(THEME.ink);
     var pad = uiPx(env, 14);
     var list = recent(env);
     if (!list.length) {

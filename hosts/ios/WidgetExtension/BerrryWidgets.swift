@@ -124,21 +124,47 @@ struct Provider: AppIntentTimelineProvider {
 
 private func link(_ spec: String) -> URL? { URL(string: "berrry://\(spec)") }
 
+// The widget draws on Berrry's own theme; iOS's frame around it takes the
+// picture's corner color, and text iOS draws (live times) takes the ink that
+// contrasts with it. Berrry's paper palette is the default before a picture exists.
+private let paperBg = Color(red: 0xF5 / 255.0, green: 0xF0 / 255.0, blue: 0xE6 / 255.0)
+private let paperInk = Color(red: 0x2E / 255.0, green: 0x2A / 255.0, blue: 0x25 / 255.0)
+
+private func cornerColor(_ image: UIImage?) -> (bg: Color, ink: Color) {
+    guard let cg = image?.cgImage, cg.width > 4, cg.height > 4,
+          let crop = cg.cropping(to: CGRect(x: 2, y: 2, width: 1, height: 1)) else { return (paperBg, paperInk) }
+    var px = [UInt8](repeating: 0, count: 4)
+    let space = CGColorSpaceCreateDeviceRGB()
+    guard let ctx = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                              space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return (paperBg, paperInk) }
+    ctx.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+    let r = Double(px[0]) / 255, g = Double(px[1]) / 255, b = Double(px[2]) / 255
+    let light = 0.299 * r + 0.587 * g + 0.114 * b > 0.5
+    return (Color(red: r, green: g, blue: b), light ? paperInk : paperBg)
+}
+
 struct SurfaceView: View {
     @Environment(\.widgetFamily) var family
     let entry: SurfaceEntry
 
     var body: some View {
+        let colors = cornerColor(entry.image)
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
                 if let image = entry.image {
-                    Image(uiImage: image).resizable().frame(width: geo.size.width, height: geo.size.height)
+                    // A tinted or clear Home Screen would recolor the picture; keep Berrry's colors.
+                    if #available(iOSApplicationExtension 18.0, *) {
+                        Image(uiImage: image).widgetAccentedRenderingMode(.fullColor).resizable()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                    } else {
+                        Image(uiImage: image).resizable().frame(width: geo.size.width, height: geo.size.height)
+                    }
                 } else {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Berrry").font(.headline)
                         Text("Open Berrry once to draw this widget.").font(.caption)
                     }
-                    .foregroundColor(.white).padding()
+                    .foregroundColor(colors.ink).padding()
                 }
                 if let meta = entry.meta, meta.w > 0, meta.h > 0 {
                     let sx = geo.size.width / meta.w, sy = geo.size.height / meta.h
@@ -147,7 +173,7 @@ struct SurfaceView: View {
                             // iOS keeps this current ("2 min ago") between redraws.
                             Text(Date(timeIntervalSince1970: ms / 1000), style: .relative)
                                 .font(.system(size: max(9, zone.h * sy * 0.4)))
-                                .foregroundColor(Color(white: 0.6))
+                                .foregroundColor(colors.ink)
                                 .lineLimit(1).minimumScaleFactor(0.6)
                                 .multilineTextAlignment(.trailing)
                                 .frame(width: zone.w * sx, height: zone.h * sy, alignment: .trailing)
@@ -169,7 +195,7 @@ struct SurfaceView: View {
             }
         }
         .widgetURL(link(entry.open))
-        .containerBackground(Color.black, for: .widget)
+        .containerBackground(colors.bg, for: .widget)
     }
 }
 

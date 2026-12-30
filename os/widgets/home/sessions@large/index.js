@@ -29,14 +29,14 @@ module.exports = {
 
   render(ctx, env) {
     var W = env.w, H = env.h, k = uiScale(env);
-    ctx.setPaper(false);
-    ctx.clear('#000000');
+    ctx.clear(THEME.bg);
     var pad = uiPx(env, 12);
     // Search bar.
     var barH = Math.min(uiPx(env, 36), Math.floor(H * 0.28));
-    ctx.setColor('#2A2A2A');
-    ctx.fillRoundRect(pad, pad, W - pad * 2, barH, Math.floor(barH / 2));
-    ctx.setColor('#BBBBBB');
+    // Search field, drawn the way drawTextField draws one: an ink outline.
+    ctx.setColor(THEME.ink);
+    ctx.setLineWidth(Math.max(RULE, Math.round(RULE * k)));
+    ctx.strokeRect(pad, pad, W - pad * 2, barH);
     // Magnifier drawn, not a glyph (not every font has U+2315).
     var r = Math.round(barH * 0.16), cx = pad + Math.round(barH * 0.55), cy = pad + Math.round(barH * 0.46);
     ctx.setLineWidth(Math.max(2, Math.round(barH * 0.06)));
@@ -52,7 +52,7 @@ module.exports = {
     var rowH = Math.max(uiPx(env, 28), Math.min(uiPx(env, 34), Math.floor(avail / 4)));
     var rows = Math.max(0, Math.min(list.length, Math.floor(avail / rowH)));
     if (!list.length) {
-      ctx.setColor('#BBBBBB');
+      ctx.setColor(THEME.ink);
       ctx.setFont(Math.round(14 * k));
       ctx.fillText('No agent sessions yet', pad, top + uiPx(env, 8));
       return;
@@ -61,17 +61,16 @@ module.exports = {
     var timeW = Math.round(fs * 5.5);
     for (var i = 0; i < rows; i++) {
       var s = list[i], y = top + i * rowH;
-      if (i) { ctx.setColor('#333333'); ctx.fillRect(pad, y, W - pad * 2, Math.max(1, Math.round(k))); }
+      ctx.setColor(THEME.ink);
+      if (i) ctx.fillRect(pad, y, W - pad * 2, Math.max(RULE, Math.round(RULE * k / 2)));
       ctx.setFont(fs);
       var th = ctx.measureText('Ag').height, ty = y + Math.floor((rowH - th) / 2);
       // Live dot, provider, title.
       var x = pad;
-      if (s.live) { ctx.setColor('#4CD964'); ctx.fillCircle(x + Math.round(fs * 0.25), y + Math.floor(rowH / 2), Math.max(2, Math.round(fs * 0.22))); }
+      if (s.live) { ctx.fillCircle(x + Math.round(fs * 0.25), y + Math.floor(rowH / 2), Math.max(2, Math.round(fs * 0.22))); }
       x += Math.round(fs * 0.8);
-      ctx.setColor('#9A9A9A');
       ctx.fillText(s.provider, x, ty);
       x += Math.round(fs * 3.6);
-      ctx.setColor('#FFFFFF');
       ctx.fillText(s.title || '(untitled)', x, ty, Math.max(10, W - pad - timeW - x - pad));
       env.hitZone(0, y, W, rowH, link(s));
       if (s.mtime) env.hitZone(W - pad - timeW, y, timeW, rowH, 'time:' + Math.round(s.mtime));
