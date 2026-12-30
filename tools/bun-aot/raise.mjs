@@ -47,6 +47,7 @@ import { stropsRule, stropsPrelude } from './rules-strops.mjs';
 import { imageRule } from './rules-image.mjs';
 import { inlineIdioms, inlineStubReads, inlineStubRule } from './rules-inline.mjs';
 import { compressedEmptyLoad, selectEmptyCompressed, typedArrayRange, typedArrayPrelude } from './rules-untyped.mjs';
+import { directFunctionCell, preservedSuperBase } from './rules-throws.mjs';
 import { moduleTable as bunfsTable } from './bunfs.mjs';
 // the environment read once: a process.env read is a call into the host (a property lookup on a
 // native object), and the fixpoint's debug switches were read per edge per register
@@ -4368,7 +4369,8 @@ export class Raiser {
     // v5 also names a per-register GetSuperBase thunk bare: `mov x1, xN; mov x2, #0; b BODY`, the body
     // `mov x10, x1; ...; ldur x10, [x10, #0x38]; ... ret` (the [[Prototype]] of xN -> x10; 2.1.339 f67147, a
     // derived class's default constructor)
-    if (name === 'CallOperationPreservingRegisters' && (m = this.superBaseThunk(target))) { const c = val(m); if (c === null) return fail('stub:GetSuperBase-args'); return set('x10', 'v', `Object.getPrototypeOf(${c})`); }
+    const home = preservedSuperBase(this, name, target, val);
+    if (home !== undefined) return home === null ? fail('stub:GetSuperBase-args') : set('x10', 'v', `Object.getPrototypeOf(${home})`);
     if (/->GetSuperBase$/.test(name)) { const c = val('x0'); if (c === null) return fail('stub:GetSuperBase-args'); return set('x10', 'v', `Object.getPrototypeOf(${c})`); }
     // `new Set(iterable)` / `new Map(iterable)`: x1 = the iterable
     if ((m = /->New(Set|Map)From(?:Iterable|Entries)$/.exec(name))) {
@@ -4629,6 +4631,20 @@ export class Raiser {
     }
     if (name === 'BoxNumber.Double') { const fe = F.d0; return set('x10', 'v', fe && fe.k === 'c' ? numText(f64bits(fe.v)) : usedLocal('d0')); }
     if (name === 'CallDirectFunction.WithFrame') return framedDirectCall(this, { F, F0, val, set, fail });
+    // a host builtin called through the direct-function table ([x26 + table][w9]; x0 = the global object, the
+    // arguments from x1, 0 back on an exception): the code first makes sure the builtin's cell exists (`ldr xA,
+    // [static]; cbz xA, L` where L calls BuiltinCell#n), and that cell is the function called (2.1.339 f144:
+    // Object.entries, w9 = 0x608 at 216 of the 260 sites in the first 60,000 functions)
+    if (name === 'CallDirectFunction.WithFrame' && this.curCallAt !== undefined) {
+      const cell = directFunctionCell(this, this.curCallAt, refineStub);
+      // the function is the builtin's fast form, not the builtin itself: Object.entries' (w9 = 0x608) answers the
+      // pairs flattened, [k0, v0, k1, v1, ..], which the caller's destructuring loop walks two at a time (canary
+      // m17-clone, the same index there); descriptor directFunctions: w9 -> form
+      const DF = this.desc.directFunctions || {}, idx = F.x9 && F.x9.k === 'c' ? Number(F.x9.v & 0xffffffffn) : null, form = idx === null ? null : DF[idx];
+      if (!cell || (cell.kind !== 0 && cell.kind !== 3) || !form || form.builtin !== cell.name) return fail('stub:CallDirectFunction.WithFrame');
+      const a = val('x1'); if (a === null) return fail('stub:CallDirectFunction.WithFrame');
+      return set('x0', 'v', `$direct.${form.form}(${a})`);
+    }
     if (name === 'CallDirectFunction.WithHostFrame') {
       const callee = val('x4'), thisv = val('x3'), argc = F.x2, args = F.x1;
       if (!callee || !thisv || !argc || argc.k !== 'c' || !args || args.k !== 'sp') return fail('stub:CallDirect-args');

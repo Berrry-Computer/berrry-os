@@ -18,6 +18,7 @@
 // checks the refinement.
 import { decode, format } from './arm64-decode.mjs';
 import { slotName } from './bunops.mjs';
+import { guardedMethodArity } from './rules-throws.mjs';
 const FAMILY_NAMES = process.env.RAISE_FAMILY_NAMES;   // read once
 
 const reg = (o) => (o && o.t === 'reg' ? (o.k === 'sp' || o.k === 'wsp' ? 'sp' : 'x' + o.i) : null);
@@ -237,7 +238,7 @@ export function refineStub(R, name, target) {
     if (gw[0] !== 'ldur x17,[x26,#0x28]' || gw[1] !== 'cmp sp,x17' || gw[2] !== 'tst x8,x28' || gw[3] !== 'ldurb w17,[x8,#0xf]') return name;
     let n = 0;
     for (let a = target + 8; a < g; a += 4) { const t = format(decode(R.img.word(a), a)).replace(/, /g, ','), q = /^tst x([0-5]),x28$/.exec(t); if (q) n = Math.max(n, +q[1] + 1); }
-    return `CallMethodOfBuiltinClass.Inline.n${n}#${immOf(m.ops[1])}`;
+    return `CallMethodOfBuiltinClass.Inline.n${guardedMethodArity(R, gt, n, callArgc)}#${immOf(m.ops[1])}`;
   }
   if (name === 'CallOperation') {
     const t = (k) => format(decode(R.img.word(target + 4 * k), target + 4 * k)).replace(/, /g, ',');

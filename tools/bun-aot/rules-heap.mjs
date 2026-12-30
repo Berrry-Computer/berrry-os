@@ -336,7 +336,8 @@ export class HeapRules {
   }
   /** prelude text for the helpers the emitted code uses */
   prelude() {
-    if (!this.usedOffs.size) return '';
+    const captures = tailCapturePrelude(this.usesTailCaptures, this.usedOffs.size > 0);
+    if (!this.usedOffs.size) return captures;
     const tab = {};
     for (const off of [...this.usedOffs].sort((a, b) => String(a).localeCompare(String(b)))) {
       tab[off] = typeof off === 'number' ? this.fieldsAt(off).by :
@@ -356,16 +357,11 @@ export class HeapRules {
         const top = Math.max(...sc.map((x) => x[1])); c = [...new Set(sc.filter((x) => x[1] === top).map((x) => x[0]))]; }
       if (c.length === 1) n = c[0]; }
     if (n === undefined) $fb("heap word " + off + " of an object with no field there"); return n; };
-  // a closure's captures are words 2.. of its cell (an inlined call of a known closure reads them: 2.1.339's lazy module holders)
-  const $heapGet = (o, off) => (typeof o === "function" && o.$c !== undefined && off >= 16 ? o.$c[(off - 16) >> 3] : o[$heapName(o, off)]);
-  const $heapTyped = (o, key, representation) => {
+${captures}  const $heapTyped = (o, key, representation) => {
     const name = $FLD[key][$shapes.get(o)];
     if (name === undefined) $fb(representation + " heap word " + key.slice(1) + " of an object with no field there");
     return o[name];
   };
-  // and the code that made one may store a capture the closure body left to it (2.1.339 f1826: a four-register
-  // NewSlimClosure, then a store to word 6, its fifth capture)
-  const $heapSet = (o, off, v) => { if (typeof o === "function" && o.$n !== undefined && off >= 16) (o.$c ||= [])[(off - 16) >> 3] = v; else o[$heapName(o, off)] = v; };
 `;
   }
   /** pass-through argument registers of value-operator stubs (a function whose body is just
