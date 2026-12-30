@@ -40,6 +40,7 @@ import { structureFunction, splitWebs, aliasBuiltins } from './structure.mjs';
 import { refineStub, stubRule, siteTable, stubEntryReads } from './rules-stubs.mjs';
 import { HeapRules } from './rules-heap.mjs';
 import { rtlibRule, rtlibPrelude } from './rules-rtlib.mjs';
+import { inlineIdioms, inlineStubReads, inlineStubRule } from './rules-inline.mjs';
 import { moduleTable as bunfsTable } from './bunfs.mjs';
 // the environment read once: a process.env read is a call into the host (a property lookup on a
 // native object), and the fixpoint's debug switches were read per edge per register
@@ -876,6 +877,7 @@ export class Raiser {
     this.cloneIdioms(ins, idx);
     this.ownKeysIdioms(ins, idx);
     this.builderIdioms(ins, idx);
+    inlineIdioms(this, ins, idx);
     const n = ins.length, lead = new Set([0]);
     const tgt = (i) => (i.sem.br && i.sem.br.target !== undefined ? i.sem.br.target : null);
     ins.forEach((i, k) => {
@@ -1197,7 +1199,7 @@ export class Raiser {
     // RAISE_SUMM_CACHE=FILE: load the summaries from FILE when it exists, else compute and save them
     // Increment the version when summary rules change, including stub operand reads.
     const cache = ENV.RAISE_SUMM_CACHE;
-    const version = 1;
+    const version = 2;
     if (cache && fs.existsSync(cache)) {
       const saved = JSON.parse(fs.readFileSync(cache, 'utf8'));
       if (saved.version === version && saved.build === this.img.buildId) {
@@ -1275,7 +1277,8 @@ export class Raiser {
             for (let a = 0; a < 8; a++) if (!local.has('x' + a)) use.add('x' + a);
             local.add('x0'); def.add('x0'); continue;
           }
-          const stubArgs = br && br.kind === 'call' && !this.startSet.has(br.target) ? [...stubReads(this.stubName(br.target)), ...stubEntryReads(this, br.target), ...this.heap.stubReads(this.stubName(br.target))] : [];
+          const sn = br?.kind === 'call' && !this.startSet.has(br.target) ? this.stubName(br.target) : null;
+          const stubArgs = sn ? [...stubReads(sn), ...stubEntryReads(this, br.target), ...this.heap.stubReads(sn), ...inlineStubReads(this, sn, br.target)] : [];
           for (const r of [...i.sem.reads, ...stubArgs]) { const g = r.startsWith('v') ? 'd' + r.slice(1) : r; if (/^[xd]\d+$/.test(g) && !local.has(g) && !CALLEE_SAVED.has(g) && g !== 'x16' && g !== 'x17') use.add(g); }
           for (const r of i.sem.writes) { const g = r.startsWith('v') ? 'd' + r.slice(1) : r; if (/^[xd]\d+$/.test(g)) { local.add(g); if (!CALLEE_SAVED.has(g)) def.add(g); } }
           // a stub's result (x0) may be what the function returns (a body that ends in a concatenation):
@@ -5701,6 +5704,7 @@ export class Raiser {
       return set('x0', 'v', `$closure(${this.closureId(Number(fe.v))}${cv.length ? `, [${cv.join(', ')}]` : ''})`);
     }
     if (stubRule(this, name, { F, F0, val, set, fail, st, emitting, usedLocal, target })) return;
+    if (inlineStubRule(this, name, { val, set, fail, target })) return;
     if (this.heap.stub({ name, F, F0, val, set, st, usedLocal, emitting })) return;   // rules-heap.mjs: value arithmetic stubs
     if (rtlibRule(this, name, { F, F0, val, set, fail, st, emitting, usedLocal })) return;   // rules-rtlib.mjs: the JS runtime library
     fail('stub:' + name.replace(/#\d+$/, '#N'));
