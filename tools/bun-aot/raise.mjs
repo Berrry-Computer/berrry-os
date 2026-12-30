@@ -38,6 +38,7 @@ import { decode, format } from './arm64-decode.mjs';
 import { stubKind, slotName } from './bunops.mjs';
 import { structureFunction, splitWebs, aliasBuiltins } from './structure.mjs';
 import { refineStub, stubRule, siteTable, stubEntryReads } from './rules-stubs.mjs';
+import { framedDirectCall } from './rules-calls.mjs';
 import { HeapRules } from './rules-heap.mjs';
 import { rtlibRule, rtlibPrelude } from './rules-rtlib.mjs';
 import { moduleTable as bunfsTable } from './bunfs.mjs';
@@ -290,7 +291,7 @@ const meetReturn = (a, b) => {
   return typeof shapes[0] === 'number' && shapes.every((s) => s === shapes[0])
     ? { t: 'v', guardedShape: shapes[0] } : null;
 };
-const spillFact = (f) => { if (!f) return RT('?'); const r = RT(f.t); for (const k of ['shape', 'coll', 'isStr', 'str', 'callee', 'cptr', 'deferredMethod', 'ta', 'gs', 'big', 'optionalDouble']) if (f[k] !== undefined) r[k] = f[k]; return r; };
+const spillFact = (f) => { if (!f) return RT('?'); const r = RT(f.t); for (const k of ['shape', 'coll', 'isStr', 'str', 'callee', 'cptr', 'deferredMethod', 'ta', 'gs', 'big', 'optionalDouble', 'directDescriptors']) if (f[k] !== undefined) r[k] = f[k]; return r; };
 const spSlot = (off) => `s${off < 0 ? 'm' + -off : off}`;
 
 /** argument registers a stub rule reads that the caller may never write itself (it passes them through) */
@@ -1914,6 +1915,7 @@ export class Raiser {
             if (sf && sf.isStr) F[d].isStr = true;
             if (sf && sf.cptr) F[d].cptr = true;     // a compressed cell pointer (decoded later against x25)
             if (sf?.deferredMethod) F[d].deferredMethod = true;
+            if (!isW(o[0]) && sf?.directDescriptors) F[d].directDescriptors = true;
             if (sf && sf.ctorProto) F[d].ctorProto = true;   // GetConstructPrototype's answer (AllocateInstance's prototype)
             if (sf && typeof sf.staticOff === 'number') F[d].staticOff = sf.staticOff;   // a copy-on-write literal's storage moved to x11 (2.1.339 f1603)
             continue;
@@ -4621,31 +4623,7 @@ export class Raiser {
       return set('x10', 'v', usedLocal(fe.alias || 'x10'));
     }
     if (name === 'BoxNumber.Double') { const fe = F.d0; return set('x10', 'v', fe && fe.k === 'c' ? numText(f64bits(fe.v)) : usedLocal('d0')); }
-    // a host builtin called through the direct-function table ([x26 + table][w9]; x0 = the global object, the
-    // arguments from x1, 0 back on an exception): the code first makes sure the builtin's cell exists (`ldr xA,
-    // [static]; cbz xA, L` where L calls BuiltinCell#n), and that cell is the function called (2.1.339 f144:
-    // Object.entries, w9 = 0x608 at 216 of the 260 sites in the first 60,000 functions)
-    if (name === 'CallDirectFunction.WithFrame' && this.curCallAt !== undefined) {
-      let cell = null;
-      for (let a = this.curCallAt - 4; a > this.curCallAt - 4 * 16 && cell === null; a -= 4) {
-        const i = decode(this.img.word(a), a);
-        if (i.mnemonic !== 'cbz' || !i.sem.br) continue;
-        for (let b = i.sem.br.target, q = 0; q < 3; q++, b += 4) {
-          const j = decode(this.img.word(b), b);
-          if (j.mnemonic !== 'bl' || !j.sem.br) continue;
-          const mm = /^BuiltinCell#(\d+)$/.exec(refineStub(this, this.stubName(j.sem.br.target) || '', j.sem.br.target) || '');
-          if (mm) cell = this.cellName(+mm[1]);
-          break;
-        }
-      }
-      // the function is the builtin's fast form, not the builtin itself: Object.entries' (w9 = 0x608) answers the
-      // pairs flattened, [k0, v0, k1, v1, ..], which the caller's destructuring loop walks two at a time (canary
-      // m17-clone, the same index there); descriptor directFunctions: w9 -> form
-      const DF = this.desc.directFunctions || {}, idx = F.x9 && F.x9.k === 'c' ? Number(F.x9.v & 0xffffffffn) : null, form = idx === null ? null : DF[idx];
-      if (!cell || (cell.kind !== 0 && cell.kind !== 3) || !form || form.builtin !== cell.name) return fail('stub:CallDirectFunction.WithFrame');
-      const a = val('x1'); if (a === null) return fail('stub:CallDirectFunction.WithFrame');
-      return set('x0', 'v', `$direct.${form.form}(${a})`);
-    }
+    if (name === 'CallDirectFunction.WithFrame') return framedDirectCall(this, { F, F0, val, set, fail });
     if (name === 'CallDirectFunction.WithHostFrame') {
       const callee = val('x4'), thisv = val('x3'), argc = F.x2, args = F.x1;
       if (!callee || !thisv || !argc || argc.k !== 'c' || !args || args.k !== 'sp') return fail('stub:CallDirect-args');
