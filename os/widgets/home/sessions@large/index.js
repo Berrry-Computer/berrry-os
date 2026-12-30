@@ -35,7 +35,7 @@ module.exports = {
     var barH = Math.min(uiPx(env, 36), Math.floor(H * 0.28));
     // Search field, drawn the way drawTextField draws one: an ink outline.
     ctx.setColor(THEME.ink);
-    ctx.setLineWidth(Math.max(RULE, Math.round(RULE * k)));
+    ctx.setLineWidth(Math.max(1, Math.round(k))); // 1 pt: RULE (3 pt) is heavy at widget size
     ctx.strokeRect(pad, pad, W - pad * 2, barH);
     // Magnifier drawn, not a glyph (not every font has U+2315).
     var r = Math.round(barH * 0.16), cx = pad + Math.round(barH * 0.55), cy = pad + Math.round(barH * 0.46);
@@ -62,7 +62,7 @@ module.exports = {
     for (var i = 0; i < rows; i++) {
       var s = list[i], y = top + i * rowH;
       ctx.setColor(THEME.ink);
-      if (i) ctx.fillRect(pad, y, W - pad * 2, Math.max(RULE, Math.round(RULE * k / 2)));
+      if (i) ctx.fillRect(pad, y, W - pad * 2, Math.max(1, Math.round(k)));
       ctx.setFont(fs);
       var th = ctx.measureText('Ag').height, ty = y + Math.floor((rowH - th) / 2);
       // Live dot, provider, title.
