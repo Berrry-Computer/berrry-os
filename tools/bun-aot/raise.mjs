@@ -40,6 +40,7 @@ import { structureFunction, splitWebs, aliasBuiltins } from './structure.mjs';
 import { refineStub, stubRule, siteTable, stubEntryReads } from './rules-stubs.mjs';
 import { HeapRules } from './rules-heap.mjs';
 import { rtlibRule, rtlibPrelude } from './rules-rtlib.mjs';
+import { stropsRule, stropsPrelude } from './rules-strops.mjs';
 import { moduleTable as bunfsTable } from './bunfs.mjs';
 // the environment read once: a process.env read is a call into the host (a property lookup on a
 // native object), and the fixpoint's debug switches were read per edge per register
@@ -1456,7 +1457,7 @@ export class Raiser {
               const a0 = base.off + (mem.post ? 0 : mem.disp);
               const regs = [rk(o[0]), rk(o[1])];
               regs.forEach((r, j) => {
-                const slot = `s${a0 + 8 * j < 0 ? 'm' + -(a0 + 8 * j) : a0 + 8 * j}`;
+                const slot = spSlot(a0 + (isW(o[0]) ? 4 : 8) * j);
                 if (r === 'x29' || r === 'x30') { if (m === 'stp') F['@' + slot] = F[r]; else if (F['@' + slot]) F[r] = F['@' + slot]; return; }   // frame link: deleted (facts restored)
                 if (m === 'stp') { F['@' + slot] = F[r] && F[r].k !== 'rt' ? F[r] : spillFact(F[r]); if (!F[r] || F[r].k === 'rt') { usedLocal(slot); st(`${slot} = ${usedLocal(r)};`); } }
                 else { const sf = F['@' + slot]; if (sf && sf.k !== 'rt') F[r] = sf; else { F[r] = sf ? { ...sf } : RT('?'); if (emitting) { usedLocal(r); st(`${r} = ${usedLocal(slot)};`); } } }
@@ -4229,6 +4230,7 @@ export class Raiser {
     const F = this.thunkFacts(target, F0);   // read the arguments through the thunk; results go to F0
     const val = (r) => { const fe = F[r]; if (fe && fe.k === 'c') return this.constAs(fe.v, 'v', r); if (fe && fe.k === 'rt') return usedLocal(fe.alias || r); return null; };
     const set = (r, t, e) => { F0[r] = RT(t); if (emitting) { usedLocal(r); st(`${r} = ${e};`); } };
+    if (stropsRule(this, name, { F, F0, val, set, fail, st, emitting, usedLocal, target, spSlot })) return;
     let m;
     // ---- a property read through an access site (name from x9's site), the object in x2 after the thunk
     if ((m = /^CallValue(Cell)?(WithoutThis)?(?:Lending)?(?:\.\w+?)*\.n(\d+)$/.exec(name))) {
@@ -6212,7 +6214,7 @@ ${this.heap.prelude()}  const G = {};
   // a value the raiser could not build (a data node of an unknown kind): it is not null, and any other use is the fallback
   const $opaque = (why) => new Proxy({}, { get(t, k) { if (k === Symbol.toPrimitive || k === "then") return undefined; $fb(why); }, set() { $fb(why); }, has() { $fb(why); }, ownKeys() { $fb(why); }, getPrototypeOf() { $fb(why); } });
   const $wide = (bits) => undefined;
-${this.rtlibUsed ? rtlibPrelude() : ''}  // ++ / -- on any value: ToNumeric, then one step (a BigInt steps by 1n)
+${this.rtlibUsed ? rtlibPrelude() : ''}${this.stropsUsed ? stropsPrelude : ''}  // ++ / -- on any value: ToNumeric, then one step (a BigInt steps by 1n)
   const $bigLen = (v) => { if (v < 0n) v = -v; let n = 0; while (v) { v >>= 64n; n++; } return n; };
   const $templates = new Map();
   const $template = (site, cooked, raw) => {
