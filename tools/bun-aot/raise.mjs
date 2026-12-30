@@ -39,6 +39,7 @@ import { stubKind, slotName } from './bunops.mjs';
 import { structureFunction, splitWebs, aliasBuiltins } from './structure.mjs';
 import { refineStub, stubRule, siteTable, stubEntryReads } from './rules-stubs.mjs';
 import { HeapRules } from './rules-heap.mjs';
+import { guardedEntryLayouts, instanceTablePair, mergeCompressed, privateLayoutSlots, shapeWordPair } from './rules-layout.mjs';
 import { rtlibRule, rtlibPrelude } from './rules-rtlib.mjs';
 import { moduleTable as bunfsTable } from './bunfs.mjs';
 // the environment read once: a process.env read is a call into the host (a property lookup on a
@@ -1380,6 +1381,7 @@ export class Raiser {
     // 10381 and calls f1960, which fills its fields): x0 has that layout (argument facts 'A', meet over callers)
     if (!gen && init.x0 && !init.x0.shape && !this.heap.off('arg-shapes')) { const ash = this.dep('A' + f, this.argShapeOf(f)); if (typeof ash === 'number' && this.layoutFields(ash)) { init.x0 = { k: 'rt', t: 'v', shape: ash }; if (this.privateLayout(ash)) init.x0.priv = true; } }
     if (init.x0 && !init.x0.shape) { const esh = this.entryShape(f); if (esh !== null) { init.x0 = { k: 'rt', t: 'v', shape: esh }; if (this.privateLayout(esh)) init.x0.priv = true; } }
+    if (init.x0 && !init.x0.shape) { const shapes = guardedEntryLayouts(this, f); if (shapes) init.x0 = { ...RT('v'), guardedShape: shapes }; }
     init[ncm] = { k: 'c', v: (BigInt(this.desc.jsvalue.numberTag) | 2n) & M64 };
     if (ENV.RAISE_NTC !== "0") init[this.desc.registers.numberTag] = { k: "c", v: BigInt(this.desc.jsvalue.numberTag) & M64 };
     entryFacts[0] = init;
@@ -1406,7 +1408,7 @@ export class Raiser {
         else if ((!a || !b) && k.startsWith('@S')) continue;
         else if ((a && a.k !== 'rt' && a.k !== 'c') || (b && b.k !== 'rt' && b.k !== 'c')) R[k] = { k: 'conflict' };
         else { if (a && a.shapeOf) (cand || (cand = [])).push(k); R[k] = RT((a && a.k === 'rt' ? a.t : null) || (b && b.k === 'rt' ? b.t : null) || '?'); if (a && b && a.coll && b.coll) R[k].coll = true; if (a && b && a.big && b.big) R[k].big = true; if (a && b && a.str && b.str) R[k].str = true; if (a && b && a.ta && b.ta) R[k].ta = true;
-          if (a?.cptr && b?.cptr) R[k].cptr = true;
+          if (a?.cptr || b?.cptr) Object.assign(R[k], mergeCompressed(a, b));
           if (a?.deferredMethod && b?.deferredMethod) R[k].deferredMethod = true;
           else if ((a?.optionalDouble || b?.optionalDouble) && a?.t === b?.t) R[k].optionalDouble = true;
           // one object of either path's shape (a merge after a shape guard): the union of the shapes
@@ -1472,6 +1474,8 @@ export class Raiser {
               } }
             if (m === 'ldp' && F[rk(mem.base)] && F[rk(mem.base)].k === 'rt' && F[rk(mem.base)].t === 'en' && isW(o[0]) && this.desc.enumerator && [0, 4].every((q) => { const wd = this.desc.enumerator.words[(mem.disp || 0) + q]; return wd && wd !== 'end' && wd !== 'names'; })) { F[rk(o[0])] = { k: 'c', v: 0n }; F[rk(o[1])] = { k: 'c', v: 0n }; continue; }
             if (this.fieldAccess(m === 'ldp', [rk(o[0]), rk(o[1])], [isW(o[0]), isW(o[1])], rk(mem.base), F, mem.disp || 0, isW(o[0]) ? 4 : 8, setRt, st, usedLocal, i.writeback)) continue;
+            if (shapeWordPair(this, m, o, i, mem, rk(mem.base), F, setRt, st, usedLocal)) continue;
+            if (instanceTablePair(this, m, o, i, mem, F[rk(mem.base)], setRt)) continue;
             if (this.heap.memPair({ m, o, F, i, mem, setRt, st, usedLocal })) continue;
             fail('mem:pair-heap'); if (ENV.RAISE_DEBUG && emitting) console.error('  pair base', rk(mem.base), JSON.stringify(F[rk(mem.base)])); continue;
           }
@@ -2356,7 +2360,7 @@ export class Raiser {
       }
       if (CBR.has(m) && flags?.immediateCheck) {
         const { reg, fact } = flags.immediateCheck;
-        const objectEdge = flags.b === 'null' ? { eq: 'fall', ne: 'taken' }[last.cc]
+        const objectEdge = flags.kind === 'eq' ? { eq: 'fall', ne: 'taken' }[last.cc]
           : { ls: 'fall', hi: 'taken' }[last.cc];
         if (objectEdge && F[reg] === fact) {
           const edge = objectEdge;
@@ -3269,16 +3273,6 @@ export class Raiser {
     this.privLayoutCache.set(shape, r);
     return r;
   }
-  /** slot offset -> {k: FieldData index, rep} of a private-field layout */
-  privateSlots(shape) {
-    this.privSlotCache ||= new Map();
-    if (this.privSlotCache.has(shape)) return this.privSlotCache.get(shape);
-    const T = this.desc.programTables || {}, lays = programTable(this.img, T.layoutsIndex), img = this.img, M = new Map();
-    const L = img.off + img.sections.ProgramTables[0] + img.u32(lays.at + 4 * shape), nf = img.dv.getUint16(L + 16, true);
-    for (let k = 0; k < nf; k++) { const w = img.u32(L + T.layoutDataSize + 12 * k + 8); M.set(w & 0xffffff, { k, rep: w >>> 24 }); }
-    this.privSlotCache.set(shape, M);
-    return M;
-  }
   /** a method kept in an object literal's layout (SlotData representation 0x12, 2.1.339 f17's option table): a
    *  u32 word at the field's slot (0 when made) and the scope cell it closes over, compressed (>> 3), in the
    *  unnamed slot 4 bytes after it. The layout's operand words after its FieldData give the closure: the word
@@ -3634,8 +3628,9 @@ export class Raiser {
       }
       // a private-field layout (privateLayout) the code laid out here: FieldData k at its slot is ($priv) index k
       // of the class token; field 0 holds the token itself, so storing it names the token for the rest
-      if (typeof shape === 'number' && this.privateLayout(shape)) {
-        const ps = this.privateSlots(shape).get(off), r = regs[k], k2 = ps && ps.k, dbl = ps && [9, 10].includes(ps.rep);
+      const ps = this.privateLayout(shape) ? privateLayoutSlots(this, shape).get(off) : null;
+      if (ps) {
+        const r = regs[k], k2 = ps.k, dbl = [9, 10].includes(ps.rep);
         // an int64 slot (rep 8, a whole word): the integer itself
         if (ps && ps.rep === 8 && !ws[k] && !r.startsWith('d')) {
           if (isLoad) { plan.push({ priv: k2, r, t: 'i' }); continue; }
@@ -3729,16 +3724,12 @@ export class Raiser {
       plan.push({ r, t, name: f.name, e, gs: !isLoad && F[r] && F[r].gs, off, sf: !isLoad ? F[r] : undefined, sent, optionalDouble });
     }
     const obj = usedLocal(br);
-    if (plan.some((p) => p && p.priv !== undefined)) {
-      if (plan.some((p) => p && p.priv === undefined)) return false;
-      // field 0 (the token) first: it names the token the object's other private slots are kept under
-      for (const p of [...plan.filter((q) => q.priv === 0), ...plan.filter((q) => q.priv !== 0)]) {
-        if (p.e === undefined) { setRt(p.r, p.t, p.low ? `$vlow($privAt(${obj}, ${p.priv}))` : `$privAt(${obj}, ${p.priv})`); if (p.c3) Object.assign(F[p.r], { cptr: true, c3: true }); } else st(`$privAt(${obj}, ${p.priv}, ${p.e});`);
-      }
-      return true;
-    }
     for (const p of plan) {
       if (!p) continue;
+      if (p.priv !== undefined) {
+        if (p.e === undefined) { setRt(p.r, p.t, p.low ? `$vlow($privAt(${obj}, ${p.priv}))` : `$privAt(${obj}, ${p.priv})`); if (p.c3) Object.assign(F[p.r], { cptr: true, c3: true }); } else st(`$privAt(${obj}, ${p.priv}, ${p.e});`);
+        continue;
+      }
       if (p.shapeTo !== undefined) { if (base.shape !== p.shapeTo) st(`$shapes.set(${obj}, ${p.shapeTo});`); F[br] = { ...F[br], shape: p.shapeTo }; continue; }
       if (p.capw !== undefined) { st(`$capw(${obj}, ${p.capw}, ${p.e});`); continue; }
       if (p.scopeSlot !== undefined) {

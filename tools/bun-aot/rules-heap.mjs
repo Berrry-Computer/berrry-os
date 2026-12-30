@@ -13,6 +13,7 @@
 
 import { programTable } from './raise.mjs';
 import { decode, format } from './arm64-decode.mjs';
+import { captureCarrier } from './rules-layout.mjs';
 const HEAP_OFF = (process.env.RAISE_HEAP_OFF || '').split(',');   // read once (off() runs per rule per instruction)
 
 const M32 = 0xffffffffn, M64 = (1n << 64n) - 1n;
@@ -322,7 +323,7 @@ export class HeapRules {
     if (moves[0][0] === 'cap') {   // the callee object the generic entry reads its captures from
       const caps = [];
       for (const [, dst, c] of moves) { const f = F[dst]; caps[c] = f && f.k === 'rt' ? usedLocal(dst) : f && f.k === 'c' ? this.R.constAs(f.v, 'v', dst) : 'undefined'; }
-      st(`${usedLocal('x10')} = { $c: [${Array.from(caps, (e) => e || 'undefined').join(', ')}] };`);
+      st(`${usedLocal('x10')} = ${captureCarrier(Array.from(caps, (e) => e || 'undefined'))};`);
       F.x10 = { k: 'rt', t: 'v' };
       this.hit('tail:capture-entry');
       return;
