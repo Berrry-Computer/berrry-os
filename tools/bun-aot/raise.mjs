@@ -39,6 +39,7 @@ import { stubKind, slotName } from './bunops.mjs';
 import { structureFunction, splitWebs, aliasBuiltins } from './structure.mjs';
 import { refineStub, stubRule, siteTable, stubEntryReads } from './rules-stubs.mjs';
 import { HeapRules } from './rules-heap.mjs';
+import { rtlibRule, rtlibPrelude } from './rules-rtlib.mjs';
 import { moduleTable as bunfsTable } from './bunfs.mjs';
 // the environment read once: a process.env read is a call into the host (a property lookup on a
 // native object), and the fixpoint's debug switches were read per edge per register
@@ -4822,6 +4823,20 @@ export class Raiser {
     // v5 bare `LengthIs` (2.1.339 f107547): the length it tests is the first `cmp w9, #N` of its body
     if (name === 'LengthIs') { for (let a = target, k = 0; k < 16; k++, a += 4) { const i = decode(this.img.word(a), a); if (i.mnemonic === 'cmp' && rk(i.ops[0]) === 'x9' && i.ops[1].t === 'imm') { name = 'LengthIs.n' + Number(i.ops[1].v); break; } } }
     if ((m = /^LengthIs\.n(\d+)$/.exec(name))) { const v = val('x0'); if (v === null) return fail('stub:LengthIs-args'); this.stubFlags = { kind: 'bool', eqTrue: `${v}.length === ${m[1]}` }; return; }   // a capacity hint
+    // operationAOTStringReplaceString / ...ReplaceAllString (Instance, string x1, search x2, replacement x3): the
+    // String.prototype.replace / replaceAll of a string pattern, `$` substitutions included -> x0
+    if ((m = /->StringReplace(All)?String$/.exec(name))) {
+      const s = val('x1'), q = val('x2'), r = val('x3');
+      if (s === null || q === null || r === null) return fail('stub:StringReplaceString-args');
+      return set('x0', 'v', `$str(${s}).${m[1] ? 'replaceAll' : 'replace'}($str(${q}), $str(${r}))`);
+    }
+    // operationAOTStringHasAt (Instance, string x1, other x2, w3 = position): other stands at that position of the
+    // string (false for a negative position or one past the room left) -> x0 = 0 / 1
+    if (/->StringHasAt$/.test(name)) {
+      const s = val('x1'), o = val('x2'), p = val('x3');
+      if (s === null || o === null || p === null) return fail('stub:StringHasAt-args');
+      return set('x0', 'w', `((${p} | 0) >= 0 && $str(${s}).startsWith($str(${o}), ${p} | 0) ? 1 : 0)`);
+    }
     if (/->StringSplitString$/.test(name)) {
       const sv = val('x1'), sep = val('x2'), lim = F.x3 && F.x3.k === 'c' ? Number(BigInt.asIntN(32, F.x3.v)) : null;
       if (sv === null || sep === null) return fail('stub:StringSplitString-args');
@@ -5687,6 +5702,7 @@ export class Raiser {
     }
     if (stubRule(this, name, { F, F0, val, set, fail, st, emitting, usedLocal, target })) return;
     if (this.heap.stub({ name, F, F0, val, set, st, usedLocal, emitting })) return;   // rules-heap.mjs: value arithmetic stubs
+    if (rtlibRule(this, name, { F, F0, val, set, fail, st, emitting, usedLocal })) return;   // rules-rtlib.mjs: the JS runtime library
     fail('stub:' + name.replace(/#\d+$/, '#N'));
     for (const r of ['x0', 'x1', 'd0']) F0[r] = RT('?');
   }
@@ -6196,7 +6212,7 @@ ${this.heap.prelude()}  const G = {};
   // a value the raiser could not build (a data node of an unknown kind): it is not null, and any other use is the fallback
   const $opaque = (why) => new Proxy({}, { get(t, k) { if (k === Symbol.toPrimitive || k === "then") return undefined; $fb(why); }, set() { $fb(why); }, has() { $fb(why); }, ownKeys() { $fb(why); }, getPrototypeOf() { $fb(why); } });
   const $wide = (bits) => undefined;
-  // ++ / -- on any value: ToNumeric, then one step (a BigInt steps by 1n)
+${this.rtlibUsed ? rtlibPrelude() : ''}  // ++ / -- on any value: ToNumeric, then one step (a BigInt steps by 1n)
   const $bigLen = (v) => { if (v < 0n) v = -v; let n = 0; while (v) { v >>= 64n; n++; } return n; };
   const $templates = new Map();
   const $template = (site, cooked, raw) => {

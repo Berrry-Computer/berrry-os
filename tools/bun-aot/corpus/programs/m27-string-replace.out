@@ -1,0 +1,6 @@
+a+b-c a+b+c !a-b-c !a!-!b!-!c! a-b-c a-b-c a-b-c a-b-c a--b-c a--b--c a-a-|-c-c a-a-|-c-c 
++- ++ !-- !-!-! -- -- -- -- --- ---- -- -- 
+  ! !         
+x x !x !x! x x x x x x x x 
+path/to/file path/to/file !path/to/file !p!a!t!h!/!t!o!/!f!i!l!e! path\to/file path\to\file path/to/file path/to/file path/to/file path/to/file path/to/file path/to/file 
+café+café café+café !café-café !c!a!f!é!-!c!a!f!é! café-café café-café tea-café tea-tea café--café café--café café-café café-café 
