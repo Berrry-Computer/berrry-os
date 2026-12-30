@@ -46,6 +46,7 @@ import { rtlibRule, rtlibPrelude } from './rules-rtlib.mjs';
 import { stropsRule, stropsPrelude } from './rules-strops.mjs';
 import { imageRule } from './rules-image.mjs';
 import { inlineIdioms, inlineStubReads, inlineStubRule } from './rules-inline.mjs';
+import { compressedEmptyLoad, selectEmptyCompressed, typedArrayRange, typedArrayPrelude } from './rules-untyped.mjs';
 import { moduleTable as bunfsTable } from './bunfs.mjs';
 // the environment read once: a process.env read is a call into the host (a property lookup on a
 // native object), and the fixpoint's debug switches were read per edge per register
@@ -1884,6 +1885,7 @@ export class Raiser {
             if (/^(ldu?rb|stu?rb)$/.test(m) && !mem.index && this.boolField(isLoad, d, br, F, mem.disp || 0, setRt, st, usedLocal)) continue;
             if (['ldr', 'ldur', 'str', 'stur'].includes(m) && this.fieldAccess(isLoad, [d], [isW(o[0])], br, F, mem.disp || 0, 8, setRt, st, usedLocal, i.writeback)) continue;
             if (this.heap.mem({ m, o, F, d, i, mem, br, base, isLoad, setRt, st, usedLocal, ins: c.ins, k })) continue;
+            if (isLoad && compressedEmptyLoad(this, { i, F, d, mem, br, base, setRt, usedLocal, ins: c.ins, k, end: B.e })) continue;
             // A function identity guard compares the cell's word at +0x24 with a compiled closure word.
             // With image-wide closure numbers we can look up that word on the raised function.
             if (isLoad && isW(o[0]) && (mem.disp || 0) === 0x24 && !mem.index && base && base.k === 'rt' && base.t === 'v' && !this.heap.off('code-identity')) {
@@ -2284,6 +2286,7 @@ export class Raiser {
           if (m === 'ldr' || m === 'ldur') { /* handled above */ }
           // ---- compares
           if (m === 'cmp' || m === 'cmn' || m === 'tst' || m === 'fcmp' || m === 'fcmpe') {
+            if (m === 'tst' && k < B.e && selectEmptyCompressed(this, i, c.ins[k + 1], F, setRt, usedLocal)) { flags = null; k++; continue; }
             flags = this.heap.preCompare({ m, o, F, usedLocal }) || this.compare(m, o, F, usedLocal) || this.heap.compare({ m, o, F, usedLocal, R: this });
             if (flags) { const sr = this.heap.shapeCompare(m, o, F); if (sr) flags = { ...flags, shapeRange: sr }; const cc = this.heap.orderedFlags({ m, o, F, usedLocal }); if (cc) flags = { ...flags, cc }; }
             if (!flags) { fail("cmp:untyped"); if (ENV.RAISE_DEBUG && emitting) console.error("  facts", JSON.stringify([F[rk(o[0])], o[1].t === "reg" ? F[rk(o[1])] : o[1]], (k, v) => typeof v === "bigint" ? v.toString(16) : v)); }
@@ -2870,6 +2873,8 @@ export class Raiser {
       const t = flags.v;
       const isStr = `typeof ${t} === "string"`, isObj = `$isObject(${t})`;
       if (flags.sub !== undefined) {
+        const typed = typedArrayRange(flags, cc, ty);
+        if (typed !== null) return typed;
         // JSType - array < 2: an array or a derived array
         if (flags.sub === ty.array && flags.c === 2 && (cc === 'lo' || cc === 'hs')) return cc === 'lo' ? `Array.isArray(${t})` : `!Array.isArray(${t})`;
         // a callable JSType range (JSFunction .. NullSetterFunction, the slim closures): a host function
@@ -6115,7 +6120,7 @@ export class Raiser {
 // raised by tools/bun-aot/raise.mjs
 ${this.opts.lib ? '' : '('}function () {
 ${ovSet.size ? '  const $O = [];\n' : ''}${overflow.join('')}  const K = ${JSON.stringify(this.K)};
-${this.heap.prelude()}  const G = {};
+${this.heap.prelude()}${typedArrayPrelude}  const G = {};
   const $glob = globalThis;
   // host intrinsics with no global path, named as Bun's builtin table names them (%X%.prototype...)
   const $itp = (it) => ({ prototype: Object.getPrototypeOf(it) });
