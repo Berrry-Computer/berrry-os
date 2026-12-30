@@ -39,6 +39,7 @@ import { stubKind, slotName } from './bunops.mjs';
 import { structureFunction, splitWebs, aliasBuiltins } from './structure.mjs';
 import { refineStub, stubRule, siteTable, stubEntryReads } from './rules-stubs.mjs';
 import { HeapRules } from './rules-heap.mjs';
+import { moduleRule, moduleStubReads } from './rules-modules.mjs';
 import { rtlibRule, rtlibPrelude } from './rules-rtlib.mjs';
 import { moduleTable as bunfsTable } from './bunfs.mjs';
 // the environment read once: a process.env read is a call into the host (a property lookup on a
@@ -297,7 +298,7 @@ const spSlot = (off) => `s${off < 0 ? 'm' + -off : off}`;
 function stubReads(name) {
   if (/^AwaitBySavingFrame\.(Value|Resolution|ValueInModuleBody)$/.test(name)) return ['x1'];
   if (name === 'NewArrayFromBuffer') return ['x9', 'x14'];   // a generic entry's rest parameter: the argument count
-  return [];
+  return moduleStubReads(name);
 }
 
 /** BoxedCallForm (AOT_FORMS_OF_BOXED_CALLS) -> the builtin it calls: {path} for $B(path).call(this, ...), or {getter} */
@@ -1197,7 +1198,7 @@ export class Raiser {
     // RAISE_SUMM_CACHE=FILE: load the summaries from FILE when it exists, else compute and save them
     // Increment the version when summary rules change, including stub operand reads.
     const cache = ENV.RAISE_SUMM_CACHE;
-    const version = 1;
+    const version = 2;
     if (cache && fs.existsSync(cache)) {
       const saved = JSON.parse(fs.readFileSync(cache, 'utf8'));
       if (saved.version === version && saved.build === this.img.buildId) {
@@ -4229,6 +4230,7 @@ export class Raiser {
     const F = this.thunkFacts(target, F0);   // read the arguments through the thunk; results go to F0
     const val = (r) => { const fe = F[r]; if (fe && fe.k === 'c') return this.constAs(fe.v, 'v', r); if (fe && fe.k === 'rt') return usedLocal(fe.alias || r); return null; };
     const set = (r, t, e) => { F0[r] = RT(t); if (emitting) { usedLocal(r); st(`${r} = ${e};`); } };
+    if (moduleRule(this, name, { F, set, st, fail, emitting })) return;
     let m;
     // ---- a property read through an access site (name from x9's site), the object in x2 after the thunk
     if ((m = /^CallValue(Cell)?(WithoutThis)?(?:Lending)?(?:\.\w+?)*\.n(\d+)$/.exec(name))) {
@@ -5752,7 +5754,7 @@ export class Raiser {
       dirs[d] = ''; const p = n24(D.at + 6 * d), nm = str(n24(D.at + 6 * d + 3)) || ''; return (dirs[d] = (p === 0xffffff ? '' : dir(p)) + nm); };
     const out = [];
     for (let k = 0; k < R.n - 1; k++) { const o = R.at + mr.size * k, d = n24(o + 4), nm = str(img.u32(o));
-      out.push({ path: nm === null ? null : (d === 0xffffff ? '' : dir(d)) + nm, flags: img.u16(o + mr.flagsAt) }); }
+      out.push({ path: nm === null ? null : (d === 0xffffff ? '' : dir(d)) + nm, flags: img.u16(o + mr.flagsAt), kindAndRequire: img.data[o + mr.flagsAt + 2] }); }
     return out;
   }
 
@@ -5931,6 +5933,7 @@ export class Raiser {
     // eager references reach (lazyRefsOf), so a --budget raise spends its time on the path that runs first
     const lazyRefsOf = (src) => [...src.matchAll(/\$import(?:Module|Ran)\((\d+)\)/g)].flatMap((m) => modFns(+m[1]).concat(this.namespaceClosures(+m[1]).map((k) => this.closureEntry.get(k)), this.namespaceInits(+m[1])));
     const refsOf = (src) => [...src.matchAll(/\$startModule\((\d+)\);/g)].flatMap((m) => modFns(+m[1])).concat([...src.matchAll(/\bf(\d+)\(\)/g)].map((m) => +m[1])).concat([...src.matchAll(/\$closureT?\((\d+)[,)]/g)].map((m) => this.closureEntry.get(+m[1])).filter((g) => g !== undefined))
+      .concat([...src.matchAll(/\$namespace\((\d+)\)/g)].flatMap(([, id]) => this.namespaceClosures(+id).map((k) => this.closureEntry.get(k)).concat(this.namespaceInits(+id))))
       // a class's constructor and members ($MT: installed by $newClass)
       .concat([...src.matchAll(/\$newClass\((\d+),/g)].flatMap((m) => { const ci = this.classInfo(+m[1]); if (!ci) return [];
         for (const u of new Set([ci.unit, ...ci.members.map((q) => q.unit)])) if (u !== undefined) this.closureTable(u);
