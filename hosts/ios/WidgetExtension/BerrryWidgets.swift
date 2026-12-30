@@ -154,7 +154,7 @@ struct SurfaceView: View {
                 if let image = entry.image {
                     // A tinted or clear Home Screen would recolor the picture; keep Berrry's colors.
                     if #available(iOSApplicationExtension 18.0, *) {
-                        Image(uiImage: image).widgetAccentedRenderingMode(.fullColor).resizable()
+                        Image(uiImage: image).resizable().widgetAccentedRenderingMode(.fullColor)
                             .frame(width: geo.size.width, height: geo.size.height)
                     } else {
                         Image(uiImage: image).resizable().frame(width: geo.size.width, height: geo.size.height)
