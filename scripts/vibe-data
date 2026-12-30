@@ -140,7 +140,7 @@ Exits 0 on ok, 1 on error or timeout. Writes raw .data to stdout by default
 // only the trigger files, and they live in Documents/data next to the
 // checkout (Runtime.m bridge_poll), not under /sdcard.
 const IOS_APP_DATA = (() => {
-  const d = path.resolve(__dirname, '..', '..', 'data');
+  const d = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'data');
   return /com\.berrry/.test(process.env.XPC_SERVICE_NAME || '') && !fs.existsSync('/sdcard') &&
     fs.existsSync(d) ? d : null;
 })();
