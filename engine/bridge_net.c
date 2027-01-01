@@ -16,7 +16,13 @@
  * BERRRY_BRIDGE_BIND / bind=: local (127.0.0.1, the default), lan (0.0.0.0:
  * every interface, said loudly on start) or an IPv4 address.
  *
- * Every start mints a 256-bit token from /dev/urandom and writes
+ * bridge.conf may also carry "token=<64 hex>": the bridge then uses that
+ * token instead of minting one. It is how a paired Mac that cannot read the
+ * app's private storage (an iPad over Wi-Fi: devicectl writes Documents/data
+ * but does not see Library/) chooses the token it will present; whoever can
+ * write bridge.conf can already turn the bridge on.
+ *
+ * Otherwise every start mints a 256-bit token from /dev/urandom and writes
  * {port, bind, token} to <info>/bridge.json (0600, removed on stop); hosts
  * point <info> at private storage (Android files/, iOS Library/). It is
  * logged nowhere. An HTTP request without the right token (constant-time
@@ -129,6 +135,17 @@ static int parse_port(const char *s) {
     return (int)v;
 }
 
+static char g_conf_token[BRIDGE_TOKEN_BYTES * 2 + 1];
+
+/* A conf token is exactly the minted form: 64 lowercase hex digits. */
+static int conf_token_ok(const char *v) {
+    size_t n = strlen(v);
+    if (n != BRIDGE_TOKEN_BYTES * 2) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!((v[i] >= '0' && v[i] <= '9') || (v[i] >= 'a' && v[i] <= 'f'))) return 0;
+    return 1;
+}
+
 static void read_conf(const char *data_dir, int *port, char *bind, size_t bind_len) {
     char *path = join_path(data_dir, "bridge.conf");
     size_t len = 0;
@@ -147,6 +164,10 @@ static void read_conf(const char *data_dir, int *port, char *bind, size_t bind_l
             while (vl && (val[vl - 1] == '\r' || val[vl - 1] == ' ')) val[--vl] = '\0';
             if (strcmp(line, "port") == 0) *port = parse_port(val);
             else if (strcmp(line, "bind") == 0) snprintf(bind, bind_len, "%s", val);
+            else if (strcmp(line, "token") == 0) {
+                if (conf_token_ok(val)) snprintf(g_conf_token, sizeof(g_conf_token), "%s", val);
+                else fprintf(stderr, "bridge: ignoring bridge.conf token (want %d hex digits)\n", BRIDGE_TOKEN_BYTES * 2);
+            }
         }
         line = nl ? nl + 1 : NULL;
     }
@@ -588,7 +609,10 @@ int berrry_bridge_net_start(const char *conf_dir, const char *info_dir, int allo
     inet_ntop(AF_INET, &probe, shown, sizeof(shown));
     snprintf(g_bind, sizeof(g_bind), "%s", shown);
     g_port = port;
-    if (make_token() != 0) { fprintf(stderr, "bridge: no randomness; not started\n"); return -1; }
+    if (g_conf_token[0]) {
+        memcpy(g_token, g_conf_token, sizeof(g_token));
+        memset(g_conf_token, 0, sizeof(g_conf_token));
+    } else if (make_token() != 0) { fprintf(stderr, "bridge: no randomness; not started\n"); return -1; }
     free(g_info_path);
     mkdir(info_dir, 0700);
     g_info_path = join_path(info_dir, "bridge.json");

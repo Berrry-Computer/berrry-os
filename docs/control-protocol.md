@@ -169,6 +169,11 @@ for the auth answer.
   constant time. A Mac learns it with `bridge.info` over adb (uid 2000) or, on
   iOS, through a `bridge.info` query in `Documents/data` (only a paired Mac
   writes there); `vibe-data` caches it in `build/bridge/<host>.json`.
+  Where the Mac cannot read it back (an iPad over Wi-Fi: `devicectl` writes
+  `Documents/data` but does not see the 0600 `bridge.json`), the Mac picks
+  the token instead: a `token=<64 hex>` line in `bridge.conf` replaces the
+  minted one on the next start. Anyone who can write `bridge.conf` can
+  already turn the bridge on, so this adds no new way in.
 - `bind=lan` means anyone on the network can try the token and sees the
   traffic in clear: the app logs a warning; turn it off when done.
 - The HTTP form checks `Host` (an IP literal or `localhost`, else 403: a web
