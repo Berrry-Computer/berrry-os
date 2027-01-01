@@ -74,7 +74,8 @@ done
 log() { printf '\n=== %s ===\n' "$*"; }
 
 VERSION_CODE="$(git rev-list --count HEAD)"
-VERSION_NAME="$(git describe --tags --always)"
+# release tags only (vNNNN): the bootstrap tag is not a version
+VERSION_NAME="$(git describe --tags --match 'v[0-9]*' --always)"
 TAG="v$VERSION_CODE"
 APK="vibe-os-$VERSION_CODE.apk"
 PAYLOAD="berrry-payload-$VERSION_CODE.tar.gz"
@@ -287,7 +288,7 @@ userland, published once under the \`$BOOTSTRAP_TAG\` tag:
 MD
 )"
 
-GH_ARGS=(release create "$TAG" --repo "$REPO" --target "$HEAD_SHA" --title "Berrry OS $VERSION_NAME" --notes "$NOTES")
+GH_ARGS=(release create "$TAG" --repo "$REPO" --target "$HEAD_SHA" --title "Berrry OS $VERSION_CODE" --notes "$NOTES")
 [ "$DRAFT" = 1 ] && GH_ARGS+=(--draft)
 gh "${GH_ARGS[@]}" \
   "build/$APK" \
