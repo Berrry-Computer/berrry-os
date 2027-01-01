@@ -1272,6 +1272,8 @@ function termLooksNewborn(screen) {
     return screen.cursorRow <= 1 && screen.cursorCol <= 1;
 }
 
+var BLANK_RESCUE_MS = 6000;
+
 function rescueBlankShell(env, s, tabId, screen, frame) {
     s.blankSince = s.blankSince || {};
     s.blankRescue = s.blankRescue || {};
@@ -1293,7 +1295,13 @@ function rescueBlankShell(env, s, tabId, screen, frame) {
         s.blankRescue[key] = s.blankRescue[key] || now;
         return true;
     }
-    if (!s.blankRescue[key] && now - s.blankSince[key] > 1200) {
+    // A first start after an update (node warming the codex proxy, a cold
+    // /sdcard) can take a few seconds before bash prints anything. Typing the
+    // exec line into a shell that is only slow lands it in the tty buffer,
+    // it runs once bash is up, and the replacement bash came up without its
+    // first prompt (seen on the A142): the tab looked frozen. Only a shell
+    // still blank after BLANK_RESCUE_MS is treated as dead.
+    if (!s.blankRescue[key] && now - s.blankSince[key] > BLANK_RESCUE_MS) {
         frameTermWrite(frame, env, 'exec "${PREFIX:-/data/data/com.vibe.os/files/usr}/bin/bash" --rcfile "${HOME:-/sdcard/berry-os}/.profile" -i\r', tabId);
         s.blankRescue[key] = now;
         env.timer(250);
