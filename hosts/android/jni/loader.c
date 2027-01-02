@@ -185,7 +185,12 @@ typedef struct {
     int inotify_fd;
     int watch_fd;
     int64_t last_reload_ms;  /* debounce: ignore events within 1s of last reload */
+    ALooper* looper;         /* inotify_fd is on it (LOOPER_ID_SO), or NULL */
 } SOWatcher;
+
+/* The watcher's fd on the glue looper: a .so change wakes the loop, so it
+ * can block instead of waking on a timer to look. */
+#define LOOPER_ID_SO LOOPER_ID_USER
 
 static int64_t loader_now_ms(void) {
     struct timespec ts;
@@ -193,10 +198,11 @@ static int64_t loader_now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-static void so_watcher_init(SOWatcher* w) {
+static void so_watcher_init(SOWatcher* w, ALooper* looper) {
     w->inotify_fd = -1;
     w->watch_fd = -1;
     w->last_reload_ms = 0;
+    w->looper = NULL;
 
     w->inotify_fd = inotify_init1(IN_NONBLOCK);
     if (w->inotify_fd < 0) {
@@ -216,6 +222,12 @@ static void so_watcher_init(SOWatcher* w) {
     }
 
     LOGI("Watching for .so changes: %s", SO_PRIVATE_DIR);
+    if (looper && ALooper_addFd(looper, w->inotify_fd, LOOPER_ID_SO,
+                                ALOOPER_EVENT_INPUT, NULL, NULL) == 1) {
+        w->looper = looper;
+    } else {
+        LOGE("ALooper_addFd failed for the .so watcher: polling it instead");
+    }
 }
 
 /* Also watch the staging dir so we detect adb push */
@@ -281,6 +293,10 @@ static int so_watcher_check(SOWatcher* w) {
 }
 
 static void so_watcher_destroy(SOWatcher* w) {
+    if (w->looper) {
+        ALooper_removeFd(w->looper, w->inotify_fd);
+        w->looper = NULL;
+    }
     if (w->watch_fd >= 0) {
         inotify_rm_watch(w->inotify_fd, w->watch_fd);
         w->watch_fd = -1;
@@ -318,7 +334,7 @@ void android_main(struct android_app* app) {
 
     /* Init .so file watcher */
     SOWatcher watcher;
-    so_watcher_init(&watcher);
+    so_watcher_init(&watcher, app->looper);
     so_watcher_add_staging(&watcher);
 
     /* The block's shared head (vibe_api.h): running, window_ready */
@@ -335,9 +351,21 @@ void android_main(struct android_app* app) {
         struct android_poll_source* source;
 
         /* Process events first (matches android_main ordering).
-         * APP_CMD_INIT_WINDOW sets window_ready during event processing. */
+         * APP_CMD_INIT_WINDOW sets window_ready during event processing.
+         *
+         * How long to wait: 0 while a render is owed; else the .so's
+         * vibe_glue_wait_ms (16 ms for an old .so or a sync one, whose tick
+         * does the work). Over one frame means the .so runs JS on its own
+         * thread and tick() does nothing, so the only other reason to wake
+         * is a .so change, and with the watcher's fd on the looper that
+         * wakes it too: block. Only the first poll waits; the rest drain
+         * what is queued, then the loop ticks. */
         int idle_ms = so.glue_wait_ms ? so.glue_wait_ms() : 16;
-        while (ALooper_pollOnce(needs_render ? 0 : idle_ms, NULL, &events, (void**)&source) >= 0) {
+        if (idle_ms > 16 && watcher.looper) idle_ms = -1;
+        int timeout = needs_render ? 0 : idle_ms;
+        int ident;
+        while ((ident = ALooper_pollOnce(timeout, NULL, &events, (void**)&source)) >= 0) {
+            timeout = 0;
             if (source) {
                 source->process(app, source);
             }
@@ -345,6 +373,9 @@ void android_main(struct android_app* app) {
                 hdr->running = 0;
                 break;
             }
+            /* Level-triggered: leave it readable for so_watcher_check below
+             * rather than spin on it here. */
+            if (ident == LOOPER_ID_SO) break;
         }
 
         if (!hdr->running) break;

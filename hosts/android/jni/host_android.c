@@ -3489,8 +3489,9 @@ static VibeAPI g_api = {
 
 /* The loader's glue loop timeout when idle (loader.c, dlsym'd). Threaded,
  * tick() does nothing and every source the glue thread serves (input,
- * lifecycle) wakes its looper, so it can sleep;
- * 250 ms bounds the loader's .so swap check. Same as android_main below. */
+ * lifecycle) wakes its looper. A loader that put its .so watcher on the
+ * looper takes any value over 16 as "block" (-1); an older loader polls
+ * every 250 ms, which bounds its .so swap check. Sync: one 60Hz slot. */
 __attribute__((visibility("default"), used))
 int vibe_glue_wait_ms(void) {
     return g_threaded ? 250 : 16;
@@ -3513,9 +3514,12 @@ void android_main(struct android_app *app) {
     while (b->running) {
         int events;
         struct android_poll_source *source;
-        /* Threaded, a_tick has nothing to do: wake for events only (250 ms
-         * cap, vibe_glue_wait_ms; the loader's loop asks the same). */
-        while (ALooper_pollOnce(want ? 0 : vibe_glue_wait_ms(), NULL, &events, (void **)&source) >= 0) {
+        /* Threaded, a_tick has nothing to do: block until an event (no .so
+         * to watch in the direct build). Sync: one 60Hz slot. Only the first
+         * poll waits; the rest drain what is queued before the tick. */
+        int timeout = want ? 0 : g_threaded ? -1 : 16;
+        while (ALooper_pollOnce(timeout, NULL, &events, (void **)&source) >= 0) {
+            timeout = 0;
             if (source) source->process(app, source);
             if (app->destroyRequested) { b->running = 0; break; }
         }
