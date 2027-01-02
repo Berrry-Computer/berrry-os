@@ -47,26 +47,45 @@
 
 /* --- File helpers --- */
 
+/* Copy into dst ".tmp", fsync, then rename over dst: a kill or crash
+ * mid-copy leaves the old .so (or a stray .tmp, which the watcher ignores),
+ * never a half-written libvibe_real.so that fails dlopen on every launch. */
 static int copy_file(const char* src, const char* dst) {
-    FILE* in = fopen(src, "rb");
-    if (!in) return -1;
+    int in = open(src, O_RDONLY | O_CLOEXEC);
+    if (in < 0) return -1;
 
     mkdir("/data/data/com.vibe.os/files", 0755);
     mkdir(SO_PRIVATE_DIR, 0755);
 
-    FILE* out = fopen(dst, "wb");
-    if (!out) { fclose(in); return -1; }
+    char tmp[512];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", dst);
+    int out = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (out < 0) { close(in); return -1; }
 
     char buf[65536];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
-        if (fwrite(buf, 1, n, out) != n) {
-            fclose(in); fclose(out);
-            return -1;
+    int ok = 1;
+    for (;;) {
+        ssize_t n = read(in, buf, sizeof(buf));
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { ok = 0; break; }
+        if (n == 0) break;
+        for (ssize_t off = 0; off < n; ) {
+            ssize_t w = write(out, buf + off, (size_t)(n - off));
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) { ok = 0; break; }
+            off += w;
         }
+        if (!ok) break;
     }
-    fclose(in);
-    fclose(out);
+    close(in);
+    if (ok && fsync(out) != 0) ok = 0;
+    if (close(out) != 0) ok = 0;
+    if (ok && rename(tmp, dst) != 0) ok = 0;
+    if (!ok) {
+        LOGE("copy %s -> %s failed: %s", src, dst, strerror(errno));
+        unlink(tmp);
+        return -1;
+    }
     return 0;
 }
 
