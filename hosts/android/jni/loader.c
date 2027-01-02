@@ -321,8 +321,7 @@ void android_main(struct android_app* app) {
     so_watcher_init(&watcher);
     so_watcher_add_staging(&watcher);
 
-    /* Access VibeApp for running/needs_render flags */
-    typedef struct { uint32_t magic, struct_size, version; void* app_ptr; int running; int window_ready; } VibeAppHeader;
+    /* The block's shared head (vibe_api.h): running, window_ready */
     VibeAppHeader* hdr = (VibeAppHeader*)app->userData;
 
     LOGI("Entering main loop");

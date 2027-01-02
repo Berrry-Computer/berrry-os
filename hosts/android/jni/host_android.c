@@ -55,6 +55,7 @@
 #include "net.h"
 #include "pcm_android.h"
 #include <stdatomic.h>
+#include <stddef.h>
 #include "paths.h"
 #include "boot.h"
 #include "host_android_boot.h"
@@ -91,6 +92,18 @@ typedef struct {
     size_t saved_term_size;      /* sizeof(BerrryTerminal) of the saver */
     int window_w, window_h;
 } HostBlock;
+/* The loader reads the head through VibeAppHeader (vibe_api.h). */
+#define HB_SAME_FIELD(f) \
+    _Static_assert(offsetof(HostBlock, f) == offsetof(VibeAppHeader, f) && \
+                   sizeof(((HostBlock *)0)->f) == sizeof(((VibeAppHeader *)0)->f), \
+                   "HostBlock." #f " does not match VibeAppHeader")
+HB_SAME_FIELD(magic);
+HB_SAME_FIELD(struct_size);
+HB_SAME_FIELD(version);
+HB_SAME_FIELD(app);
+HB_SAME_FIELD(running);
+HB_SAME_FIELD(window_ready);
+#undef HB_SAME_FIELD
 
 /* ---- engine state (lives in this .so; rebuilt on every startup) ---------- */
 static struct android_app *g_app;

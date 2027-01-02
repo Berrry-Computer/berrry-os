@@ -315,8 +315,7 @@ int host_android_quiesce(int timeout_ms);
  * owes for it, so checks read a settled frame in either thread mode. */
 static void step(void) {
     int want = api->tick(&g_app);
-    typedef struct { uint32_t magic, struct_size, version; void *app_ptr; int running; int window_ready; } Hdr;
-    Hdr *h = (Hdr *)g_app.userData;
+    VibeAppHeader *h = (VibeAppHeader *)g_app.userData;
     if (want && h && h->window_ready && g_app.window) api->render(&g_app);
     (void)host_android_quiesce(500);
 }
@@ -900,8 +899,7 @@ int main(void) {
 
     /* cold start, as the loader does it: startup, then INIT_WINDOW */
     api->startup(&g_app, 0);
-    typedef struct { uint32_t magic, struct_size, version; void *app_ptr; int running; int window_ready; } Hdr;
-    Hdr *h = (Hdr *)g_app.userData;
+    VibeAppHeader *h = (VibeAppHeader *)g_app.userData;
     CHECK(h && h->magic == 0x42514A53u && h->running == 1, "cold start: loader block (magic BQJS, running)");
     void *block = g_app.userData;
     g_app.window = &g_win;
@@ -922,7 +920,7 @@ int main(void) {
         api->startup(&dup, 0);
         CHECK(!dup.userData && g_finishes == 1, "duplicate activity: startup refused and finished (%d)", g_finishes);
         api->shutdown(&dup, 0);
-        CHECK(g_app.userData == block && ((Hdr *)block)->running == 1, "duplicate activity: shutdown left the engine");
+        CHECK(g_app.userData == block && ((VibeAppHeader *)block)->running == 1, "duplicate activity: shutdown left the engine");
         g_win.presents = 0;
         api->handle_cmd(&g_app, APP_CMD_WINDOW_REDRAW_NEEDED);
         run_for(300);
