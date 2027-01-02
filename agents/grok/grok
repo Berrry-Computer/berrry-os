@@ -1,22 +1,45 @@
 #!/data/data/com.vibe.os/files/usr/bin/bash
-# Keep Grok's SQLite databases and locks off /sdcard, including in Dev mode.
+# Wrapper for xAI Grok Build (static linux-aarch64 binary) on Android.
+# Installed to $PREFIX/bin/grok by scripts/install-grok.sh. Same fixes as
+# agents/codex/codex:
+#   1. SQLite databases and locks need ext4, not /sdcard (FUSE) -> GROK_HOME
+#      on the private home, in Dev mode too.
+#   2. no /etc/resolv.conf + unmarked sockets -> the bionic-node loopback
+#      CONNECT proxy codex uses (agents/codex/codex-proxy.js).
+#   3. no CA store the binary can find -> SSL_CERT_FILE = bootstrap bundle.
+#   4. no /etc/passwd or /tmp -> SHELL and TMPDIR name bionic paths.
 PREFIX=/data/data/com.vibe.os/files/usr
+GROK_BIN="$PREFIX/opt/grok/grok"
+# The checkout's proxy (BERRRY_AGENTS is the mode's agents dir, set by
+# Terminal), else the copy install-grok.sh made.
+PROXY_JS="${BERRRY_AGENTS:-/sdcard/berry-os/agents}/codex/codex-proxy.js"
+[ -f "$PROXY_JS" ] || PROXY_JS="$PREFIX/opt/grok/codex-proxy.js"
+PROXY_PORT="${CODEX_PROXY_PORT:-8891}"
+
 export GROK_HOME=/data/data/com.vibe.os/files/home/.grok
 mkdir -p "$GROK_HOME" || exit 1
 export SSL_CERT_FILE="${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}"
 export SSL_CERT_DIR="${SSL_CERT_DIR:-$PREFIX/etc/tls/certs}"
+export SHELL="${SHELL:-$PREFIX/bin/bash}"
+export TMPDIR="${TMPDIR:-$PREFIX/tmp}"
+mkdir -p "$TMPDIR" 2>/dev/null
 
-# Share Codex's loopback CONNECT proxy for Android DNS and socket routing.
 if [[ -z ${HTTPS_PROXY:-} && -z ${https_proxy:-} ]]; then
-  port=${CODEX_PROXY_PORT:-8891}
-  listening() { (exec 9<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; }
-  if ! listening; then
-    CODEX_PROXY_PORT="$port" setsid "$PREFIX/bin/node" "$PREFIX/opt/grok/codex-proxy.js" \
+  # Bring up the loopback proxy if nothing is listening on its port.
+  if ! { exec 9<>"/dev/tcp/127.0.0.1/$PROXY_PORT"; } 2>/dev/null; then
+    CODEX_PROXY_PORT="$PROXY_PORT" setsid "$PREFIX/bin/node" "$PROXY_JS" \
       >"$GROK_HOME/proxy.log" 2>&1 </dev/null &
     disown 2>/dev/null || true
-    for _ in {1..10}; do listening && break; sleep 0.2; done
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      if { exec 9<>"/dev/tcp/127.0.0.1/$PROXY_PORT"; } 2>/dev/null; then exec 9>&-; break; fi
+      sleep 0.2
+    done
+  else
+    exec 9>&-
   fi
-  export HTTPS_PROXY="http://127.0.0.1:$port"
-  export NO_PROXY="${NO_PROXY:-127.0.0.1,localhost}"
+  export HTTPS_PROXY="http://127.0.0.1:$PROXY_PORT"
 fi
-exec "$PREFIX/opt/grok/grok" "$@"
+export HTTP_PROXY="${HTTP_PROXY:-${HTTPS_PROXY:-$https_proxy}}"
+export ALL_PROXY="${ALL_PROXY:-${HTTPS_PROXY:-$https_proxy}}"
+export NO_PROXY="${NO_PROXY:-127.0.0.1,localhost}"
+exec "$GROK_BIN" "$@"
