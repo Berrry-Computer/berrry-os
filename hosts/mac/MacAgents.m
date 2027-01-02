@@ -125,6 +125,23 @@ static NSString *known_path(NSString *name) {
     return nil;
 }
 
+/* `grok` is also the name of an unrelated Homebrew log-pattern tool, so a
+ * grok on PATH counts only when `grok --version` says it is xAI's Grok Build.
+ * That build prints "Grok Build - v1.0.116" or clap's "grok 1.0.116
+ * (d45bc0d81417)" (a version plus a commit hash); anything else is rejected. */
+static int grok_is_xai(NSString *path) {
+    if (!path.length) return 0;
+    int status = 0;
+    NSData *out = run_capture(@[path, @"--version"], NULL, real_home(), 3000, &status);
+    if (!out || status != 0) return 0;
+    NSString *s = [[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding];
+    if (!s) return 0;
+    NSRegularExpression *re = [NSRegularExpression
+        regularExpressionWithPattern:@"(Grok Build - v[0-9]+\\.[0-9]+\\.[0-9]+|^grok [0-9]+\\.[0-9]+\\.[0-9]+ \\([0-9a-f]{7,40}\\))"
+                             options:NSRegularExpressionAnchorsMatchLines error:NULL];
+    return [re firstMatchInString:s options:0 range:NSMakeRange(0, s.length)] != nil;
+}
+
 static char **make_envp(NSDictionary<NSString *, NSString *> *base, NSDictionary<NSString *, NSString *> *set) {
     NSMutableDictionary *all = [NSMutableDictionary dictionary];
     if (base) [all addEntriesFromDictionary:base];
@@ -192,7 +209,9 @@ static void probe_run(void) {
             if (eq.location == NSNotFound) continue;
             NSString *name = [line substringToIndex:eq.location], *val = [line substringFromIndex:eq.location + 1];
             if (![name isEqual:@"claude"] && ![name isEqual:@"codex"] && ![name isEqual:@"grok"]) continue;
-            if ([val hasPrefix:@"/"] && access(val.fileSystemRepresentation, X_OK) == 0) bins[name] = val;
+            if (![val hasPrefix:@"/"] || access(val.fileSystemRepresentation, X_OK) != 0) continue;
+            if ([name isEqual:@"grok"] && !grok_is_xai(val)) continue;
+            bins[name] = val;
         }
         // The interactive shell's own state is not an environment to pass on.
         for (NSString *k in @[@"PS1", @"PS2", @"PROMPT", @"RPROMPT", @"SHLVL", @"_", @"OLDPWD", @"PWD", @"TERM", @"TERM_PROGRAM"])
@@ -202,6 +221,17 @@ static void probe_run(void) {
         if (bins[name]) continue;
         NSString *p = env[@"PATH"] ? search_path(name, env[@"PATH"]) : nil;
         if (!p) p = known_path(name);
+        if ([name isEqual:@"grok"]) {
+            // The first grok found may be the Homebrew one: try the installer's own paths too.
+            NSString *home = real_home();
+            NSArray *cands = @[p ?: @"", known_path(name) ?: @"",
+                               [home stringByAppendingPathComponent:@".grok/bin/grok"],
+                               [home stringByAppendingPathComponent:@".local/bin/grok"]];
+            p = nil;
+            for (NSString *c in cands) {
+                if (c.length && access(c.fileSystemRepresentation, X_OK) == 0 && grok_is_xai(c)) { p = c; break; }
+            }
+        }
         if (p) bins[name] = p;
     }
     printf("mac agents: login-shell probe %s in %lld ms (%s), claude=%s codex=%s\n",
