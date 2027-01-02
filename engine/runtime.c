@@ -34,7 +34,7 @@ void berrry_present(Runner *r) {
 }
 
 static int infer_screen_dpi(Runner *r, const Options *opts, char *source, size_t source_len);
-static void update_env_time(JSContext *ctx, JSValueConst env_obj);
+static void update_env_time(JSContext *ctx, Runner *r, JSValueConst env_obj);
 static void print_render_profile_phase(Runner *r, int phase, const char *name,
                                        long long phase_us);
 static int render_frame_contents(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
@@ -114,17 +114,36 @@ void init_screen_metrics(Runner *r, const Options *opts) {
     }
 }
 
-static void update_env_time(JSContext *ctx, JSValueConst env_obj) {
+static void drop_date_ctor(Runner *r) {
+    if (r->date_ctx) JS_FreeValue(r->date_ctx, r->date_ctor);
+    r->date_ctx = NULL;
+    r->date_ctor = JS_UNDEFINED;
+}
+
+static void update_env_time(JSContext *ctx, Runner *r, JSValueConst env_obj) {
     JSValue system = JS_GetPropertyStr(ctx, env_obj, "system");
     if (!JS_IsObject(system)) {
         JS_FreeValue(ctx, system);
         return;
     }
-    JSValue now = JS_Eval(ctx, "new Date()", strlen("new Date()"), "<date>", JS_EVAL_TYPE_GLOBAL);
+    if (r->date_ctx != ctx) {
+        drop_date_ctor(r);
+        JSValue global = JS_GetGlobalObject(ctx);
+        JSValue date = JS_GetPropertyStr(ctx, global, "Date");
+        JS_FreeValue(ctx, global);
+        if (!JS_IsConstructor(ctx, date)) {
+            JS_FreeValue(ctx, date);
+            JS_FreeValue(ctx, system);
+            return;
+        }
+        r->date_ctx = ctx;
+        r->date_ctor = date;
+    }
+    JSValue now = JS_CallConstructor(ctx, r->date_ctor, 0, NULL);
     if (!JS_IsException(now)) {
         JS_SetPropertyStr(ctx, system, "time", now);
     } else {
-        JS_FreeValue(ctx, now);
+        JS_FreeValue(ctx, JS_GetException(ctx));
     }
     JS_FreeValue(ctx, system);
 }
@@ -360,7 +379,7 @@ static int render_frame_contents(JSContext *ctx, Runner *r, JSValueConst mod, JS
         memset(r->profile_calls, 0, sizeof(r->profile_calls));
         r->profile_phase = -1;
     }
-    update_env_time(ctx, env_obj);
+    update_env_time(ctx, r, env_obj);
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "keyboardVisible", JS_NewBool(ctx, 0));
     set_system_keyboard_inset(ctx, env_obj, host_keyboard_inset());
     reset_hit_zones(r);
@@ -688,6 +707,7 @@ void free_js_context(Runner *r, JSRuntime **rtp, JSContext **ctxp,
             *env_objp = JS_UNDEFINED;
         }
         free_modules(ctx, r);
+        if (r && r->date_ctx == ctx) drop_date_ctor(r);
         JS_FreeContext(ctx);
         *ctxp = NULL;
     }
@@ -852,6 +872,7 @@ int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
     if (route_stack) {
         route_stack_free(route_stack);
     }
+    if (r->date_ctx == ctx) drop_date_ctor(r);   /* the fake clock may swap Date */
     if (install_fake_clock(ctx) != 0) {
         goto fail;
     }

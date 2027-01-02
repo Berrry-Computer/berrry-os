@@ -553,6 +553,13 @@ typedef struct Runner {
      * was drained: a host that drops per-screen UI (the IME, a web overlay)
      * on navigation compares it instead of trusting its own drain call. */
     unsigned nav_gen;
+    /* globalThis.Date as it was when the first frame of this context ran,
+     * for env.system.time (update_env_time in runtime.c): one constructor
+     * call a frame instead of parsing "new Date()". Owned by date_ctx;
+     * dropped by load_js_app (the fake clock swaps Date) and
+     * free_js_context. */
+    JSContext *date_ctx;
+    JSValue date_ctor;
 } Runner;
 
 /* (int)floor(v) and (int)ceil(v) without the libm call: on the i586
