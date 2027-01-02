@@ -55,11 +55,13 @@
 #include "net.h"
 #include "pcm_android.h"
 #include <stdatomic.h>
+#include <stddef.h>
 #include "paths.h"
 #include "boot.h"
 #include "host_android_boot.h"
 #include "pty_android.h"
 #include "vibe_api.h"
+#include "cond_clock.h"
 #include "glue_guard.h"
 #include "webview.h"
 
@@ -91,6 +93,18 @@ typedef struct {
     size_t saved_term_size;      /* sizeof(BerrryTerminal) of the saver */
     int window_w, window_h;
 } HostBlock;
+/* The loader reads the head through VibeAppHeader (vibe_api.h). */
+#define HB_SAME_FIELD(f) \
+    _Static_assert(offsetof(HostBlock, f) == offsetof(VibeAppHeader, f) && \
+                   sizeof(((HostBlock *)0)->f) == sizeof(((VibeAppHeader *)0)->f), \
+                   "HostBlock." #f " does not match VibeAppHeader")
+HB_SAME_FIELD(magic);
+HB_SAME_FIELD(struct_size);
+HB_SAME_FIELD(version);
+HB_SAME_FIELD(app);
+HB_SAME_FIELD(running);
+HB_SAME_FIELD(window_ready);
+#undef HB_SAME_FIELD
 
 /* ---- engine state (lives in this .so; rebuilt on every startup) ---------- */
 static struct android_app *g_app;
@@ -139,10 +153,14 @@ static int g_threaded;
 static pthread_t g_js_thread;
 static int g_js_thread_up;
 static pthread_mutex_t g_q_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_q_cond = PTHREAD_COND_INITIALIZER;     /* work for JS */
-static pthread_cond_t g_done_cond = PTHREAD_COND_INITIALIZER;  /* JS -> glue */
+/* Timed on CLOCK_MONOTONIC (cond_clock.h): a wall-clock step must not
+ * stall the JS thread's idle wait. */
+static pthread_cond_t g_q_cond = BERRRY_COND_INITIALIZER;     /* work for JS */
+static pthread_cond_t g_done_cond = BERRRY_COND_INITIALIZER;  /* JS -> glue */
 static pthread_mutex_t g_win_mutex = PTHREAD_MUTEX_INITIALIZER;
-static volatile int g_gl_paused;   /* GL stopped between PAUSE and RESUME */
+/* GL stopped between PAUSE and RESUME: set on the glue thread, read and
+ * cleared on the JS thread. */
+static _Atomic int g_gl_paused;
 enum { Q_WINDOW = 1, Q_RESUME = 2, Q_REPAINT = 4, Q_PAUSE = 8, Q_SAVE = 16, Q_SHAKE = 32 };
 static unsigned g_q_cmds;            /* under g_q_mutex */
 /* Which of Q_PAUSE / Q_RESUME was posted last (under g_q_mutex). An
@@ -161,9 +179,9 @@ static QTouch g_q_touch[QTOUCH_MAX];
 static int g_q_touch_n;
 /* QuickJS interrupt: set to stop a runaway script when the glue thread wants
  * the JS thread back (shutdown), or past a deadline for the exit-time save. */
-static volatile int g_js_abort;
-static volatile long long g_js_deadline;
-static volatile int g_exit_skip_js;   /* exit: free the context without JS */
+static _Atomic int g_js_abort;
+static _Atomic long long g_js_deadline;
+static _Atomic int g_exit_skip_js;   /* exit: free the context without JS */
 static int js_interrupt(void);
 static int js_thread_start(void);
 static void js_thread_stop(int skip_js);
@@ -328,13 +346,25 @@ static void log_redirect_start(void) {
     fflush(stderr);
     g_saved_stdout = dup(1);
     g_saved_stderr = dup(2);
+    /* Start the reader before stdio points at the pipe: with no reader the
+     * first 64 KB of output would block whichever thread wrote it. */
+    int rc = g_saved_stdout < 0 || g_saved_stderr < 0 ? errno
+           : pthread_create(&g_log_thread, NULL, log_thread_main, NULL);
+    if (rc != 0) {
+        LOGE("stdout/stderr -> logcat unavailable (%s); stdio left as is", strerror(rc));
+        if (g_saved_stdout >= 0) close(g_saved_stdout);
+        if (g_saved_stderr >= 0) close(g_saved_stderr);
+        g_saved_stdout = g_saved_stderr = -1;
+        close(g_log_pipe[0]);
+        close(g_log_pipe[1]);
+        g_log_pipe[0] = g_log_pipe[1] = -1;
+        return;
+    }
     dup2(g_log_pipe[1], 1);
     dup2(g_log_pipe[1], 2);
     setvbuf(stdout, NULL, _IOLBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
-    if (pthread_create(&g_log_thread, NULL, log_thread_main, NULL) == 0) {
-        g_log_running = 1;
-    }
+    g_log_running = 1;
 }
 
 static void log_redirect_stop(void) {
@@ -1578,7 +1608,7 @@ static void android_present(Runner *r) {
 
 static void present_held(Runner *r) {
     if (!g_blk || !g_blk->window_ready || !g_app || !g_app->window) return;
-    if (g_gl_paused) return;   /* repainted on resume */
+    if (atomic_load(&g_gl_paused)) return;   /* repainted on resume */
     if (android_layers_native(r)) {
         struct LayerEngine *e = berrry_layers_engine(r);   /* re-points it at base */
         if (e && layer_engine_gpu_capture_and_present(e, monotonic_ms())) return;
@@ -1631,7 +1661,7 @@ static void window_drop(void) {
  * while the UI thread waits in surfaceDestroyed. Presents are skipped until
  * resume (or a new window) re-attaches. */
 static void gl_pause(void) {
-    g_gl_paused = 1;
+    atomic_store(&g_gl_paused, 1);
     berrry_layers_lock();
     if (engine.layers) layer_engine_gpu_stop(engine.layers);
     berrry_layers_unlock();
@@ -1639,8 +1669,7 @@ static void gl_pause(void) {
 
 /* JS thread (glue when not threaded), RESUME. */
 static void gl_resume(void) {
-    if (!g_gl_paused) return;
-    g_gl_paused = 0;
+    if (!atomic_exchange(&g_gl_paused, 0)) return;
     layers_attach_window();
 }
 
@@ -1812,8 +1841,8 @@ static void draw_load_error(const char *why) {
 }
 
 static int js_interrupt(void) {
-    if (g_js_abort) return 1;
-    long long deadline = g_js_deadline;
+    if (atomic_load_explicit(&g_js_abort, memory_order_relaxed)) return 1;
+    long long deadline = atomic_load_explicit(&g_js_deadline, memory_order_relaxed);
     return deadline && monotonic_ms() > deadline;
 }
 
@@ -1921,7 +1950,7 @@ static void window_setup(struct android_app *app) {
         }
     }
     LOGI("Window %dx%d @ %ddpi (scale %.2f)", w, h, g_dpi, engine.ui_scale);
-    g_gl_paused = 0;
+    atomic_store(&g_gl_paused, 0);
     layers_attach_window();
     engine.pending_render = 1;
 }
@@ -2259,13 +2288,31 @@ static void apply_launch_intent(struct android_app *app) {
     jni_clear_exception(env);
 }
 
-/* Java VibeNativeActivity.onNewIntent (singleTask relaunch, alarm handoff). */
+/* Java VibeNativeActivity.onNewIntent (singleTask relaunch, alarm handoff),
+ * on the UI thread. a_shutdown frees g_blk on the glue thread, so the engine
+ * is only touched while g_intent_live says it is up, under g_intent_mutex,
+ * which a_shutdown takes to clear it before tearing anything down. A rescue
+ * request is handed to the JS thread (js_tick) rather than flipping the boot
+ * guard's screen from here. */
+static pthread_mutex_t g_intent_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int g_intent_live;              /* under g_intent_mutex */
+static _Atomic int g_rescue_intent;    /* UI -> JS: the intent asked for rescue */
+
 __attribute__((visibility("default")))
 void vibe_handle_new_intent(void) {
-    if (!g_app || !g_blk || g_blk->magic != BQJS_MAGIC) return;
-    if (hab_intent_wants_rescue(g_app)) hab_request_rescue("manual");   /* restart on the next tick */
-    apply_launch_intent(g_app);
-    q_post(Q_REPAINT);
+    pthread_mutex_lock(&g_intent_mutex);
+    if (g_intent_live && g_app && g_blk && g_blk->magic == BQJS_MAGIC) {
+        if (hab_intent_wants_rescue(g_app)) atomic_store(&g_rescue_intent, 1);   /* restart on the next tick */
+        apply_launch_intent(g_app);
+        q_post(Q_REPAINT);
+    }
+    pthread_mutex_unlock(&g_intent_mutex);
+}
+
+static void intent_live_set(int live) {
+    pthread_mutex_lock(&g_intent_mutex);
+    g_intent_live = live;
+    pthread_mutex_unlock(&g_intent_mutex);
 }
 
 /* An arrival from outside starts from the root: reset the nav stack, then push. */
@@ -2385,22 +2432,6 @@ static void check_term_dump(void) {
     }
 }
 
-static void tb_extract(const char *buf, const char *key, char *dst, size_t n) {
-    char pat[64];
-    snprintf(pat, sizeof(pat), "\"%s\"", key);
-    const char *k = strstr(buf, pat);
-    if (!k) return;
-    const char *v = strchr(k + strlen(pat), ':');
-    if (!v) return;
-    v = strchr(v, '"');
-    if (!v) return;
-    v++;
-    const char *e = strchr(v, '"');
-    if (!e || (size_t)(e - v) >= n) return;
-    memcpy(dst, v, (size_t)(e - v));
-    dst[e - v] = '\0';
-}
-
 /* One full-screen frame of `spec` as an embedded-free child of a throwaway
  * module, through the real render path (frame hooks, layers bracket). */
 static void testbed_render_frame(const char *spec) {
@@ -2489,7 +2520,10 @@ static int testbed_run(const char *spec, const char *state_path, const char *sta
     return ok ? 0 : -1;
 }
 
-/* Legacy: VIBE_ROOT/testbed.json (berrry_legacy_triggers). */
+/* Legacy: VIBE_ROOT/testbed.json (berrry_legacy_triggers), parsed as JSON
+ * by QuickJS: {spec, state?: path, output?}. Runs from js_tick with the
+ * context loaded. */
+static char *js_str_prop(JSContext *ctx, JSValueConst obj, const char *name);
 static void check_testbed(void) {
     static long long last;
     long long now = monotonic_ms();
@@ -2499,15 +2533,25 @@ static void check_testbed(void) {
     if (access(req, F_OK) != 0) return;
     char *buf = read_small_file(req, 2048);
     unlink(req);
-    if (!buf) return;
-    char spec[256] = "", state[512] = "", out[512] = "", err[256] = "";
-    tb_extract(buf, "spec", spec, sizeof(spec));
-    tb_extract(buf, "state", state, sizeof(state));
-    tb_extract(buf, "output", out, sizeof(out));
+    if (!buf || !g_ctx) { free(buf); return; }
+    JSValue o = JS_ParseJSON(g_ctx, buf, strlen(buf), "testbed.json");
     free(buf);
-    if (!out[0]) snprintf(out, sizeof(out), VIBE_ROOT "/testbed-output.png");
-    if (testbed_run(spec, state, NULL, out, err, sizeof(err)) != 0 && err[0])
+    if (JS_IsException(o)) {
+        LOGE("Testbed: testbed.json is not valid JSON");
+        JS_FreeValue(g_ctx, JS_GetException(g_ctx));
+        return;
+    }
+    char *spec = NULL, *state = NULL, *out = NULL, err[256] = "";
+    if (JS_IsObject(o)) {
+        spec = js_str_prop(g_ctx, o, "spec");
+        state = js_str_prop(g_ctx, o, "state");
+        out = js_str_prop(g_ctx, o, "output");
+    }
+    JS_FreeValue(g_ctx, o);
+    const char *dst = out && out[0] ? out : VIBE_ROOT "/testbed-output.png";
+    if (testbed_run(spec, state, NULL, dst, err, sizeof(err)) != 0 && err[0])
         LOGE("Testbed: %s", err);
+    free(spec); free(state); free(out);
 }
 
 static char *js_str_prop(JSContext *ctx, JSValueConst obj, const char *name) {
@@ -2775,6 +2819,7 @@ static void a_startup(struct android_app *app, int reload) {
         (void)start_context();
         if (app->window) window_setup(app);
     }
+    intent_live_set(1);
     LOGI("%s complete: QuickJS engine (%s), %ddpi", reload ? "Hot reload" : "Startup",
          g_threaded ? "JS thread" : "glue thread", g_dpi);
 }
@@ -2795,6 +2840,7 @@ static int js_tick(void) {
         if (!options.rescue) reload_context(g_hr.changed_files[0]);
         else if (hab_retry_on_edit()) host_restart();
     }
+    if (atomic_exchange(&g_rescue_intent, 0)) hab_request_rescue("manual");
     if (hab_take_restart()) host_restart();
     hab_tick(monotonic_ms());
     if (!g_ctx || !g_loaded) return 0;
@@ -2995,10 +3041,7 @@ static void *js_thread_main(void *arg) {
             g_js_idle = 1;
             pthread_cond_broadcast(&g_done_cond);
             struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_sec += wait / 1000;
-            ts.tv_nsec += (long)(wait % 1000) * 1000000L;
-            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+            berrry_cond_deadline(&ts, wait);
             pthread_cond_timedwait(&g_q_cond, &g_q_mutex, &ts);
             g_js_idle = 0;
         }
@@ -3056,7 +3099,7 @@ static void *js_thread_main(void *arg) {
          * settled. */
         want = want && engine.pending_render;
     }
-    if (g_exit_skip_js) {
+    if (atomic_load(&g_exit_skip_js)) {
         /* Activity exit: Android's UI thread waits in onDestroy until
          * android_main returns, so no JS here at all (abort stays raised).
          * PAUSE, which always precedes destroy, already saved. */
@@ -3064,10 +3107,10 @@ static void *js_thread_main(void *arg) {
     } else {
         /* .so swap: nothing waits on us, so the save and destroy() run, with
          * the runaway abort lifted and half a second's deadline. */
-        g_js_abort = 0;
-        g_js_deadline = monotonic_ms() + 500;
+        atomic_store(&g_js_abort, 0);
+        atomic_store(&g_js_deadline, monotonic_ms() + 500);
         stop_context();
-        g_js_deadline = 0;
+        atomic_store(&g_js_deadline, 0);
     }
     if (vm) (*vm)->DetachCurrentThread(vm);
     return NULL;
@@ -3077,7 +3120,7 @@ static int js_thread_start(void) {
     g_q_stop = 0;
     g_q_cmds = 0;
     g_q_touch_n = 0;
-    g_js_abort = 0;
+    atomic_store(&g_js_abort, 0);
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 8 << 20);   /* QuickJS + recursive widgets */
@@ -3091,10 +3134,10 @@ static int js_thread_start(void) {
  * interrupted; the join then waits only for native work in flight. */
 static void js_thread_stop(int skip_js) {
     if (!g_js_thread_up) return;
-    g_exit_skip_js = skip_js;
+    atomic_store(&g_exit_skip_js, skip_js);
     berrry_host_lock(&g_q_mutex);
     g_q_stop = 1;
-    g_js_abort = 1;
+    atomic_store(&g_js_abort, 1);
     pthread_cond_signal(&g_q_cond);
     berrry_host_unlock(&g_q_mutex);
     pthread_join(g_js_thread, NULL);
@@ -3107,10 +3150,7 @@ __attribute__((visibility("default")))
 int host_android_quiesce(int timeout_ms) {
     if (!g_threaded || !g_js_thread_up) return 1;
     struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    long long ns = ts.tv_nsec + (long long)timeout_ms * 1000000LL;
-    ts.tv_sec += (time_t)(ns / 1000000000LL);
-    ts.tv_nsec = (long)(ns % 1000000000LL);
+    berrry_cond_deadline(&ts, timeout_ms);
     berrry_host_lock(&g_q_mutex);
     int ok = 1;
     while (!(g_js_idle && !g_q_cmds && !g_q_touch_n)) {
@@ -3368,6 +3408,7 @@ static int32_t handle_input_inner(struct android_app *app, AInputEvent *event) {
 
 static void a_shutdown(struct android_app *app, int preserve) {
     if (!g_blk || g_blk->app != app) return;   /* not the engine's activity */
+    intent_live_set(0);   /* waits out a vibe_handle_new_intent in flight */
     LOGI("Shutdown (%s)", preserve ? "preserve for .so swap" : "exit");
     /* Exit: the JS thread frees the context without running JS (the UI thread
      * is waiting in onDestroy); a .so swap still saves and calls destroy(). */
@@ -3476,8 +3517,9 @@ static VibeAPI g_api = {
 
 /* The loader's glue loop timeout when idle (loader.c, dlsym'd). Threaded,
  * tick() does nothing and every source the glue thread serves (input,
- * lifecycle) wakes its looper, so it can sleep;
- * 250 ms bounds the loader's .so swap check. Same as android_main below. */
+ * lifecycle) wakes its looper. A loader that put its .so watcher on the
+ * looper takes any value over 16 as "block" (-1); an older loader polls
+ * every 250 ms, which bounds its .so swap check. Sync: one 60Hz slot. */
 __attribute__((visibility("default"), used))
 int vibe_glue_wait_ms(void) {
     return g_threaded ? 250 : 16;
@@ -3500,9 +3542,12 @@ void android_main(struct android_app *app) {
     while (b->running) {
         int events;
         struct android_poll_source *source;
-        /* Threaded, a_tick has nothing to do: wake for events only (250 ms
-         * cap, vibe_glue_wait_ms; the loader's loop asks the same). */
-        while (ALooper_pollOnce(want ? 0 : vibe_glue_wait_ms(), NULL, &events, (void **)&source) >= 0) {
+        /* Threaded, a_tick has nothing to do: block until an event (no .so
+         * to watch in the direct build). Sync: one 60Hz slot. Only the first
+         * poll waits; the rest drain what is queued before the tick. */
+        int timeout = want ? 0 : g_threaded ? -1 : 16;
+        while (ALooper_pollOnce(timeout, NULL, &events, (void **)&source) >= 0) {
+            timeout = 0;
             if (source) source->process(app, source);
             if (app->destroyRequested) { b->running = 0; break; }
         }

@@ -10,6 +10,7 @@
 #include <jni.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -30,7 +31,8 @@ static int g_screen = HAB_CODE;
 static char g_reason[32] = "manual";
 static int g_retry;                    /* rescue after a failed load: an edit retries */
 static int g_starts;
-static volatile int g_restart;
+/* Set on the glue, UI or JS thread; taken on the JS thread. */
+static _Atomic int g_restart;
 static long long g_loaded_at;          /* monotonic ms of the last healthy-candidate load */
 static char g_err_seen[64];            /* berrry_last_error() prefix at that point */
 static int g_healthy_done;
@@ -96,13 +98,11 @@ void hab_request_rescue(const char *reason) {
     g_screen = HAB_RESCUE;
     g_retry = 0;
     snprintf(g_reason, sizeof(g_reason), "%s", reason ? reason : "manual");
-    g_restart = 1;
+    atomic_store(&g_restart, 1);
 }
 
 int hab_take_restart(void) {
-    if (!g_restart) return 0;
-    g_restart = 0;
-    return 1;
+    return atomic_exchange(&g_restart, 0) != 0;
 }
 
 int hab_retry_on_edit(void) {
@@ -402,7 +402,7 @@ void hab_loaded(int ok) {
     g_screen = HAB_RESCUE;
     g_retry = 1;
     snprintf(g_reason, sizeof(g_reason), "load-failed");
-    g_restart = 1;
+    atomic_store(&g_restart, 1);
     LOGE("Code tree failed to load -> rescue (an edit under %s retries)", vibe_platform_dir());
 }
 
@@ -561,7 +561,7 @@ void hab_storage_result(int granted) {
     LOGI("Storage access %s", granted ? "granted" : "refused");
     /* Reopen the chooser/rescue: rescue_info turns the marker into the
      * automatic Dev step (granted) or a notice (refused). */
-    if (g_screen != HAB_CODE && exists(STORAGE_PENDING)) g_restart = 1;
+    if (g_screen != HAB_CODE && exists(STORAGE_PENDING)) atomic_store(&g_restart, 1);
 }
 
 static int choose_mode(int to, char *msg, size_t n) {
@@ -636,7 +636,7 @@ int hab_rescue_action(const char *action, const char *arg, char *msg, size_t n) 
         berrry_boot_clear(VIBE_PRIVATE_DIR);
         g_screen = HAB_CODE;
         g_retry = 0;
-        g_restart = 1;
+        atomic_store(&g_restart, 1);
         snprintf(msg, n, "Starting");
         return 1;
     }
@@ -649,7 +649,7 @@ int hab_rescue_action(const char *action, const char *arg, char *msg, size_t n) 
         if (!choose_mode(to, msg, n)) return 0;
         berrry_boot_clear(VIBE_PRIVATE_DIR);
         g_screen = HAB_CODE;
-        g_restart = 1;
+        atomic_store(&g_restart, 1);
         return 1;
     }
     if (!strcmp(action, "mode")) {
@@ -664,14 +664,14 @@ int hab_rescue_action(const char *action, const char *arg, char *msg, size_t n) 
         } else if (!switch_mode(to, msg, n)) return 0;
         berrry_boot_clear(VIBE_PRIVATE_DIR);
         g_screen = HAB_CODE;
-        g_restart = 1;
+        atomic_store(&g_restart, 1);
         return 1;
     }
     if (!strcmp(action, "reset")) {
         if (!install_shipped(vibe_root(), msg, n)) return 0;
         berrry_boot_clear(VIBE_PRIVATE_DIR);
         g_screen = HAB_CODE;
-        g_restart = 1;
+        atomic_store(&g_restart, 1);
         return 1;
     }
     if (!strcmp(action, "logs")) return save_logs(msg, n);

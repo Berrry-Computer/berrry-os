@@ -24,6 +24,8 @@
 #include <pthread.h>
 #include <time.h>
 
+#include "cond_clock.h"
+
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "VibeOS", __VA_ARGS__)
 
 #define SHAKE_PERIOD_US 60000        /* ~16 Hz, what SENSOR_DELAY_UI gave */
@@ -33,7 +35,7 @@
 #define LOOPER_ID_SHAKE 7
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t g_cond = BERRRY_COND_INITIALIZER;   /* cond_clock.h */
 static pthread_t g_thread;
 static int g_started, g_stop, g_ready;
 static ASensorEventQueue *g_queue;
@@ -114,9 +116,7 @@ static void *drain_main(void *arg) {
             continue;
         }
         struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_nsec += SHAKE_DRAIN_MS * 1000000L;
-        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+        berrry_cond_deadline(&ts, SHAKE_DRAIN_MS);
         pthread_cond_timedwait(&g_cond, &g_mu, &ts);
         if (g_stop) break;
         double fired = drain_held();

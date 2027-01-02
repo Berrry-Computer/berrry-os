@@ -14,6 +14,7 @@
 #ifndef VIBE_API_H
 #define VIBE_API_H
 
+#include <stdint.h>
 #include <android/input.h>
 
 struct android_app;  /* forward decl — full definition in android_native_app_glue.h */
@@ -28,6 +29,19 @@ struct android_app;  /* forward decl — full definition in android_native_app_g
 /* Bump this when you reorder/remove/resize existing fields in VibeApp.
  * Adding new fields at the end does NOT require a version bump. */
 #define VIBE_APP_VERSION 2
+
+/* The head of the block at app->userData, the part the loader reads
+ * (running, window_ready) to drive its loop. The .so's own block (HostBlock
+ * in host_android.c) starts with exactly these fields; it static-asserts the
+ * layout against this struct, so the two cannot drift apart. */
+typedef struct {
+    uint32_t magic;
+    uint32_t struct_size;
+    uint32_t version;
+    struct android_app *app;
+    int running;
+    int window_ready;
+} VibeAppHeader;
 
 /* Function table exported by libvibe_real.so */
 typedef struct {

@@ -17,6 +17,7 @@
  * What it cannot check: JNI, GL, the WebView, real IME/insets, e-ink. */
 #include <dirent.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -315,8 +316,7 @@ int host_android_quiesce(int timeout_ms);
  * owes for it, so checks read a settled frame in either thread mode. */
 static void step(void) {
     int want = api->tick(&g_app);
-    typedef struct { uint32_t magic, struct_size, version; void *app_ptr; int running; int window_ready; } Hdr;
-    Hdr *h = (Hdr *)g_app.userData;
+    VibeAppHeader *h = (VibeAppHeader *)g_app.userData;
     if (want && h && h->window_ready && g_app.window) api->render(&g_app);
     (void)host_android_quiesce(500);
 }
@@ -884,6 +884,18 @@ static int boot_phase(const char *phase) {
     return g_fail ? 1 : 0;
 }
 
+/* vibe_handle_new_intent from a second thread, as the UI thread calls it. */
+extern void vibe_handle_new_intent(void);
+static _Atomic int g_intent_stop, g_intent_calls;
+static void *intent_spam(void *arg) {
+    (void)arg;
+    while (!atomic_load(&g_intent_stop)) {
+        vibe_handle_new_intent();
+        atomic_fetch_add(&g_intent_calls, 1);
+    }
+    return NULL;
+}
+
 int main(void) {
     g_out = fdopen(dup(1), "w");
     setvbuf(g_out, NULL, _IOLBF, 0);
@@ -900,8 +912,7 @@ int main(void) {
 
     /* cold start, as the loader does it: startup, then INIT_WINDOW */
     api->startup(&g_app, 0);
-    typedef struct { uint32_t magic, struct_size, version; void *app_ptr; int running; int window_ready; } Hdr;
-    Hdr *h = (Hdr *)g_app.userData;
+    VibeAppHeader *h = (VibeAppHeader *)g_app.userData;
     CHECK(h && h->magic == 0x42514A53u && h->running == 1, "cold start: loader block (magic BQJS, running)");
     void *block = g_app.userData;
     g_app.window = &g_win;
@@ -922,7 +933,7 @@ int main(void) {
         api->startup(&dup, 0);
         CHECK(!dup.userData && g_finishes == 1, "duplicate activity: startup refused and finished (%d)", g_finishes);
         api->shutdown(&dup, 0);
-        CHECK(g_app.userData == block && ((Hdr *)block)->running == 1, "duplicate activity: shutdown left the engine");
+        CHECK(g_app.userData == block && ((VibeAppHeader *)block)->running == 1, "duplicate activity: shutdown left the engine");
         g_win.presents = 0;
         api->handle_cmd(&g_app, APP_CMD_WINDOW_REDRAW_NEEDED);
         run_for(300);
@@ -1339,7 +1350,10 @@ int main(void) {
     /* HARNESS_TESTBED_SPEC renders another widget with the Android host's
      * capabilities (the Kindle-based host renders hide Android-only rows). */
     const char *tbspec = getenv("HARNESS_TESTBED_SPEC");
-    snprintf(req, sizeof(req), "{\"spec\":\"%s\",\"output\":\"%s\"}",
+    /* A string value "spec" and an escaped quote ahead of the real key:
+     * a strstr/strchr reader took the wrong value; JSON.parse does not. */
+    snprintf(req, sizeof(req), "{\"label\":\"spec\",\"note\":\"say \\\"x\\\"\",\"x\":\"app.nonexistent@full()\","
+             "\"spec\":\"%s\",\"output\":\"%s\"}",
              tbspec && *tbspec ? tbspec : "app.clock@full()", tbout);
     spit(VIBE_ROOT "/testbed.json", req);
     /* Up to 6 s: a 1084x2412 PNG under ASan takes longer than 1.2 s. */
@@ -1433,9 +1447,23 @@ int main(void) {
     fprintf(g_out, "info  http requests made (answered offline): %d; keyboard show calls: %d\n",
             g_net_requests, g_kbd_shown);
 
+    /* onNewIntent arrives on the UI thread while the glue thread shuts the
+     * engine down and frees the block (ASan reports a use after free). */
+    pthread_t intent_thread;
+    atomic_store(&g_intent_stop, 0);
+    int intent_up = pthread_create(&intent_thread, NULL, intent_spam, NULL) == 0;
+    while (intent_up && atomic_load(&g_intent_calls) < 50) usleep(1000);
     api->handle_cmd(&g_app, APP_CMD_DESTROY);
     api->shutdown(&g_app, 0);
     CHECK(g_app.userData == NULL, "exit: block freed");
+    if (intent_up) {
+        int before = atomic_load(&g_intent_calls);
+        while (atomic_load(&g_intent_calls) < before + 50) usleep(1000);
+        atomic_store(&g_intent_stop, 1);
+        pthread_join(intent_thread, NULL);
+    }
+    CHECK(intent_up, "exit: onNewIntent racing shutdown (%d calls) did not touch the freed block",
+          atomic_load(&g_intent_calls));
 
     fprintf(g_out, "%d passed, %d failed\n", g_pass, g_fail);
     free(g_win.px);
