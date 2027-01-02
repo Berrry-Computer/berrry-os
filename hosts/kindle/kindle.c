@@ -134,7 +134,7 @@ static const char *resolve_curl(void);
 static void http_req_reset(HttpReq *req);
 static void http_req_free(JSContext *ctx, HttpReq *req);
 static void http_free_all(JSContext *ctx, Runner *r);
-static void http_dispatch(JSContext *ctx, Runner *r, HttpReq *req, int exit_code);
+static void http_dispatch(JSContext *ctx, Runner *r, HttpReq *req, int exit_code, const char *fail);
 static int http_pump(JSContext *ctx, Runner *r);
 static JSValue kindle_http(JSContext *ctx, int argc, JSValueConst *argv);
 static int epdc_send_update(Runner *r, int x0, int y0, int x1, int y1, int full);
@@ -325,8 +325,13 @@ static void http_free_all(JSContext *ctx, Runner *r) {
     }
 }
 
-/* Deliver {status, body, json, error} to the widget callback. */
-static void http_dispatch(JSContext *ctx, Runner *r, HttpReq *req, int exit_code) {
+/* Deliver {status, body, json, error} to the widget callback. fail: the
+ * request was abandoned (too large, out of memory): status 0, empty body,
+ * error = fail. */
+static void http_dispatch(JSContext *ctx, Runner *r, HttpReq *req, int exit_code, const char *fail) {
+    if (fail) {
+        req->len = 0;
+    }
     JSValue resp = JS_NewObject(ctx);
     int status = 0;
     const char *body = req->buf ? req->buf : "";
@@ -346,7 +351,9 @@ static void http_dispatch(JSContext *ctx, Runner *r, HttpReq *req, int exit_code
     if (req->binary) {
         JS_SetPropertyStr(ctx, resp, "bytes", js_new_uint8array(ctx, body, body_len));
     }
-    if (exit_code != 0 && status == 0) {
+    if (fail) {
+        JS_SetPropertyStr(ctx, resp, "error", JS_NewString(ctx, fail));
+    } else if (exit_code != 0 && status == 0) {
         char err[128];
         snprintf(err, sizeof(err), "curl exit %d", exit_code);
         JS_SetPropertyStr(ctx, resp, "error", JS_NewString(ctx, err));
@@ -385,14 +392,36 @@ static int http_pump(JSContext *ctx, Runner *r) {
         HttpReq *req = &r->http_reqs[i];
         if (!req->active) continue;
         for (;;) {
+            const char *fail = NULL;
             if (req->len + 4096 > req->cap) {
                 size_t next = req->cap ? req->cap * 2 : 8192;
                 if (next > HTTP_MAX_BODY) next = HTTP_MAX_BODY;
-                if (next <= req->len) break;
-                char *grown = (char *)realloc(req->buf, next + 1);
-                if (!grown) break;
-                req->buf = grown;
-                req->cap = next;
+                char *grown = NULL;
+                if (next <= req->len) {
+                    fail = "response too large";
+                } else if (!(grown = (char *)realloc(req->buf, next + 1))) {
+                    fail = "out of memory";
+                } else {
+                    req->buf = grown;
+                    req->cap = next;
+                }
+            }
+            if (fail) {
+                /* Give up on it: a slot left active here would never
+                 * complete (nothing more is read), so the curl child would
+                 * linger and the slot would be lost for good. */
+                if (req->pid > 0) {
+                    kill(req->pid, SIGKILL);
+                    waitpid(req->pid, NULL, 0);
+                }
+                req->pid = -1;
+                fprintf(stderr, "http: %s (%zu bytes), dropping %s\n", fail, req->len,
+                        req->url ? req->url : "(none)");
+                http_dispatch(ctx, r, req, -1, fail);
+                http_req_free(ctx, req);
+                r->http_active--;
+                completed++;
+                break;
             }
             ssize_t n = read(req->fd, req->buf + req->len, req->cap - req->len);
             if (n > 0) {
@@ -410,7 +439,7 @@ static int http_pump(JSContext *ctx, Runner *r) {
                 exit_code = WIFEXITED(stat_loc) ? WEXITSTATUS(stat_loc) : -1;
             }
             req->pid = -1;
-            http_dispatch(ctx, r, req, exit_code);
+            http_dispatch(ctx, r, req, exit_code, NULL);
             http_req_free(ctx, req);
             r->http_active--;
             completed++;
@@ -2887,6 +2916,10 @@ static BerrryHost kindle_host = {
      * refresh covers only what the layers changed. */
     .layer_cadence = LAYER_CADENCE_INK,
     .http = kindle_http,
+    /* Android's /sdcard/berry-os/ is the Kindle's user storage; the
+     * extension's data dir is also a valid absolute env.fs write path. */
+    .fs_user_root = "/mnt/us",
+    .fs_data_alias = "/mnt/us/extensions/berrry-os/data",
     .term_start = kindle_term_start,
     .term_alive = kindle_term_alive,
     .term_stop = kindle_term_stop,

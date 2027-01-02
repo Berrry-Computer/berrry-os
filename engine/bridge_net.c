@@ -85,6 +85,7 @@ typedef struct BridgeConn {
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
+static pthread_once_t g_cond_once = PTHREAD_ONCE_INIT;
 static BridgeConn g_conn[BRIDGE_MAX_CONN];
 static pthread_t g_listener;
 static int g_running;
@@ -96,6 +97,47 @@ static char g_token[BRIDGE_TOKEN_BYTES * 2 + 1];
 static char *g_info_path;
 static int g_port;
 static char g_bind[64];
+
+/* Reply waits time out on the monotonic clock: on CLOCK_REALTIME (the
+ * condvar default) a wall-clock step back (NTP, the user setting the time)
+ * would hold a connection until the wall time caught up. Darwin has no
+ * pthread_condattr_setclock; it waits a relative interval instead. */
+static long long real_monotonic_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
+static void cond_init(void) {
+#if !defined(__APPLE__)
+    pthread_condattr_t attr;
+    if (pthread_condattr_init(&attr) == 0) {
+        if (pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0) {
+            pthread_cond_destroy(&g_cond);
+            pthread_cond_init(&g_cond, &attr);
+        }
+        pthread_condattr_destroy(&attr);
+    }
+#endif
+}
+
+/* Wait on g_cond (g_lock held) until woken or real_monotonic_ms() reaches
+ * deadline_ms. ETIMEDOUT once the deadline has passed. */
+static int cond_wait_until(long long deadline_ms) {
+    long long left = deadline_ms - real_monotonic_ms();
+    if (left <= 0) return ETIMEDOUT;
+#if defined(__APPLE__)
+    struct timespec rel = { (time_t)(left / 1000), (long)(left % 1000) * 1000000L };
+    return pthread_cond_timedwait_relative_np(&g_cond, &g_lock, &rel);
+#else
+    struct timespec until;
+    clock_gettime(CLOCK_MONOTONIC, &until);
+    until.tv_sec += (time_t)(left / 1000);
+    until.tv_nsec += (long)(left % 1000) * 1000000L;
+    if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
+    return pthread_cond_timedwait(&g_cond, &g_lock, &until);
+#endif
+}
 
 static void set_nonblock(int fd) {
     int fl = fcntl(fd, F_GETFL, 0);
@@ -267,6 +309,26 @@ static void respond_error(int fd, int status, const char *reason, const char *ms
     char body[256];
     int n = snprintf(body, sizeof(body), "{\"reqId\":null,\"ok\":false,\"data\":null,\"error\":\"%s\"}", msg);
     respond(fd, status, reason, body, (size_t)n);
+}
+
+/* The same reply in one non-blocking send, for the listener thread: it must
+ * never wait on a client (send_all can for BRIDGE_WRITE_MS), or accept and
+ * reaping stall. What does not fit in the socket buffer is dropped. */
+static void respond_error_once(int fd, int status, const char *reason, const char *msg) {
+    char out[512];
+    char body[256];
+    int bn = snprintf(body, sizeof(body), "{\"reqId\":null,\"ok\":false,\"data\":null,\"error\":\"%s\"}", msg);
+    int n = snprintf(out, sizeof(out),
+                     "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\n"
+                     "Content-Length: %d\r\nConnection: close\r\n\r\n%s",
+                     status, reason, bn, body);
+    if (n <= 0 || n >= (int)sizeof(out)) return;
+    int flags = MSG_DONTWAIT;
+#ifdef MSG_NOSIGNAL
+    flags |= MSG_NOSIGNAL;
+#endif
+    ssize_t w = send(fd, out, (size_t)n, flags);
+    (void)w;
 }
 
 /* Read into buf until `want` bytes are there (or, want == 0, until the end of
@@ -455,12 +517,10 @@ static void serve(BridgeConn *c) {
     pthread_mutex_unlock(&g_lock);
     wake_js();
 
-    struct timespec until;
-    clock_gettime(CLOCK_REALTIME, &until);
-    until.tv_sec += BRIDGE_REPLY_MS / 1000;
+    long long until = real_monotonic_ms() + BRIDGE_REPLY_MS;
     pthread_mutex_lock(&g_lock);
     while (c->q != Q_DONE && !g_stop) {
-        if (pthread_cond_timedwait(&g_cond, &g_lock, &until) == ETIMEDOUT) break;
+        if (cond_wait_until(until) == ETIMEDOUT) break;
     }
     char *reply = c->q == Q_DONE ? c->reply : NULL;
     size_t reply_len = c->reply_len;
@@ -531,7 +591,9 @@ static void *listener_main(void *arg) {
     (void)arg;
     while (!g_stop) {
         struct pollfd pf[2] = { { g_listen_fd, POLLIN, 0 }, { g_stop_pipe[0], POLLIN, 0 } };
-        int pr = poll(pf, g_listen_fd >= 0 ? 2 : 1, 1000);
+        /* Always both: poll skips a negative fd, and the stop pipe must
+         * wake a listener that is waiting to bind again. */
+        int pr = poll(pf, 2, 1000);
         if (g_stop) break;
         reap_slots(0);
         if (g_listen_fd < 0) {
@@ -574,7 +636,7 @@ static void *listener_main(void *arg) {
         }
         pthread_mutex_unlock(&g_lock);
         if (slot < 0) {
-            respond_error(cfd, 503, "Service Unavailable", "too many connections");
+            respond_error_once(cfd, 503, "Service Unavailable", "too many connections");
             close(cfd);
             continue;
         }
@@ -597,6 +659,7 @@ static void close_pipe(int p[2]) {
 
 int berrry_bridge_net_start(const char *conf_dir, const char *info_dir, int allow_conf_file) {
     if (g_running) return 1;
+    pthread_once(&g_cond_once, cond_init);
     int port = parse_port(getenv("BERRRY_BRIDGE_PORT"));
     char bind[64] = "";
     if (getenv("BERRRY_BRIDGE_BIND")) snprintf(bind, sizeof(bind), "%s", getenv("BERRRY_BRIDGE_BIND"));

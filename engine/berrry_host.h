@@ -193,6 +193,13 @@ typedef struct BerrryHost {
      * an absolute path as-is, a relative one under VIBE_ROOT/data/, which is
      * Android's historical rule. NULL -> that engine mapping (Kindle, iOS). */
     char *(*fs_resolve)(const char *arg, int for_write);
+    /* For the engine mapping (fs_resolve NULL): where an Android-style
+     * /sdcard/berry-os/<rest> outside vibe/ lands (Kindle: "/mnt/us"), and a
+     * host-native absolute data dir that env.fs writes also accept as the
+     * data dir (Kindle: "/mnt/us/extensions/berrry-os/data"). NULL -> such
+     * paths are used as-is / refused for writes. */
+    const char *fs_user_root;
+    const char *fs_data_alias;
 
     /* ---- keyboard ----------------------------------------------------- */
     /* Height in px of a native on-screen keyboard, or <0 when the host has

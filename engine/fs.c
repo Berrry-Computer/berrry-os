@@ -112,8 +112,8 @@ static char *resolve_env_fs_path_impl(Runner *r, const char *arg, int prefer_exi
     if (str_starts_with(arg, "/sdcard/berry-os/vibe/")) {
         return join_path(root, arg + strlen("/sdcard/berry-os/vibe/"));
     }
-    if (str_starts_with(arg, "/sdcard/berry-os/")) {
-        return join_path("/mnt/us", arg + strlen("/sdcard/berry-os/"));
+    if (berrry_engine_host()->fs_user_root && str_starts_with(arg, "/sdcard/berry-os/")) {
+        return join_path(berrry_engine_host()->fs_user_root, arg + strlen("/sdcard/berry-os/"));
     }
     if (arg[0] == '/') {
         return xstrdup(arg);
@@ -189,13 +189,15 @@ static char *resolve_env_fs_write_path_impl(Runner *r, const char *arg) {
         data_root = xstrdup(r->data_root);
     }
     char *out = NULL;
+    const char *alias = berrry_engine_host()->fs_data_alias;
+    size_t alias_len = alias ? strlen(alias) : 0;
 
     if (strcmp(arg, android_vibe_data) == 0) {
         out = xstrdup(data_root);
     } else if (str_starts_with(arg, "/sdcard/berry-os/vibe/data/")) {
         out = join_path(data_root, arg + strlen("/sdcard/berry-os/vibe/data/"));
-    } else if (str_starts_with(arg, "/mnt/us/extensions/berrry-os/data/")) {
-        out = join_path(data_root, arg + strlen("/mnt/us/extensions/berrry-os/data/"));
+    } else if (alias_len && strncmp(arg, alias, alias_len) == 0 && arg[alias_len] == '/') {
+        out = join_path(data_root, arg + alias_len + 1);
     } else if (arg[0] != '/') {
         out = join_path(data_root, arg);
     }
@@ -237,7 +239,14 @@ static int fsync_parent_dir(const char *path) {
     return 0;
 }
 
-int write_file_atomic(const char *path, const char *data, size_t len, int trailing_newline) {
+/* Write to "<path>.tmp.<pid>" and rename it over path, so a reader (or the
+ * next start after a kill) sees the old file or the new one, never a torn
+ * one. durable adds an fsync of the file and its directory, which also
+ * survives power loss but costs 5-50 ms on flash/FUSE: state saves pay it,
+ * env.fs.write/writeBytes (map tiles, caches, one call per frame at worst)
+ * do not. */
+static int write_file_replace(const char *path, const char *data, size_t len,
+                              int trailing_newline, int durable) {
     if (!path || !*path || !data) {
         return -1;
     }
@@ -291,7 +300,7 @@ int write_file_atomic(const char *path, const char *data, size_t len, int traili
             break;
         }
     }
-    if (ok && fsync(fd) != 0) {
+    if (ok && durable && fsync(fd) != 0) {
         ok = 0;
     }
     if (close(fd) != 0) {
@@ -307,8 +316,14 @@ int write_file_atomic(const char *path, const char *data, size_t len, int traili
         errno = saved;
         return -1;
     }
-    (void)fsync_parent_dir(path);
+    if (durable) {
+        (void)fsync_parent_dir(path);
+    }
     return 0;
+}
+
+int write_file_atomic(const char *path, const char *data, size_t len, int trailing_newline) {
+    return write_file_replace(path, data, len, trailing_newline, 1);
 }
 
 char *state_sidecar_path(const char *state_path, const char *suffix) {
@@ -468,17 +483,19 @@ JSValue js_env_fs_read_tail(JSContext *ctx, JSValueConst this_val, int argc, JSV
     if (!f) {
         return JS_NULL;
     }
-    if (fseek(f, 0, SEEK_END) != 0) {
+    /* fseeko/ftello: off_t is 64-bit on musl (Kindle ARMv7), Darwin and
+     * 64-bit bionic; long is 32-bit on ARMv7, so ftell fails past 2 GB. */
+    if (fseeko(f, 0, SEEK_END) != 0) {
         fclose(f);
         return JS_NULL;
     }
-    long size = ftell(f);
+    off_t size = ftello(f);
     if (size < 0) {
         fclose(f);
         return JS_NULL;
     }
-    long read_n = size < max_bytes ? size : max_bytes;
-    if (fseek(f, size - read_n, SEEK_SET) != 0) {
+    off_t read_n = size < (off_t)max_bytes ? size : (off_t)max_bytes;
+    if (fseeko(f, size - read_n, SEEK_SET) != 0) {
         fclose(f);
         return JS_NULL;
     }
@@ -642,13 +659,7 @@ JSValue js_env_fs_write(JSContext *ctx, JSValueConst this_val, int argc, JSValue
         free(path);
         return JS_NewBool(ctx, 0);
     }
-    ensure_parent_dir(path);
-    FILE *f = fopen(path, "wb");
-    int ok = 0;
-    if (f) {
-        ok = fwrite(data, 1, len, f) == len;
-        ok = fclose(f) == 0 && ok;
-    }
+    int ok = write_file_replace(path, data, len, 0, 0) == 0;
     if (ok) conform_stamp(path);
     JS_FreeCString(ctx, data);
     free(path);
@@ -691,14 +702,10 @@ JSValue js_env_fs_write_bytes(JSContext *ctx, JSValueConst this_val, int argc, J
         return JS_NewInt32(ctx, -1);
     }
 
-    ensure_parent_dir(path);
-    FILE *f = fopen(path, "wb");
     int wrote = -1;
-    if (f) {
-        size_t n = fwrite(base + offset, 1, len, f);
-        if (fclose(f) == 0 && n == len && n <= (size_t)INT32_MAX) {
-            wrote = (int)n;
-        }
+    if (len <= (size_t)INT32_MAX &&
+        write_file_replace(path, (const char *)base + offset, len, 0, 0) == 0) {
+        wrote = (int)len;
     }
     if (wrote >= 0) conform_stamp(path);
     JS_FreeValue(ctx, array_buffer);
