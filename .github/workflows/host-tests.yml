@@ -119,6 +119,10 @@ jobs:
           set -e
           bash scripts/test-midi.sh
           echo "$SF2_SHA256  build/midi-test/TimGM6mb.sf2" | shasum -a 256 -c -
+      # diff.mjs reads and compares frames with ImageMagick (its pixel tier);
+      # the runner image has none.
+      - name: ImageMagick for the conformance pixel tier
+        run: command -v magick || brew install imagemagick
       - name: conformance tooling (tools/conform/test-diff.sh)
         run: bash tools/conform/test-diff.sh
       - name: iOS rescue policy on the Mac (tools/ios/test-rescue-host.sh)
