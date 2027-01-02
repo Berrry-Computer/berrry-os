@@ -158,7 +158,9 @@ static pthread_mutex_t g_q_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_q_cond = BERRRY_COND_INITIALIZER;     /* work for JS */
 static pthread_cond_t g_done_cond = BERRRY_COND_INITIALIZER;  /* JS -> glue */
 static pthread_mutex_t g_win_mutex = PTHREAD_MUTEX_INITIALIZER;
-static volatile int g_gl_paused;   /* GL stopped between PAUSE and RESUME */
+/* GL stopped between PAUSE and RESUME: set on the glue thread, read and
+ * cleared on the JS thread. */
+static _Atomic int g_gl_paused;
 enum { Q_WINDOW = 1, Q_RESUME = 2, Q_REPAINT = 4, Q_PAUSE = 8, Q_SAVE = 16, Q_SHAKE = 32 };
 static unsigned g_q_cmds;            /* under g_q_mutex */
 /* Which of Q_PAUSE / Q_RESUME was posted last (under g_q_mutex). An
@@ -177,9 +179,9 @@ static QTouch g_q_touch[QTOUCH_MAX];
 static int g_q_touch_n;
 /* QuickJS interrupt: set to stop a runaway script when the glue thread wants
  * the JS thread back (shutdown), or past a deadline for the exit-time save. */
-static volatile int g_js_abort;
-static volatile long long g_js_deadline;
-static volatile int g_exit_skip_js;   /* exit: free the context without JS */
+static _Atomic int g_js_abort;
+static _Atomic long long g_js_deadline;
+static _Atomic int g_exit_skip_js;   /* exit: free the context without JS */
 static int js_interrupt(void);
 static int js_thread_start(void);
 static void js_thread_stop(int skip_js);
@@ -1594,7 +1596,7 @@ static void android_present(Runner *r) {
 
 static void present_held(Runner *r) {
     if (!g_blk || !g_blk->window_ready || !g_app || !g_app->window) return;
-    if (g_gl_paused) return;   /* repainted on resume */
+    if (atomic_load(&g_gl_paused)) return;   /* repainted on resume */
     if (android_layers_native(r)) {
         struct LayerEngine *e = berrry_layers_engine(r);   /* re-points it at base */
         if (e && layer_engine_gpu_capture_and_present(e, monotonic_ms())) return;
@@ -1647,7 +1649,7 @@ static void window_drop(void) {
  * while the UI thread waits in surfaceDestroyed. Presents are skipped until
  * resume (or a new window) re-attaches. */
 static void gl_pause(void) {
-    g_gl_paused = 1;
+    atomic_store(&g_gl_paused, 1);
     berrry_layers_lock();
     if (engine.layers) layer_engine_gpu_stop(engine.layers);
     berrry_layers_unlock();
@@ -1655,8 +1657,7 @@ static void gl_pause(void) {
 
 /* JS thread (glue when not threaded), RESUME. */
 static void gl_resume(void) {
-    if (!g_gl_paused) return;
-    g_gl_paused = 0;
+    if (!atomic_exchange(&g_gl_paused, 0)) return;
     layers_attach_window();
 }
 
@@ -1828,8 +1829,8 @@ static void draw_load_error(const char *why) {
 }
 
 static int js_interrupt(void) {
-    if (g_js_abort) return 1;
-    long long deadline = g_js_deadline;
+    if (atomic_load_explicit(&g_js_abort, memory_order_relaxed)) return 1;
+    long long deadline = atomic_load_explicit(&g_js_deadline, memory_order_relaxed);
     return deadline && monotonic_ms() > deadline;
 }
 
@@ -1937,7 +1938,7 @@ static void window_setup(struct android_app *app) {
         }
     }
     LOGI("Window %dx%d @ %ddpi (scale %.2f)", w, h, g_dpi, engine.ui_scale);
-    g_gl_paused = 0;
+    atomic_store(&g_gl_paused, 0);
     layers_attach_window();
     engine.pending_render = 1;
 }
@@ -3069,7 +3070,7 @@ static void *js_thread_main(void *arg) {
          * settled. */
         want = want && engine.pending_render;
     }
-    if (g_exit_skip_js) {
+    if (atomic_load(&g_exit_skip_js)) {
         /* Activity exit: Android's UI thread waits in onDestroy until
          * android_main returns, so no JS here at all (abort stays raised).
          * PAUSE, which always precedes destroy, already saved. */
@@ -3077,10 +3078,10 @@ static void *js_thread_main(void *arg) {
     } else {
         /* .so swap: nothing waits on us, so the save and destroy() run, with
          * the runaway abort lifted and half a second's deadline. */
-        g_js_abort = 0;
-        g_js_deadline = monotonic_ms() + 500;
+        atomic_store(&g_js_abort, 0);
+        atomic_store(&g_js_deadline, monotonic_ms() + 500);
         stop_context();
-        g_js_deadline = 0;
+        atomic_store(&g_js_deadline, 0);
     }
     if (vm) (*vm)->DetachCurrentThread(vm);
     return NULL;
@@ -3090,7 +3091,7 @@ static int js_thread_start(void) {
     g_q_stop = 0;
     g_q_cmds = 0;
     g_q_touch_n = 0;
-    g_js_abort = 0;
+    atomic_store(&g_js_abort, 0);
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 8 << 20);   /* QuickJS + recursive widgets */
@@ -3104,10 +3105,10 @@ static int js_thread_start(void) {
  * interrupted; the join then waits only for native work in flight. */
 static void js_thread_stop(int skip_js) {
     if (!g_js_thread_up) return;
-    g_exit_skip_js = skip_js;
+    atomic_store(&g_exit_skip_js, skip_js);
     berrry_host_lock(&g_q_mutex);
     g_q_stop = 1;
-    g_js_abort = 1;
+    atomic_store(&g_js_abort, 1);
     pthread_cond_signal(&g_q_cond);
     berrry_host_unlock(&g_q_mutex);
     pthread_join(g_js_thread, NULL);
