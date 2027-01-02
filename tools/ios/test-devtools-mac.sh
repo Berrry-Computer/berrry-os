@@ -45,6 +45,9 @@ out=$("$H" shasum -c sums512); same "shasum -c guesses SHA-512" "$out" "b.bin: O
 out=$("$H" sha256sum missing 2>&1); st=$?; has "missing file" "$out/$st" 'No such file.*/1'
 
 # --- sqlite3 -----------------------------------------------------------------
+# Compared with Apple's sqlite3, not the first on PATH: a newer Homebrew build
+# (CI runners) prints -column/-csv/-line differently.
+SYS_SQLITE=${SYS_SQLITE:-/usr/bin/sqlite3}
 "$H" sqlite3 t.db "CREATE TABLE p(id INTEGER PRIMARY KEY, name TEXT, score REAL)" \
   "INSERT INTO p(name, score) VALUES ('ann', 1.5), ('bob, jr', NULL), ('cé \"q\"', 3)"
 same "list mode" "$("$H" sqlite3 t.db 'SELECT * FROM p')" "1|ann|1.5
@@ -56,24 +59,24 @@ same "csv + header" "$("$H" sqlite3 -csv -header t.db 'SELECT name, score FROM p
 ann,1.5
 "bob, jr",
 "cé ""q""",3.0'
-same "matches system sqlite3 (csv)" "$("$H" sqlite3 -csv t.db 'SELECT * FROM p')" "$(sqlite3 -csv t.db 'SELECT * FROM p')"
-same "matches system sqlite3 (line)" "$("$H" sqlite3 -line t.db 'SELECT * FROM p')" "$(sqlite3 -line t.db 'SELECT * FROM p')"
+same "matches system sqlite3 (csv)" "$("$H" sqlite3 -csv t.db 'SELECT * FROM p')" "$("$SYS_SQLITE" -csv t.db 'SELECT * FROM p')"
+same "matches system sqlite3 (line)" "$("$H" sqlite3 -line t.db 'SELECT * FROM p')" "$("$SYS_SQLITE" -line t.db 'SELECT * FROM p')"
 out=$(printf "CREATE TABLE q(x);\nINSERT INTO q VALUES(1);\nINSERT INTO q\n VALUES(2);\n.tables\nSELECT sum(x) FROM q;\n" | "$H" sqlite3 t.db)
 same "stdin script + .tables" "$out" "p
 q
 3"
 same ".schema q" "$("$H" sqlite3 t.db '.schema q')" "CREATE TABLE q(x);"
 "$H" sqlite3 t.db .dump | sqlite3 copy.db
-same ".dump round trip (system sqlite3 loads it)" "$(sqlite3 copy.db 'SELECT count(*), group_concat(name) FROM p')" "3|ann,bob, jr,cé \"q\""
+same ".dump round trip (system sqlite3 loads it)" "$("$SYS_SQLITE" copy.db 'SELECT count(*), group_concat(name) FROM p')" "3|ann,bob, jr,cé \"q\""
 printf 'city,pop\nOslo,700000\n"Rio, BR",6700000\n' > c.csv
 "$H" sqlite3 t.db ".import --csv c.csv cities"
 same ".import" "$("$H" sqlite3 t.db 'SELECT city FROM cities ORDER BY pop+0')" "Oslo
 Rio, BR"
 out=$("$H" sqlite3 t.db 'SELEC 1' 2>&1); st=$?; has "syntax error exit 1" "$out/$st" 'Error: .*syntax error.*/1'
-same "column -header = system sqlite3" "$("$H" sqlite3 -column -header t.db 'SELECT id, name FROM p')" "$(sqlite3 -column -header t.db 'SELECT id, name FROM p')"
-same "markdown = system sqlite3" "$("$H" sqlite3 -markdown t.db 'SELECT * FROM p')" "$(sqlite3 -markdown t.db 'SELECT * FROM p')"
-same "table = system sqlite3" "$("$H" sqlite3 -table t.db 'SELECT * FROM p')" "$(sqlite3 -table t.db 'SELECT * FROM p')"
-same "column = system sqlite3" "$("$H" sqlite3 -column t.db 'SELECT * FROM p')" "$(sqlite3 -column t.db 'SELECT * FROM p')"
+same "column -header = system sqlite3" "$("$H" sqlite3 -column -header t.db 'SELECT id, name FROM p')" "$("$SYS_SQLITE" -column -header t.db 'SELECT id, name FROM p')"
+same "markdown = system sqlite3" "$("$H" sqlite3 -markdown t.db 'SELECT * FROM p')" "$("$SYS_SQLITE" -markdown t.db 'SELECT * FROM p')"
+same "table = system sqlite3" "$("$H" sqlite3 -table t.db 'SELECT * FROM p')" "$("$SYS_SQLITE" -table t.db 'SELECT * FROM p')"
+same "column = system sqlite3" "$("$H" sqlite3 -column t.db 'SELECT * FROM p')" "$("$SYS_SQLITE" -column t.db 'SELECT * FROM p')"
 has "-version" "$("$H" sqlite3 -version)" '^3\.'
 same "-cmd .mode csv" "$("$H" sqlite3 -cmd '.mode csv' t.db "SELECT 'a,b', 2")" '"a,b",2'
 
