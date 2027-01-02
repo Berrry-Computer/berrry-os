@@ -1307,6 +1307,28 @@ int main(void) {
             CHECK(strstr(buf, "\"denied\"") && eof, "bcp tcp: wrong token -> denied and closed");
             close(fd);
         }
+
+        /* All 4 connection slots held by silent clients: the 5th gets a 503
+         * from the listener thread in one non-blocking send, then close. */
+        int hold[4];
+        for (int i = 0; i < 4; i++) hold[i] = bcp_tcp(port);
+        run_for(100);
+        long long t0 = now_ms();
+        fd = bcp_tcp(port);
+        buf[0] = '\0';
+        eof = 0;
+        if (fd >= 0) {
+            bcp_read(fd, buf, sizeof(buf), 100, &eof);
+            close(fd);
+        }
+        long long took = now_ms() - t0;
+        CHECK(strncmp(buf, "HTTP/1.1 503", 12) == 0 && strstr(buf, "too many connections") && eof && took < 2000,
+              "network bridge: 5th connection -> 503 and closed in %lld ms (%.24s)", took, buf);
+        for (int i = 0; i < 4; i++) if (hold[i] >= 0) close(hold[i]);
+        run_for(300);
+        net_query(port, token, "{\"reqId\":\"n5\",\"provider\":\"system\",\"method\":\"time\"}", resp, sizeof(resp));
+        CHECK(strncmp(resp, "HTTP/1.1 200", 12) == 0 && strstr(resp, "\"n5\""),
+              "network bridge: slots free again after the silent clients left (%.24s)", resp);
     }
 
     /* testbed.json -> PNG */
