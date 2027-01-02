@@ -2432,22 +2432,6 @@ static void check_term_dump(void) {
     }
 }
 
-static void tb_extract(const char *buf, const char *key, char *dst, size_t n) {
-    char pat[64];
-    snprintf(pat, sizeof(pat), "\"%s\"", key);
-    const char *k = strstr(buf, pat);
-    if (!k) return;
-    const char *v = strchr(k + strlen(pat), ':');
-    if (!v) return;
-    v = strchr(v, '"');
-    if (!v) return;
-    v++;
-    const char *e = strchr(v, '"');
-    if (!e || (size_t)(e - v) >= n) return;
-    memcpy(dst, v, (size_t)(e - v));
-    dst[e - v] = '\0';
-}
-
 /* One full-screen frame of `spec` as an embedded-free child of a throwaway
  * module, through the real render path (frame hooks, layers bracket). */
 static void testbed_render_frame(const char *spec) {
@@ -2536,7 +2520,10 @@ static int testbed_run(const char *spec, const char *state_path, const char *sta
     return ok ? 0 : -1;
 }
 
-/* Legacy: VIBE_ROOT/testbed.json (berrry_legacy_triggers). */
+/* Legacy: VIBE_ROOT/testbed.json (berrry_legacy_triggers), parsed as JSON
+ * by QuickJS: {spec, state?: path, output?}. Runs from js_tick with the
+ * context loaded. */
+static char *js_str_prop(JSContext *ctx, JSValueConst obj, const char *name);
 static void check_testbed(void) {
     static long long last;
     long long now = monotonic_ms();
@@ -2546,15 +2533,25 @@ static void check_testbed(void) {
     if (access(req, F_OK) != 0) return;
     char *buf = read_small_file(req, 2048);
     unlink(req);
-    if (!buf) return;
-    char spec[256] = "", state[512] = "", out[512] = "", err[256] = "";
-    tb_extract(buf, "spec", spec, sizeof(spec));
-    tb_extract(buf, "state", state, sizeof(state));
-    tb_extract(buf, "output", out, sizeof(out));
+    if (!buf || !g_ctx) { free(buf); return; }
+    JSValue o = JS_ParseJSON(g_ctx, buf, strlen(buf), "testbed.json");
     free(buf);
-    if (!out[0]) snprintf(out, sizeof(out), VIBE_ROOT "/testbed-output.png");
-    if (testbed_run(spec, state, NULL, out, err, sizeof(err)) != 0 && err[0])
+    if (JS_IsException(o)) {
+        LOGE("Testbed: testbed.json is not valid JSON");
+        JS_FreeValue(g_ctx, JS_GetException(g_ctx));
+        return;
+    }
+    char *spec = NULL, *state = NULL, *out = NULL, err[256] = "";
+    if (JS_IsObject(o)) {
+        spec = js_str_prop(g_ctx, o, "spec");
+        state = js_str_prop(g_ctx, o, "state");
+        out = js_str_prop(g_ctx, o, "output");
+    }
+    JS_FreeValue(g_ctx, o);
+    const char *dst = out && out[0] ? out : VIBE_ROOT "/testbed-output.png";
+    if (testbed_run(spec, state, NULL, dst, err, sizeof(err)) != 0 && err[0])
         LOGE("Testbed: %s", err);
+    free(spec); free(state); free(out);
 }
 
 static char *js_str_prop(JSContext *ctx, JSValueConst obj, const char *name) {

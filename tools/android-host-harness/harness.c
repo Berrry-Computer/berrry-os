@@ -1328,7 +1328,10 @@ int main(void) {
     /* HARNESS_TESTBED_SPEC renders another widget with the Android host's
      * capabilities (the Kindle-based host renders hide Android-only rows). */
     const char *tbspec = getenv("HARNESS_TESTBED_SPEC");
-    snprintf(req, sizeof(req), "{\"spec\":\"%s\",\"output\":\"%s\"}",
+    /* A string value "spec" and an escaped quote ahead of the real key:
+     * a strstr/strchr reader took the wrong value; JSON.parse does not. */
+    snprintf(req, sizeof(req), "{\"label\":\"spec\",\"note\":\"say \\\"x\\\"\",\"x\":\"app.nonexistent@full()\","
+             "\"spec\":\"%s\",\"output\":\"%s\"}",
              tbspec && *tbspec ? tbspec : "app.clock@full()", tbout);
     spit(VIBE_ROOT "/testbed.json", req);
     /* Up to 6 s: a 1084x2412 PNG under ASan takes longer than 1.2 s. */
