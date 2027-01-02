@@ -61,6 +61,7 @@
 #include "host_android_boot.h"
 #include "pty_android.h"
 #include "vibe_api.h"
+#include "cond_clock.h"
 #include "glue_guard.h"
 #include "webview.h"
 
@@ -152,8 +153,10 @@ static int g_threaded;
 static pthread_t g_js_thread;
 static int g_js_thread_up;
 static pthread_mutex_t g_q_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_q_cond = PTHREAD_COND_INITIALIZER;     /* work for JS */
-static pthread_cond_t g_done_cond = PTHREAD_COND_INITIALIZER;  /* JS -> glue */
+/* Timed on CLOCK_MONOTONIC (cond_clock.h): a wall-clock step must not
+ * stall the JS thread's idle wait. */
+static pthread_cond_t g_q_cond = BERRRY_COND_INITIALIZER;     /* work for JS */
+static pthread_cond_t g_done_cond = BERRRY_COND_INITIALIZER;  /* JS -> glue */
 static pthread_mutex_t g_win_mutex = PTHREAD_MUTEX_INITIALIZER;
 static volatile int g_gl_paused;   /* GL stopped between PAUSE and RESUME */
 enum { Q_WINDOW = 1, Q_RESUME = 2, Q_REPAINT = 4, Q_PAUSE = 8, Q_SAVE = 16, Q_SHAKE = 32 };
@@ -3008,10 +3011,7 @@ static void *js_thread_main(void *arg) {
             g_js_idle = 1;
             pthread_cond_broadcast(&g_done_cond);
             struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_sec += wait / 1000;
-            ts.tv_nsec += (long)(wait % 1000) * 1000000L;
-            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+            berrry_cond_deadline(&ts, wait);
             pthread_cond_timedwait(&g_q_cond, &g_q_mutex, &ts);
             g_js_idle = 0;
         }
@@ -3120,10 +3120,7 @@ __attribute__((visibility("default")))
 int host_android_quiesce(int timeout_ms) {
     if (!g_threaded || !g_js_thread_up) return 1;
     struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    long long ns = ts.tv_nsec + (long long)timeout_ms * 1000000LL;
-    ts.tv_sec += (time_t)(ns / 1000000000LL);
-    ts.tv_nsec = (long)(ns % 1000000000LL);
+    berrry_cond_deadline(&ts, timeout_ms);
     berrry_host_lock(&g_q_mutex);
     int ok = 1;
     while (!(g_js_idle && !g_q_cmds && !g_q_touch_n)) {
