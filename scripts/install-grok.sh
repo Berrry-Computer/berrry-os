@@ -20,7 +20,6 @@ curl -fSL "$base/grok-$version-linux-aarch64" -o "$tmp"
 chmod 755 "$tmp"
 GROK_HOME=/data/data/com.vibe.os/files/home/.grok "$tmp" --version
 install -m 644 "$repo/agents/codex/codex-proxy.js" "$opt/codex-proxy.js"
-install -m 644 "$repo/agents/grok/usage.py" "$opt/usage.py"
 mv -f "$tmp" "$opt/grok"
 install -m 755 "$repo/agents/grok/grok" "$PREFIX/bin/grok"
 echo 'Choose Settings > Sign in to Grok, then tap Open and approve the matching code. Select Grok in Settings > Agent.'
