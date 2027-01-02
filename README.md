@@ -442,6 +442,12 @@ node scripts/vibe-data contacts list --search alice --limit 20
 Claude Code, Codex, Grok Build, Antigravity and Fx are third-party tools under their own
 terms; this repo contains only the hosting shims. See [NOTICE.md](NOTICE.md).
 
+**Tokens** (Work & tools) shows what those agents have used: live quotas
+(Claude OAuth, Codex rate limits, `agy usage`), local token counts from their
+session logs, OpenRouter spend and DeepSeek balance, plus manual budgets.
+Open Discover to connect a service; API keys stay in memory only. Local counts
+cover this device, not the whole account.
+
 ### Driving a device from your Mac
 
 The same control protocol works over USB, so a coding agent on your laptop
