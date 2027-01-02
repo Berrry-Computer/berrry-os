@@ -1,11 +1,12 @@
 #ifndef HOTRELOAD_H
 #define HOTRELOAD_H
 
-/* Recursive inotify watch cap. Must exceed the number of directories under the
- * platform widget tree or dirs past the cap get no watch and their edits are
- * invisible to hot reload (notably lib/, which broke the _stdlib rescan path).
- * Tree was ~165 dirs when this was raised from 128 -> 512. */
-#define HOTRELOAD_MAX_WATCHES 512
+/* The watch table grows as the widget tree does (it doubled past the old
+ * fixed 512-entry table's reach). This is only a sanity ceiling: past it, or
+ * when the table cannot grow, directories get no watch and their edits are
+ * invisible to hot reload, which is logged loudly once. The kernel's own
+ * limit is fs.inotify.max_user_watches (inotify_add_watch ENOSPC, logged). */
+#define HOTRELOAD_MAX_WATCHES 16384
 
 /* Max distinct files reported by a single hotreload_check() drain. A burst of
  * simultaneous saves (e.g. a script rewriting many widgets) must all be
@@ -19,8 +20,9 @@ typedef struct {
 
 typedef struct {
     int inotify_fd;
-    WatchEntry watches[HOTRELOAD_MAX_WATCHES];
+    WatchEntry* watches;     /* malloc'd, watch_cap entries; freed by destroy */
     int watch_count;
+    int watch_cap;
     int cap_warned;          /* one-shot: logged that the watch cap was hit */
     int changed_count;       /* number of distinct changed files this drain */
     char changed_files[HOTRELOAD_MAX_CHANGES][512]; /* full paths, deduped */

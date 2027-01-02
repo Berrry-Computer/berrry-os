@@ -1,5 +1,6 @@
 #include "hotreload.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
 #include <dirent.h>
@@ -15,15 +16,30 @@
 
 #define EVENT_BUF_SIZE 8192
 
+/* Room for one more entry: the table doubles (from 256) up to
+ * HOTRELOAD_MAX_WATCHES. 0 when it is full and cannot grow. */
+static int reserve_watch(HotReloader* hr) {
+    if (hr->watch_count < hr->watch_cap) return 1;
+    int cap = hr->watch_cap ? hr->watch_cap * 2 : 256;
+    if (cap > HOTRELOAD_MAX_WATCHES) cap = HOTRELOAD_MAX_WATCHES;
+    if (cap <= hr->watch_count) return 0;
+    WatchEntry* w = realloc(hr->watches, (size_t)cap * sizeof(WatchEntry));
+    if (!w) return 0;
+    hr->watches = w;
+    hr->watch_cap = cap;
+    return 1;
+}
+
 static void add_watch_recursive(HotReloader* hr, const char* dir) {
-    if (hr->watch_count >= HOTRELOAD_MAX_WATCHES) {
-        /* Cap hit: dirs past this point (in readdir order) get no watch and
-         * their edits become invisible to hot reload. Warn once (loudly) so
-         * this doesn't silently break the _stdlib rescan path again. */
+    if (!reserve_watch(hr)) {
+        /* Cap hit or out of memory: dirs past this point (in readdir order)
+         * get no watch and their edits become invisible to hot reload. Warn
+         * once (loudly) so this doesn't silently break the _stdlib rescan
+         * path again. */
         if (!hr->cap_warned) {
             hr->cap_warned = 1;
-            LOGE("hotreload: watch cap %d reached (e.g. %s) — remaining dirs unwatched; raise HOTRELOAD_MAX_WATCHES",
-                 HOTRELOAD_MAX_WATCHES, dir);
+            LOGE("hotreload: watch cap reached at %d entries (ceiling %d, e.g. %s) — remaining dirs unwatched",
+                 hr->watch_count, HOTRELOAD_MAX_WATCHES, dir);
         }
         return;
     }
@@ -209,6 +225,9 @@ void hotreload_destroy(HotReloader* hr) {
         }
     }
     hr->watch_count = 0;
+    free(hr->watches);
+    hr->watches = NULL;
+    hr->watch_cap = 0;
     if (hr->inotify_fd >= 0) {
         close(hr->inotify_fd);
         hr->inotify_fd = -1;

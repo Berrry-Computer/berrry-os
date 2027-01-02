@@ -79,6 +79,27 @@ int main(int argc, char** argv) {
     snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
     system(cmd);
 
+    /* More directories than the old fixed 512-entry table: every one is
+     * watched, and an edit in the last one is seen. */
+    snprintf(cmd, sizeof(cmd), "rm -rf %s && mkdir -p %s/big", root, root);
+    system(cmd);
+    const int NDIRS = 700;
+    for (int i = 0; i < NDIRS; i++) {
+        snprintf(path, sizeof(path), "%s/big/d%03d", root, i);
+        mkdir(path, 0755);
+    }
+    if (hotreload_init(&hr, root) != 0) { printf("init failed\n"); return 2; }
+    printf("watching %d dirs (cap %d) under %s\n", hr.watch_count, hr.watch_cap, root);
+    check("700+ dirs: all watched", hr.watch_count >= NDIRS + 2 && !hr.cap_warned);
+    snprintf(cmd, sizeof(cmd), "echo z > %s/big/d%03d/index.js", root, NDIRS - 1);
+    system(cmd);
+    snprintf(path, sizeof(path), "d%03d/index.js", NDIRS - 1);
+    check("700+ dirs: edit in the last dir is seen", saw(path, 20));
+    hotreload_destroy(&hr);
+    check("destroy frees the table", hr.watches == NULL && hr.watch_cap == 0);
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+    system(cmd);
+
     printf(failures ? "\n%d FAILURE(S)\n" : "\nALL PASS\n", failures);
     return failures ? 1 : 0;
 }
