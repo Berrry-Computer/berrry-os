@@ -112,8 +112,8 @@ static char *resolve_env_fs_path_impl(Runner *r, const char *arg, int prefer_exi
     if (str_starts_with(arg, "/sdcard/berry-os/vibe/")) {
         return join_path(root, arg + strlen("/sdcard/berry-os/vibe/"));
     }
-    if (str_starts_with(arg, "/sdcard/berry-os/")) {
-        return join_path("/mnt/us", arg + strlen("/sdcard/berry-os/"));
+    if (berrry_engine_host()->fs_user_root && str_starts_with(arg, "/sdcard/berry-os/")) {
+        return join_path(berrry_engine_host()->fs_user_root, arg + strlen("/sdcard/berry-os/"));
     }
     if (arg[0] == '/') {
         return xstrdup(arg);
@@ -189,13 +189,15 @@ static char *resolve_env_fs_write_path_impl(Runner *r, const char *arg) {
         data_root = xstrdup(r->data_root);
     }
     char *out = NULL;
+    const char *alias = berrry_engine_host()->fs_data_alias;
+    size_t alias_len = alias ? strlen(alias) : 0;
 
     if (strcmp(arg, android_vibe_data) == 0) {
         out = xstrdup(data_root);
     } else if (str_starts_with(arg, "/sdcard/berry-os/vibe/data/")) {
         out = join_path(data_root, arg + strlen("/sdcard/berry-os/vibe/data/"));
-    } else if (str_starts_with(arg, "/mnt/us/extensions/berrry-os/data/")) {
-        out = join_path(data_root, arg + strlen("/mnt/us/extensions/berrry-os/data/"));
+    } else if (alias_len && strncmp(arg, alias, alias_len) == 0 && arg[alias_len] == '/') {
+        out = join_path(data_root, arg + alias_len + 1);
     } else if (arg[0] != '/') {
         out = join_path(data_root, arg);
     }

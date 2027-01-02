@@ -2887,6 +2887,10 @@ static BerrryHost kindle_host = {
      * refresh covers only what the layers changed. */
     .layer_cadence = LAYER_CADENCE_INK,
     .http = kindle_http,
+    /* Android's /sdcard/berry-os/ is the Kindle's user storage; the
+     * extension's data dir is also a valid absolute env.fs write path. */
+    .fs_user_root = "/mnt/us",
+    .fs_data_alias = "/mnt/us/extensions/berrry-os/data",
     .term_start = kindle_term_start,
     .term_alive = kindle_term_alive,
     .term_stop = kindle_term_stop,
