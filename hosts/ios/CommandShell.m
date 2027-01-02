@@ -47,7 +47,7 @@ BOOL BerrryShellLineWantsTerminal(NSString *line) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         own = [NSSet setWithArray:@[@"claude", @"codex", @"fx", @"js"]]; // TerminalSession's own starters
-        ifRegistered = [NSSet setWithArray:@[@"node", @"agy", @"linux", @"ssh", @"less", @"more", @"vim", @"vi", @"nano", @"top"]];
+        ifRegistered = [NSSet setWithArray:@[@"node", @"agy", @"grok", @"linux", @"ssh", @"less", @"more", @"vim", @"vi", @"nano", @"top"]];
     });
     NSMutableString *first = [NSMutableString string];
     NSUInteger words = 0;

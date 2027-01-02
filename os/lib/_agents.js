@@ -9,7 +9,7 @@ var ALPINE_MNT = '/var/tmp/berrry-alpine-root';
 var ALPINE_HOME = ALPINE_MNT + '/root';
 
 var PROVIDERS = {
-  ios: { claude: { sessionsDir: null, cwd: null }, codex: { sessionsDir: null, cwd: null }, fx: { sessionsDir: null, cwd: null } },
+  ios: { claude: { sessionsDir: null, cwd: null }, codex: { sessionsDir: null, cwd: null }, fx: { sessionsDir: null, cwd: null }, grok: { sessionsDir: null, cwd: null } },
   android: {
     claude: {
       sessionsDir: '/sdcard/berry-os/.claude/projects/-storage-emulated-0-berry-os',
@@ -150,8 +150,20 @@ function iosClaudeBin(env) {
   return box ? box + '/Documents/claude/cli.js' : null;
 }
 
+// Grok Build on iOS runs in the GPL flavor's Linux guest (CommandLinux.m:
+// `grok` = /usr/local/bin/grok, HOME=/root, cwd /root). The guest root is plain
+// files under Documents/linux/alpine/data, so its sessions are readable here.
+function iosGrok(env) {
+  var box = iosContainer(iosHome(env));
+  if (!box || !(env.capabilities && env.capabilities.linuxGuest)) return null;
+  var guest = box + '/Documents/linux/alpine/data';
+  return { sessionsDir: guest + '/root/.grok/sessions', cwd: '/root', bin: 'grok',
+           probe: guest + '/usr/local/bin/grok' };
+}
+
 function descriptor(env, provider) {
   if (platformOf(env) === 'mac') return macDescriptor(env, provider);
+  if (platformOf(env) === 'ios' && provider === 'grok') return iosGrok(env);
   if (platformOf(env) === 'ios' && provider === 'claude') return { sessionsDir: iosClaudeDir(env), cwd: null };
   if (platformOf(env) === 'ios' && IOS_SESSIONS[provider]) {
     var home = iosHome(env);
@@ -206,6 +218,7 @@ function launchable(env) {
   for (var k in all) {
     var b = all[k].bin;
     if (k === 'claude' && platformOf(env) === 'ios') b = iosClaudeBin(env) || '/nonexistent';
+    if (k === 'grok' && platformOf(env) === 'ios') b = (iosGrok(env) || {}).probe || '/nonexistent';
     if (b && !(env.fileExists && env.fileExists(b))) continue;
     out.push(k);
   }
@@ -319,7 +332,7 @@ function grokSessions(env) {
 // The Grok TUI hides its device link behind a mouse button. Only offer
 // the fixed xAI endpoint for a complete approval screen in a Grok tab.
 function grokLoginUrl(env, tab, screen) {
-  if (!screen || screen.scrolled || !screen.lines || platformOf(env) !== 'android') return null;
+  if (!screen || screen.scrolled || !screen.lines || (platformOf(env) !== 'android' && platformOf(env) !== 'ios')) return null;
   var lines = screen.lines;
   for (var i = 0; i < lines.length; i++) {
     if (!/^\s*[A-Z0-9]{4}-[A-Z0-9]{4}\s*$/.test(lines[i])) continue;

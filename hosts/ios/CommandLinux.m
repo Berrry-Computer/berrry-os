@@ -51,6 +51,9 @@ void BerrryRegisterLinuxCommands(void) {
         // no JS for the native `claude`), unmodified in the guest when the user
         // put it at /usr/local/bin/claude (docs/ios-berrry-os.md, "Linux guest").
         replaceCommand(@"claude-latest", @"berrry_linux_main", false);
+        // xAI's Grok Build (static linux-aarch64 Rust binary), unmodified in the
+        // guest at /usr/local/bin/grok (docs/ios-berrry-os.md, "Grok Build").
+        replaceCommand(@"grok", @"berrry_linux_main", false);
 #if DEBUG
         // Test hook (LinuxkitBackgroundTests): a guest command started at
         // launch, outside any terminal, its output in Documents/linux/probe-bg.log.
@@ -108,10 +111,12 @@ static void linuxRaw(void *context, int raw) {
 // Guest environment: Linux paths, not the app's. TERM and LANG carry over;
 // the GODEBUG/GOMAXPROCS defaults match linuxkit's CLI (Go under the
 // interpreter); BERRRY_LINUX_ENV="K=V K=V" adds or overrides.
-static char **guestEnvironment(BOOL claude) {
+static char **guestEnvironment(NSString *program) {
     NSMutableDictionary<NSString *, NSString *> *env = [NSMutableDictionary dictionary];
-    // Claude's native updater would fetch a new 340 MB binary into the guest.
-    if (claude) env[@"DISABLE_AUTOUPDATER"] = @"1";
+    // The native updaters would fetch a new binary into the guest (Claude
+    // 340 MB, Grok 186 MB); a new one goes in the way the first one did.
+    if ([program isEqualToString:@"claude"]) env[@"DISABLE_AUTOUPDATER"] = @"1";
+    if ([program isEqualToString:@"grok"]) env[@"GROK_DISABLE_AUTOUPDATER"] = @"1";
     env[@"HOME"] = @"/root";
     env[@"USER"] = @"root";
     env[@"PATH"] = @"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -170,13 +175,15 @@ int berrry_linux_main(int argc, char **argv) {
         int output = thread_stdout ? fileno(thread_stdout) : -1;
         int errors = thread_stderr ? fileno(thread_stderr) : -1;
         if (output < 0 || errors < 0) return 126;
-        // Guest argv: `agy ARGS`, `claude-latest ARGS` or `linux CMD ARGS`;
-        // bare `linux` is a shell.
+        // Guest argv: `agy ARGS`, `claude-latest ARGS`, `grok ARGS` or
+        // `linux CMD ARGS`; bare `linux` is a shell.
         NSString *name = @(argv[0]).lastPathComponent;
-        BOOL claude = [name isEqualToString:@"claude-latest"];
+        NSDictionary<NSString *, NSString *> *direct = @{
+            @"agy": @"/usr/local/bin/agy", @"claude-latest": @"/usr/local/bin/claude", @"grok": @"/usr/local/bin/grok",
+        };
         NSMutableArray<NSString *> *guest = [NSMutableArray array];
-        if ([name isEqualToString:@"agy"] || claude) {
-            [guest addObject:claude ? @"/usr/local/bin/claude" : @"/usr/local/bin/agy"];
+        if (direct[name]) {
+            [guest addObject:direct[name]];
             for (int i = 1; i < argc; i++) [guest addObject:@(argv[i])];
         } else if (argc > 1) {
             for (int i = 1; i < argc; i++) [guest addObject:@(argv[i])];
@@ -185,7 +192,7 @@ int berrry_linux_main(int argc, char **argv) {
         }
         const char **gargv = calloc(guest.count + 1, sizeof(char *));
         for (NSUInteger i = 0; i < guest.count; i++) gargv[i] = guest[i].UTF8String;
-        char **envp = guestEnvironment([guest.firstObject.lastPathComponent isEqualToString:@"claude"]);
+        char **envp = guestEnvironment(guest.firstObject.lastPathComponent);
         int terminal = 0;
         int streams[] = {input, output, errors};
         for (int i = 0; i < 3; i++)
