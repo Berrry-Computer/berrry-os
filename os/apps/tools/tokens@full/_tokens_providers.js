@@ -6,12 +6,14 @@
 
 var _AGENTS = null;
 try { _AGENTS = require('_agents'); } catch (_) {}
+var _PROC = null;
+try { _PROC = require('_proc'); } catch (_) {}
 
 var HOUR_MS = 3600000;
 var DAY_MS = 86400000;
 
 var AGY_USAGE_FILE = 'tokens_agy_usage.json';
-var AGY_META_FILE = 'tokens_agy_meta.json';
+var AGY_TIMEOUT_SEC = 45;
 
 var CYCLE_SPAN_MS = {
   '5h': 5 * HOUR_MS,
@@ -86,7 +88,7 @@ var CATALOG = [
     name: 'Grok (xAI)',
     shortName: 'Grok',
     kind: 'cli',
-    autoSync: 'Grok /usage allowance and weekly local tokens',
+    autoSync: 'Weekly local tokens from Grok Build sessions',
     connectCmd: 'grok login --device-auth',
     connectHint: 'Sign in to Grok Build in Terminal. Tokens counts completed turns on this device. Use /usage in Grok for plan limits.',
     preset: { key: 'grok', name: 'Grok', plan: 'xAI / SuperGrok', unit: 'tokens', limit: 2000000, cycle: 'day', localSource: 'none' }
@@ -116,14 +118,47 @@ function homeDir(env) {
     return env.system.homeDirectory.replace(/\/+$/, '');
   }
   if (typeof VIBE_HOME === 'string' && VIBE_HOME) return VIBE_HOME.replace(/\/+$/, '');
-  if (typeof __berrryHome === 'string' && __berrryHome) return __berrryHome.replace(/\/+$/, '');
-  return '/sdcard/berry-os';
+  return '';
 }
 
 function dataDir() {
   if (typeof VIBE_DATA === 'string' && VIBE_DATA) return VIBE_DATA.replace(/\/+$/, '');
-  if (typeof VIBE_ROOT === 'string' && VIBE_ROOT) return VIBE_ROOT.replace(/\/+$/, '') + '/data';
-  return '/sdcard/berry-os/vibe/data';
+  return '';
+}
+
+// Agent descriptor, or null when _agents does not know the provider on this
+// host (Grok until its descriptor lands, everything on iOS but Claude/Codex).
+function descriptor(env, id) {
+  if (!_AGENTS || !_AGENTS.descriptor) return null;
+  try { return _AGENTS.descriptor(env, id) || null; } catch (_) { return null; }
+}
+
+function sessionsDir(env, id) {
+  var d = descriptor(env, id);
+  return d && typeof d.sessionsDir === 'string' ? d.sessionsDir : null;
+}
+
+function dirname(path) {
+  var i = typeof path === 'string' ? path.lastIndexOf('/') : -1;
+  return i > 0 ? path.slice(0, i) : null;
+}
+
+// The dir the agent CLIs are installed in ($PREFIX/bin on Android), taken from
+// whichever descriptor names a binary.
+function agentBinDir(env) {
+  var ids = ['antigravity', 'fx', 'claude', 'codex', 'grok'];
+  for (var i = 0; i < ids.length; i++) {
+    var d = descriptor(env, ids[i]);
+    if (d && d.bin) return dirname(d.bin);
+  }
+  return null;
+}
+
+function agentBin(env, id, name) {
+  var d = descriptor(env, id);
+  if (d && d.bin) return fileExists(env, d.bin) ? d.bin : null;
+  var dir = agentBinDir(env);
+  return dir && fileExists(env, dir + '/' + name) ? dir + '/' + name : null;
 }
 
 function fileExists(env, absPath) {
@@ -191,32 +226,9 @@ function parseLooseJson(raw) {
   return null;
 }
 
-function agyBinaryPath(env) {
-  if (_AGENTS && _AGENTS.descriptor) {
-    var d = _AGENTS.descriptor(env, 'antigravity');
-    if (d && d.bin && fileExists(env, d.bin)) return d.bin;
-  }
-  var fallback = '/data/data/com.vibe.os/files/usr/bin/agy';
-  return fileExists(env, fallback) ? fallback : null;
-}
-
-function claudeBinaryPath(env) {
-  if (_AGENTS && _AGENTS.descriptor) {
-    var d = _AGENTS.descriptor(env, 'claude');
-    if (d && d.bin && fileExists(env, d.bin)) return d.bin;
-  }
-  var p = '/data/data/com.vibe.os/files/usr/bin/claude';
-  return fileExists(env, p) ? p : null;
-}
-
-function codexBinaryPath(env) {
-  if (_AGENTS && _AGENTS.descriptor) {
-    var d = _AGENTS.descriptor(env, 'codex');
-    if (d && d.bin && fileExists(env, d.bin)) return d.bin;
-  }
-  var p = '/data/data/com.vibe.os/files/usr/bin/codex';
-  return fileExists(env, p) ? p : null;
-}
+function agyBinaryPath(env) { return agentBin(env, 'antigravity', 'agy'); }
+function claudeBinaryPath(env) { return agentBin(env, 'claude', 'claude'); }
+function codexBinaryPath(env) { return agentBin(env, 'codex', 'codex'); }
 
 function collectFiles(env, dir, ext, minMtime, maxDepth, out, limit) {
   if (!dir || maxDepth < 0 || !env || !env.fs || !env.fs.readDirStat) return;
@@ -251,8 +263,11 @@ function readGoogleAccount(env, home) {
   return '';
 }
 
+// Only read when syncing; detection checks that the file exists.
+function claudeCredsPath(home) { return home + '/.claude/.credentials.json'; }
+
 function readClaudeCreds(env, home) {
-  var c = readJsonAbs(env, home + '/.claude/.credentials.json');
+  var c = readJsonAbs(env, claudeCredsPath(home));
   if (c && c.claudeAiOauth && typeof c.claudeAiOauth.accessToken === 'string' && c.claudeAiOauth.accessToken) {
     return c.claudeAiOauth;
   }
@@ -268,10 +283,11 @@ function readClaudeAccount(env, home) {
 }
 
 function findCodexAuth(env, home) {
-  var paths = [
-    '/data/data/com.vibe.os/files/home/.codex/auth.json',
-    home + '/.codex/auth.json'
-  ];
+  var codexHome = (_AGENTS && _AGENTS.codexHome && _AGENTS.codexHome(env)) ||
+    dirname(sessionsDir(env, 'codex'));
+  var paths = [];
+  if (codexHome) paths.push(codexHome + '/auth.json');
+  if (home) paths.push(home + '/.codex/auth.json');
   for (var i = 0; i < paths.length; i++) {
     if (fileExists(env, paths[i])) return paths[i];
   }
@@ -323,9 +339,9 @@ function detectAll(env, state, apiKeys) {
 
   // 2. Claude (Anthropic)
   var claudeBin = claudeBinaryPath(env);
-  var claudeCreds = readClaudeCreds(env, home);
+  var claudeCreds = !!home && fileExists(env, claudeCredsPath(home));
   var claudeAcct = readClaudeAccount(env, home);
-  var claudeDir = _AGENTS && _AGENTS.sessionsDir ? _AGENTS.sessionsDir(env, 'claude') : (home + '/.claude/projects');
+  var claudeDir = sessionsDir(env, 'claude');
   var claudeLogs = hasAnyFiles(env, claudeDir, '.jsonl', 2);
   var claudeAuth = !!claudeCreds || !!claudeAcct;
   var claudeConnected = claudeAuth || claudeLogs;
@@ -346,7 +362,7 @@ function detectAll(env, state, apiKeys) {
   // 3. OpenAI (Codex)
   var codexBin = codexBinaryPath(env);
   var codexAuth = findCodexAuth(env, home);
-  var codexDir = _AGENTS && _AGENTS.sessionsDir ? _AGENTS.sessionsDir(env, 'codex') : (home + '/.codex/sessions');
+  var codexDir = sessionsDir(env, 'codex');
   var codexLogs = hasAnyFiles(env, codexDir, '.jsonl', 4);
   var codexConnected = !!codexAuth || codexLogs;
   res.openai = {
@@ -368,7 +384,7 @@ function detectAll(env, state, apiKeys) {
   var geminiConnected = (geminiOAuth && geminiChats > 0) || !!enabled.gemini_cli;
   res.gemini_cli = {
     id: 'gemini_cli',
-    installed: geminiOAuth || fileExists(env, '/sdcard/berry-os/vibe/gemini-wrapper'),
+    installed: geminiOAuth || (typeof VIBE_ROOT === 'string' && fileExists(env, VIBE_ROOT + '/gemini-wrapper')),
     authenticated: geminiOAuth,
     connected: geminiConnected,
     chatCount: geminiChats,
@@ -402,11 +418,12 @@ function detectAll(env, state, apiKeys) {
     detail: dsKey ? 'Connected via API key · Live HTTPS balance' : 'API key · Live account credit balance'
   };
 
-  var grok = _AGENTS && _AGENTS.descriptor(env, 'grok');
-  var installed = !!(grok && fileExists(env, grok.bin));
-  var local = installed && fileExists(env, grok.sessionsDir);
+  // Grok Build is optional: without a grok descriptor in _agents it stays inert.
+  var grok = descriptor(env, 'grok');
+  var installed = !!(grok && grok.bin && fileExists(env, grok.bin));
+  var local = installed && !!grok.sessionsDir && fileExists(env, grok.sessionsDir);
   res.grok = {
-    id: 'grok', installed: installed, connected: local,
+    id: 'grok', installed: installed, connected: local, supported: !!grok,
     detail: local ? 'Grok Build · Local token usage' :
       (installed ? 'CLI installed · Sign in to Grok' : 'Grok Build not installed')
   };
@@ -424,9 +441,10 @@ function detectAll(env, state, apiKeys) {
 // Grok persists a session total plus turn deltas. A resumed session can
 // span weeks and a fork copies the parent's turns, including their timestamps.
 function scanGrokTokens(env, start, now) {
-  var root = _AGENTS.sessionsDir(env, 'grok');
+  var root = sessionsDir(env, 'grok');
   var files = [], seen = Object.create(null);
   var result = { tokens: 0, input: 0, output: 0, turns: 0, partial: false };
+  if (!root) return result;
   collectFiles(env, root, 'usage.json', start, 2, files);
   files.forEach(function(f) {
     if (f.name !== 'usage.json') return;
@@ -453,11 +471,7 @@ function scanGrokTokens(env, start, now) {
   return result;
 }
 
-// ---- Antigravity (`agy usage --json`) async background runner + parser ----
-
-function shQuote(s) {
-  return "'" + String(s || '').replace(/'/g, "'\\''") + "'";
-}
+// ---- Antigravity (`agy usage --json`) background run + parser ----
 
 function normalizeWindow(w, idOrName) {
   var s = String(w || '').toLowerCase();
@@ -584,107 +598,36 @@ function readCachedAgyUsage(env, nowMs) {
   return { items: items, mtime: mtime };
 }
 
-function readAgyMeta(env) {
-  return readJsonData(env, AGY_META_FILE);
-}
-
-// Launch `agy usage --json` in a background OS process via Android JNI ProcessBuilder.
-// Zero blocking JNI calls (pb.start() returns immediately) and zero retained JNI handles.
-function startAgyUsageRefresh(env, reqId, onError) {
-  if (!env || !env.jni || !env.jni.newArray || !env.jni.setElement ||
-      !env.jni.findClass || !env.jni.newObject || !env.jni.call || !env.jni.release) {
-    if (onError) onError('Live CLI sync requires Android JNI');
-    return false;
-  }
+// Run `agy usage --json` through lib/_proc.js (one run at a time, killed
+// after AGY_TIMEOUT_SEC). cb(err) when it ends: null = the cache file is fresh.
+// Returns false when it could not start (no JNI, no agy, already running).
+function startAgyUsageRefresh(env, cb) {
+  if (!_PROC || !_PROC.available(env)) return false;
   var agyBin = agyBinaryPath(env);
-  if (!agyBin) {
-    if (onError) onError('agy binary not found');
-    return false;
-  }
-  var bashBin = '/data/data/com.vibe.os/files/usr/bin/bash';
-  if (!fileExists(env, bashBin)) bashBin = '/system/bin/sh';
-
-  var home = homeDir(env);
-  var outPath = dataDir() + '/' + AGY_USAGE_FILE;
-  var metaPath = dataDir() + '/' + AGY_META_FILE;
-  var script =
-    'exec </dev/null >/dev/null 2>&1; ' +
-    'export HOME=' + shQuote(home) + '; ' +
-    'export PATH=/data/data/com.vibe.os/files/usr/bin:/system/bin; ' +
-    'OUT=' + shQuote(outPath) + '; ' +
-    'META=' + shQuote(metaPath) + '; ' +
-    'TMP="$OUT.tmp.$$"; ' +
-    shQuote(agyBin) + ' usage --json > "$TMP" 2>"$TMP.err"; ' +
-    'RC=$?; ' +
-    'if [ "$RC" -eq 0 ] && [ -s "$TMP" ]; then ' +
-      'mv -f "$TMP" "$OUT"; rm -f "$TMP.err"; ' +
-      'printf \'{"reqId":"%s","ok":true,"rc":0}\\n\' ' + shQuote(reqId) + ' > "$META.tmp.$$" && mv -f "$META.tmp.$$" "$META"; ' +
-    'else ' +
-      'ERR=$(head -c 160 "$TMP.err" 2>/dev/null | tr -cd "A-Za-z0-9 ._:/-"); ' +
-      'rm -f "$TMP" "$TMP.err"; ' +
-      'printf \'{"reqId":"%s","ok":false,"rc":%d,"err":"%s"}\\n\' ' + shQuote(reqId) + ' "$RC" "$ERR" > "$META.tmp.$$" && mv -f "$META.tmp.$$" "$META"; ' +
-    'fi';
-
-  return startBackground(env, bashBin, script, onError);
-}
-
-function grokHome(env) {
-  return _AGENTS.sessionsDir(env, 'grok').replace(/\/sessions$/, '');
-}
-
-function readGrokQuota(env) {
-  return readJsonAbs(env, grokHome(env) + '/berrry-usage.json');
-}
-
-function startGrokQuota(env, request, onError) {
-  var prefix = '/data/data/com.vibe.os/files/usr';
-  var helper = prefix + '/opt/grok/usage.py';
-  if (!env.jni || !env.jni.newArray || !fileExists(env, helper) ||
-      !fileExists(env, prefix + '/bin/python3')) return false;
-  var script = 'exec </dev/null >/dev/null 2>&1; ' +
-    'export PATH=' + prefix + '/bin:/system/bin HOME=' + shQuote(homeDir(env)) +
-    ' GROK_HOME=' + shQuote(grokHome(env)) + ' TZ=UTC; ' +
-    'cd "$HOME" || exit 1; exec python3 -I ' + helper + ' ' + shQuote(request);
-  return startBackground(env, prefix + '/bin/bash', script, onError);
-}
-
-function startBackground(env, bashBin, script, onError) {
-  function fail(msg) {
-    if (onError) onError(msg);
-  }
-
-  env.jni.newArray('java/lang/String', 3, function(e0, arr) {
-    if (e0 || arr == null || arr < 0) return fail('JNI array failed');
-    env.jni.setElement(arr, 0, bashBin, function(e1) {
-      if (e1) { env.jni.release(arr); return fail('JNI argv[0] failed'); }
-      env.jni.setElement(arr, 1, '-c', function(e2) {
-        if (e2) { env.jni.release(arr); return fail('JNI argv[1] failed'); }
-        env.jni.setElement(arr, 2, script, function(e3) {
-          if (e3) { env.jni.release(arr); return fail('JNI argv[2] failed'); }
-          env.jni.findClass('java/lang/ProcessBuilder', function(e4, pbCls) {
-            if (e4 || pbCls == null || pbCls < 0) {
-              env.jni.release(arr);
-              return fail('ProcessBuilder unavailable');
-            }
-            env.jni.newObject(pbCls, '([Ljava/lang/String;)V', [arr], function(e5, pb) {
-              env.jni.release(pbCls);
-              env.jni.release(arr);
-              if (e5 || pb == null || pb < 0) {
-                if (pb != null && pb >= 0) env.jni.release(pb);
-                return fail('ProcessBuilder init failed');
-              }
-              env.jni.call(pb, 'start', '()Ljava/lang/Process;', [], function(e6, proc) {
-                env.jni.release(pb);
-                if (proc != null && proc >= 0) env.jni.release(proc);
-                if (e6) return fail('Process start failed');
-              });
-            });
-          });
-        });
-      });
-    });
+  var out = dataDir();
+  if (!agyBin || !out) return false;
+  out += '/' + AGY_USAGE_FILE;
+  var binDir = dirname(agyBin);
+  var bash = binDir + '/bash';
+  return _PROC.run(env, 'tokens-agy-usage', {
+    argv: [agyBin, 'usage', '--json'],
+    out: out,
+    timeoutSec: AGY_TIMEOUT_SEC,
+    shell: fileExists(env, bash) ? bash : '/system/bin/sh',
+    path: binDir,
+    vars: { HOME: homeDir(env) }
+  }, function(err, rc) {
+    if (err) return cb(err);
+    if (rc === 0) return cb(null);
+    if (rc === 137) return cb('timed out');
+    var msg = readAbsText(env, out + '.err', 2048);
+    msg = msg ? String(msg).replace(/[^A-Za-z0-9 ._:\/-]+/g, ' ').trim().slice(0, 60) : '';
+    cb(msg || ('exit ' + rc));
   });
-  return true;
+}
+
+function agyRefreshBusy() {
+  return !!(_PROC && _PROC.busy('tokens-agy-usage'));
 }
 
 // ---- Claude OAuth HTTP Quota + Local JSONL Sync ----
@@ -693,7 +636,7 @@ function fetchClaudeOAuthUsage(env, nowMs, cb) {
   if (!env || typeof env.http !== 'function') { cb(null); return; }
   var creds = readClaudeCreds(env, homeDir(env));
   if (!creds || !creds.accessToken) { cb(null); return; }
-  env.http('https://api.anthropic.com/api/oauth/usage', {
+  httpSafe(env, 'https://api.anthropic.com/api/oauth/usage', {
     headers: {
       'Authorization': 'Bearer ' + creds.accessToken,
       'anthropic-beta': 'oauth-2025-04-20',
@@ -745,7 +688,7 @@ function fetchClaudeOAuthUsage(env, nowMs, cb) {
 }
 
 function scanClaudeTokens(env, sinceMs) {
-  var dir = _AGENTS && _AGENTS.sessionsDir ? _AGENTS.sessionsDir(env, 'claude') : null;
+  var dir = sessionsDir(env, 'claude');
   if (!dir || !env.fs || !env.fs.readTail) return { tokens: 0, files: 0 };
   var files = [];
   collectFiles(env, dir, '.jsonl', sinceMs, 2, files, 40);
@@ -784,7 +727,7 @@ function scanClaudeTokens(env, sinceMs) {
 // ---- OpenAI Codex Rate Limits + Token Sync ----
 
 function scanCodexData(env, sinceMs, nowMs) {
-  var dir = _AGENTS && _AGENTS.sessionsDir ? _AGENTS.sessionsDir(env, 'codex') : null;
+  var dir = sessionsDir(env, 'codex');
   if (!dir || !env.fs || !env.fs.readTail) return { tokens: 0, files: 0, rateLimits: null };
   var files = [];
   collectFiles(env, dir, '.jsonl', sinceMs, 4, files, 40);
@@ -879,7 +822,9 @@ function scanCodexData(env, sinceMs, nowMs) {
 // ---- Google Gemini CLI Local Chat Token Sync ----
 
 function scanGeminiCliTokens(env, sinceMs) {
-  var tmpDir = homeDir(env) + '/.gemini/tmp';
+  var home = homeDir(env);
+  if (!home) return { tokens: 0, files: 0 };
+  var tmpDir = home + '/.gemini/tmp';
   var files = [];
   collectFiles(env, tmpDir, '.json', sinceMs, 4, files, 40);
   var total = 0, matched = 0;
@@ -913,7 +858,7 @@ function fetchOpenRouterUsage(env, apiKey, nowMs, cb) {
     cb({ ok: false, error: 'Network unavailable on this host' });
     return;
   }
-  env.http('https://openrouter.ai/api/v1/auth/key', {
+  httpSafe(env, 'https://openrouter.ai/api/v1/auth/key', {
     headers: {
       'Authorization': 'Bearer ' + apiKey,
       'User-Agent': 'berrry-tokens/1.0'
@@ -981,7 +926,7 @@ function fetchDeepSeekUsage(env, apiKey, nowMs, cb) {
     cb({ ok: false, error: 'Network unavailable on this host' });
     return;
   }
-  env.http('https://api.deepseek.com/user/balance', {
+  httpSafe(env, 'https://api.deepseek.com/user/balance', {
     headers: {
       'Authorization': 'Bearer ' + apiKey,
       'User-Agent': 'berrry-tokens/1.0'
@@ -1004,7 +949,6 @@ function fetchDeepSeekUsage(env, apiKey, nowMs, cb) {
     var granted = parseFloat(info.granted_balance || '0') || 0;
     var toppedUp = parseFloat(info.topped_up_balance || '0') || 0;
     var cur = info.currency || 'USD';
-    var poolMax = Math.max(totalBal, 10);
     var desc = cur + ' balance: $' + totalBal.toFixed(2) +
       ' (topped up $' + toppedUp.toFixed(2) + ' · granted $' + granted.toFixed(2) + ')';
 
@@ -1020,10 +964,11 @@ function fetchDeepSeekUsage(env, apiKey, nowMs, cb) {
         name: 'DeepSeek',
         plan: 'API Balance (' + cur + ')',
         bucketDesc: desc,
+        // DeepSeek reports a prepaid balance, no limit or spend: show only that.
         unit: 'usd',
-        limit: Math.round(poolMax * 100) / 100,
+        limit: 0,
         manualUsed: 0,
-        autoUsed: Math.max(0, Math.round((poolMax - totalBal) * 100) / 100),
+        autoUsed: 0,
         balanceRemaining: totalBal,
         cycle: 'month',
         resetKnown: false,
@@ -1035,6 +980,16 @@ function fetchDeepSeekUsage(env, apiKey, nowMs, cb) {
       }
     });
   });
+}
+
+// env.http can throw before it queues the request; report that as a failed
+// response so the caller's busy count always comes back down.
+function httpSafe(env, url, opts, cb) {
+  try {
+    env.http(url, opts, cb);
+  } catch (e) {
+    cb({ status: 0, error: String(e && e.message || e) });
+  }
 }
 
 function launchTerminalConnect(env, cmd) {
@@ -1051,18 +1006,15 @@ function launchTerminalConnect(env, cmd) {
 module.exports = {
   CATALOG: CATALOG,
   AGY_USAGE_FILE: AGY_USAGE_FILE,
-  AGY_META_FILE: AGY_META_FILE,
   catalogById: catalogById,
   homeDir: homeDir,
   dataDir: dataDir,
   detectAll: detectAll,
   parseAgyUsage: parseAgyUsage,
   readCachedAgyUsage: readCachedAgyUsage,
-  readAgyMeta: readAgyMeta,
   startAgyUsageRefresh: startAgyUsageRefresh,
+  agyRefreshBusy: agyRefreshBusy,
   fetchClaudeOAuthUsage: fetchClaudeOAuthUsage,
-  readGrokQuota: readGrokQuota,
-  startGrokQuota: startGrokQuota,
   scanGrokTokens: scanGrokTokens,
   scanClaudeTokens: scanClaudeTokens,
   scanCodexData: scanCodexData,

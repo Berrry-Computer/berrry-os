@@ -8,8 +8,10 @@ var P = require('./_tokens_providers.js');
 
 var HOUR_MS = 3600000;
 var DAY_MS = 86400000;
-var AUTO_REFRESH_TTL_MS = 60000;
-var AGY_TIMEOUT_MS = 20000;
+// Local logs and `agy usage` are re-read at most this often without a tap on Sync.
+var AUTO_REFRESH_TTL_MS = 10 * 60000;
+// OAuth quota rows older than this after a failed fetch give way to local logs.
+var CLAUDE_STALE_FALLBACK_MS = 60 * 60000;
 
 var CYCLES = [
   { id: '5h',    label: '5h',    name: '5-hour',  ms: 5 * HOUR_MS,  stepMs: HOUR_MS },
@@ -42,12 +44,6 @@ var LEGACY_DEFAULT_IDS = { google: 1, claude: 1, openai: 1, grok: 1 };
 // Transient in-memory sync state (never persisted to disk).
 var _detectCache = null;
 var _detectAt = 0;
-var _agySync = {
-  busy: false,
-  reqId: null,
-  startedAt: 0
-};
-var _grokSync = null;
 var _httpBusyCount = 0;
 var _connectBusy = false;
 // Widget state is serialized to disk. Keep account keys and draft text
@@ -56,7 +52,7 @@ var _apiKeys = {};
 var _keyField = { apiKeyInput: '', focus: null };
 
 function isSyncing() {
-  return !!_grokSync || _agySync.busy || _httpBusyCount > 0 || _connectBusy;
+  return P.agyRefreshBusy() || _httpBusyCount > 0 || _connectBusy;
 }
 
 function nowTimeMs(env) {
@@ -224,10 +220,22 @@ function rolloverProviders(s, nowMs) {
   return rolled.length > 0;
 }
 
+// A prepaid balance (DeepSeek): no limit, spend or cycle, only what is left.
+function isBalance(p) {
+  return !!p && typeof p.balanceRemaining === 'number';
+}
+
+// Rows with no quota to pace against: local usage totals and balances.
+function noQuota(p) {
+  return !!p && (p.usageOnly || isBalance(p));
+}
+
 function computeMetrics(p, nowMs) {
   var used = usedTotal(p);
   if (p.usageOnly) return { used: used, status: 'LOCAL', usedFrac: 0, wasteScore: -1,
-    resetKnown: true, leftMs: Math.max(0, p.cycleEnd - nowMs) };
+    resetKnown: true, leftMs: Math.max(0, p.cycleEnd - nowMs), remaining: 0 };
+  if (isBalance(p)) return { used: 0, status: 'BALANCE', usedFrac: 0, wasteScore: -1,
+    resetKnown: false, leftMs: 0, remaining: 0 };
   var limit = Math.max(0.0001, p.limit || 1);
   var usedFrac = used / limit;
   var usedPct = Math.round(usedFrac * 100);
@@ -273,6 +281,8 @@ function computeMetrics(p, nowMs) {
   var perHour = leftMs > 60000 ? remaining / (leftMs / HOUR_MS) : remaining;
   var perDay = leftMs > 60000 ? remaining / (leftMs / DAY_MS) : remaining;
   var useHourly = (p.cycle === '5h' || leftMs < DAY_MS);
+
+  if (p.stale) status = 'STALE';
 
   return {
     used: used,
@@ -357,6 +367,11 @@ function formatCountdown(ms) {
   return days + 'd';
 }
 
+// Line pitch for wrapped text at font size `size`.
+function lineH(size) {
+  return Math.ceil(size * 1.3);
+}
+
 function formatAge(ts, nowMs) {
   if (!ts) return '';
   var diff = Math.max(0, nowMs - ts);
@@ -396,6 +411,11 @@ function migrateStateV2(s) {
   s.schemaVersion = 2;
   s.selectedId = null;
   s.page = 0;
+}
+
+// Draw-side read: the cached detection, refreshed only from init/onInput.
+function detectionForDraw(env, s) {
+  return _detectCache || getDetection(env, s, false);
 }
 
 function getDetection(env, s, force) {
@@ -481,7 +501,7 @@ function pickUseNext(s, nowMs) {
   var list = visibleProviders(s);
   for (var i = 0; i < list.length; i++) {
     var m = computeMetrics(list[i], nowMs);
-    if (list[i].usageOnly || m.remaining <= 0) continue;
+    if (noQuota(list[i]) || list[i].stale || m.remaining <= 0) continue;
     if (!bestM || m.wasteScore > bestM.wasteScore) {
       best = list[i];
       bestM = m;
@@ -501,92 +521,65 @@ function applyCachedAgy(env, s, nowMs) {
   return 0;
 }
 
-function triggerAgyLiveRefresh(env, s, nowMs) {
-  if (_agySync.busy) return true;
-  var reqId = 'agy_' + nowMs + '_' + Math.floor(Math.random() * 10000);
-  _agySync.busy = true;
-  _agySync.reqId = reqId;
-  _agySync.startedAt = nowMs;
-  var ok = P.startAgyUsageRefresh(env, reqId, function(errMsg) {
-    _agySync.busy = false;
-    _agySync.reqId = null;
-    if (env.log) env.log('tokens: agy refresh failed: ' + errMsg);
-    if (!visibleProviders(s).length) s.statusMsg = 'Antigravity sync failed: ' + errMsg;
-  });
-  if (!ok) {
-    _agySync.busy = false;
-    _agySync.reqId = null;
-    return false;
-  }
-  if (env.timer) env.timer(600);
-  return true;
-}
-
-function pollAgyRefresh(env, s) {
-  if (!_agySync.busy || !_agySync.reqId) return false;
-  var nowMs = nowTimeMs(env);
-  var meta = P.readAgyMeta(env);
-  if (meta && meta.reqId === _agySync.reqId) {
-    _agySync.busy = false;
-    _agySync.reqId = null;
-    if (meta.ok) {
-      var mtime = applyCachedAgy(env, s, nowMs);
-      s.lastSyncMs = mtime || nowMs;
-      s.statusMsg = 'Synced Antigravity quota';
-    } else {
-      var errTxt = meta.err ? String(meta.err).slice(0, 60) : ('exit ' + meta.rc);
-      s.statusMsg = 'Antigravity sync failed (' + errTxt + ')';
+// Starts one `agy usage --json` run (lib/_proc.js: single flight, timeout);
+// its end lands here on the JS thread and the engine repaints.
+function triggerAgyLiveRefresh(env, s) {
+  if (P.agyRefreshBusy()) return true;
+  return P.startAgyUsageRefresh(env, function(err) {
+    var now = nowTimeMs(env);
+    if (err) {
+      if (env.log) env.log('tokens: agy refresh failed: ' + err);
+      s.statusMsg = 'Antigravity sync failed (' + err + ')';
+      return;
     }
-    return true;
-  }
-  if (nowMs - _agySync.startedAt > AGY_TIMEOUT_MS) {
-    _agySync.busy = false;
-    _agySync.reqId = null;
-    s.statusMsg = 'Antigravity sync timed out';
-    return true;
-  }
-  if (env.timer) env.timer(600);
-  return false;
-}
-
-// The account allowance and local token totals have different units and periods.
-function applyGrokQuota(s, q, now) {
-  if (!q || typeof q.used !== 'number' || !(q.used >= 0 && q.used <= 100) ||
-      !q.at || now - q.at > 15 * 60000 || (q.cycle !== 'week' && q.cycle !== 'month')) return false;
-  var end = 0;
-  var match = /^([A-Za-z]+) (\d+), (\d+):(\d+)$/.exec(q.reset || '');
-  if (match) {
-    var month = 'January February March April May June July August September October November December'.split(' ').indexOf(match[1]);
-    if (month >= 0) {
-      var year = new Date(q.at).getUTCFullYear();
-      end = Date.UTC(year, month, +match[2], +match[3], +match[4]);
-      if (month === 0 && new Date(q.at).getUTCMonth() === 11) end = Date.UTC(year + 1, month, +match[2], +match[3], +match[4]);
-      if (end <= now) return false;
-    }
-  }
-  s.providers = s.providers.filter(function(p) { return p.id !== 'grok:plan'; });
-  s.providers.push({
-    id:'grok:plan', serviceId:'grok', serviceName:'Grok Build', name:'Grok plan',
-    auto:true, source:'grok_usage', sourceLabel:'Grok /usage', plan:q.plan,
-    bucketDesc:q.reset ? 'Resets ' + q.reset + ' (Grok)' : 'Account allowance',
-    unit:'pct', limit:100, autoUsed:q.used, manualUsed:0, cycle:q.cycle,
-    resetKnown:!!end, cycleStart:end ? end - (q.cycle === 'week' ? 7 : 30) * DAY_MS : 0,
-    cycleEnd:end, lastSyncedAt:q.at, logs:[], history:[]
+    if (s.hiddenServices && s.hiddenServices.antigravity) return;
+    var mtime = applyCachedAgy(env, s, now);
+    s.lastSyncMs = mtime || now;
+    s.statusMsg = 'Synced Antigravity quota';
   });
-  return true;
 }
 
-function pollGrok(env, s) {
-  if (!_grokSync) return;
-  var q = P.readGrokQuota(env), now = nowTimeMs(env);
-  if (q && q.request === _grokSync.id) {
-    _grokSync = null;
-    if (!s.hiddenServices.grok) s.statusMsg = applyGrokQuota(s, q, now)
-      ? 'Synced Grok plan' : 'Grok plan unavailable. Showing local or cached data.';
-  } else if (now - _grokSync.start > 20000) {
-    _grokSync = null;
-    s.statusMsg = 'Grok plan sync timed out';
-  } else env.timer(500);
+function claudeLocalItem(cLogs, cBounds, nowMs) {
+  return {
+    id: 'claude:local',
+    serviceId: 'claude',
+    serviceName: 'Claude (Anthropic)',
+    auto: true,
+    source: 'claude_logs',
+    sourceLabel: 'Claude session logs',
+    name: 'Claude',
+    plan: 'Claude Code',
+    bucketDesc: cLogs.files + ' local session file' + (cLogs.files === 1 ? '' : 's') + ' this week',
+    unit: 'tokens',
+    limit: 5000000,
+    manualUsed: 0,
+    autoUsed: cLogs.tokens,
+    cycle: 'week',
+    resetKnown: true,
+    cycleStart: cBounds.start,
+    cycleEnd: cBounds.end,
+    lastSyncedAt: nowMs,
+    logs: [],
+    history: []
+  };
+}
+
+// A failed OAuth fetch must not leave old percentages looking live: mark the
+// rows stale, and after CLAUDE_STALE_FALLBACK_MS show the local-log row instead.
+function claudeOAuthFailed(s, cLogs, cBounds, now) {
+  var rows = (s.providers || []).filter(function(p) {
+    return p && p.serviceId === 'claude' && p.source === 'claude_oauth';
+  });
+  if (!rows.length) return;
+  var newest = 0;
+  rows.forEach(function(p) { newest = Math.max(newest, p.lastSyncedAt || 0); });
+  if (now - newest > CLAUDE_STALE_FALLBACK_MS) {
+    replaceServiceAutoItems(s, 'claude', [claudeLocalItem(cLogs, cBounds, now)]);
+    s.statusMsg = 'Claude quota unavailable · showing local logs';
+  } else {
+    rows.forEach(function(p) { p.stale = true; });
+    s.statusMsg = 'Claude quota unavailable · showing last sync';
+  }
 }
 
 function syncConnectedProviders(env, s, nowMs, opts) {
@@ -601,7 +594,7 @@ function syncConnectedProviders(env, s, nowMs, opts) {
     var cacheMtime = applyCachedAgy(env, s, nowMs);
     var stale = !cacheMtime || (nowMs - cacheMtime) > AUTO_REFRESH_TTL_MS;
     if (opts.force || stale) {
-      if (triggerAgyLiveRefresh(env, s, nowMs)) {
+      if (triggerAgyLiveRefresh(env, s)) {
         syncedParts.push('Antigravity...');
       } else if (cacheMtime) {
         syncedParts.push('Antigravity (cached)');
@@ -623,10 +616,13 @@ function syncConnectedProviders(env, s, nowMs, opts) {
       _httpBusyCount++;
       P.fetchClaudeOAuthUsage(env, nowMs, function(items) {
         _httpBusyCount = Math.max(0, _httpBusyCount - 1);
+        var now = nowTimeMs(env);
         if (items && items.length) {
           replaceServiceAutoItems(s, 'claude', items);
-          s.lastSyncMs = nowTimeMs(env);
+          s.lastSyncMs = now;
           s.statusMsg = 'Synced Claude quota';
+        } else {
+          claudeOAuthFailed(s, cLogs, cBounds, now);
         }
       });
     }
@@ -638,28 +634,7 @@ function syncConnectedProviders(env, s, nowMs, opts) {
       }
     }
     if (!hasClaudeOAuthRows) {
-      replaceServiceAutoItems(s, 'claude', [{
-        id: 'claude:local',
-        serviceId: 'claude',
-        serviceName: 'Claude (Anthropic)',
-        auto: true,
-        source: 'claude_logs',
-        sourceLabel: 'Claude session logs',
-        name: 'Claude',
-        plan: det.claude.account ? ('Claude Code · ' + det.claude.account) : 'Claude Code',
-        bucketDesc: cLogs.files + ' local session file' + (cLogs.files === 1 ? '' : 's') + ' this week',
-        unit: 'tokens',
-        limit: 5000000,
-        manualUsed: 0,
-        autoUsed: cLogs.tokens,
-        cycle: 'week',
-        resetKnown: true,
-        cycleStart: cBounds.start,
-        cycleEnd: cBounds.end,
-        lastSyncedAt: nowMs,
-        logs: [],
-        history: []
-      }]);
+      replaceServiceAutoItems(s, 'claude', [claudeLocalItem(cLogs, cBounds, nowMs)]);
     }
     syncedParts.push(hadOAuth ? 'Claude...' : 'Claude');
   } else {
@@ -701,7 +676,7 @@ function syncConnectedProviders(env, s, nowMs, opts) {
     replaceServiceAutoItems(s, 'openai', []);
   }
 
-  if (det.grok.connected && !hiddenSvc.grok) {
+  if (det.grok && det.grok.connected && !hiddenSvc.grok) {
     var week = initialCycleBounds('week', nowMs);
     var usage = P.scanGrokTokens(env, week.start, nowMs);
     replaceServiceAutoItems(s, 'grok', [{
@@ -713,18 +688,6 @@ function syncConnectedProviders(env, s, nowMs, opts) {
         (usage.turns === 1 ? ' turn' : ' turns') + (usage.partial ? ' · Incomplete data' : ''),
       logs: [], history: []
     }]);
-    if (env.jni) {
-      var quota = P.readGrokQuota(env);
-      var cached = applyGrokQuota(s, quota, nowMs);
-      if (!_grokSync && (opts.force || !cached || nowMs - quota.at > AUTO_REFRESH_TTL_MS)) {
-        _grokSync = { id: 'grok_' + nowMs, start: nowMs };
-        if (!P.startGrokQuota(env, _grokSync.id, function() {
-          _grokSync = null;
-          s.statusMsg = 'Grok plan sync failed';
-        })) _grokSync = null;
-        if (_grokSync) env.timer(500);
-      }
-    }
     syncedParts.push('Grok');
   } else {
     replaceServiceAutoItems(s, 'grok', []);
@@ -742,7 +705,7 @@ function syncConnectedProviders(env, s, nowMs, opts) {
       source: 'gemini_logs',
       sourceLabel: 'Gemini CLI logs',
       name: 'Gemini CLI',
-      plan: det.gemini_cli.account || 'Google AI',
+      plan: 'Google AI',
       bucketDesc: gLogs.files + ' chat session' + (gLogs.files === 1 ? '' : 's') + ' this month',
       unit: 'tokens',
       limit: 10000000,
@@ -1185,7 +1148,7 @@ function renderList(ctx, env) {
   // Summary "Use Next" banner
   var sumUsedPct = 0, quotas = 0;
   for (var si = 0; si < sorted.length; si++) {
-    if (sorted[si].usageOnly) continue;
+    if (noQuota(sorted[si])) continue;
     quotas++;
     sumUsedPct += Math.min(1, computeMetrics(sorted[si], nowMs).usedFrac);
   }
@@ -1276,14 +1239,14 @@ function renderList(ctx, env) {
     ctx.setFont(FONT.small);
     var cycStr = cycleDef(p.cycle).label;
     var timeStr = m.resetKnown ? formatCountdown(m.leftMs) : 'ready';
-    var metaStr = p.usageOnly ? ' · This week' : ' · ' + cycStr + ' · ' + timeStr;
+    var metaStr = p.usageOnly ? ' · This week' : isBalance(p) ? ' · Prepaid' : ' · ' + cycStr + ' · ' + timeStr;
     var metaAvail = cw - pillW - nameW - GAP * 2;
     if (metaAvail > 36) {
       ctx.fillText(truncateText(ctx, metaStr, metaAvail), PAD + nameW, rowTop + Math.max(0, Math.floor((FONT.body - FONT.small) / 2)));
     }
 
     var barY = rowTop + FONT.body + GAP + 2;
-    if (!p.usageOnly) drawAllocationBar(ctx, env, PAD, barY, cw, barH, m.usedFrac, m.elapsedFrac, m.resetKnown);
+    if (!noQuota(p)) drawAllocationBar(ctx, env, PAD, barY, cw, barH, m.usedFrac, m.elapsedFrac, m.resetKnown);
 
     var infoY = barY + barH + GAP + 2;
     ctx.setColor(THEME.ink);
@@ -1305,7 +1268,9 @@ function renderList(ctx, env) {
 
     ctx.setFont(FONT.small);
     var rightTxt;
-    if (p.usageOnly) {
+    if (p.stale) {
+      rightTxt = 'stale · synced ' + formatAge(p.lastSyncedAt, nowMs);
+    } else if (p.usageOnly) {
       rightTxt = 'synced ' + formatAge(p.lastSyncedAt, nowMs);
     } else if (typeof p.balanceRemaining === 'number') {
       rightTxt = 'live · ' + formatAge(p.lastSyncedAt, nowMs);
@@ -1359,7 +1324,7 @@ function renderDetail(ctx, env) {
   ctx.setFont(FONT.small);
   var resetNote = m.resetKnown ? ('resets in ' + formatCountdown(m.leftMs)) : 'starts on first use';
   var subLine = (p.serviceName || p.plan || '') + (p.serviceName || p.plan ? ' · ' : '') +
-                cycleDef(p.cycle).name + ' · ' + resetNote;
+                (isBalance(p) ? 'Prepaid balance' : cycleDef(p.cycle).name + ' · ' + resetNote);
   ctx.fillText(truncateText(ctx, subLine, cw - pillW - GAP * 2), PAD, y + 2);
   y += Math.max(FONT.small, uiPx(env, 24)) + GAP;
 
@@ -1389,7 +1354,7 @@ function renderDetail(ctx, env) {
 
   // Large gauge bar
   var barH = Math.max(16, uiPx(env, 20));
-  if (!p.usageOnly) {
+  if (!noQuota(p)) {
     drawAllocationBar(ctx, env, PAD, y, cw, barH, m.usedFrac, m.elapsedFrac, m.resetKnown);
     y += barH + GAP + 4;
   }
@@ -1400,6 +1365,10 @@ function renderDetail(ctx, env) {
   var paceMsg;
   if (p.usageOnly) {
     paceMsg = 'Local totals exclude activity on other devices.';
+  } else if (isBalance(p)) {
+    paceMsg = 'Balance only: the provider reports no limit or reset.';
+  } else if (p.stale) {
+    paceMsg = 'Live quota unavailable · numbers are from the last sync.';
   } else if (m.status === 'FULL') {
     paceMsg = 'Allocation fully utilized — zero waste this cycle.';
   } else if (!m.resetKnown) {
@@ -1415,7 +1384,8 @@ function renderDetail(ctx, env) {
 
   var metaNote = m.resetKnown ? ('Time elapsed: ' + m.elapsedPct + '% (pace tick)') : 'Automatic live quota';
   if (p.auto && p.sourceLabel) {
-    metaNote = 'Auto-synced via ' + p.sourceLabel + (p.lastSyncedAt ? (' · ' + formatAge(p.lastSyncedAt, nowMs)) : '');
+    metaNote = (p.stale ? 'Stale · last synced via ' : 'Auto-synced via ') + p.sourceLabel +
+      (p.lastSyncedAt ? (' · ' + formatAge(p.lastSyncedAt, nowMs)) : '');
   }
   ctx.setFont(FONT.tiny);
   ctx.fillText(truncateText(ctx, metaNote, cw), PAD, y);
@@ -1576,7 +1546,7 @@ function renderDetail(ctx, env) {
 }
 
 function buildDiscoverRows(env, s) {
-  var det = getDetection(env, s, false);
+  var det = detectionForDraw(env, s);
   var hiddenSvc = s.hiddenServices || {};
   var rows = [];
   var connectedCount = 0;
@@ -1584,6 +1554,8 @@ function buildDiscoverRows(env, s) {
   for (var i = 0; i < P.CATALOG.length; i++) {
     var cat = P.CATALOG[i];
     var d = det[cat.id] || {};
+    // Grok Build without an _agents descriptor (an older tree): not offered.
+    if (d.supported === false) continue;
     var isHidden = !!hiddenSvc[cat.id];
     var badge = 'ADD';
     var badgeFilled = false;
@@ -1649,7 +1621,7 @@ function renderDiscover(ctx, env) {
 
   var built = buildDiscoverRows(env, s);
   var rows = built.rows;
-  var availCount = P.CATALOG.length - built.connectedCount;
+  var availCount = rows.length - 1 - built.connectedCount;  // minus "+ Custom Provider"
   var statusLine = s.statusMsg || (built.connectedCount + ' connected · ' + availCount + ' more providers available');
   var pg = discoverPagination(env, rows.length, true);
   var g = pg.geom;
@@ -1698,7 +1670,7 @@ function renderConnect(ctx, env) {
   var cat = P.catalogById(s.connectId);
   if (!cat) { renderDiscover(ctx, env); return; }
 
-  var det = getDetection(env, s, false)[cat.id] || {};
+  var det = detectionForDraw(env, s)[cat.id] || {};
   var isHidden = !!(s.hiddenServices && s.hiddenServices[cat.id]);
   var hasHiddenBuckets = false;
   var hiddenBkt = s.hiddenBuckets || {};
@@ -2506,8 +2478,6 @@ module.exports = {
     s.confirmReset = false;
     s.confirmHide = false;
     s.confirmDisconnect = false;
-    _agySync.busy = false;
-    _agySync.reqId = null;
     _connectBusy = false;
 
     rolloverProviders(s, nowMs);
@@ -2518,12 +2488,13 @@ module.exports = {
     return eachInputEvent(env, events, function(env) {
       var s = env.state;
       var nowMs = nowTimeMs(env);
-      if (!s.schemaVersion || s.schemaVersion < 2) {
-        migrateStateV2(s);
-        syncConnectedProviders(env, s, nowMs, { force: false, userInitiated: false });
-      }
-      pollAgyRefresh(env, s);
       rolloverProviders(s, nowMs);
+      // Background refresh while the screen is in use; init covers opening it.
+      if (!isSyncing() && nowMs - (s.lastSyncMs || 0) > AUTO_REFRESH_TTL_MS) {
+        syncConnectedProviders(env, s, nowMs, { force: false, userInitiated: false });
+      } else if (s.view === 'discover' || s.view === 'connect') {
+        getDetection(env, s, false);
+      }
 
       if (s.view === 'detail') return handleDetailInput(env, s, nowMs);
       if (s.view === 'discover') return handleDiscoverInput(env, s, nowMs);
@@ -2537,14 +2508,6 @@ module.exports = {
     ctx.clear(THEME.bg);
     ctx.setColor(THEME.ink);
     var s = env.state;
-    if (!s.schemaVersion || s.schemaVersion < 2) {
-      var nowMs = nowTimeMs(env);
-      migrateStateV2(s);
-      syncConnectedProviders(env, s, nowMs, { force: false, userInitiated: false });
-    }
-    pollAgyRefresh(env, s);
-    pollGrok(env, s);
-
     if (s.view === 'detail') renderDetail(ctx, env);
     else if (s.view === 'discover') renderDiscover(ctx, env);
     else if (s.view === 'connect') renderConnect(ctx, env);
@@ -2555,9 +2518,6 @@ module.exports = {
   destroy(env) {
     _apiKeys = {};
     _keyField.apiKeyInput = '';
-    _grokSync = null;
-    _agySync.busy = false;
-    _agySync.reqId = null;
     _connectBusy = false;
     if (env && env.hideKeyboard) env.hideKeyboard();
     if (env && env.cancelTimers) env.cancelTimers();

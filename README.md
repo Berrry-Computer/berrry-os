@@ -426,6 +426,12 @@ node scripts/vibe-data contacts list --search alice --limit 20
 Claude Code, Codex, Antigravity and Fx are third-party tools under their own
 terms; this repo contains only the hosting shims. See [NOTICE.md](NOTICE.md).
 
+**Tokens** (Work & tools) shows what those agents have used: live quotas
+(Claude OAuth, Codex rate limits, `agy usage`), local token counts from their
+session logs, OpenRouter spend and DeepSeek balance, plus manual budgets.
+Open Discover to connect a service; API keys stay in memory only. Local counts
+cover this device, not the whole account.
+
 ### Driving a device from your Mac
 
 The same control protocol works over USB, so a coding agent on your laptop
@@ -442,14 +448,6 @@ make sync-device DEV=mp01       # git pull on the device (refuses if it has loca
 
 Device names come from `tools/devices.env` (`--dev mp01|a142|kindle|ipad`).
 `vibe-data` warns when the device runs a different build than your checkout.
-
-**Tokens** in Work & tools shows provider quotas, local token counts and
-manual budgets. Open Discover to connect a service. OpenRouter and DeepSeek
-API keys stay in memory for the app session. Local token totals cover this
-device and can differ from account-wide limits. With Grok Build installed,
-Tokens reads completed turns from `usage.json` by calendar week. On Android
-with Python 3 and the Grok installer’s usage helper, Sync also reads
-`/usage` in a dedicated terminal session. The plan may reset on another day.
 
 ## Security, honestly
 

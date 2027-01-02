@@ -47,13 +47,22 @@ assert.match(local.bucketDesc,/180 input · 22 output · 2 turns · Incomplete/)
 assert.equal(app.pickUseNext(s,now).provider.id,'manual');
 assert.equal(app.pickUseNext({providers:[local]},now),null);
 
-const q = {cycle:'week', used:12, plan:'X Premium', at:Date.UTC(2026,11,29), reset:'January 2, 23:54'};
-assert(app.applyGrokQuota(s,q,q.at));
-assert(app.applyGrokQuota(s,q,q.at));
-const plan = s.providers.filter(p=>p.id==='grok:plan');
-assert.equal(plan.length,1);
-assert.equal(plan[0].cycleEnd,Date.UTC(2027,0,2,23,54));
-assert.equal(app.computeMetrics(plan[0],q.at).remPct,88);
-assert(!app.applyGrokQuota(s,{...q,used:110},q.at));
-assert(!app.applyGrokQuota(s,q,q.at+16*60000));
+// Without a grok descriptor (PR #11 not landed) Grok is inert: no throw, no row, not offered.
+const bare = load('_tokens_providers.js', {_agents:{descriptor:()=>null, sessionsDir:()=>null}}).module.exports;
+const bareApp = load('index.js', {'./_tokens_providers.js':bare});
+const s2 = {providers:[{id:'grok:local',serviceId:'grok',auto:true,usageOnly:true,cycle:'week',cycleEnd:now+1}]};
+bareApp.syncConnectedProviders({system:{platform:'android'}, fs:{}}, s2, now);
+assert.equal(s2.providers.filter(p=>p.serviceId==='grok').length, 0);
+const det = bare.detectAll({system:{platform:'android'}, fs:{}}, s2, {});
+assert.equal(det.grok.connected, false);
+assert.equal(det.grok.supported, false);
+assert.equal(bare.scanGrokTokens({fs:{}}, 0, now).tokens, 0);
+
+// An env.http that throws must not leave the sync busy forever.
+const s3 = {providers:[]};
+const throwing = {system:{platform:'android'}, fs:{}, http(){ throw new Error('boom'); }};
+bareApp._apiKeys.deepseek = 'k';
+bareApp.syncConnectedProviders(throwing, s3, now);
+assert.equal(bareApp.isSyncing(), false);
+assert.match(s3.statusMsg, /^DeepSeek: /);
 console.log('Grok Tokens checks passed');

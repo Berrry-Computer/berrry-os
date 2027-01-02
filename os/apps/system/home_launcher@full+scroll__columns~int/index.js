@@ -720,7 +720,6 @@ module.exports = {
       { spec: 'app.dictionary@full()', label: 'Dictionary', section: 'Media & reading', requires: ['network'] },
       { spec: 'app.storyteller@full()', label: 'Stories', section: 'Media & reading' },
       // Work & tools
-      { spec: 'app.tokens@full()', label: 'Tokens', section: 'Work & tools' },
       { spec: 'app.files@full()', label: 'Files', section: 'Work & tools' },
       { spec: 'app.doc@full()', label: 'Docs', section: 'Work & tools' },
       { spec: 'app.sheet@full()', label: 'Sheets', section: 'Work & tools' },
@@ -736,6 +735,7 @@ module.exports = {
       { spec: 'app.sound@full()', label: 'Sound', section: 'Work & tools', requires: ['volumeStatus'] },
       { spec: 'app.sysinfo@full()', label: 'System info', section: 'Work & tools' },
       { spec: 'app.sysmon@full()', label: 'Monitor', section: 'Work & tools' },
+      { spec: 'app.tokens@full()', label: 'Tokens', section: 'Work & tools' },
       // The interactive manual (dev/manual@full): out of Developer tools so it
       // is findable, but it lives in the Dev-mode tree (devTree).
       { spec: 'app.manual@full()', label: 'Help', section: 'Work & tools', devTree: true },
