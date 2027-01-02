@@ -48,6 +48,13 @@ VERSION_NAME  ?= dev-$(shell git rev-parse --short=9 HEAD 2>/dev/null || echo 0)
 # Normal mode installs from it on first launch and Rescue resets to it
 # (docs/security-modes.md). ~6 MB tar, ~1.7 MB zipped.
 PAYLOAD_REF   ?= HEAD
+# Project instructions belong at the agent working directory, outside os/.
+AGENT_GUIDES := CLAUDE.md AGENTS.md .agents/skills/berrry-app/SKILL.md
+define package_payload
+mkdir -p $(1)/.agents/skills/berrry-app
+git archive --format=tar -o $(1)/payload.tar $(PAYLOAD_REF) os
+set -e; for f in $(AGENT_GUIDES); do git show "$(PAYLOAD_REF):$$f" > "$(1)/$$f"; done
+endef
 RELEASE_APK   := vibe-os-$(VERSION_CODE).apk
 MANIFEST_URL_BASE ?= https://example.invalid
 
@@ -174,8 +181,7 @@ apk: ndk dex
 	# expat) in here: they were WPE leftovers, ~75 MB nothing loaded. Bootstrap
 	# programs find their libs in $$PREFIX/lib via LD_LIBRARY_PATH (pty_android.c).
 	cp $(OUT)/classes.dex $(OUT)/apk_contents/
-	mkdir -p $(OUT)/apk_contents/assets
-	git archive --format=tar -o $(OUT)/apk_contents/assets/payload.tar $(PAYLOAD_REF) os
+	$(call package_payload,$(OUT)/apk_contents/assets)
 	cd $(OUT)/apk_contents && zip -r ../apk/base.apk lib/ classes.dex assets/
 	# Align
 	$(ZIPALIGN) -f 4 $(OUT)/apk/base.apk $(OUT)/apk/aligned.apk
@@ -306,8 +312,7 @@ loader-apk: ndk dex loader-manifest
 	cd $(OUT) && mkdir -p loader_contents/lib/arm64-v8a
 	cp $(OUT)/libs/arm64-v8a/libvibe_loader.so $(OUT)/loader_contents/lib/arm64-v8a/
 	cp $(OUT)/classes.dex $(OUT)/loader_contents/
-	mkdir -p $(OUT)/loader_contents/assets
-	git archive --format=tar -o $(OUT)/loader_contents/assets/payload.tar $(PAYLOAD_REF) os
+	$(call package_payload,$(OUT)/loader_contents/assets)
 	cd $(OUT)/loader_contents && zip -r ../loader/base.apk lib/ classes.dex assets/
 	$(ZIPALIGN) -f 4 $(OUT)/loader/base.apk $(OUT)/loader/aligned.apk
 	# Same key as `apk` (KEYSTORE_PATH), or the loader can't install over it.
