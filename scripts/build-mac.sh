@@ -38,7 +38,7 @@ fi
 # Runtime.m (identity, capabilities, the forkpty terminal, mouse thresholds).
 CFLAGS=(-target "$ARCH-apple-macos$MIN_MACOS" -O2 -g -fobjc-arc -fblocks -fwrapv -D_GNU_SOURCE
   '-DCONFIG_VERSION="2026-06-04"' -DBERRRY_MAC=1
-  -iquote "$QJS" -Iengine -Iengine/layers -Ihosts/android/jni -Wall -Wno-unused-function)
+  -iquote "$QJS" -Iengine -Iengine/layers -Wall -Wno-unused-function)
 # App GL (env.layers.gl, M5): ANGLE from scripts/build-angle.sh, weak-linked so
 # the same binary runs in an export that leaves the dylibs out (appGl false
 # there). Without a built ANGLE the app has no GL at all (AppleHostStubs.m).

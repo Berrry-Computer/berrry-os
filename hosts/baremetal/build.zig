@@ -89,7 +89,7 @@ pub fn build(b: *std.Build) void {
     opts.addOption(bool, "wine", wine and !demo and arch != .x86_64);
     opts.addOption(Board, "board", board);
 
-    const inc_dirs = [_][]const u8{ "../../engine", "../../engine/layers", qjs_dir, "../../hosts/android/jni", "../../engine/vendor/harfbuzz/src" };
+    const inc_dirs = [_][]const u8{ "../../engine", "../../engine/layers", qjs_dir, "../../engine/vendor/harfbuzz/src" };
 
     // engine.h (BerrryHost, Runner, Options) for the Zig side. @cImport is
     // gone in 0.17: the build translates the header into module "engine_c".

@@ -32,6 +32,6 @@ for f in quickjs libregexp libunicode cutils dtoa; do
         -I"$QJS" -c "$QJS/$f.c" -o "$OBJ/$f.o"
 done
 ${CC:-cc} -std=gnu11 -O2 -Wall -fwrapv -D_GNU_SOURCE -I"$QJS" -I"$ROOT/engine" -I"$ROOT/engine/layers" \
-    -I"$ROOT/hosts/android/jni" -I"$ROOT/engine/vendor/harfbuzz/src" -o "$BIN" \
+    -I"$ROOT/engine/vendor/harfbuzz/src" -o "$BIN" \
     "$ROOT/engine/tests/midi_test.c" "$ROOT/engine/midi.c" "$OBJ"/*.o -lm
 "$BIN" "$ROOT/engine/tests/midi_test.js" "$SF2"

@@ -20,7 +20,6 @@ settings:
       - $(SRCROOT)/../../hosts/kindle/artifacts/quickjs-2026-06-04
     HEADER_SEARCH_PATHS:
       - $(SRCROOT)/../../engine
-      - $(SRCROOT)/../android/jni
       - $(SRCROOT)/../../engine/vendor/harfbuzz/src
       # libssh2.h for SshClient.c (types only: the library is dlopen'd).
       - $(SRCROOT)/../../build/curl-native-products/Debug-$(PLATFORM_NAME)/libssh2.framework/Headers

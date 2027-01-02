@@ -746,7 +746,7 @@ typedef struct {
      * all. Without it they throw on the first `env.jni.getActivity()` and every
      * Back/claim gate that names them silently SKIPs -- the gate reads green
      * while covering nothing. Fixtures live in testbed/fixtures/; the
-     * prelude is testbed/fake_jni_prelude.h. */
+     * prelude is engine/fake_jni_prelude.h. */
     const char *fakes_path;
     /* --caps file.json: env.capabilities is exactly this object (a
      * conformance profile, hosts/web/conform/caps/), replacing what the host's

@@ -17,9 +17,9 @@ Components are grouped by how they reach you:
 
 | Component | Where | License | Upstream |
 | --- | --- | --- | --- |
-| stb_truetype v1.26 | `hosts/android/jni/stb_truetype.h` | Public domain / MIT (dual) | https://github.com/nothings/stb |
-| stb_image v2.30 | `hosts/android/jni/stb_image.h` | Public domain / MIT (dual) | https://github.com/nothings/stb |
-| stb_image_write v1.16 | `hosts/android/jni/stb_image_write.h` | Public domain / MIT (dual) | https://github.com/nothings/stb |
+| stb_truetype v1.26 | `engine/stb_truetype.h` | Public domain / MIT (dual) | https://github.com/nothings/stb |
+| stb_image v2.30 | `engine/stb_image.h` | Public domain / MIT (dual) | https://github.com/nothings/stb |
+| stb_image_write v1.16 | `engine/stb_image_write.h` | Public domain / MIT (dual) | https://github.com/nothings/stb |
 | ws (Node WebSocket) | `agents/claude-node/vendor/ws/`, `tools/bun-shim-experiment/vendor/ws/` | MIT | https://github.com/websockets/ws |
 | netprobe.wasm test fixture (our `tools/ios/wasix/netprobe.c` statically linked with wasix-libc v2026-07-30.1) | `hosts/ios/NativeTests/Fixtures/netprobe.wasm` (test bundle only, not in the app), rebuilt by `tools/ios/build-wasix-netprobe.sh` | Our code MIT; wasix-libc (a wasi-libc fork) Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT, with musl (MIT), cloudlibc (BSD-2-Clause), dlmalloc (CC0) portions | https://github.com/wasix-org/wasix-libc |
 | Node core polyfills for the iOS Claude host: buffer 6.0.3, base64-js 1.5.1, ieee754 1.2.1, events 3.3.0, readable-stream 4.7.0, string_decoder 1.3.0, safe-buffer 5.2.1, web-streams-polyfill 4.1.0 | `hosts/ios/ClaudeHost/vendor/node_modules/` (bundled into the iOS app with `ws` and the `agents/claude-node` Bun shim by `tools/ios/stage-claude-host.sh`) | MIT; ieee754 is BSD-3-Clause | https://www.npmjs.com/ (fetched by `tools/ios/vendor-claude-host-deps.sh`) |

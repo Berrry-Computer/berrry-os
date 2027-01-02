@@ -1278,7 +1278,7 @@ one device pass over Back is not the same as running them.
 
 The Kindle/host runner (`engine/`) now takes `--fakes fx.json` -- the same
 fixture format and the same prelude the old JSC offscreen testbed used
-(`testbed/fake_jni_prelude.h`, now included by the engine itself; the
+(`engine/fake_jni_prelude.h`, now included by the engine itself; the
 on-device `vibe-testbed` is this same runner), plus a headless `env.web` with a real tab model, because the tab
 overview is one of the sub-views under test. Three things had to change before
 any of it ran:

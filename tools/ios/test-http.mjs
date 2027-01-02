@@ -16,7 +16,7 @@ const engine = execFileSync('bash', [join(root, 'hosts/mac/build-engine.sh')],
   { stdio: ['ignore', 'pipe', 'inherit'] }).toString().trim();
 execFileSync('xcrun', ['clang', '-fobjc-arc', '-fblocks', '-fwrapv', '-D_GNU_SOURCE',
   '-DCONFIG_VERSION="2026-06-04"', '-target', 'arm64-apple-macos14', '-iquote', qjs,
-  '-I' + join(root, 'engine'), '-I' + join(root, 'hosts/android/jni'),
+  '-I' + join(root, 'engine'),
   join(root, 'tools/ios/http-smoke.m'), join(root, 'hosts/mac/AppleHostStubs.m'),
   join(root, 'hosts/ios/RescueHost.m'), engine,
   '-framework', 'Foundation', '-o', out], { stdio: 'inherit' });

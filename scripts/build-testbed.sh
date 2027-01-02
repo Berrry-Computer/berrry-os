@@ -81,7 +81,7 @@ $QJS_DIR/cutils.c $QJS_DIR/dtoa.c
 NEED=$CLEAN
 [ -f "$ELF" ] || NEED=1
 if [ "$NEED" = "0" ]; then
-    NEWER=$(find "$ENGINE" "$PROJECT_DIR/testbed/fake_jni_prelude.h" \
+    NEWER=$(find "$ENGINE" \
         -name '*.[ch]' -newer "$ELF" 2>/dev/null | head -1)
     [ -n "$NEWER" ] && NEED=1
 fi
@@ -99,7 +99,7 @@ if [ "$NEED" = "1" ]; then
     # shellcheck disable=SC2086
     clang -D_GNU_SOURCE -I"$QJS_DIR" -I"$ENGINE" -I"$ENGINE/layers" \
         -I"$V/harfbuzz/src" \
-        -I"$PROJECT_DIR/hosts/android/jni" -O2 -fwrapv \
+        -O2 -fwrapv \
         -DCONFIG_VERSION="\"$QJS_VERSION\"" -Wno-unused-command-line-argument \
         $SRC $TEXT_OBJS -lm -o "$ELF.tmp"
     mv -f "$ELF.tmp" "$ELF"

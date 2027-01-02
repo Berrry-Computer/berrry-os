@@ -32,7 +32,7 @@ TARGET=(-target "$ARCH-apple-macos$MIN_MACOS")
 # QuickJS on the quote-only path: its VERSION file would shadow libc++'s
 # <version> in the C++ unit on a case-insensitive disk (hosts/ios/project.yml).
 CFLAGS=("${TARGET[@]}" -O2 -g -fwrapv -D_GNU_SOURCE "-DCONFIG_VERSION=\"$QJS_VERSION\""
-  -iquote "$QJS" -I"$ROOT/engine" -I"$ROOT/engine/layers" -I"$ROOT/hosts/android/jni"
+  -iquote "$QJS" -I"$ROOT/engine" -I"$ROOT/engine/layers"
   -I"$ROOT/engine/vendor/harfbuzz/src" -w)
 HBFLAGS=("${TARGET[@]}" -O2 -g -std=c++11 -w -fno-exceptions -fno-rtti -fno-threadsafe-statics
   -DHAVE_CONFIG_OVERRIDE_H -I"$ROOT/engine/vendor/harfbuzz" -I"$ROOT/engine/vendor/harfbuzz/src")
@@ -41,7 +41,7 @@ sources=("$ROOT"/engine/*.c
   "$ROOT"/engine/layers/{layer_model,layer_cpu,layer_gpu_none,layer_scene}.c
   "$QJS"/{quickjs,libregexp,libunicode,cutils,dtoa}.c)
 # Newest header any engine unit can include: a change rebuilds everything.
-newest_header=$(ls -t "$ROOT"/engine/*.h "$ROOT"/engine/layers/*.h "$ROOT"/hosts/android/jni/*.h \
+newest_header=$(ls -t "$ROOT"/engine/*.h "$ROOT"/engine/layers/*.h \
   "$QJS"/*.h 2>/dev/null | head -1)
 
 stale=()
