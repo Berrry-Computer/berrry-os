@@ -234,7 +234,7 @@ static void so_watcher_add_staging(SOWatcher* w) {
 /* Drain all pending inotify events without acting on them */
 static void so_watcher_drain(SOWatcher* w) {
     if (w->inotify_fd < 0) return;
-    char buf[1024];
+    char buf[1024] __attribute__((aligned(__alignof__(struct inotify_event))));
     while (read(w->inotify_fd, buf, sizeof(buf)) > 0) {}
 }
 
@@ -251,15 +251,18 @@ static int so_watcher_check(SOWatcher* w) {
     struct pollfd pfd = { .fd = w->inotify_fd, .events = POLLIN };
     if (poll(&pfd, 1, 0) <= 0) return 0;
 
-    char buf[1024];
-    int len = read(w->inotify_fd, buf, sizeof(buf));
+    char buf[1024] __attribute__((aligned(__alignof__(struct inotify_event))));
+    ssize_t len = read(w->inotify_fd, buf, sizeof(buf));
     if (len <= 0) return 0;
 
-    /* Check if any event is for our .so file */
+    /* Check if any event is for our .so file. Each record is bounds-checked
+     * against what read() returned before its name is touched. */
     int found = 0;
-    int i = 0;
-    while (i < len) {
+    size_t i = 0;
+    while (i + sizeof(struct inotify_event) <= (size_t)len) {
         struct inotify_event* event = (struct inotify_event*)&buf[i];
+        size_t rec = sizeof(struct inotify_event) + event->len;
+        if (rec > (size_t)len - i) break;
         if (event->len > 0) {
             /* Exact match only — ignore temp files like .so.tmp */
             if (strcmp(event->name, "libvibe_real.so") == 0 ||
@@ -268,7 +271,7 @@ static int so_watcher_check(SOWatcher* w) {
                 found = 1;
             }
         }
-        i += sizeof(struct inotify_event) + event->len;
+        i += rec;
     }
 
     if (found) {

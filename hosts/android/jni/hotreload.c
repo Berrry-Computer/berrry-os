@@ -154,13 +154,17 @@ int hotreload_check(HotReloader* hr) {
      * all but one file silently failed to reload. Now we collect them all
      * (deduped) so the caller can reload each. */
     for (;;) {
-        char buf[EVENT_BUF_SIZE];
-        int len = read(hr->inotify_fd, buf, sizeof(buf));
+        /* Aligned for struct inotify_event; every record is checked to lie
+         * inside what read() returned before it is used. */
+        char buf[EVENT_BUF_SIZE] __attribute__((aligned(__alignof__(struct inotify_event))));
+        ssize_t len = read(hr->inotify_fd, buf, sizeof(buf));
         if (len <= 0) break;  /* EAGAIN on the non-blocking fd = drained */
 
-        int i = 0;
-        while (i < len) {
+        size_t i = 0;
+        while (i + sizeof(struct inotify_event) <= (size_t)len) {
             struct inotify_event* event = (struct inotify_event*)&buf[i];
+            size_t rec = sizeof(struct inotify_event) + event->len;
+            if (rec > (size_t)len - i) break;   /* truncated record */
             /* IN_IGNORED carries no name (len == 0), so it has to be handled
              * before the name-based path below. */
             if (event->mask & IN_IGNORED) {
@@ -191,7 +195,7 @@ int hotreload_check(HotReloader* hr) {
                     record_change(hr, path);
                 }
             }
-            i += sizeof(struct inotify_event) + event->len;
+            i += rec;
         }
     }
 
