@@ -2276,13 +2276,31 @@ static void apply_launch_intent(struct android_app *app) {
     jni_clear_exception(env);
 }
 
-/* Java VibeNativeActivity.onNewIntent (singleTask relaunch, alarm handoff). */
+/* Java VibeNativeActivity.onNewIntent (singleTask relaunch, alarm handoff),
+ * on the UI thread. a_shutdown frees g_blk on the glue thread, so the engine
+ * is only touched while g_intent_live says it is up, under g_intent_mutex,
+ * which a_shutdown takes to clear it before tearing anything down. A rescue
+ * request is handed to the JS thread (js_tick) rather than flipping the boot
+ * guard's screen from here. */
+static pthread_mutex_t g_intent_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int g_intent_live;              /* under g_intent_mutex */
+static _Atomic int g_rescue_intent;    /* UI -> JS: the intent asked for rescue */
+
 __attribute__((visibility("default")))
 void vibe_handle_new_intent(void) {
-    if (!g_app || !g_blk || g_blk->magic != BQJS_MAGIC) return;
-    if (hab_intent_wants_rescue(g_app)) hab_request_rescue("manual");   /* restart on the next tick */
-    apply_launch_intent(g_app);
-    q_post(Q_REPAINT);
+    pthread_mutex_lock(&g_intent_mutex);
+    if (g_intent_live && g_app && g_blk && g_blk->magic == BQJS_MAGIC) {
+        if (hab_intent_wants_rescue(g_app)) atomic_store(&g_rescue_intent, 1);   /* restart on the next tick */
+        apply_launch_intent(g_app);
+        q_post(Q_REPAINT);
+    }
+    pthread_mutex_unlock(&g_intent_mutex);
+}
+
+static void intent_live_set(int live) {
+    pthread_mutex_lock(&g_intent_mutex);
+    g_intent_live = live;
+    pthread_mutex_unlock(&g_intent_mutex);
 }
 
 /* An arrival from outside starts from the root: reset the nav stack, then push. */
@@ -2792,6 +2810,7 @@ static void a_startup(struct android_app *app, int reload) {
         (void)start_context();
         if (app->window) window_setup(app);
     }
+    intent_live_set(1);
     LOGI("%s complete: QuickJS engine (%s), %ddpi", reload ? "Hot reload" : "Startup",
          g_threaded ? "JS thread" : "glue thread", g_dpi);
 }
@@ -2812,6 +2831,7 @@ static int js_tick(void) {
         if (!options.rescue) reload_context(g_hr.changed_files[0]);
         else if (hab_retry_on_edit()) host_restart();
     }
+    if (atomic_exchange(&g_rescue_intent, 0)) hab_request_rescue("manual");
     if (hab_take_restart()) host_restart();
     hab_tick(monotonic_ms());
     if (!g_ctx || !g_loaded) return 0;
@@ -3379,6 +3399,7 @@ static int32_t handle_input_inner(struct android_app *app, AInputEvent *event) {
 
 static void a_shutdown(struct android_app *app, int preserve) {
     if (!g_blk || g_blk->app != app) return;   /* not the engine's activity */
+    intent_live_set(0);   /* waits out a vibe_handle_new_intent in flight */
     LOGI("Shutdown (%s)", preserve ? "preserve for .so swap" : "exit");
     /* Exit: the JS thread frees the context without running JS (the UI thread
      * is waiting in onDestroy); a .so swap still saves and calls destroy(). */

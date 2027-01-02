@@ -17,6 +17,7 @@
  * What it cannot check: JNI, GL, the WebView, real IME/insets, e-ink. */
 #include <dirent.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -883,6 +884,18 @@ static int boot_phase(const char *phase) {
     return g_fail ? 1 : 0;
 }
 
+/* vibe_handle_new_intent from a second thread, as the UI thread calls it. */
+extern void vibe_handle_new_intent(void);
+static _Atomic int g_intent_stop, g_intent_calls;
+static void *intent_spam(void *arg) {
+    (void)arg;
+    while (!atomic_load(&g_intent_stop)) {
+        vibe_handle_new_intent();
+        atomic_fetch_add(&g_intent_calls, 1);
+    }
+    return NULL;
+}
+
 int main(void) {
     g_out = fdopen(dup(1), "w");
     setvbuf(g_out, NULL, _IOLBF, 0);
@@ -1409,9 +1422,23 @@ int main(void) {
     fprintf(g_out, "info  http requests made (answered offline): %d; keyboard show calls: %d\n",
             g_net_requests, g_kbd_shown);
 
+    /* onNewIntent arrives on the UI thread while the glue thread shuts the
+     * engine down and frees the block (ASan reports a use after free). */
+    pthread_t intent_thread;
+    atomic_store(&g_intent_stop, 0);
+    int intent_up = pthread_create(&intent_thread, NULL, intent_spam, NULL) == 0;
+    while (intent_up && atomic_load(&g_intent_calls) < 50) usleep(1000);
     api->handle_cmd(&g_app, APP_CMD_DESTROY);
     api->shutdown(&g_app, 0);
     CHECK(g_app.userData == NULL, "exit: block freed");
+    if (intent_up) {
+        int before = atomic_load(&g_intent_calls);
+        while (atomic_load(&g_intent_calls) < before + 50) usleep(1000);
+        atomic_store(&g_intent_stop, 1);
+        pthread_join(intent_thread, NULL);
+    }
+    CHECK(intent_up, "exit: onNewIntent racing shutdown (%d calls) did not touch the freed block",
+          atomic_load(&g_intent_calls));
 
     fprintf(g_out, "%d passed, %d failed\n", g_pass, g_fail);
     free(g_win.px);
