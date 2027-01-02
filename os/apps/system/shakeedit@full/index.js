@@ -244,10 +244,12 @@ function snapshot(ctx, env, p) {
   var sourceParams = p.sourceParams || {};
   var key = p.spec + '|' + JSON.stringify(sourceParams) + '|' + env.w + 'x' + env.h;
   if (_snap && _snap.key === key) return;
+  // A screen image (2-10 MB) must not outlive this hand-off: take it out of
+  // the shared cache whether or not it fits this screen.
   var captured = env.cacheShared && env.cacheShared('_shakeSnapshot');
+  if (captured) env.cacheShared('_shakeSnapshot', null);
   if (captured && captured.spec === p.spec && captured.img &&
       captured.img.width === env.w && captured.img.height === env.h) {
-    env.cacheShared('_shakeSnapshot', null);
     _snap = { key: key, img: captured.img, mode: 'live screen capture with annotations' };
     return;
   }
@@ -649,5 +651,5 @@ module.exports = {
     else renderMark(ctx, env, s);
   },
 
-  destroy: function(env) { _snap = null; _live = null; _info = null; _export = false; }
+  destroy: function(env) { _snap = null; _live = null; _info = null; _export = false; if (env.cacheShared) env.cacheShared('_shakeSnapshot', null); }
 };

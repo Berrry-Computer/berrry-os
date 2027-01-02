@@ -1901,10 +1901,12 @@ int berrry_capture_screen_pixels(Runner *r, uint32_t **out_pixels, int *out_w, i
         int locked = lock_outside_frame(e);
         layers_sync_fb(r);
         layer_engine_bake_cards(e, berrry_engine_host()->app_gl_read);
-        if (locked) app_leave(e);
-        layers_unlock();
+        /* Copy out and put the widget frame back before the lock is given
+         * up, so no other thread ever sees r->base holding the baked cards. */
         memcpy(copy, r->base, npix * sizeof(uint32_t));
         memcpy(r->base, saved, npix * sizeof(uint32_t));
+        if (locked) app_leave(e);
+        layers_unlock();
         free(saved);
     } else {
         memcpy(copy, r->base, npix * sizeof(uint32_t));

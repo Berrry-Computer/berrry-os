@@ -406,6 +406,7 @@ When sending this in a live agent response, omit the code fence and put a blank 
 **Images:**
 - An image is `{width, height, data, format}`, `format` `'rgba'|'rgb'|'luma'` (inferred from `data.length` when absent) — the shape `env.imagePixels` returns
 - `ctx.drawImage(img, x, y[, w, h])`, `ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh)` — scaled, alpha-blended, through the transform and clip; `ctx.setImageSmoothing(false)` for nearest-neighbour (pixel art), default bilinear
+- `env.captureScreen()` → rgba image of the whole screen as last presented (layers included), or null; no widget is re-run. `service.shake` uses it for Shake to Edit. A screen image is 2-10 MB: hand it on and drop it, don't keep it in `cacheShared` or state
 - `ctx.getImageData(x, y, w, h)` → rgba image of the widget's own pixels (widget-local, ignores the transform); `ctx.putImageData(img, x, y)` writes it back opaque (no blend, respects the clip)
 
 **Clipping:**
