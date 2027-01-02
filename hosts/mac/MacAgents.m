@@ -125,6 +125,23 @@ static NSString *known_path(NSString *name) {
     return nil;
 }
 
+/* `grok` is also the name of an unrelated Homebrew log-pattern tool, so a
+ * grok on PATH counts only when `grok --version` says it is xAI's Grok Build.
+ * That build prints "Grok Build - v1.0.116" or clap's "grok 1.0.116
+ * (d45bc0d81417)" (a version plus a commit hash); anything else is rejected. */
+static int grok_is_xai(NSString *path) {
+    if (!path.length) return 0;
+    int status = 0;
+    NSData *out = run_capture(@[path, @"--version"], NULL, real_home(), 3000, &status);
+    if (!out || status != 0) return 0;
+    NSString *s = [[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding];
+    if (!s) return 0;
+    NSRegularExpression *re = [NSRegularExpression
+        regularExpressionWithPattern:@"(Grok Build - v[0-9]+\\.[0-9]+\\.[0-9]+|^grok [0-9]+\\.[0-9]+\\.[0-9]+ \\([0-9a-f]{7,40}\\))"
+                             options:NSRegularExpressionAnchorsMatchLines error:NULL];
+    return [re firstMatchInString:s options:0 range:NSMakeRange(0, s.length)] != nil;
+}
+
 static char **make_envp(NSDictionary<NSString *, NSString *> *base, NSDictionary<NSString *, NSString *> *set) {
     NSMutableDictionary *all = [NSMutableDictionary dictionary];
     if (base) [all addEntriesFromDictionary:base];
@@ -162,7 +179,7 @@ static void probe_run(void) {
     NSString *shell = login_shell();
     // Print a sentinel first: rc files print banners, prompts and junk.
     NSString *script = @"printf '\\n%s\\n' '" SENTINEL "'; /usr/bin/env -0; printf '\\n%s\\n' '" SENTINEL "';"
-                        " for c in claude codex; do printf '%s=%s\\n' \"$c\" \"$(command -v \"$c\" 2>/dev/null)\"; done";
+                        " for c in claude codex grok; do printf '%s=%s\\n' \"$c\" \"$(command -v \"$c\" 2>/dev/null)\"; done";
     int status = 0;
     long long t0 = monotonic_ms();
     NSData *out = run_capture(@[shell, @"-l", @"-i", @"-c", script], NULL, real_home(), 5000, &status);
@@ -191,17 +208,30 @@ static void probe_run(void) {
             NSRange eq = [line rangeOfString:@"="];
             if (eq.location == NSNotFound) continue;
             NSString *name = [line substringToIndex:eq.location], *val = [line substringFromIndex:eq.location + 1];
-            if (![name isEqual:@"claude"] && ![name isEqual:@"codex"]) continue;
-            if ([val hasPrefix:@"/"] && access(val.fileSystemRepresentation, X_OK) == 0) bins[name] = val;
+            if (![name isEqual:@"claude"] && ![name isEqual:@"codex"] && ![name isEqual:@"grok"]) continue;
+            if (![val hasPrefix:@"/"] || access(val.fileSystemRepresentation, X_OK) != 0) continue;
+            if ([name isEqual:@"grok"] && !grok_is_xai(val)) continue;
+            bins[name] = val;
         }
         // The interactive shell's own state is not an environment to pass on.
         for (NSString *k in @[@"PS1", @"PS2", @"PROMPT", @"RPROMPT", @"SHLVL", @"_", @"OLDPWD", @"PWD", @"TERM", @"TERM_PROGRAM"])
             [env removeObjectForKey:k];
     }
-    for (NSString *name in @[@"claude", @"codex"]) {
+    for (NSString *name in @[@"claude", @"codex", @"grok"]) {
         if (bins[name]) continue;
         NSString *p = env[@"PATH"] ? search_path(name, env[@"PATH"]) : nil;
         if (!p) p = known_path(name);
+        if ([name isEqual:@"grok"]) {
+            // The first grok found may be the Homebrew one: try the installer's own paths too.
+            NSString *home = real_home();
+            NSArray *cands = @[p ?: @"", known_path(name) ?: @"",
+                               [home stringByAppendingPathComponent:@".grok/bin/grok"],
+                               [home stringByAppendingPathComponent:@".local/bin/grok"]];
+            p = nil;
+            for (NSString *c in cands) {
+                if (c.length && access(c.fileSystemRepresentation, X_OK) == 0 && grok_is_xai(c)) { p = c; break; }
+            }
+        }
         if (p) bins[name] = p;
     }
     printf("mac agents: login-shell probe %s in %lld ms (%s), claude=%s codex=%s\n",
@@ -544,7 +574,7 @@ static NSDictionary *agents_info(void) {
     NSMutableDictionary *picked = [NSMutableDictionary dictionary];
     // Only the variables that say where the agents keep their files: never
     // the whole environment (it may hold API keys) into JS.
-    for (NSString *k in @[@"CODEX_HOME", @"CLAUDE_CONFIG_DIR"]) if ([env[k] length]) picked[k] = env[k];
+    for (NSString *k in @[@"CODEX_HOME", @"CLAUDE_CONFIG_DIR", @"GROK_HOME"]) if ([env[k] length]) picked[k] = env[k];
     NSMutableDictionary *login = [NSMutableDictionary dictionary];
     for (NSString *p in @[@"claude", @"codex"]) {
         if (!bins[p]) continue;
