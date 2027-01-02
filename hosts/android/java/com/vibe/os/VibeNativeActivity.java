@@ -1400,12 +1400,14 @@ public class VibeNativeActivity extends NativeActivity {
 
         InputView(Context ctx) { super(ctx); }
 
-        /* "number", "prose" (natural language: dictation, suggestions,
-         * sentence caps), "terminal" (strict raw input: no suggestions, no
-         * rewrites), or "text" (general fields: dictation & suggestions
-         * enabled without forced auto-correct/caps). */
+        /* "number"; "prose" (natural language: dictation, suggestions,
+         * sentence caps); "terminal" (a shell tab: no suggestions, nothing
+         * learned, so Gboard is incognito and shows no mic); "agent" (a
+         * terminal tab running an agent: no suggestions, dictation on);
+         * "text" (anything else: dictation on, no suggestions). */
         void setInputMode(String mode) {
-            if ("number".equals(mode) || "prose".equals(mode) || "terminal".equals(mode)) {
+            if ("number".equals(mode) || "prose".equals(mode) || "terminal".equals(mode)
+                    || "agent".equals(mode)) {
                 inputMode = mode;
             } else {
                 inputMode = "text";
@@ -1514,19 +1516,22 @@ public class VibeNativeActivity extends NativeActivity {
                     | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                     | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                     | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT;
-            } else if ("terminal".equals(inputMode)) {
-                /* Terminal fields: keep suggestions/autocorrect off so commands
-                 * aren't rewritten, but omit VISIBLE_PASSWORD so Gboard still
-                 * allows voice dictation (e.g. talking to agents in terminal). */
+            } else if ("terminal".equals(inputMode) || "agent".equals(inputMode)) {
+                /* Terminal tabs: no suggestions, so commands are never
+                 * rewritten, and no VISIBLE_PASSWORD. A plain shell tab also
+                 * learns nothing (passwords at ssh/sudo prompts, pasted
+                 * tokens); Gboard then goes incognito and hides its mic. A tab
+                 * running an agent keeps learning on so dictation works. */
                 outAttrs.inputType = InputType.TYPE_CLASS_TEXT
                     | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                     | InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE;
+                if ("terminal".equals(inputMode)) ime |= EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
             } else {
-                /* General text fields (search, URLs, labels, single-line
-                 * inputs): keep VISIBLE_PASSWORD and NO_SUGGESTIONS off so
-                 * Gboard enables voice typing, without forcing auto-correct
-                 * or sentence caps. */
+                /* General text fields (search, URLs, paths, cells): no
+                 * VISIBLE_PASSWORD, so Gboard offers voice typing, but still
+                 * no suggestions, so a URL or path is never "corrected". */
                 outAttrs.inputType = InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                     | InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE;
             }
             outAttrs.imeOptions = ime;
