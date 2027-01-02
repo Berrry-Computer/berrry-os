@@ -2835,8 +2835,8 @@ module.exports = {
     migrate(s);
     if (!s.screen || s.ver !== VER) { s.hero = null; s.objs = null; openSetup(s); return; }
     applySize(s);
-    // opening the app lands on the title (Continue / New game)
-    if (s.screen === 'map' || s.screen === 'world' || s.screen === 'town') { s.resume = s.screen === 'town' ? 'map' : s.screen; s.screen = 'title'; }
+    // opening the app lands on the title (Continue / New game), unless rendered embedded as a preview
+    if (!env.embedded && (s.screen === 'map' || s.screen === 'world' || s.screen === 'town')) { s.resume = s.screen === 'town' ? 'map' : s.screen; s.screen = 'title'; }
   },
 
   onInput(events, env) {
