@@ -346,13 +346,25 @@ static void log_redirect_start(void) {
     fflush(stderr);
     g_saved_stdout = dup(1);
     g_saved_stderr = dup(2);
+    /* Start the reader before stdio points at the pipe: with no reader the
+     * first 64 KB of output would block whichever thread wrote it. */
+    int rc = g_saved_stdout < 0 || g_saved_stderr < 0 ? errno
+           : pthread_create(&g_log_thread, NULL, log_thread_main, NULL);
+    if (rc != 0) {
+        LOGE("stdout/stderr -> logcat unavailable (%s); stdio left as is", strerror(rc));
+        if (g_saved_stdout >= 0) close(g_saved_stdout);
+        if (g_saved_stderr >= 0) close(g_saved_stderr);
+        g_saved_stdout = g_saved_stderr = -1;
+        close(g_log_pipe[0]);
+        close(g_log_pipe[1]);
+        g_log_pipe[0] = g_log_pipe[1] = -1;
+        return;
+    }
     dup2(g_log_pipe[1], 1);
     dup2(g_log_pipe[1], 2);
     setvbuf(stdout, NULL, _IOLBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
-    if (pthread_create(&g_log_thread, NULL, log_thread_main, NULL) == 0) {
-        g_log_running = 1;
-    }
+    g_log_running = 1;
 }
 
 static void log_redirect_stop(void) {
