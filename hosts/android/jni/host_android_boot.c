@@ -136,11 +136,24 @@ static void payload_close(Payload *p) {
     memset(p, 0, sizeof(*p));
 }
 
-/* On upgrades as well as fresh installs, seed only missing instructions.
- * Dev can be a real checkout. Never replace its files or follow a symlink
- * in the skill directory. Older APKs may have no guide assets. */
-static void seed_guide(int dir, const char *name, const char *asset) {
-    if (faccessat(dir, name, F_OK, 0) == 0) return;
+/* ---- agent guides (CLAUDE.md, AGENTS.md, the berrry-app skill) -------------
+ * The APK carries them next to payload.tar; after a good boot the host puts them
+ * in the active home. A missing guide is written. A guide this host wrote and
+ * nobody edited since is updated when the APK ships a new one: the hash of what
+ * was written is kept in <private>/guides/, and a file whose hash differs is
+ * the user's and is left alone. A home that is a git checkout (Dev) tracks its
+ * own guides, so nothing is written there: an untracked copy would make the
+ * next `git pull` that adds the file refuse to run. Nothing here follows a
+ * symlink. Older APKs have no guide assets. */
+#define GUIDE_MAX (4 << 20)
+
+static unsigned long long guide_hash(const unsigned char *b, size_t n) {
+    unsigned long long h = 1469598103934665603ULL;   /* FNV-1a 64 */
+    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ULL; }
+    return h ^ (unsigned long long)n;
+}
+
+static unsigned char *guide_asset(const char *asset, size_t *n) {
     Payload p = {0};
     if (g_assets) p.asset = AAssetManager_open(g_assets, asset, AASSET_MODE_STREAMING);
 #ifndef __ANDROID__
@@ -151,27 +164,106 @@ static void seed_guide(int dir, const char *name, const char *asset) {
         p.file = fopen(path, "rb");
     }
 #endif
-    if (!p.asset && !p.file) return;
-    int fd = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-    if (fd >= 0) {
-        char buf[8192];
-        long count;
-        while ((count = payload_read(&p, buf, sizeof(buf))) > 0) {
-            if (write(fd, buf, count) != count) break;
-        }
-        if (close(fd) != 0 || count != 0) {
-            unlinkat(dir, name, 0);
-            LOGE("Failed to seed %s", asset);
+    if (!p.asset && !p.file) return NULL;
+    size_t cap = 65536, len = 0;
+    unsigned char *buf = malloc(cap);
+    long got = 0;
+    while (buf && (got = payload_read(&p, buf + len, cap - len)) > 0) {
+        len += (size_t)got;
+        if (len == cap) {
+            unsigned char *more = cap < GUIDE_MAX ? realloc(buf, cap * 2) : NULL;
+            if (!more) { free(buf); buf = NULL; break; }
+            buf = more; cap *= 2;
         }
     }
     payload_close(&p);
+    if (buf && got < 0) { free(buf); buf = NULL; }
+    *n = len;
+    return buf;
+}
+
+/* 1 = read (hash in *h), 0 = no such file, -1 = something else is there. */
+static int guide_file_hash(int dir, const char *name, unsigned long long *h) {
+    int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    struct stat st;
+    unsigned char *buf = NULL;
+    int ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size <= GUIDE_MAX
+          && (buf = malloc(st.st_size ? (size_t)st.st_size : 1)) != NULL
+          && read(fd, buf, (size_t)st.st_size) == st.st_size;
+    if (ok) *h = guide_hash(buf, (size_t)st.st_size);
+    free(buf);
+    close(fd);
+    return ok ? 1 : -1;
+}
+
+static void guide_mark_path(const char *asset, char *out, size_t n) {
+    int k = snprintf(out, n, "%s/guides/", VIBE_PRIVATE_DIR);
+    for (const char *c = asset; *c && k + 1 < (int)n; c++) out[k++] = *c == '/' ? '_' : *c;
+    out[k < (int)n ? k : (int)n - 1] = 0;
+}
+
+static int guide_mark_get(const char *asset, unsigned long long *h) {
+    char path[PATH_MAX];
+    guide_mark_path(asset, path, sizeof(path));
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    int ok = fscanf(f, "%llx", h) == 1;
+    fclose(f);
+    return ok;
+}
+
+static void guide_mark_set(const char *asset, unsigned long long h) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/guides", VIBE_PRIVATE_DIR);
+    mkdir(path, 0700);
+    guide_mark_path(asset, path, sizeof(path));
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    fprintf(f, "%llx\n", h);
+    fclose(f);
+}
+
+/* Write via a temp file and rename, so a crash never leaves half a guide. */
+static int guide_write(int dir, const char *name, const unsigned char *b, size_t n) {
+    char tmp[NAME_MAX + 1];
+    snprintf(tmp, sizeof(tmp), ".%s.berrry-tmp", name);
+    unlinkat(dir, tmp, 0);
+    int fd = openat(dir, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0) return 0;
+    int ok = write(fd, b, n) == (ssize_t)n;
+    if (close(fd) != 0) ok = 0;
+    if (ok && renameat(dir, tmp, dir, name) == 0) return 1;
+    unlinkat(dir, tmp, 0);
+    return 0;
+}
+
+static void seed_guide(int dir, const char *name, const char *asset) {
+    size_t n = 0;
+    unsigned char *b = guide_asset(asset, &n);
+    if (!b) return;
+    unsigned long long shipped = guide_hash(b, n), cur = 0, mark = 0;
+    int have = guide_file_hash(dir, name, &cur);
+    int marked = guide_mark_get(asset, &mark);
+    if (have == 0 || (have == 1 && marked && cur == mark && cur != shipped)) {
+        if (guide_write(dir, name, b, n)) guide_mark_set(asset, shipped);
+        else LOGE("Failed to seed %s", asset);
+    } else if (have == 1 && cur == shipped && (!marked || mark != shipped)) {
+        guide_mark_set(asset, shipped);   /* same bytes as ours: ours to update */
+    }
+    free(b);
 }
 
 static void seed_guides(void) {
     int dir = open(vibe_home(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dir < 0) return;
+    if (faccessat(dir, ".git", F_OK, AT_SYMLINK_NOFOLLOW) == 0) { close(dir); return; }
     seed_guide(dir, "CLAUDE.md", "CLAUDE.md");
     seed_guide(dir, "AGENTS.md", "AGENTS.md");
+    size_t n = 0;   /* no skill asset (an older APK): make no directories */
+    unsigned char *skill = guide_asset(".agents/skills/berrry-app/SKILL.md", &n);
+    if (!skill) { close(dir); return; }
+    free(skill);
     const char *parts[] = { ".agents", "skills", "berrry-app" };
     for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
         mkdirat(dir, parts[i], 0755);

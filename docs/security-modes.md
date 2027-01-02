@@ -130,8 +130,12 @@ APK as `assets/payload.tar`: committed files only, about 6 MB as a tar and
 1.7 MB once zipped. The archive's pax header names the commit.
 Both APKs also carry `CLAUDE.md`, `AGENTS.md` and
 `.agents/skills/berrry-app/SKILL.md` from the same commit. After a successful
-boot, the host copies missing guides into the active home in Normal or Dev
-mode. Existing files survive updates and Rescue resets.
+boot, the host writes missing guides into the active home in Normal or Dev
+mode, and updates a guide it wrote earlier when a newer APK ships a new one,
+as long as nobody edited it (the hash of what it wrote is kept in
+`<private>/guides/`). An edited guide is left alone, through updates and
+Rescue resets. A Dev home that is a git checkout gets nothing: it tracks its
+own guides, and an untracked copy would stop the `git pull` that adds one.
 `host_android_boot.c` streams it with `AAssetManager`. With no asset,
 `BERRRY_PAYLOAD_TAR=<file>` is used instead (the Mac harness). `berrry_untar`
 refuses absolute paths and `..` entries. The payload is used in two places:

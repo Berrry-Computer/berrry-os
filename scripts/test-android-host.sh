@@ -129,12 +129,14 @@ phase() {
   cat "$WORK/stderr-$1.txt" >> "$WORK/stderr.txt"
   cat "$WORK/logcat-$1.txt" >> "$WORK/logcat.txt"
 }
+# check LABEL CMD...: ok/FAIL line, and a failure fails the run
+check() { local what="$1"; shift; if "$@"; then echo "ok    $what"; else echo "FAIL  $what"; rc=1; fi; }
 NOW=$(date +%s)
 echo normal > "$PRIV/mode"
 rm -f "${PRIV:?}/boot-guard"
 BERRRY_GUIDE_DIR="$ROOT" phase normal
 for guide in CLAUDE.md AGENTS.md .agents/skills/berrry-app/SKILL.md; do
-  cmp "$ROOT/$guide" "$NHOME/$guide"
+  check "guides: $guide written to a fresh Normal home" cmp -s "$ROOT/$guide" "$NHOME/$guide"
 done
 echo local > "$NHOME/CLAUDE.md"
 printf 'start %s\nstart %s\nstart %s\n' "$NOW" "$NOW" "$NOW" > "$PRIV/boot-guard"
@@ -146,14 +148,26 @@ phase loadfail
 # reset: Rescue's "reset to shipped" from a git archive (the APK's payload.tar)
 git -C "$ROOT" archive --format=tar -o "$WORK/payload.tar" HEAD os
 rm -f "${PRIV:?}/boot-guard"
-BERRRY_GUIDE_DIR="$ROOT" BERRRY_PAYLOAD_TAR="$WORK/payload.tar" phase reset
-grep -qx local "$NHOME/CLAUDE.md"
+# a newer APK: an unedited guide is updated, the user's edited CLAUDE.md is kept
+GNEW="$WORK/guides-new"
+mkdir -p "$GNEW/.agents/skills/berrry-app"
+cp "$ROOT/CLAUDE.md" "$ROOT/.agents/skills/berrry-app/SKILL.md" "$GNEW/" 2>/dev/null
+mv "$GNEW/SKILL.md" "$GNEW/.agents/skills/berrry-app/SKILL.md"
+{ cat "$ROOT/AGENTS.md"; echo "newer"; } > "$GNEW/AGENTS.md"
+BERRRY_GUIDE_DIR="$GNEW" BERRRY_PAYLOAD_TAR="$WORK/payload.tar" phase reset
+check "guides: an edited CLAUDE.md survives reset and a newer APK" grep -qx local "$NHOME/CLAUDE.md"
+check "guides: an unedited AGENTS.md follows a newer APK" cmp -s "$GNEW/AGENTS.md" "$NHOME/AGENTS.md"
 echo dev > "$PRIV/mode"
 rm -f "${PRIV:?}/boot-guard"
-phase healthy 400
+# a Dev home that is a git checkout gets no guides (its own are tracked)
+mkdir -p "$WORK/.git"
+BERRRY_GUIDE_DIR="$ROOT" phase healthy 400
+check "guides: none written into a Dev git checkout" test ! -e "$WORK/CLAUDE.md" -a ! -e "$WORK/.agents"
+rmdir "$WORK/.git"
 rm -f "${PRIV:?}/boot-guard" "${PRIV:?}/storage-pending"
 HARNESS_STORAGE=0 phase nostorage
 HARNESS_HWKBD=0 phase idle
+check "guides: an APK without guides creates nothing" test ! -e "$WORK/.agents"
 # Terminal's shell files (pty_android_write_shell_files): ~/.bashrc carries
 # the tracked-rc source line exactly once however many shells started, and
 # $PREFIX/bin/claude is the stub that execs the tracked wrapper.
