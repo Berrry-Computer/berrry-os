@@ -869,7 +869,7 @@ every widget that touches an Android content provider or a WebView (browser,
 camera, contacts, email, map, eventedit) throws on its first frame and reports
 SKIP — a green list covering nothing. `--fakes` installs a fixture-backed
 `env.jni` (shared verbatim with the Android offscreen testbed via
-`testbed/fake_jni_prelude.h`) and an inert `env.web` with a real tab model.
+`engine/fake_jni_prelude.h`) and an inert `env.web` with a real tab model.
 Fixture shape:
 
     { "perm": {"*": "granted"},

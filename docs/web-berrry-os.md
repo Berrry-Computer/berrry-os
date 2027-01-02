@@ -434,7 +434,7 @@ for mailing; a single app without CJK is ~1-2 MB [inferred].
   roadtrip, schedule, sfevents today [verified]) becomes `data/`. Same flag
   and dirs as `render-app-host.sh --fixture`.
 - `--fakes fx.json`: the testbed provider fakes. The engine loads them as a
-  JS prelude (`testbed/fake_jni_prelude.h`, per CLAUDE.md); the web
+  JS prelude (`engine/fake_jni_prelude.h`, per CLAUDE.md); the web
   host loads the same prelude source [inferred, not traced].
 - HTTP fixtures, new: `fixtures/<name>/http/<host>/<path>.json`, answered
   before `fetch`. The host runner reads the same files, which also makes

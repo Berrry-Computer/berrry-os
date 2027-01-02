@@ -96,7 +96,6 @@ COMMON_CFLAGS="
 -I$QJS_DIR
 -I$ENGINE_DIR
 -I$ENGINE_DIR/layers
--I$ROOT/hosts/android/jni
 -I$VENDOR_DIR/harfbuzz/src
 -Os
 -fwrapv

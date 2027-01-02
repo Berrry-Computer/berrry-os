@@ -13,7 +13,7 @@ mkdir -p "$out"
 # host); the UIKit/AV/GLES parts Runtime.m calls are stubbed (AppleHostStubs.m).
 engine=$(bash "$root/hosts/mac/build-engine.sh")
 xcrun clang -fobjc-arc -fblocks -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION='"2026-06-04"' \
-  -target arm64-apple-macos14 -iquote "$qjs" -I"$root/engine" -I"$root/hosts/android/jni" \
+  -target arm64-apple-macos14 -iquote "$qjs" -I"$root/engine" \
   "$root/tools/ios/app-sweep.m" "$root/hosts/mac/AppleHostStubs.m" "$root/hosts/ios/RescueHost.m" "$engine" \
   -framework Foundation -o "$bin"
 

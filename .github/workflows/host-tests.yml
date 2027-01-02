@@ -1,0 +1,127 @@
+# Host-side tests: no device, no secrets. Everything here passed on a Mac
+# before it was added; CLAUDE.md ("No test suite") lists what each one covers.
+# Left out on purpose: device tests (test-gestures, test-hotreload), tests
+# that need a simulator or a built iOS resource tree (tools/ios/test-http.mjs,
+# test-notes-selection, test-pinyin-keyboard), the wine guest tests (need the
+# patched wabt / guest build) and tests that fail on main today
+# (scripts/test-launcher-android.js, hosts/kindle/bcp-run-test.sh).
+name: host-tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  QJS_VERSION: "2026-06-04"
+  QJS_SHA256: b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a
+  SF2_SHA256: 82475b91a76de15cb28a104707d3247ba932e228bada3f47bba63c6b31aaf7a1
+
+jobs:
+  js:
+    name: JS checks (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: lint render-time input
+        run: sh tools/lint-render-input.sh
+      - name: node --check os/lib
+        run: for f in os/lib/*.js; do node --check "$f"; done
+      - name: JS unit tests
+        run: |
+          set -e
+          for t in scripts/test-grok.cjs scripts/test-chords-synth.cjs \
+                   scripts/test-claude-titles.js scripts/test-home-digest-layout.js \
+                   scripts/test-music-archive.js scripts/test-music-play.js \
+                   scripts/test-player-stop.js scripts/test-route.js scripts/test-shake.js \
+                   scripts/test-shakeedit-navigation.js scripts/test-shakeedit-params.js \
+                   scripts/test-weather-location.js \
+                   tools/wine/test-catalog-hash.js tools/wine/test-catalog-licenses.js; do
+            echo "::group::$t"
+            node "$t"
+            echo "::endgroup::"
+          done
+
+  host-c:
+    name: engine + hosts (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      # QuickJS: pinned version + sha256, cached; every build script below
+      # reuses hosts/kindle/artifacts/quickjs-$QJS_VERSION.tar.xz when present.
+      - name: cache QuickJS tarball
+        uses: actions/cache@v4
+        with:
+          path: hosts/kindle/artifacts/quickjs-${{ env.QJS_VERSION }}.tar.xz
+          key: quickjs-${{ env.QJS_VERSION }}-${{ env.QJS_SHA256 }}
+      - name: fetch + verify QuickJS
+        run: |
+          set -e
+          T=hosts/kindle/artifacts/quickjs-$QJS_VERSION.tar.xz
+          mkdir -p hosts/kindle/artifacts
+          [ -s "$T" ] || curl -sfL --retry 3 -o "$T" "https://bellard.org/quickjs/quickjs-$QJS_VERSION.tar.xz"
+          echo "$QJS_SHA256  $T" | shasum -a 256 -c -
+
+      - name: cache test data (Unicode UCD, soundfont)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/ucd
+            build/midi-test/TimGM6mb.sf2
+          key: testdata-${{ hashFiles('engine/bidi_tables.h') }}-${{ env.SF2_SHA256 }}
+
+      - name: host runner (hosts/kindle/build-berrry-js-runner.sh host)
+        run: bash hosts/kindle/build-berrry-js-runner.sh host
+
+      - name: layer model (scripts/test-layer-model.sh)
+        run: bash scripts/test-layer-model.sh
+      - name: Android host under ASan/UBSan (scripts/test-android-host.sh)
+        run: bash scripts/test-android-host.sh
+      - name: layers through the runner (hosts/kindle/layer-test.sh)
+        run: bash hosts/kindle/layer-test.sh
+      - name: input/nav contracts (hosts/kindle/*-test.sh)
+        run: |
+          set -e
+          for t in back-claim-test focus-test inline-widget-test modal-host-test \
+                   nav-policy-test owner-lock-test; do
+            echo "::group::$t"
+            bash "hosts/kindle/$t.sh"
+            echo "::endgroup::"
+          done
+      - name: env.http url check (scripts/test-http-check.sh)
+        run: bash scripts/test-http-check.sh
+      - name: input hold (scripts/test-input-hold.sh)
+        run: bash scripts/test-input-hold.sh
+      - name: bidi conformance (scripts/test-bidi.sh)
+        run: UCD_DIR="$RUNNER_TEMP/ucd" bash scripts/test-bidi.sh
+      - name: MIDI synth (scripts/test-midi.sh)
+        run: |
+          set -e
+          bash scripts/test-midi.sh
+          echo "$SF2_SHA256  build/midi-test/TimGM6mb.sf2" | shasum -a 256 -c -
+      - name: conformance tooling (tools/conform/test-diff.sh)
+        run: bash tools/conform/test-diff.sh
+      - name: iOS rescue policy on the Mac (tools/ios/test-rescue-host.sh)
+        run: bash tools/ios/test-rescue-host.sh
+      - name: iOS dev commands on the Mac (tools/ios/test-devtools-mac.sh)
+        run: NO_NET=1 bash tools/ios/test-devtools-mac.sh

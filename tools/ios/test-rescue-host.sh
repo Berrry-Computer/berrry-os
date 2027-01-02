@@ -10,7 +10,7 @@ engine=$(bash "$root/hosts/mac/build-engine.sh" arm64)
 out="$root/build/ios-rescue-host-test"
 mkdir -p "$out"
 xcrun clang -fobjc-arc -fblocks -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION='"2026-06-04"' \
-  -target arm64-apple-macos14 -iquote "$qjs" -I"$root/engine" -I"$root/hosts/android/jni" -Wall \
+  -target arm64-apple-macos14 -iquote "$qjs" -I"$root/engine" -Wall \
   "$root/tools/ios/rescue-host-test.m" "$root/hosts/ios/RescueHost.m" "$root/hosts/mac/AppleHostStubs.m" "$engine" \
   -framework Foundation -o "$out/rescue-host-test"
 work=$(mktemp -d "${TMPDIR:-/tmp}/rescue-host.XXXXXX")

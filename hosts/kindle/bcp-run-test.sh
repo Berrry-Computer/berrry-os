@@ -17,7 +17,7 @@
 # escalation) are in scripts/test-android-host.sh.
 set -eu
 cd "$(dirname "$0")/../.."
-R=${BERRRY_RUNNER:-tools/kindle/artifacts/berrry-js-runner-host}
+R=${BERRRY_RUNNER:-hosts/kindle/artifacts/berrry-js-runner-host}
 JS=os
 T="${BERRRY_BCP_RUN_TEST_DIR:-${TMPDIR:-/tmp}/berrry-bcp-run-test}"
 mkdir -p "$T"

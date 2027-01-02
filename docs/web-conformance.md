@@ -206,7 +206,7 @@ A trace is only comparable if the inputs are equal. The timeline fixes:
 
 One source file, `tools/conform/determinism_prelude.js`, implements the
 clock and random overrides. The engine embeds it (generated header, the
-same way `testbed/fake_jni_prelude.h` is embedded) and installs it when
+same way `engine/fake_jni_prelude.h` is embedded) and installs it when
 `BERRRY_CONFORM=1`; the web host imports the same file. Host-neutral, so no
 `#ifdef` in engine/.
 

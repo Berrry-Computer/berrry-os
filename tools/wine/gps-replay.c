@@ -23,7 +23,7 @@
 #define GPS_REPLAY_SHOTS 1
 #include "gps_soft.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
-#include "../../hosts/android/jni/stb_image_write.h"
+#include "../../engine/stb_image_write.h"
 #endif
 #ifdef GPS_REPLAY_GL
 #include "gps_gles.h"
