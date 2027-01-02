@@ -916,7 +916,15 @@ JSValue berrry_ios_http(JSContext *ctx, int argc, JSValueConst *argv) {
         for (NSString *name in @[@"method", @"body", @"headers"]) {
             JSValue value = JS_GetPropertyStr(ctx, argv[1], name.UTF8String);
             if ([name isEqualToString:@"method"]) request.HTTPMethod = js_string(ctx, value) ?: @"GET";
-            if ([name isEqualToString:@"body"]) request.HTTPBody = [js_string(ctx, value) dataUsingEncoding:NSUTF8StringEncoding];
+            if ([name isEqualToString:@"body"] && !JS_IsUndefined(value) && !JS_IsNull(value)) {
+                /* A non-string body goes as JSON, as on Android; String()
+                 * would send "[object Object]". */
+                JSValue text = JS_IsString(value) ? JS_DupValue(ctx, value)
+                                                  : JS_JSONStringify(ctx, value, JS_UNDEFINED, JS_UNDEFINED);
+                if (JS_IsException(text)) JS_FreeValue(ctx, JS_GetException(ctx));
+                else if (JS_IsString(text)) request.HTTPBody = [js_string(ctx, text) dataUsingEncoding:NSUTF8StringEncoding];
+                JS_FreeValue(ctx, text);
+            }
             if ([name isEqualToString:@"headers"] && JS_IsObject(value)) {
                 JSPropertyEnum *keys; uint32_t count;
                 if (JS_GetOwnPropertyNames(ctx, &keys, &count, value, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) == 0) {
