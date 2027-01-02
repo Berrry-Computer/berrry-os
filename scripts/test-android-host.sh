@@ -20,7 +20,12 @@ QJS_VERSION=2026-06-04
 QJS="$ROOT/hosts/kindle/artifacts/quickjs-$QJS_VERSION"
 SDK="${SDK:-${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}}"
 NDK="${NDK:-$SDK/ndk/${NDK_VERSION:-28.0.13004108}}"
-KEYCODES=$(ls "$NDK"/toolchains/llvm/prebuilt/*/sysroot/usr/include/android/keycodes.h 2>/dev/null | head -1)
+# keycodes.h barely changes between NDKs: fall back to any installed one (CI runners
+# carry a different version than the pinned one). `|| true`: under pipefail a failed
+# ls would otherwise end the script silently before the message below.
+KC=toolchains/llvm/prebuilt/*/sysroot/usr/include/android/keycodes.h
+KEYCODES=$(ls $NDK/$KC ${ANDROID_NDK_LATEST_HOME:+$ANDROID_NDK_LATEST_HOME/$KC} \
+  ${ANDROID_NDK_HOME:+$ANDROID_NDK_HOME/$KC} $SDK/ndk/*/$KC 2>/dev/null | head -1 || true)
 JAVA_HOME="${JAVA_HOME:-$(/usr/libexec/java_home 2>/dev/null || true)}"
 
 [ -f "$QJS/quickjs.c" ] || make -C "$ROOT" "hosts/kindle/artifacts/quickjs-$QJS_VERSION/quickjs.c" >/dev/null
