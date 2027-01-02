@@ -1862,6 +1862,47 @@ Notes:
   (linuxkit's own diagnostic on a unix-socket connect to a path that does not
   exist yet); harmless.
 
+### Grok Build in the guest (`grok`), 2027-01-01
+
+xAI's Grok Build ships only as a static linux-aarch64 binary (Rust, 186 MB, no
+source to build for iOS), so on iOS it runs unmodified in the guest like agy.
+
+- Fetch the pinned release `scripts/install-grok.sh` checks (1.0.116,
+  `https://x.ai/cli/grok-1.0.116-linux-aarch64`, sha256 `a6ca2d0d...6f07c`)
+  into `build/grok-ios/` (git-ignored, never bundled).
+- New guest root: `prepare-linuxkit-rootfs.sh OUT --add
+  /usr/local/bin/grok=build/grok-ios/grok` (keep the other `--add`s).
+  Existing root: copy the binary to `Documents/linux/alpine/data/usr/local/bin/grok`
+  and add its `meta.db` rows exactly as for `claude-latest` above (a `stats`
+  row copied from agy's, `0100755` root, a `paths` row, `db_inode = 0`, empty
+  `-wal`, zeroed `-shm`, app not running).
+- `grok ARGS` runs `/usr/local/bin/grok` in the guest with
+  `GROK_DISABLE_AUTOUPDATER=1`. HOME is `/root`, so its login and sessions
+  live in the guest root (`/root/.grok`). `lib/_agents.js` lists Grok as an
+  agent only when `env.capabilities.linuxGuest` is set and the guest binary
+  exists; it reads sessions from `Documents/linux/alpine/data/root/.grok/sessions`
+  (cwd `/root`). Grok's own commands run in the Alpine guest, not in
+  Berrry's shell, and do not see the app's checkout.
+- No proxy: guest sockets are host sockets, DNS comes from the rootfs
+  `/etc/resolv.conf`, and the TLS handshake to x.ai works as is.
+
+Measured on the iPad Air 5 (M1), GPL Debug build 2564, never signed in
+(`BERRRY_LINUX_PROBE_BG`, `linux /bin/echo hi; grok --version; grok --version;
+grok --help; T=60 grok`):
+
+| | wall | first output | peak phys_footprint |
+| --- | --- | --- | --- |
+| `linux /bin/echo hi` (guest boot) | 0.17 s | 0.06 s | 83 MB |
+| `grok --version` | 0.15 s first, 0.11 s warm | 0.07 s | 93 MB |
+| `grok --help` | 0.12 s | 0.07 s | 146 MB |
+| plain `grok` to the device sign-in code | 1.7 s | 0.56 s | 293 MB |
+
+Much faster than agy under the same interpreter (`--version` 0.11 s against
+1.9 s): the Rust binary does little work before its first screen. The TUI
+reached "Approve in your browser to finish signing in" with a fresh device
+code from x.ai, so network and TLS work; a signed-in turn is not measured
+yet.
+
 ## Parity work in progress
 
 ### WASI tools and WASIX sockets (2026-10-19)
