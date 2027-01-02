@@ -391,7 +391,9 @@ var PROMPTS = {
 var SCREEN_HINTS = {
   claude: [/\? for shortcuts/i, /Claude Code/],
   codex: [/OpenAI Codex/, />_ .*codex/i],
-  grok: [/Grok Build/i],
+  // The TUI header "Grok Build  1.0.116" (version right after the name); prose
+  // such as a README mentioning Grok Build does not count.
+  grok: [/Grok Build {1,3}(?:- )?v?\d+\.\d+\.\d+\b/],
   antigravity: [/Antigravity/]
 };
 

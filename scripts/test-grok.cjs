@@ -69,4 +69,7 @@ env.fs.readDirStat = () => [];
 assert.equal(agents.grokSessions(env)[0].id, h.sessionId);
 env.termAlive = () => false;
 assert.deepEqual(agents.grokSessions(env), []);
+// Only the Grok TUI header marks a tab as Grok, not prose about it.
+assert.equal(agents.screenProvider(' Grok Build  1.0.116\n/help for commands'), 'grok');
+assert.equal(agents.screenProvider('$ cat README.md\nGrok Build (experimental on Android arm64) uses'), null);
 console.log('Grok provider checks passed');
