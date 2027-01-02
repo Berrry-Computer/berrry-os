@@ -403,8 +403,10 @@ Sign in to Grok (or run `grok login --device-auth`), tap Open, and approve
 the matching code in your browser. Return to Terminal to finish sign-in.
 If a Grok tab already shows a code, tap Open there instead. Each login
 request has its own code.
-Select Grok under Settings > Agent. Re-run the script to upgrade, or pass
-a release number to pin a version. The wrapper keeps `GROK_HOME` on private
+Select Grok under Settings > Agent. The script installs the tested release
+(1.0.116) and checks its pinned sha256 before running it; xAI publishes no
+checksums, so any other release needs `--unverified [VERSION]` (no version =
+xAI's current stable). The wrapper keeps `GROK_HOME` on private
 ext4 storage and uses the same loopback HTTPS proxy as Codex. On Mac,
 install [Grok](https://x.ai/cli) in your login shell and re-detect agents.
 The Agent app lists Grok sessions for the current project on both hosts.
