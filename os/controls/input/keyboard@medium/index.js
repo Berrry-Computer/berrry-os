@@ -69,7 +69,7 @@ module.exports = {
     var W = env.w
     var H = env.h
     var mode = syncMode(s, env)
-    var terminalMode = mode === 'terminal'
+    var terminalMode = mode === 'terminal' || mode === 'agent'
 
     var useSymbols = !!s.symbols
     var gap = Math.max(4, Math.floor(GAP * 0.75))

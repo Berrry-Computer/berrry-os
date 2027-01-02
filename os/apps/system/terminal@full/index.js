@@ -1187,6 +1187,15 @@ function publishAgentJobs(env, tracks, now) {
     }
 }
 
+// Soft-keyboard mode for a tab: 'agent' when an agent session runs in it
+// (dictation on: prompts are sentences), else 'terminal' (a shell: the IME
+// learns nothing, which on Gboard also hides the mic).
+function termKeyboardMode(env, tab) {
+    var tabs = env.cacheShared ? env.cacheShared('sessionTabs') || {} : {};
+    for (var k in tabs) if (tabs[k] === tab) return 'agent';
+    return 'terminal';
+}
+
 function publishTerminalAgentStatus(env, s, activeTab, frame) {
     if (!env.fs || !env.fs.write || !env.cacheShared) return;
     var now = Date.now();
@@ -2154,14 +2163,14 @@ function handleTerminalInput(env, frame, ev) {
         var nearPrompt = env.embedded || !_termRect || ty == null || ty >= _termRect.y + _termRect.h * 0.6;
         if ((touchOnly || ios) && nearPrompt) {
             s.keyboardOpen = true;
-            env.showKeyboard && env.showKeyboard('terminal');
+            env.showKeyboard && env.showKeyboard(termKeyboardMode(env, s.activeTab || 0));
         }
         return true;
     }
     if (hit === 'keyboard_btn') {
         s.menuOpen = false;
         s.keyboardOpen = true;
-        env.showKeyboard && env.showKeyboard('terminal');
+        env.showKeyboard && env.showKeyboard(termKeyboardMode(env, s.activeTab || 0));
         env.timer(250);
         return true;
     }
@@ -2255,7 +2264,7 @@ function handleTerminalInput(env, frame, ev) {
     }
 
     if (handleTerminalKeyInput(env, s, tab, frame)) changed = true;
-    if (wantsKeyboard(env, s)) env.showKeyboard('terminal');
+    if (wantsKeyboard(env, s)) env.showKeyboard(termKeyboardMode(env, tab));
     // An Escape that got this far (the keyboard's kbd:escape) went to the PTY:
     // claim it, or the runtime's default Back pops the terminal off the stack.
     if (key === 'Escape') return claimed(changed);
@@ -2310,7 +2319,7 @@ function termTick(env) {
     bell.viewed(env, tab);
     publishTerminalAgentStatus(env, s, tab, frame);
 
-    if (wantsKeyboard(env, s)) env.showKeyboard('terminal');
+    if (wantsKeyboard(env, s)) env.showKeyboard(termKeyboardMode(env, tab));
     termUrls(env, s, tab, frameTermAlive(frame, env, tab) ? frameTermScreen(frame, env, tab) : null);
     return { frame: frame, tab: tab };
 }

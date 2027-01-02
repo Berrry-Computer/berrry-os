@@ -1400,12 +1400,18 @@ public class VibeNativeActivity extends NativeActivity {
 
         InputView(Context ctx) { super(ctx); }
 
-        /* "number", "prose" (natural language: dictation, suggestions,
-         * sentence caps) or "text" (anything else, the strict default the
-         * terminal and code-like fields need). */
+        /* "number"; "prose" (natural language: dictation, suggestions,
+         * sentence caps); "terminal" (a shell tab: no suggestions, nothing
+         * learned, so Gboard is incognito and shows no mic); "agent" (a
+         * terminal tab running an agent: no suggestions, dictation on);
+         * "text" (anything else: dictation on, no suggestions). */
         void setInputMode(String mode) {
-            if ("number".equals(mode) || "prose".equals(mode)) inputMode = mode;
-            else inputMode = "text";
+            if ("number".equals(mode) || "prose".equals(mode) || "terminal".equals(mode)
+                    || "agent".equals(mode)) {
+                inputMode = mode;
+            } else {
+                inputMode = "text";
+            }
         }
 
         boolean isProse() { return "prose".equals(inputMode); }
@@ -1510,14 +1516,23 @@ public class VibeNativeActivity extends NativeActivity {
                     | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                     | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                     | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT;
-            } else {
-                /* Terminal and code-like fields: an IME must not rewrite
-                 * what is typed, so it gets a password-style field. */
+            } else if ("terminal".equals(inputMode) || "agent".equals(inputMode)) {
+                /* Terminal tabs: no suggestions, so commands are never
+                 * rewritten, and no VISIBLE_PASSWORD. A plain shell tab also
+                 * learns nothing (passwords at ssh/sudo prompts, pasted
+                 * tokens); Gboard then goes incognito and hides its mic. A tab
+                 * running an agent keeps learning on so dictation works. */
                 outAttrs.inputType = InputType.TYPE_CLASS_TEXT
-                    | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
                     | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                     | InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE;
-                ime |= EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
+                if ("terminal".equals(inputMode)) ime |= EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
+            } else {
+                /* General text fields (search, URLs, paths, cells): no
+                 * VISIBLE_PASSWORD, so Gboard offers voice typing, but still
+                 * no suggestions, so a URL or path is never "corrected". */
+                outAttrs.inputType = InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    | InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE;
             }
             outAttrs.imeOptions = ime;
             return new VibeInputConnection(this, true);
