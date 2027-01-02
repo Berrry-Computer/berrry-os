@@ -422,9 +422,7 @@ function hostDefault(env) { return platformOf(env) === 'ios' ? 'codex' : 'claude
 // `agent`) while that CLI is installed here, else the host default.
 function defaultProvider(env) {
   var p = typeof readSharedSettings === 'function' ? readSharedSettings(env).agent : null;
-  var available = launchable(env);
-  if (p && available.indexOf(p) >= 0) return p;
-  if (platformOf(env) === 'mac' && available.length) return available[0];
+  if (p && launchable(env).indexOf(p) >= 0) return p;
   return hostDefault(env);
 }
 

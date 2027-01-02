@@ -42,6 +42,10 @@ env.fs = {
     return JSON.stringify({generated_title: 'Test', updated_at: '2026-01-01T00:00:00Z'});
   }
 };
+// No `agent` setting on the Mac keeps the host default, grok installed or not.
+global.readSharedSettings = () => ({});
+assert.equal(agents.defaultProvider(env), 'claude');
+global.readSharedSettings = () => ({agent: 'grok'});
 assert.deepEqual(agents.grokSessions(env), [{provider:'grok', id:h.sessionId, title:'Test', mtime:Date.UTC(2026,0,1)}]);
 assert.deepEqual(agents.agentArgv(env, {...h, action:'resume'}), ['/bin/grok', '--resume', h.sessionId, '--', h.prompt]);
 
